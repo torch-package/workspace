@@ -41,6 +41,7 @@ jobs/fudan/filter_wmt19_tts_speech_translation.sh
 jobs/fudan/prepare_wmt19_tts_longcat_bpe.sh
 jobs/fudan/speech_to_speech_env.sh
 jobs/fudan/prepare_qwen_tts_speaker_grid_smoke.sh
+jobs/fudan/prepare_wmt19_qwen_tts_role_speaker.sh
 ```
 
 `jobs/fudan/speech_to_speech_env.sh` contains the Fudan machine defaults shared
@@ -82,4 +83,13 @@ exports grouped wav files under
 
 ```bash
 jobs/fudan/prepare_qwen_tts_speaker_grid_smoke.sh
+```
+
+WMT19 Qwen role-speaker preparation expands each selected WMT19 sample into
+source/target roles across two Qwen speakers. The default Fudan wrapper writes
+1000 WMT19 samples as 4000 flat generated-audio rows plus a role/speaker
+manifest under `$DYNAMIC_HOME/datasets/wmt19_qwen_tts_role_speaker/train_0_1000`:
+
+```bash
+jobs/fudan/prepare_wmt19_qwen_tts_role_speaker.sh
 ```

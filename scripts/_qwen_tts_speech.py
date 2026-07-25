@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from anydataset.dataset import (
-    SpeakerAssignment,
     SpeakerCartesianDataset,
     SpeakerIdDataset,
     TextRef,
@@ -15,6 +14,9 @@ from anydataset.dataset import (
 from anydataset.provider import QwenTTSProvider
 from anydataset.store import ModalityMaterializer
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextReq, TextView
+
+if TYPE_CHECKING:
+    from anydataset.dataset import SpeakerAssignment
 
 DatasetFactory = Callable[[], Any]
 
