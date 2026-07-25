@@ -33,10 +33,14 @@ scripts/
   _qwen_tts_speech.py            # 多 text-ref speaker assignment 与 Qwen TTS 物化 workflow
   _*.py                          # 入口复用的私有 argparse、workflow 和 summary helper
 jobs/
-  env.sh                         # 共享 workspace 环境解析，不含任务逻辑
-  fudan/*.sh                     # Fudan 提交入口，调用统一 scripts
-  hz/README.md                   # HZ no-implement 占位
-  us/README.md                   # US no-implement 占位
+  env.sh                         # 共享 runtime 环境解析：LOCATION、Python、cache、device 默认值
+  location.sh                    # 按 marker 自动推断 location，优先级 us > hz > fudan
+  wmt19_tts/base.sh              # WMT19 TTS base store
+  wmt19_tts/codec/*.sh           # LongCat / DAC / Stable Codec / UniCodec 视图
+  wmt19_tts/filter/*.sh          # speech / translation / 组合过滤
+  wmt19_tts/bpe/*.sh             # codec BPE 训练任务
+  wmt19_tts/qwen_role_speaker/*.sh # role-speaker base store 及其派生表示
+  qwen_tts/speaker_grid/*.sh     # 独立 Qwen TTS speaker-grid 任务
 docs/
   datasets/                      # 公开数据集契约
   structure.md                   # workspace 总体边界和迁移顺序
@@ -68,8 +72,8 @@ docs/
 1. 当前进程环境变量。
 2. `LOCATION=fudan` 对应的默认值；使用默认 home 时发 `RuntimeWarning`。
 
-`location()` 读取 `$LOCATION`，缺失时根据 marker 探测。`static_home()`、
-`dynamic_home()` 和 `datasets_home()` 返回解析结果但不修改 `os.environ`。公开 loader
+`location()` 读取 `$LOCATION`，缺失时根据 marker 探测；多个 marker 同时满足时按
+`us > hz > fudan` 选择。`static_home()`、`dynamic_home()` 和 `datasets_home()` 返回解析结果但不修改 `os.environ`。公开 loader
 直接调用这些纯函数获得默认路径，不通过临时环境注入完成普通路径计算。
 
 `context()` 只临时修改 `LOCATION`、`STATIC_HOME`、`DYNAMIC_HOME` 和调用方显式传入的
@@ -178,10 +182,12 @@ LongCat、DAC、Stable Codec 或 UniCodec。同一件事不再保留多个 locat
 
 ## Jobs
 
-job wrapper 按 location 放在 `jobs/<location>/`。wrapper 先 source 对应
-location 的 `env.sh`，进入项目根目录，并调用真实 Python 脚本。所有 wrapper 的
-Python 命令末尾保留 `"$@"`。机器路径、Python 解释器和设备默认值只放在 location
-job 层，不写进统一 `scripts/`。
+job wrapper 按逻辑对象、处理阶段和运行变体组织，例如
+`jobs/wmt19_tts/codec/longcat.sh`。每个路径层级只表达当前位置缺失的信息，不重复父目录，
+也不镜像 `scripts/` 的完整实现名称。wrapper 从自身路径定位并 source 根
+`jobs/env.sh`，进入项目根目录，只调用一个真实 Python 脚本；命令末尾保留 `"$@"`。
+location profile 只定义路径 prefix 和 marker，机器路径、Python 解释器和设备默认值不写进
+统一 `scripts/`。
 
 WMT19 数据处理脚本统一使用 `--root` 表示数据集根目录。BPE 输出根使用 `--bpe-root`，与
 输入数据集根分开；未传时由 `BPE_CACHE_DIR` 或 workspace 默认路径解析。

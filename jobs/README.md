@@ -5,10 +5,10 @@ work is split into three public entries: TTS waveform materialization
 (`scripts/prepare_wmt19_tts.py`), codec-view materialization
 (`scripts/prepare_wmt19_tts_codec_view.py`), and BPE training
 (`scripts/prepare_wmt19_tts_bpe.py`). Jobs select subcommands where needed and
-supply concrete launch defaults. `jobs/` contains
-shell launchers grouped by location; wrappers may set machine paths, Python
-interpreters, devices, and submission defaults before calling the shared
-script.
+supply concrete launch defaults. `jobs/` contains location-neutral shell
+launchers grouped by logical resource, processing stage, and launch variant.
+Location profiles define path prefixes, `jobs/env.sh` resolves the actual
+runtime environment, and each wrapper runs one shared Python entry point.
 
 Common environment:
 
@@ -16,42 +16,42 @@ Common environment:
 | --- | --- |
 | `WORKSPACE_ROOT` | The `workspace/` project root. |
 | `REPOS_ROOT` | Parent directory containing `workspace/`, `third_party`, and experiment repos. |
-| `LOCATION` | Resolved machine profile; currently only `fudan` has workspace defaults. |
+| `LOCATION` | Resolved machine profile; when unset, `jobs/location.sh` detects markers with `us > hz > fudan` priority. |
+| `WORKSPACE_CONDA_ENV` | Conda environment activated by `jobs/env.sh`; defaults to `py312`. |
 | `STATIC_HOME` | Resolved stable asset root. |
 | `DYNAMIC_HOME` | Resolved training/debug output root. |
 | `PYTHONPATH` | Prepends `workspace/src` and required `third_party` packages. |
 
-Root `jobs/env.sh` only resolves the shared workspace environment. Location
-wrappers source their own `jobs/<location>/env.sh`, which pins the
-location and then sources the root env. Do not put location-specific launch
-defaults in `scripts/`.
+Root `jobs/env.sh` is the only shared workspace environment entry. It activates
+the selected conda environment, resolves `LOCATION` through `jobs/location.sh`
+when unset, and uses the resolved location to fill runtime defaults such as
+cache mirrors and device defaults; currently only `LOCATION=fudan` has concrete
+path defaults.
+Do not put location-specific launch defaults in `scripts/`, and do not split
+ordinary job wrappers by location.
 
-Implemented Fudan wrappers:
+Implemented wrappers:
 
 ```bash
-jobs/fudan/prepare_wmt19_tts.sh
-jobs/fudan/prepare_wmt19_tts_chunks_500k.sh
-jobs/fudan/prepare_wmt19_tts_longcat.sh
-jobs/fudan/prepare_wmt19_tts_dac.sh
-jobs/fudan/prepare_wmt19_tts_stable.sh
-jobs/fudan/prepare_wmt19_tts_unicodec.sh
-jobs/fudan/filter_wmt19_tts_speech.sh
-jobs/fudan/filter_wmt19_tts_translation.sh
-jobs/fudan/filter_wmt19_tts_speech_translation.sh
-jobs/fudan/prepare_wmt19_tts_longcat_bpe.sh
-jobs/fudan/speech_to_speech_env.sh
-jobs/fudan/prepare_qwen_tts_speaker_grid_smoke.sh
-jobs/fudan/prepare_wmt19_qwen_tts_role_speaker.sh
+jobs/wmt19_tts/base.sh
+jobs/wmt19_tts/chunks.sh
+jobs/wmt19_tts/codec/longcat.sh
+jobs/wmt19_tts/codec/dac.sh
+jobs/wmt19_tts/codec/stable.sh
+jobs/wmt19_tts/codec/unicodec.sh
+jobs/wmt19_tts/filter/speech.sh
+jobs/wmt19_tts/filter/translation.sh
+jobs/wmt19_tts/filter/speech_translation.sh
+jobs/wmt19_tts/bpe/longcat.sh
+jobs/qwen_tts/speaker_grid/smoke.sh
+jobs/wmt19_tts/qwen_role_speaker/base.sh
+jobs/wmt19_tts/qwen_role_speaker/longcat.sh
+jobs/wmt19_tts/qwen_role_speaker/bicodec.sh
 ```
 
-`jobs/fudan/speech_to_speech_env.sh` contains the Fudan machine defaults shared
-by `speech-to-speech/jobs/011/*.sh` and `speech-to-speech/jobs/013/*.sh`: Python selection, Hugging Face cache roots,
-Qwen checkpoint discovery, and optional dataset-root override helpers. Keep
-these physical launch defaults in workspace instead of the experiment repo.
-
-`jobs/hz/` and `jobs/us/` are placeholders. Add wrappers
-there only when the matching `src/zhuyin/_locations/<location>.py` profile and
-any required loader source/tests are implemented in the same change.
+All project jobs source this single `workspace/jobs/env.sh` entry. It owns the
+shared workspace and speech-to-speech runtime variables, cache roots, Qwen
+checkpoint discovery, and dataset-root override helpers.
 
 Target CLI path contract:
 
@@ -65,7 +65,7 @@ All WMT19 prepare and filter scripts use `--root` with the same meaning. The
 BPE script also uses `--root` for its input dataset and keeps output on the
 separate `--bpe-root` axis.
 
-The Stable Codec Fudan wrapper selects the default posthoc preset
+The Stable Codec wrapper selects the default posthoc preset
 `1x46656_400bps`; its output is `stable-1x46656_400bps/`, never the legacy
 native-FSQ `stable/` store. A later `--posthoc-bottleneck` argument in `"$@"`
 selects another supported preset and therefore another preset-named sibling
@@ -74,7 +74,7 @@ store.
 Debug BPE runs can keep their own artifact names by limiting samples:
 
 ```bash
-jobs/fudan/prepare_wmt19_tts_longcat_bpe.sh --sample-limit 1000
+jobs/wmt19_tts/bpe/longcat.sh --sample-limit 1000
 ```
 
 Qwen TTS speaker-grid smoke writes two text samples across two Qwen speakers and
@@ -82,14 +82,22 @@ exports grouped wav files under
 `$DYNAMIC_HOME/debug/qwen_tts_speaker_grid_smoke/wavs`:
 
 ```bash
-jobs/fudan/prepare_qwen_tts_speaker_grid_smoke.sh
+jobs/qwen_tts/speaker_grid/smoke.sh
 ```
 
 WMT19 Qwen role-speaker preparation expands each selected WMT19 sample into
-source/target roles across two Qwen speakers. The default Fudan wrapper writes
+source/target roles across two Qwen speakers. The default wrapper writes
 1000 WMT19 samples as 4000 flat generated-audio rows plus a role/speaker
 manifest under `$DYNAMIC_HOME/datasets/wmt19_qwen_tts_role_speaker/train_0_1000`:
 
 ```bash
-jobs/fudan/prepare_wmt19_qwen_tts_role_speaker.sh
+jobs/wmt19_tts/qwen_role_speaker/base.sh
+```
+
+The derived LongCat view and BiCodec sidecars stay under the same logical
+resource:
+
+```bash
+jobs/wmt19_tts/qwen_role_speaker/longcat.sh
+jobs/wmt19_tts/qwen_role_speaker/bicodec.sh
 ```

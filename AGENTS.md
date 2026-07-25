@@ -30,7 +30,7 @@ from zhuyin import wmt19_tts
 - `src/` 存加载入口和轻量适配逻辑，只负责提供已经处理好的具体逻辑对象、路径解析和稳定返回契约。
 - `src/zhuyin/datasets/` 存数据集相关入口；新增数据集按对象或任务建子模块。
 - `scripts/` 提供可复用的构建、过滤、格式转换和模型推理 workflow。WMT19 prepare 入口按 TTS、codec-view、BPE 三件事分开；同一件事只保留一个公开脚本入口，具体动作通过子命令区分；私有 helper 使用 `_` 前缀。脚本应可传参、模块化并复用 `src` 入口拿到具体对象，不写 location 专属路径、镜像或设备默认值。
-- `jobs/` 按 location 存与 `scripts/` 对应的可提交任务。shell wrapper 只负责环境激活、机器相关变量和最终 Python 调用，Python 命令末尾保留 `"$@"`。
+- `jobs/` 存 location-neutral 可提交任务，按逻辑对象、处理阶段和运行变体组织，不镜像 Python 脚本名；location 只定义路径 prefix；`jobs/env.sh` 是唯一共享环境入口，根据 `LOCATION` 激活 conda、定义缓存、镜像和设备默认值；shell wrapper 从任意目录深度定位并 source 该入口，只调用一个真实 Python 入口，命令末尾保留 `"$@"`。
 - `notebooks/` 存交互式调试，目录和命名尽量与 `src/` 对称。
     1. 不要通过sys.path.insert加载包，而是应该在环境里安装。
 - 大文件、中间输出和临时检查结果不要放进该目录；调试输出统一放到顶层 `debug/`。

@@ -96,8 +96,8 @@ speaker id 顺序是物理 store 契约的一部分。读取时必须传入生�
 text speaker view、已存在的 audio speaker meta、采样率或 waveform shape 不匹配时 loader
 明确报错，不静默重排或重标。
 
-Fudan smoke 入口会生成 2 条文本 × 2 个 speaker，并导出 grouped wav：
+Smoke 入口会生成 2 条文本 × 2 个 speaker，并导出 grouped wav：
 
 ```text
-jobs/fudan/prepare_qwen_tts_speaker_grid_smoke.sh
+jobs/qwen_tts/speaker_grid/smoke.sh
 ```

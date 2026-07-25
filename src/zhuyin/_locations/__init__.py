@@ -15,6 +15,7 @@ from typing import cast
 from ._types import LocationModule, LocationProfile
 
 DEFAULT_LOCATION = "fudan"
+DETECTION_PRIORITY = ("us", "hz", "fudan")
 
 _MODULES = {
     "fudan": "zhuyin._locations.fudan",
@@ -39,7 +40,7 @@ def markers() -> tuple[tuple[Path, str], ...]:
     """Return detection markers for all modules that expose markers."""
 
     items: list[tuple[Path, str]] = []
-    for name in names():
+    for name in DETECTION_PRIORITY:
         module = _module(name)
         items.extend((marker, name) for marker in module.markers())
     return tuple(items)
@@ -69,6 +70,7 @@ def _module(name: str) -> LocationModule:
 
 __all__ = [
     "DEFAULT_LOCATION",
+    "DETECTION_PRIORITY",
     "LocationModule",
     "LocationProfile",
     "implemented_profiles",

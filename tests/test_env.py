@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -34,6 +35,31 @@ def test_location_uses_fudan_fallback_without_markers(
 
     assert env.location() is env.Location.FUDAN
     assert env.LOCATION_ENV not in os.environ
+
+
+def test_location_detection_prefers_us_then_hz_then_fudan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(env.LOCATION_ENV, raising=False)
+    monkeypatch.setattr(
+        env,
+        "_MARKERS",
+        (
+            (Path("/us-marker"), env.Location.US),
+            (Path("/hz-marker"), env.Location.HZ),
+            (Path("/fudan-marker"), env.Location.FUDAN),
+        ),
+    )
+    _mock_existing_paths(
+        monkeypatch,
+        {
+            "/us-marker",
+            "/hz-marker",
+            "/fudan-marker",
+        },
+    )
+
+    assert env.location() is env.Location.US
 
 
 def test_fudan_location_profile_matches_location_file() -> None:
@@ -172,6 +198,23 @@ def test_location_registry_only_returns_implemented_profiles() -> None:
 
 def test_location_markers_only_include_implemented_markers() -> None:
     assert _locations.markers() == ((fudan.MARKER, env.Location.FUDAN.value),)
+
+
+def test_location_marker_registry_uses_detection_priority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    modules = {
+        "fudan": SimpleNamespace(markers=lambda: (Path("/fudan-marker"),)),
+        "hz": SimpleNamespace(markers=lambda: (Path("/hz-marker"),)),
+        "us": SimpleNamespace(markers=lambda: (Path("/us-marker"),)),
+    }
+    monkeypatch.setattr(_locations, "_module", lambda name: modules[name])
+
+    assert _locations.markers() == (
+        (Path("/us-marker"), env.Location.US.value),
+        (Path("/hz-marker"), env.Location.HZ.value),
+        (Path("/fudan-marker"), env.Location.FUDAN.value),
+    )
 
 
 def test_train_home_uses_dynamic_train_root(monkeypatch: pytest.MonkeyPatch) -> None:

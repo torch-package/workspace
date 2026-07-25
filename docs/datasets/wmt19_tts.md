@@ -139,7 +139,7 @@ reference 做二次编码时 OOM；中间 store 名会带 `target-audio-ref8s`�
 可提交任务入口是：
 
 ```bash
-jobs/fudan/prepare_wmt19_tts.sh
+jobs/wmt19_tts/base.sh
 ```
 
 大规模合成不要一次性写到单个 `base` store；最终目录和中间
@@ -147,7 +147,7 @@ jobs/fudan/prepare_wmt19_tts.sh
 并在成功后清理中间 waveform：
 
 ```bash
-jobs/fudan/prepare_wmt19_tts.sh \
+jobs/wmt19_tts/base.sh \
   --root /mnt/pami201/zhuyin/datasets/wmt19_tts_chunks/chunk-000000 \
   --offset 0 \
   --limit 10000 \
@@ -171,7 +171,7 @@ python scripts/prepare_wmt19_tts_codec_view.py longcat
 可提交任务入口是：
 
 ```bash
-jobs/fudan/prepare_wmt19_tts_longcat.sh
+jobs/wmt19_tts/codec/longcat.sh
 ```
 
 ## 准备 DAC
@@ -190,7 +190,7 @@ python scripts/prepare_wmt19_tts_codec_view.py dac
 `--model-type`、`--model-bitrate` 或 `--n-quantizers`。可提交任务入口是：
 
 ```bash
-jobs/fudan/prepare_wmt19_tts_dac.sh
+jobs/wmt19_tts/codec/dac.sh
 ```
 
 ## 准备 Stable Codec
@@ -229,7 +229,7 @@ stable_700bps = wmt19_tts_stable(
 可提交任务入口是：
 
 ```bash
-jobs/fudan/prepare_wmt19_tts_stable.sh
+jobs/wmt19_tts/codec/stable.sh
 ```
 
 ## 准备 UniCodec
@@ -246,7 +246,7 @@ python scripts/prepare_wmt19_tts_codec_view.py unicodec
 可提交任务入口是：
 
 ```bash
-jobs/fudan/prepare_wmt19_tts_unicodec.sh
+jobs/wmt19_tts/codec/unicodec.sh
 ```
 
 ## 质量过滤
@@ -265,7 +265,7 @@ python scripts/filter_wmt19_tts.py speech
 `speech_quality_metrics.jsonl`。可提交任务入口是：
 
 ```bash
-jobs/fudan/filter_wmt19_tts_speech.sh
+jobs/wmt19_tts/filter/speech.sh
 ```
 
 翻译质量过滤检查 source/target 文本句对，输出 `accept` 和 `reject` 两档；默认训练选择是
@@ -280,7 +280,7 @@ python scripts/filter_wmt19_tts.py translation
 `translation_quality_metrics.jsonl`。需要调阈值时只重跑对应过滤脚本。可提交任务入口是：
 
 ```bash
-jobs/fudan/filter_wmt19_tts_translation.sh
+jobs/wmt19_tts/filter/translation.sh
 ```
 
 组合过滤入口按同一批规则串联两个缓存阶段，默认先跑更快的文本翻译过滤，再对保留
@@ -297,7 +297,7 @@ metrics 分别写成 `translation_quality_metrics.jsonl` 和
 `speech_quality_metrics.jsonl`。可提交任务入口是：
 
 ```bash
-jobs/fudan/filter_wmt19_tts_speech_translation.sh
+jobs/wmt19_tts/filter/speech_translation.sh
 ```
 
 LongCat 训练契约和 speech-to-speech 保持一致：source 和 target 两侧 audio 都包含
@@ -318,7 +318,7 @@ python scripts/prepare_wmt19_tts_bpe.py
 可提交任务入口是：
 
 ```bash
-jobs/fudan/prepare_wmt19_tts_longcat_bpe.sh
+jobs/wmt19_tts/bpe/longcat.sh
 ```
 
 脚本默认从 `wmt19_tts_codec(codec=Codec.LONGCAT, split="train")` 读取 source 和 target 两侧
