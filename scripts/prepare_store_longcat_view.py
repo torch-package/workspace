@@ -10,12 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from _wmt19_tts_codec import LongCatFactory
+from _wmt19_tts_io import Stage, is_ready_store, ready_stage, stage, store_sample_count, write_json
 from anydataset import AnyDataset, Source, Spec
 from anydataset.store import ViewMaterializer
 from anydataset.types import Modality, Role, TextMeta, TextReq, TextView
-
-from _wmt19_tts_codec import LongCatFactory
-from _wmt19_tts_io import Stage, is_ready_store, ready_stage, stage, store_sample_count, write_json
 
 
 def main(argv: Sequence[str] | None = None) -> None:
