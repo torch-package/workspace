@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Any
@@ -8,16 +7,11 @@ from typing import Any
 import pytest
 import torch
 from anydataset.types import (
-    AudioItem,
     AudioMeta,
     AudioView,
-    Lang,
     Modality,
     Role,
     Source,
-    TextItem,
-    TextMeta,
-    TextView,
 )
 
 from zhuyin import env
@@ -39,54 +33,6 @@ class BuiltDataset:
     def merge(self, dataset: BuiltDataset) -> BuiltDataset:
         self.merged = dataset
         return self
-
-
-class _SidecarBaseDataset:
-    def __init__(self, spec: Any) -> None:
-        self.spec = spec
-
-    def __getitem__(self, index: int):
-        if index != 0:
-            raise IndexError(index)
-        return {
-            (Role.DEFAULT, Modality.AUDIO): AudioItem(
-                views={AudioView.WAVEFORM: (torch.ones(1, 4), 4)},
-            ),
-            (Role.DEFAULT, Modality.TEXT): TextItem(
-                views={TextView.TEXT: "hello"},
-                meta={TextMeta.SOURCE_INDEX: 7},
-            ),
-        }
-
-
-def _bicodec_sidecar_root(tmp_path: Path) -> Path:
-    root = tmp_path / "sidecar"
-    input_dir = (tmp_path / "input").resolve()
-    input_dir.mkdir(parents=True)
-    root.mkdir()
-    (root / "metadata.json").write_text(
-        json.dumps(
-            {
-                "codec": "bicodec",
-                "format": "bicodec_sidecar_v1",
-                "input_dir": str(input_dir),
-                "sample_count": 1,
-                "split": "train",
-            }
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    (root / "samples.jsonl").write_text(
-        json.dumps({"flat_index": 0, "token_path": "tokens/000000.safetensors"})
-        + "\n",
-        encoding="utf-8",
-    )
-    (input_dir / "role_speaker_manifest.jsonl").write_text(
-        json.dumps({"flat_index": 0, "role": "source"}) + "\n",
-        encoding="utf-8",
-    )
-    return root
 
 
 def test_wmt19_tts_uses_explicit_root(
@@ -224,45 +170,6 @@ def test_wmt19_tts_codec_unicodec_uses_store(
     assert dataset.spec.path == "/data/static/datasets/wmt19_tts/unicodec"
     assert dataset.spec.split == "dev"
     assert dataset.merged is None
-
-
-def test_wmt19_tts_codec_bicodec_uses_sidecar_root(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    root = _bicodec_sidecar_root(tmp_path)
-    monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
-
-    dataset = module.wmt19_tts_codec(codec=module.Codec.BICODEC, root=root)
-
-    assert isinstance(dataset, module.BiCodecSidecarDataset)
-    assert dataset.dataset.spec.source == Source.STORE
-    assert dataset.dataset.spec.path == str((tmp_path / "input").resolve())
-    assert len(dataset) == 1
-
-
-def test_bicodec_sidecar_dataset_adds_codes_and_language(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    root = _bicodec_sidecar_root(tmp_path)
-    monkeypatch.setattr(module, "AnyDataset", _SidecarBaseDataset)
-    monkeypatch.setattr(
-        module,
-        "_bicodec_codes",
-        lambda path: torch.tensor([[1, 2, 3], [4, 2, 3]]),
-    )
-
-    sample = module.BiCodecSidecarDataset(root)[0]
-
-    audio = sample[Role.DEFAULT, Modality.AUDIO]
-    text = sample[Role.DEFAULT, Modality.TEXT]
-    assert torch.equal(
-        audio.views[AudioView.BICODEC],
-        torch.tensor([[1, 2, 3], [4, 2, 3]]),
-    )
-    assert text.meta[TextMeta.LANG] is Lang.ZH
-    assert text.views[TextView.TEXT] == "hello"
 
 
 def test_wmt19_tts_codec_stable_explicit_root(

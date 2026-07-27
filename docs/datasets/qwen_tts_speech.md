@@ -1,12 +1,14 @@
 # Qwen TTS Speech
 
-Qwen TTS speech 由三层独立能力组合：
+Qwen TTS speech 由四层独立能力组合：
 
 1. `anydataset.dataset` 给任意 map-style canonical dataset 的一个或多个 text item 增加
    `TextView.SPEAKERS`。
 2. `scripts._qwen_tts_speech` 选择参与 TTS 的 text references，并使用
    `QwenTTSProvider` 和 `ModalityMaterializer` 生成同 role audio。
-3. `zhuyin.datasets.qwen_tts_speech` 只读取 prepared speaker-grid store。
+3. `scripts/prepare_qwen_fixed_speaker_codec.py` 从 prepared waveform store 物化
+   backend-native semantic/acoustic units。
+4. `zhuyin.datasets.qwen_tts_speech` 读取 prepared speaker-grid 和 fixed-speaker codec store。
 
 ## Speaker View
 
@@ -101,3 +103,43 @@ Smoke 入口会生成 2 条文本 × 2 个 speaker，并导出 grouped wav：
 ```text
 jobs/qwen_tts/speaker_grid/smoke.sh
 ```
+
+## Fixed-Speaker Codec Store
+
+需要训练显式区分 semantic/acoustic units 的模型时，先从 role-speaker waveform store 选择
+一个 role 和 speaker，再物化 codec store。`--codec` 只接受 anytrain registry 中声明
+`SEMANTIC_ACOUSTIC` capability 的 backend；当前包括 BiCodec 和 LongCat：
+
+```bash
+PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
+python scripts/prepare_qwen_fixed_speaker_codec.py \
+  --codec bicodec \
+  --input-root /data/wmt19_qwen_tts_role_speaker/train_0_1000 \
+  --output-root /data/qwen_fixed_speaker_codec \
+  --role target \
+  --speaker-id vivian
+```
+
+正式 BiCodec job 使用同一入口：
+
+```text
+jobs/wmt19_tts/qwen_role_speaker/bicodec.sh
+```
+
+产物按 `<root>/<codec>/<split>/` 组织，包含 `manifest.json`、`samples.pt` 和 `_READY`。
+loader 返回严格的 sample 对象，并通过 `codes` 恢复 anytrain 的 `SemanticAcousticCodes`：
+
+```python
+from zhuyin.datasets.qwen_tts_speech import qwen_fixed_speaker_codec
+
+dataset = qwen_fixed_speaker_codec(
+    codec="bicodec",
+    root="/data/qwen_fixed_speaker_codec",
+)
+semantic = dataset[0].codes.semantic
+acoustic = dataset[0].codes.acoustic
+```
+
+两个 unit tensor 分别保持 `[unit, codebook]`；BiCodec 的固定 acoustic slot 不广播到
+semantic frame，也不伪装成 `AudioView.BICODEC` 的 frame/codebook 轴。旧的 per-sample
+sidecar format 和 `wmt19_tts_codec(codec=Codec.BICODEC)` loader 不再支持。

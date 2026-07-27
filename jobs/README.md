@@ -43,6 +43,7 @@ jobs/wmt19_tts/filter/speech.sh
 jobs/wmt19_tts/filter/translation.sh
 jobs/wmt19_tts/filter/speech_translation.sh
 jobs/wmt19_tts/bpe/longcat.sh
+jobs/wmt19_tts/bpe/stable.sh
 jobs/qwen_tts/speaker_grid/smoke.sh
 jobs/wmt19_tts/qwen_role_speaker/base.sh
 jobs/wmt19_tts/qwen_role_speaker/longcat.sh
@@ -77,6 +78,14 @@ Debug BPE runs can keep their own artifact names by limiting samples:
 jobs/wmt19_tts/bpe/longcat.sh --sample-limit 1000
 ```
 
+Stable Codec BPE reads the materialized `stable-1x46656_400bps` code view and
+writes a separate `stable_codec/` artifact namespace. Prepare that codec view
+before training BPE:
+
+```bash
+jobs/wmt19_tts/bpe/stable.sh --sample-limit 1000
+```
+
 Qwen TTS speaker-grid smoke writes two text samples across two Qwen speakers and
 exports grouped wav files under
 `$DYNAMIC_HOME/debug/qwen_tts_speaker_grid_smoke/wavs`:
@@ -94,8 +103,9 @@ manifest under `$DYNAMIC_HOME/datasets/wmt19_qwen_tts_role_speaker/train_0_1000`
 jobs/wmt19_tts/qwen_role_speaker/base.sh
 ```
 
-The derived LongCat view and BiCodec sidecars stay under the same logical
-resource:
+The derived LongCat view stays under the same logical resource. BiCodec uses a
+separate fixed-speaker codec store that preserves semantic and acoustic unit
+axes instead of writing frame-shaped sidecars:
 
 ```bash
 jobs/wmt19_tts/qwen_role_speaker/longcat.sh

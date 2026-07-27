@@ -66,6 +66,9 @@ export WORKSPACE_PYTHON="${WORKSPACE_PYTHON:-python}"
 export LOCATION="${LOCATION:-$("$WORKSPACE_JOBS_DIR/location.sh")}"
 
 WORKSPACE_PYTHONPATH="$WORKSPACE_ROOT/src:$REPOS_ROOT/third_party/anydataset/src:$REPOS_ROOT/third_party/anytrain/src"
+if [[ -d "$REPOS_ROOT/third_party/Spark-TTS/sparktts" ]]; then
+  WORKSPACE_PYTHONPATH="$WORKSPACE_PYTHONPATH:$REPOS_ROOT/third_party/Spark-TTS"
+fi
 export PYTHONPATH="$WORKSPACE_PYTHONPATH${PYTHONPATH:+:$PYTHONPATH}"
 
 eval "$("${WORKSPACE_PYTHON}" - <<'PY'
