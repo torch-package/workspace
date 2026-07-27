@@ -8,12 +8,14 @@ from pathlib import Path
 from types import ModuleType
 from typing import Protocol, cast
 
+import pytest
 import torch
 from anydataset.types import AudioItem, AudioView, Modality, Role, TextItem, TextView
 
 from zhuyin.datasets.qwen_tts_speech import (
     QwenFixedSpeakerCodecSample,
     qwen_fixed_speaker_codec,
+    qwen_fixed_speaker_codec_pairs,
     write_qwen_fixed_speaker_codec_store,
 )
 
@@ -70,6 +72,46 @@ def test_fixed_speaker_codec_store_round_trips(tmp_path: Path) -> None:
     assert dataset[0].utterance_id == "utt-1"
     assert torch.equal(dataset[0].codes.semantic, sample.semantic_units)
     assert torch.equal(dataset[0].codes.acoustic, sample.acoustic_units)
+
+
+def test_fixed_speaker_codec_pairs_are_deterministic_and_cross_text(tmp_path: Path) -> None:
+    samples = [
+        _sample("utt-0", text="same text"),
+        _sample("utt-1", text="same text"),
+        _sample("utt-2", text="different text"),
+    ]
+    write_qwen_fixed_speaker_codec_store(
+        tmp_path,
+        samples,
+        codec="bicodec",
+        split="train",
+        speaker_id="vivian",
+    )
+
+    dataset = qwen_fixed_speaker_codec_pairs(codec="bicodec", root=tmp_path)
+
+    assert dataset.reference_indices == (2, 2, 0)
+    assert dataset[0].target_index == 0
+    assert dataset[0].reference_index == 2
+    assert dataset[0].target.utterance_id == "utt-0"
+    assert dataset[0].reference.utterance_id == "utt-2"
+    assert dataset[0].target.speaker_id == dataset[0].reference.speaker_id == "vivian"
+    assert dataset[0].target.text != dataset[0].reference.text
+    assert dataset[-1].target.utterance_id == "utt-2"
+    assert dataset[-1].reference.utterance_id == "utt-0"
+
+
+def test_fixed_speaker_codec_pairs_require_distinct_text(tmp_path: Path) -> None:
+    write_qwen_fixed_speaker_codec_store(
+        tmp_path,
+        [_sample("utt-0", text="same text"), _sample("utt-1", text="same text")],
+        codec="bicodec",
+        split="train",
+        speaker_id="vivian",
+    )
+
+    with pytest.raises(ValueError, match="no same-speaker reference"):
+        qwen_fixed_speaker_codec_pairs(codec="bicodec", root=tmp_path)
 
 
 def test_prepare_script_filters_role_speaker_manifest_and_encodes(
@@ -159,3 +201,17 @@ def test_prepare_script_filters_role_speaker_manifest_and_encodes(
     assert dataset[0].speaker_id == "vivian"
     assert dataset[0].semantic_units.tolist() == [[1], [2]]
     assert dataset[0].acoustic_units.tolist() == [[3], [4], [5]]
+
+
+def _sample(utterance_id: str, *, text: str) -> QwenFixedSpeakerCodecSample:
+    return QwenFixedSpeakerCodecSample(
+        utterance_id=utterance_id,
+        speaker_id="vivian",
+        text=text,
+        sample_rate=16_000,
+        codec="bicodec",
+        semantic_units=torch.tensor([[1], [2]], dtype=torch.long),
+        acoustic_units=torch.tensor([[3], [4], [5]], dtype=torch.long),
+        duration=0.25,
+        split="train",
+    )

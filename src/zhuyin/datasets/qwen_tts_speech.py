@@ -3,7 +3,8 @@
 The materialization workflow lives in scripts. This module only resolves
 prepared stores and returns logical datasets. The codec unit store persists
 anytrain SemanticAcousticCodes tensors instead of defining another codec
-protocol in workspace.
+protocol in workspace. Cross-text pairing is deterministic over the prepared
+store order and preserves both complete source samples.
 """
 
 from __future__ import annotations
@@ -79,6 +80,14 @@ class QwenFixedSpeakerCodecSample:
         )
 
 
+@dataclass(frozen=True)
+class QwenFixedSpeakerCodecPairSample:
+    target_index: int
+    reference_index: int
+    target: QwenFixedSpeakerCodecSample
+    reference: QwenFixedSpeakerCodecSample
+
+
 class QwenFixedSpeakerCodecDataset:
     """Map-style dataset backed by an offline fixed-speaker codec-unit store."""
 
@@ -122,6 +131,30 @@ class QwenFixedSpeakerCodecDataset:
         return self.samples[index]
 
 
+class QwenFixedSpeakerCodecPairDataset:
+    """Pair each sample with the next valid cross-text sample in source order."""
+
+    def __init__(self, source: QwenFixedSpeakerCodecDataset) -> None:
+        self.source = source
+        self.reference_indices = _reference_indices(source.samples)
+
+    def __len__(self) -> int:
+        return len(self.source)
+
+    def __getitem__(self, index: int) -> QwenFixedSpeakerCodecPairSample:
+        if index < 0:
+            index += len(self)
+        if index < 0 or index >= len(self):
+            raise IndexError("fixed-speaker codec pair index out of range.")
+        reference_index = self.reference_indices[index]
+        return QwenFixedSpeakerCodecPairSample(
+            target_index=index,
+            reference_index=reference_index,
+            target=self.source[index],
+            reference=self.source[reference_index],
+        )
+
+
 def qwen_fixed_speaker_codec(
     *,
     codec: str,
@@ -132,6 +165,17 @@ def qwen_fixed_speaker_codec(
         _default_codec_root(root),
         codec=codec,
         split=split,
+    )
+
+
+def qwen_fixed_speaker_codec_pairs(
+    *,
+    codec: str,
+    root: str | PathLike[str] | None = None,
+    split: str = "train",
+) -> QwenFixedSpeakerCodecPairDataset:
+    return QwenFixedSpeakerCodecPairDataset(
+        qwen_fixed_speaker_codec(codec=codec, root=root, split=split)
     )
 
 
@@ -306,6 +350,30 @@ def _record(
     }
 
 
+def _reference_indices(samples: Sequence[QwenFixedSpeakerCodecSample]) -> tuple[int, ...]:
+    if len(samples) < 2:
+        raise ValueError("cross-text pairing requires at least two fixed-speaker codec samples.")
+    references: list[int] = []
+    for target_index, target in enumerate(samples):
+        for offset in range(1, len(samples)):
+            reference_index = (target_index + offset) % len(samples)
+            reference = samples[reference_index]
+            if reference.speaker_id != target.speaker_id:
+                continue
+            if reference.utterance_id == target.utterance_id:
+                continue
+            if reference.text == target.text:
+                continue
+            references.append(reference_index)
+            break
+        else:
+            raise ValueError(
+                f"fixed-speaker codec sample {target.utterance_id!r} has no same-speaker "
+                "reference with a different sample id and text."
+            )
+    return tuple(references)
+
+
 def _string(value: object, *, name: str) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError(f"{name} must be a non-empty string.")
@@ -344,8 +412,11 @@ __all__ = [
     "QWEN_FIXED_SPEAKER_CODEC_DATASET",
     "QWEN_FIXED_SPEAKER_CODEC_ROOT_ENV",
     "QwenFixedSpeakerCodecDataset",
+    "QwenFixedSpeakerCodecPairDataset",
+    "QwenFixedSpeakerCodecPairSample",
     "QwenFixedSpeakerCodecSample",
     "qwen_fixed_speaker_codec",
+    "qwen_fixed_speaker_codec_pairs",
     "qwen_tts_speaker_grid",
     "write_qwen_fixed_speaker_codec_store",
 ]

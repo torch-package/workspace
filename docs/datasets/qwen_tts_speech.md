@@ -143,3 +143,23 @@ acoustic = dataset[0].codes.acoustic
 两个 unit tensor 分别保持 `[unit, codebook]`；BiCodec 的固定 acoustic slot 不广播到
 semantic frame，也不伪装成 `AudioView.BICODEC` 的 frame/codebook 轴。旧的 per-sample
 sidecar format 和 `wmt19_tts_codec(codec=Codec.BICODEC)` loader 不再支持。
+
+需要同 speaker、不同文本的 acoustic reference 时，使用 paired loader：
+
+```python
+from zhuyin.datasets.qwen_tts_speech import qwen_fixed_speaker_codec_pairs
+
+dataset = qwen_fixed_speaker_codec_pairs(
+    codec="bicodec",
+    root="/data/qwen_fixed_speaker_codec",
+)
+sample = dataset[0]
+target = sample.target
+reference = sample.reference
+```
+
+`QwenFixedSpeakerCodecPairSample` 保留 target/reference 在 source store 中的 index，以及两边完整的
+`QwenFixedSpeakerCodecSample`，因此 utterance id、speaker、text 和 codec units 不会在配对时丢失。
+对每个 target，dataset 按 source 顺序选择下一个 speaker 相同、utterance id 不同且文本不同的
+reference，必要时从末尾环回。配对结果只由 prepared store 顺序决定，不依赖 DataLoader batch 或
+shuffle；任一 target 找不到合法 reference 时，构造 loader 立即报错。

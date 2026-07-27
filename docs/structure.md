@@ -133,6 +133,11 @@ Qwen TTS speaker-grid loader 读取已经按 `(text_index, speaker_id)` 展开�
 
     qwen_tts_speaker_grid(root=..., speaker_ids=..., split="train")
 
+fixed-speaker codec store 及其 deterministic cross-text paired view 使用：
+
+    qwen_fixed_speaker_codec(codec=..., root=..., split="train")
+    qwen_fixed_speaker_codec_pairs(codec=..., root=..., split="train")
+
 通用 speaker assignment 属于 `anydataset.dataset`；Qwen 物化组合位于
 `scripts/_qwen_tts_speech.py`。完整契约见
 [docs/datasets/qwen_tts_speech.md](datasets/qwen_tts_speech.md)。
