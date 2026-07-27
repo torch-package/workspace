@@ -159,4 +159,3 @@ def test_parse_args_defaults_to_two_roles_and_two_speakers(tmp_path: Path) -> No
 
     assert args.roles == (Role.SOURCE, Role.TARGET)
     assert args.speaker_id == ["vivian", "ryan"]
-    assert args.progress_stream == "stdout"

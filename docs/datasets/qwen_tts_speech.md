@@ -101,6 +101,3 @@ Smoke 入口会生成 2 条文本 × 2 个 speaker，并导出 grouped wav：
 ```text
 jobs/qwen_tts/speaker_grid/smoke.sh
 ```
-
-两个 Qwen 物化脚本默认把进度写入 `stdout`，便于只展示标准输出的非交互页面查看进度；
-需要保持传统日志流时可传 `--progress-stream stderr`。

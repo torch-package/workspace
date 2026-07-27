@@ -43,7 +43,6 @@ def main(argv: Sequence[str] | None = None) -> None:
             default_language=args.language,
             batch_size=args.batch_size,
             devices=args.devices,
-            progress_stream=args.progress_stream,
             load_options=_load_options(args),
             runtime_kwargs=_runtime_kwargs(args),
         )
@@ -160,12 +159,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--language", default="Auto")
     parser.add_argument("--batch-size", type=_positive_int, default=2)
     parser.add_argument("--devices", default="auto")
-    parser.add_argument(
-        "--progress-stream",
-        choices=("stdout", "stderr"),
-        default="stdout",
-        help="stream used for materialization progress (default: stdout)",
-    )
     parser.add_argument("--device-map", default=None)
     parser.add_argument("--dtype", default=None)
     parser.add_argument("--attn-implementation", default=None)
