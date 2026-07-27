@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 from anydataset import AnyDataset, Source, Spec
-from anydataset.dataset import GroupedSpeakerAudioDataset, TextRef
+from anydataset.dataset import SpeakerAudioGrid, TextRef
 from anydataset.types import Modality, Role
 from torch import Tensor
 
@@ -40,8 +40,8 @@ def qwen_tts_speaker_grid(
     split: str = "train",
     text_ref: TextRef = (Role.DEFAULT, Modality.TEXT),
     audio_ref: tuple[Role, Modality] = (Role.DEFAULT, Modality.AUDIO),
-) -> GroupedSpeakerAudioDataset:
-    """Load one expanded Qwen TTS store grouped by source text index."""
+) -> SpeakerAudioGrid:
+    """Load one expanded Qwen TTS store as a text-by-speaker audio grid."""
 
     dataset = AnyDataset(
         Spec(
@@ -50,7 +50,7 @@ def qwen_tts_speaker_grid(
             split=split,
         )
     )
-    return GroupedSpeakerAudioDataset(
+    return SpeakerAudioGrid(
         dataset,
         speaker_ids,
         text_ref=text_ref,

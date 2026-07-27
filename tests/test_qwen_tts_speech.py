@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 from anydataset.dataset import (
-    GroupedSpeakerAudioDataset,
     SpeakerAssignment,
+    SpeakerAudioGrid,
     SpeakerCartesianDataset,
     SpeakerIdDataset,
 )
@@ -172,7 +172,7 @@ def test_materialize_qwen_tts_speaker_grid_keeps_source_index(
     assert dataset[1][text_ref].meta[TextMeta.SOURCE_INDEX] == 0
 
 
-def test_qwen_tts_speaker_grid_loader_returns_generic_grouped_dataset(
+def test_qwen_tts_speaker_grid_loader_returns_generic_grid(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -191,7 +191,8 @@ def test_qwen_tts_speaker_grid_loader_returns_generic_grouped_dataset(
         split="dev",
     )
 
-    assert isinstance(dataset, GroupedSpeakerAudioDataset)
-    assert dataset.dataset is flat
+    assert isinstance(dataset, SpeakerAudioGrid)
+    assert dataset.shape == (1, 2)
+    assert dataset.cells is flat
     assert calls[0].path == str(tmp_path)
     assert calls[0].split == "dev"

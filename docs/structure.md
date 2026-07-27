@@ -129,9 +129,13 @@ quantizer preset；旧 `stable/` native-FSQ store 不在公开 loader 的兼容�
 具体 view 目录，也不覆盖 location 默认来源。
 
 Qwen TTS speaker-grid loader 读取已经按 `(text_index, speaker_id)` 展开的物理 store，
-再按 text 聚合：
+并返回保留完整二维语义的逻辑对象：
 
     qwen_tts_speaker_grid(root=..., speaker_ids=..., split="train")
+
+返回的 `SpeakerAudioGrid` 保留 `grid[index]` 的按 text 聚合读取，同时通过
+`grid.select(text=...)`、`grid.select(speaker=...)` 和 `grid.select()` 分别选择一行、
+一列和整个网格；选择本身是惰性的，调用 `load()` 后才读取并 padding 对应区域。
 
 fixed-speaker codec store 及其 deterministic cross-text paired view 使用：
 

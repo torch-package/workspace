@@ -71,21 +71,40 @@ text_index=1, speaker=ryan
 每条 flat sample 的 text meta 保存 `TextMeta.SOURCE_INDEX`。这样 materializer 的 resume、
 sharding、失败重跑和质量过滤仍按单条 waveform 处理。
 
-## Grouped Loader
+## Grid Loader
 
-prepared grid 通过 workspace loader 按 text 聚合：
+prepared grid 通过 workspace loader 暴露为 `text × speaker` 二维逻辑对象：
 
 ```python
 from zhuyin.datasets.qwen_tts_speech import qwen_tts_speaker_grid
 
-dataset = qwen_tts_speaker_grid(
+grid = qwen_tts_speaker_grid(
     root="/data/qwen_tts_speaker_grid",
     speaker_ids=("vivian", "ryan"),
 )
-sample = dataset[0]
+assert grid.shape == (2, 2)
+
+row = grid.select(text=0).load()
+column = grid.select(speaker="vivian").load()
+whole = grid.select().load()
+cell = grid.select(text=0, speaker="vivian").load()
 ```
 
-聚合后的 sample：
+`select()` 只记录选择，不读取 waveform；`load()` 才读取并 padding 被选中的矩形。返回的
+`SpeakerAudioBlock` 不压缩长度为 1 的轴：
+
+- `text_indices` 和 `texts` 描述 text 轴。
+- `speaker_ids` 描述 speaker 轴。
+- `waveforms` 是 `[text, speaker, channel, time]`。
+- `lengths` 是 `[text, speaker]`，保存 padding 前的真实长度。
+- `sample_rate` 是选中 waveform 共享的采样率。
+
+因此行、列、整体和 cell 的前两维分别是 `[1, S]`、`[N, 1]`、`[N, S]` 和
+`[1, 1]`。`grid.select().load()` 会一次把整个网格读入内存，只适合规模允许的调用。
+
+训练和逐条读取仍使用 map-style 视图：`grid.rows` 按 text 聚合，`grid.cells` 保留物理
+text-major flat store。为保持原有调用方式，`len(grid)` 和 `grid[index]` 分别委托给
+`grid.rows` 的长度和单行读取。按 text 聚合后的 sample：
 
 - text item 保留原文和 `TextMeta.SOURCE_INDEX`，移除单条 flat sample 的 speaker view。
 - `AudioView.WAVEFORM` 仍是 `(waveform_tensor, sample_rate)`，speaker 是 tensor 第 0 维。
@@ -94,9 +113,9 @@ sample = dataset[0]
 - grouped audio 不再使用单值语义的 `AudioMeta.SPEAKER_ID`；speaker 轴只由
   `AudioView.SPEAKERS` 表达。
 
-speaker id 顺序是物理 store 契约的一部分。读取时必须传入生成时的相同顺序；source index、
-text speaker view、已存在的 audio speaker meta、采样率或 waveform shape 不匹配时 loader
-明确报错，不静默重排或重标。
+speaker id 必须唯一，且顺序是物理 store 契约的一部分。读取时必须传入生成时的相同顺序；
+source index、text speaker view、已存在的 audio speaker meta、采样率或 waveform shape
+不匹配时 loader 明确报错，不静默重排或重标。
 
 Smoke 入口会生成 2 条文本 × 2 个 speaker，并导出 grouped wav：
 
