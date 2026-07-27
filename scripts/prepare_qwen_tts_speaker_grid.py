@@ -15,6 +15,7 @@ import torch
 from _qwen_tts_speech import materialize_qwen_tts_speaker_grid
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample, TextItem, TextView
 
+from zhuyin.datasets._qwen_tts_grid import ROLE_SPEAKER_MANIFEST_NAME
 from zhuyin.datasets.qwen_tts_speech import qwen_tts_speaker_grid
 from zhuyin.env import context, dynamic_home
 
@@ -33,7 +34,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             _remove_if_exists(args.export_dir)
         args.output_dir.mkdir(parents=True, exist_ok=True)
         args.export_dir.mkdir(parents=True, exist_ok=True)
-        speakers = tuple(args.speaker_id)
+        speakers = _speaker_ids(tuple(args.speaker_id))
         materialize_qwen_tts_speaker_grid(
             text_dataset_factory=TextDatasetFactory(tuple(args.text)),
             speaker_ids=speakers,
@@ -46,10 +47,14 @@ def main(argv: Sequence[str] | None = None) -> None:
             load_options=_load_options(args),
             runtime_kwargs=_runtime_kwargs(args),
         )
+        write_role_speaker_manifest(
+            args.output_dir,
+            text_count=len(args.text),
+            speaker_ids=speakers,
+        )
         manifest = export_grouped_wavs(
             root=args.output_dir,
             export_dir=args.export_dir,
-            speaker_ids=speakers,
             split=args.split,
         )
         print(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True))
@@ -78,14 +83,34 @@ class TextDataset:
         }
 
 
+def write_role_speaker_manifest(
+    root: Path,
+    *,
+    text_count: int,
+    speaker_ids: tuple[str, ...],
+) -> Path:
+    path = root / ROLE_SPEAKER_MANIFEST_NAME
+    with path.open("w", encoding="utf-8") as handle:
+        for source_index in range(text_count):
+            for speaker_index, speaker_id in enumerate(speaker_ids):
+                flat_index = source_index * len(speaker_ids) + speaker_index
+                entry = {
+                    "flat_index": flat_index,
+                    "source_index": source_index,
+                    "role": Role.DEFAULT.value,
+                    "speaker_id": speaker_id,
+                }
+                handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+    return path
+
+
 def export_grouped_wavs(
     *,
     root: Path,
     export_dir: Path,
-    speaker_ids: tuple[str, ...],
     split: str,
 ) -> dict[str, Any]:
-    dataset = qwen_tts_speaker_grid(root=root, speaker_ids=speaker_ids, split=split)
+    dataset = qwen_tts_speaker_grid(root=root, split=split)
     samples: list[dict[str, Any]] = []
     for sample_index in range(len(dataset)):
         sample = dataset[sample_index]
@@ -113,7 +138,7 @@ def export_grouped_wavs(
     manifest = {
         "root": str(root),
         "export_dir": str(export_dir),
-        "speaker_ids": list(speaker_ids),
+        "speaker_ids": list(dataset.speaker_ids),
         "samples": samples,
     }
     (export_dir / "manifest.json").write_text(
@@ -224,6 +249,12 @@ def _non_empty_str(value: str) -> str:
     if value == "":
         raise argparse.ArgumentTypeError("value must be non-empty.")
     return value
+
+
+def _speaker_ids(values: tuple[str, ...]) -> tuple[str, ...]:
+    if len(set(values)) != len(values):
+        raise ValueError("--speaker-id values must be unique.")
+    return values
 
 
 def _safe_name(value: str) -> str:

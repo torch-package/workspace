@@ -15,9 +15,10 @@ OUTPUT_DIR="${WMT19_QWEN_TTS_ROLE_SPEAKER_LONGCAT_ROOT:-${DYNAMIC_HOME}/datasets
 
 cd "$WORKSPACE_ROOT"
 
-"$WORKSPACE_PYTHON" scripts/prepare_store_longcat_view.py \
-  --input-dir "$INPUT_DIR" \
-  --output-dir "$OUTPUT_DIR" \
+"$WORKSPACE_PYTHON" scripts/prepare_qwen_tts_codec_view.py \
+  --input-root "$INPUT_DIR" \
+  --output-root "$OUTPUT_DIR" \
+  --codec longcat \
   --batch-size "${WMT19_QWEN_TTS_LONGCAT_BATCH_SIZE:-1}" \
   --devices "${WMT19_QWEN_TTS_LONGCAT_DEVICES:-auto}" \
   "$@"

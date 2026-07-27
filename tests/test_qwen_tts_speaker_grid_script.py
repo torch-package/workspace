@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -9,6 +10,7 @@ from types import ModuleType
 from typing import Protocol, cast
 
 import pytest
+from anydataset.types import Role
 
 SCRIPTS_DIR = Path(__file__).parents[1] / "scripts"
 SCRIPT_PATH = SCRIPTS_DIR / "prepare_qwen_tts_speaker_grid.py"
@@ -19,6 +21,14 @@ class _SpeakerGridScript(Protocol):
     dynamic_home: Callable[[], Path]
 
     def parse_args(self, argv: Sequence[str] | None = None) -> argparse.Namespace: ...
+
+    def write_role_speaker_manifest(
+        self,
+        root: Path,
+        *,
+        text_count: int,
+        speaker_ids: tuple[str, ...],
+    ) -> Path: ...
 
 
 def _load_script() -> ModuleType:
@@ -51,3 +61,42 @@ def test_parser_does_not_resolve_default_root_when_output_dirs_are_supplied(
 
     assert args.output_dir == output_dir
     assert args.export_dir == export_dir
+
+
+def test_writes_default_role_speaker_manifest(tmp_path: Path) -> None:
+    path = speaker_grid.write_role_speaker_manifest(
+        tmp_path,
+        text_count=2,
+        speaker_ids=("Vivian", "Ryan"),
+    )
+
+    entries = [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+
+    assert entries == [
+        {
+            "flat_index": 0,
+            "source_index": 0,
+            "role": Role.DEFAULT.value,
+            "speaker_id": "Vivian",
+        },
+        {
+            "flat_index": 1,
+            "source_index": 0,
+            "role": Role.DEFAULT.value,
+            "speaker_id": "Ryan",
+        },
+        {
+            "flat_index": 2,
+            "source_index": 1,
+            "role": Role.DEFAULT.value,
+            "speaker_id": "Vivian",
+        },
+        {
+            "flat_index": 3,
+            "source_index": 1,
+            "role": Role.DEFAULT.value,
+            "speaker_id": "Ryan",
+        },
+    ]

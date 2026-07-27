@@ -25,6 +25,7 @@ src/zhuyin/
 scripts/
   prepare_wmt19_tts.py           # WMT19 TTS waveform store 入口
   prepare_wmt19_tts_codec_view.py # WMT19 codec view 统一入口：longcat/dac/stable/unicodec
+  prepare_qwen_tts_codec_view.py # Qwen speaker-grid LongCat/BiCodec 视图
   prepare_wmt19_tts_bpe.py       # WMT19 LongCat / Stable Codec BPE 入口
   filter_wmt19_tts.py            # WMT19 过滤任务统一入口：speech/translation/speech-translation
   _wmt19_tts_codec.py            # LongCat / DAC / Stable Codec / UniCodec view 生成 workflow
@@ -131,16 +132,15 @@ quantizer preset；旧 `stable/` native-FSQ store 不在公开 loader 的兼容�
 Qwen TTS speaker-grid loader 读取已经按 `(text_index, speaker_id)` 展开的物理 store，
 并返回保留完整二维语义的逻辑对象：
 
-    qwen_tts_speaker_grid(root=..., speaker_ids=..., split="train")
+    qwen_tts_speaker_grid(root=..., split="train")
+    qwen_tts_speaker_codec_grid(codec=..., root=..., split="train")
 
-返回的 `SpeakerAudioGrid` 保留 `grid[index]` 的按 text 聚合读取，同时通过
+loader 从 store root 的 `role_speaker_manifest.jsonl` 读取并校验 speaker 顺序、原始
+source index 和 role，不接受调用方重复传入 speaker ids。返回的 `SpeakerAudioGrid` 保留
+`grid[index]` 的按 text 聚合读取，同时通过
 `grid.select(text=...)`、`grid.select(speaker=...)` 和 `grid.select()` 分别选择一行、
-一列和整个网格；选择本身是惰性的，调用 `load()` 后才读取并 padding 对应区域。
-
-fixed-speaker codec store 及其 deterministic cross-text paired view 使用：
-
-    qwen_fixed_speaker_codec(codec=..., root=..., split="train")
-    qwen_fixed_speaker_codec_pairs(codec=..., root=..., split="train")
+一列和整个网格；选择本身是惰性的，调用 `load(view=...)` 后才读取并 padding 对应区域。
+waveform 和 codec loader 返回相同 grid 类型，差异只在可读取的 `AudioItem.views`。
 
 通用 speaker assignment 属于 `anydataset.dataset`；Qwen 物化组合位于
 `scripts/_qwen_tts_speech.py`。完整契约见

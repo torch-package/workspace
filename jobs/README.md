@@ -103,9 +103,9 @@ manifest under `$DYNAMIC_HOME/datasets/wmt19_qwen_tts_role_speaker/train_0_1000`
 jobs/wmt19_tts/qwen_role_speaker/base.sh
 ```
 
-The derived LongCat view stays under the same logical resource. BiCodec uses a
-separate fixed-speaker codec store that preserves semantic and acoustic unit
-axes instead of writing frame-shaped sidecars:
+The derived LongCat and BiCodec stores preserve the complete flat grid and copy
+the same role/speaker manifest. They are loaded through the same row/column/full
+grid interface as waveform; only the selected `AudioView` changes:
 
 ```bash
 jobs/wmt19_tts/qwen_role_speaker/longcat.sh
