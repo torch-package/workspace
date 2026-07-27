@@ -25,7 +25,7 @@ src/zhuyin/
 scripts/
   prepare_wmt19_tts.py           # WMT19 TTS waveform store 入口
   prepare_wmt19_tts_codec_view.py # WMT19 codec view 统一入口：longcat/dac/stable/unicodec
-  prepare_wmt19_tts_bpe.py       # WMT19 LongCat semantic BPE 入口
+  prepare_wmt19_tts_bpe.py       # WMT19 LongCat / Stable Codec BPE 入口
   filter_wmt19_tts.py            # WMT19 过滤任务统一入口：speech/translation/speech-translation
   _wmt19_tts_codec.py            # LongCat / DAC / Stable Codec / UniCodec view 生成 workflow
   _wmt19_tts_io.py               # store 状态和报告 IO

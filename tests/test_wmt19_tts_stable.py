@@ -290,6 +290,30 @@ def test_stable_factory_identity_and_pretrained_configuration(monkeypatch) -> No
     )
 
 
+def test_stable_bpe_loader_uses_stable_codec_submodule(monkeypatch) -> None:
+    from anytrain.codec import stable_codec
+
+    calls: list[dict[str, object]] = []
+
+    class FakeStableCodec:
+        codebook_sizes = (46_656,)
+
+        @classmethod
+        def from_pretrained(cls, **kwargs: object) -> FakeStableCodec:
+            calls.append(kwargs)
+            return cls()
+
+        def eval(self) -> FakeStableCodec:
+            return self
+
+    monkeypatch.setattr(stable_codec, "StableCodec", FakeStableCodec)
+
+    codec = service.load_codec("stable_codec", device="cuda:1")
+
+    assert isinstance(codec, FakeStableCodec)
+    assert calls == [{"device": "cuda:1"}]
+
+
 def test_stable_store_identity_tracks_quantizer() -> None:
     assert stable.store_dir() == "stable-1x46656_400bps"
     assert (

@@ -338,6 +338,21 @@ PYTHONPATH=src:../third_party/anytrain/src:../third_party/anydataset/src \
 python scripts/prepare_wmt19_tts_bpe.py --sample-limit 1000
 ```
 
+Stable Codec BPE
+
+Stable Codec BPE uses the waveform `base` store and encodes source/target audio
+with `anytrain.codec.stable_codec.StableCodec` before training. The job keeps the
+artifact in a separate namespace and uses the loaded codec's complete codebook
+contract:
+
+```bash
+jobs/wmt19_tts/bpe/stable.sh --sample-limit 1000
+```
+
+The default artifact is
+`stable_codec/vocab_100k_minfreq_0_maxlen_none_codes_46656/`; set
+`STABLE_BPE_DEVICE` when the codec should use a specific device.
+
 ## Duration metadata 迁移
 
 已有 store 可以在不重写 payload shard 的情况下补充 `AudioMeta.DURATION`。waveform

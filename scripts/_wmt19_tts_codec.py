@@ -40,7 +40,7 @@ from zhuyin.datasets._wmt19_tts_stable import (
 )
 
 if TYPE_CHECKING:
-    from anytrain.codec import Codec
+    from anytrain.codec import FrameCodec
     from anytrain.codec.dac import ModelBitrate, ModelType
     from anytrain.codec.stable_codec import SupportedVersion
 
@@ -48,6 +48,21 @@ LONGCAT_STORE_DIR = "longcat"
 DAC_STORE_DIR = "dac"
 STABLE_STORE_DIR = stable_store_dir()
 UNICODEC_STORE_DIR = "unicodec"
+
+
+def load_codec(codec_name: str, device: str | None = None) -> FrameCodec:
+    """Load the frame codec used by codec-backed BPE workflows."""
+
+    if codec_name not in {"stable", "stable_codec"}:
+        raise ValueError(
+            f"Unsupported BPE codec {codec_name!r}; expected 'stable_codec'."
+        )
+
+    from anytrain.codec.stable_codec import StableCodec
+
+    codec = StableCodec.from_pretrained(device=device)
+    codec.eval()
+    return cast("FrameCodec", codec)
 
 
 class LongCatFactory:
@@ -126,7 +141,7 @@ class StableCodecFactory:
             posthoc_bottleneck=self.posthoc_bottleneck.value,
             normalize=self.normalize,
         )
-        return CodecProvider(cast("Codec", codec), AudioView.STABLE)
+        return CodecProvider(cast("FrameCodec", codec), AudioView.STABLE)
 
 
 class UniCodecFactory:
@@ -362,6 +377,7 @@ __all__ = [
     "LongCatFactory",
     "StableCodecFactory",
     "UniCodecFactory",
+    "load_codec",
     "prepare_dac",
     "prepare_longcat",
     "prepare_stable_codec",
