@@ -66,6 +66,7 @@ def write_role_speaker_store(args: argparse.Namespace) -> Stage:
         prefetch_factor=args.prefetch_factor,
         write_workers=args.write_workers,
         write_prefetch=args.write_prefetch,
+        progress_stream=args.progress_stream,
         keep_schema={
             (Role.DEFAULT, Modality.TEXT): TextReq(
                 views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
@@ -258,6 +259,7 @@ def run_config(args: argparse.Namespace) -> dict[str, Any]:
         "roles": [role.value for role in args.roles],
         "speaker_ids": list(args.speaker_id),
         "devices": tuple(args.device) if args.device else args.devices,
+        "progress_stream": args.progress_stream,
         "batch_size": args.batch_size,
         "model": args.model,
         "language": args.language,
@@ -304,6 +306,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--write-prefetch", type=_positive_int_arg, default=None)
     parser.add_argument("--max-shard-samples", type=_positive_int_arg, default=100_000)
     parser.add_argument("--devices", default="auto")
+    parser.add_argument(
+        "--progress-stream",
+        choices=("stdout", "stderr"),
+        default="stdout",
+        help="stream used for materialization progress (default: stdout)",
+    )
     parser.add_argument("--device", action="append", type=_non_empty_str, default=None)
     parser.add_argument("--device-map", default=None)
     parser.add_argument("--dtype", default=None)

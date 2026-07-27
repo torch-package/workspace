@@ -51,3 +51,4 @@ def test_parser_does_not_resolve_default_root_when_output_dirs_are_supplied(
 
     assert args.output_dir == output_dir
     assert args.export_dir == export_dir
+    assert args.progress_stream == "stdout"

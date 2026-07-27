@@ -12,7 +12,7 @@ from anydataset.dataset import (
     TextRef,
 )
 from anydataset.provider import QwenTTSProvider
-from anydataset.store import ModalityMaterializer
+from anydataset.store import ModalityMaterializer, ProgressStream
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextReq, TextView
 
 if TYPE_CHECKING:
@@ -125,6 +125,7 @@ def materialize_qwen_tts_speech(
     batch_size: int = 8,
     num_workers: int = 0,
     devices: Any = "auto",
+    progress_stream: ProgressStream = "stdout",
 ) -> Path:
     """Materialize audio for every explicitly assigned text reference."""
 
@@ -134,6 +135,7 @@ def materialize_qwen_tts_speech(
         batch_size=batch_size,
         num_workers=num_workers,
         keep_schema=_text_schema(assignments),
+        progress_stream=progress_stream,
     ).write(
         dataset_factory=SpeakerDatasetFactory(
             text_dataset_factory,
@@ -165,6 +167,7 @@ def materialize_qwen_tts_speaker_grid(
     batch_size: int = 8,
     num_workers: int = 0,
     devices: Any = "auto",
+    progress_stream: ProgressStream = "stdout",
 ) -> Path:
     """Materialize every speaker id for one selected text reference."""
 
@@ -173,6 +176,7 @@ def materialize_qwen_tts_speaker_grid(
         split=split,
         batch_size=batch_size,
         num_workers=num_workers,
+        progress_stream=progress_stream,
         keep_schema={
             text_ref: TextReq(
                 views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
