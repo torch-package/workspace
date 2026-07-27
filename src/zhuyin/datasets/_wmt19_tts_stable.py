@@ -12,6 +12,19 @@ class StableQuantizer(StrEnum):
     FSQ_2X15625_700BPS = "2x15625_700bps"
     FSQ_4X729_1000BPS = "4x729_1000bps"
 
+    @property
+    def codebook_sizes(self) -> tuple[int, ...]:
+        """Return the codebook contract stored for this quantizer."""
+
+        return _CODEBOOK_SIZES[self]
+
+
+_CODEBOOK_SIZES = {
+    StableQuantizer.FSQ_1X46656_400BPS: (46_656,),
+    StableQuantizer.FSQ_2X15625_700BPS: (15_625, 15_625),
+    StableQuantizer.FSQ_4X729_1000BPS: (729, 729, 729, 729),
+}
+
 
 DEFAULT_STABLE_QUANTIZER = StableQuantizer.FSQ_1X46656_400BPS
 

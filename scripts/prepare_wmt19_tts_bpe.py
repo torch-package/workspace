@@ -1,8 +1,8 @@
-"""Train a codec BPE tokenizer from the prepared WMT19 TTS data.
+"""Train a codec BPE tokenizer from prepared WMT19 TTS codec views.
 
-LongCat reads its prepared codec view. Stable Codec encodes the prepared waveform
-store through the Stable Codec wrapper, then trains `anytrain.tokenizer.CodecBPE`
-and saves the artifact under the static workspace BPE cache.
+LongCat and Stable Codec both read their materialized code views, then train
+`anytrain.tokenizer.CodecBPE` and save the artifact under the static workspace
+BPE cache.
 """
 
 from __future__ import annotations
@@ -20,7 +20,12 @@ import torch
 from anydataset import AnyDataset
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample
 
-from zhuyin.datasets.wmt19_tts import Codec, wmt19_tts, wmt19_tts_codec
+from zhuyin.datasets.wmt19_tts import (
+    DEFAULT_STABLE_QUANTIZER,
+    Codec,
+    wmt19_tts_codec,
+    wmt19_tts_stable,
+)
 from zhuyin.env import context
 from zhuyin.tokenizers._codec_bpe_artifact import (
     DEFAULT_CODEBOOK_SIZES,
@@ -33,23 +38,11 @@ from zhuyin.tokenizers._codec_bpe_artifact import (
 from zhuyin.tokenizers.codec_bpe import codec_bpe_path
 
 if TYPE_CHECKING:
-    from anytrain.codec import FrameCodec
     from anytrain.tokenizer import CodecBPE
 
 STATE_FILE = "codec_bpe.json"
 META_FILE = "meta.json"
 EVAL_FILE = "eval.json"
-
-
-def load_codec(codec_name: str, device: str | None = None) -> FrameCodec:
-    """Load a codec through the workspace codec workflow."""
-
-    if __package__:
-        from ._wmt19_tts_codec import load_codec as load
-    else:
-        from _wmt19_tts_codec import load_codec as load
-
-    return load(codec_name, device)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -75,14 +68,8 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         sample_limit=args.sample_limit,
     )
     artifact_dir = codec_bpe_path(root=args.bpe_root, artifact=artifact)
-    if (
-        artifact_dir.exists()
-        and not args.overwrite
-        and not (artifact_dir / STATE_FILE).exists()
-    ):
-        raise FileExistsError(
-            f"BPE artifact directory exists without {STATE_FILE}: {artifact_dir}"
-        )
+    if artifact_dir.exists() and not args.overwrite and not (artifact_dir / STATE_FILE).exists():
+        raise FileExistsError(f"BPE artifact directory exists without {STATE_FILE}: {artifact_dir}")
     if artifact_dir.exists() and args.overwrite:
         shutil.rmtree(artifact_dir)
 
@@ -131,27 +118,21 @@ def training_input(
         )
 
     if args.codec_name == "stable_codec":
-        codec = load_codec(args.codec_name, device=args.device)
-        actual_sizes = tuple(int(size) for size in codec.codebook_sizes)
-        requested_sizes = (
-            None
-            if args.codebook_sizes is None
-            else tuple(args.codebook_sizes)
-        )
+        actual_sizes = DEFAULT_STABLE_QUANTIZER.codebook_sizes
+        requested_sizes = None if args.codebook_sizes is None else tuple(args.codebook_sizes)
         if requested_sizes is not None and requested_sizes != actual_sizes:
             raise ValueError(
-                "Stable Codec codebook sizes are fixed by the loaded codec: "
-                f"requested {requested_sizes}, got {actual_sizes}."
+                "Stable Codec codebook sizes are fixed by the selected store: "
+                f"requested {requested_sizes}, expected {actual_sizes}."
             )
-        raw_dataset = wmt19_tts(root=args.root, split=args.split)
+        raw_dataset = wmt19_tts_stable(root=args.root, split=args.split)
         dataset = cast(Sequence[Sample], raw_dataset)
         return (
             raw_dataset,
             dataset,
             actual_sizes,
-            encoded_corpus_factory(
+            stable_corpus_factory(
                 dataset,
-                codec,
                 sample_limit=args.sample_limit,
             ),
         )
@@ -179,15 +160,14 @@ def corpus_factory(
     return partial(corpus, dataset, sample_limit=sample_limit)
 
 
-def encoded_corpus_factory(
+def stable_corpus_factory(
     dataset: Sequence[Sample],
-    codec: FrameCodec,
     *,
     sample_limit: int | None = None,
 ) -> Callable[[], Iterable[list[list[int]]]]:
-    """Return a replayable corpus that encodes waveform samples on demand."""
+    """Return a replayable corpus over stored Stable Codec frames."""
 
-    return partial(encoded_corpus, dataset, codec=codec, sample_limit=sample_limit)
+    return partial(stable_corpus, dataset, sample_limit=sample_limit)
 
 
 def corpus(
@@ -204,17 +184,16 @@ def corpus(
                 yield frames
 
 
-def encoded_corpus(
+def stable_corpus(
     dataset: Sequence[Sample],
     *,
-    codec: FrameCodec,
     sample_limit: int | None = None,
 ) -> Iterable[list[list[int]]]:
-    """Yield source and target Stable Codec frames from waveform samples."""
+    """Yield source and target frames from a materialized Stable Codec view."""
 
     for sample in islice((dataset[index] for index in range(len(dataset))), sample_limit):
         for role in (Role.SOURCE, Role.TARGET):
-            frames = encoded_frames_for(sample, role, codec)
+            frames = stable_frames_for(sample, role)
             if frames:
                 yield frames
 
@@ -228,35 +207,20 @@ def frames_for(sample: Sample, role: Role) -> list[list[int]]:
     return [[int(value)] for value in values]
 
 
-def encoded_frames_for(
-    sample: Sample,
-    role: Role,
-    codec: FrameCodec,
-) -> list[list[int]]:
-    """Encode one waveform item as complete codec frames."""
+def stable_frames_for(sample: Sample, role: Role) -> list[list[int]]:
+    """Return complete frames from one stored Stable Codec item."""
 
     audio = cast(AudioItem, sample[role, Modality.AUDIO])
-    payload = audio.views.get(AudioView.WAVEFORM)
-    if not isinstance(payload, tuple) or len(payload) != 2:
-        raise TypeError("AudioView.WAVEFORM must be a (waveform, sample_rate) tuple.")
-
-    waveform, sample_rate = payload
-    if not isinstance(waveform, torch.Tensor):
-        raise TypeError("AudioView.WAVEFORM waveform must be a Tensor.")
-    if waveform.ndim != 2:
-        raise ValueError("AudioView.WAVEFORM waveform must have shape [channel, time].")
-    if isinstance(sample_rate, bool) or not isinstance(sample_rate, int) or sample_rate <= 0:
-        raise ValueError("AudioView.WAVEFORM sample rate must be a positive integer.")
-
-    codes = codec.encode(waveform.unsqueeze(0), sample_rate)
-    if not isinstance(codes, torch.Tensor) or codes.ndim != 3 or codes.shape[0] != 1:
-        raise ValueError("codec.encode must return codes with shape [1, frame, codebook].")
-    if codes.shape[-1] != len(codec.codebook_sizes):
-        raise ValueError("codec.encode returned an unexpected number of codebooks.")
-    return [
-        [int(value) for value in frame]
-        for frame in codes[0].detach().cpu().tolist()
-    ]
+    codes = audio.views.get(AudioView.STABLE)
+    if not isinstance(codes, torch.Tensor):
+        raise TypeError("AudioView.STABLE must be a Tensor.")
+    if codes.ndim != 2:
+        raise ValueError("AudioView.STABLE must have shape [frame, codebook].")
+    if codes.shape[-1] != len(DEFAULT_STABLE_QUANTIZER.codebook_sizes):
+        raise ValueError("AudioView.STABLE has an unexpected number of codebooks.")
+    if codes.dtype == torch.bool or codes.is_floating_point() or codes.is_complex():
+        raise TypeError("AudioView.STABLE must contain integer ids.")
+    return [[int(value) for value in frame] for frame in codes.detach().cpu().tolist()]
 
 
 def write_meta(
@@ -324,7 +288,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         choices=(DEFAULT_CODEC_NAME, "stable", "stable_codec"),
         default=None,
     )
-    parser.add_argument("--device")
     parser.add_argument("--vocab-size", type=int, default=DEFAULT_VOCAB_SIZE)
     parser.add_argument("--min-frequency", type=int, default=DEFAULT_MIN_FREQUENCY)
     parser.add_argument("--max-token-length", type=int, default=DEFAULT_MAX_TOKEN_LENGTH)

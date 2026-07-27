@@ -50,21 +50,6 @@ STABLE_STORE_DIR = stable_store_dir()
 UNICODEC_STORE_DIR = "unicodec"
 
 
-def load_codec(codec_name: str, device: str | None = None) -> FrameCodec:
-    """Load the frame codec used by codec-backed BPE workflows."""
-
-    if codec_name not in {"stable", "stable_codec"}:
-        raise ValueError(
-            f"Unsupported BPE codec {codec_name!r}; expected 'stable_codec'."
-        )
-
-    from anytrain.codec.stable_codec import StableCodec
-
-    codec = StableCodec.from_pretrained(device=device)
-    codec.eval()
-    return cast("FrameCodec", codec)
-
-
 class LongCatFactory:
     def __call__(self, device: str) -> CodecProvider:
         from anytrain.codec.longcat import LongCat
@@ -377,7 +362,6 @@ __all__ = [
     "LongCatFactory",
     "StableCodecFactory",
     "UniCodecFactory",
-    "load_codec",
     "prepare_dac",
     "prepare_longcat",
     "prepare_stable_codec",

@@ -290,36 +290,15 @@ def test_stable_factory_identity_and_pretrained_configuration(monkeypatch) -> No
     )
 
 
-def test_stable_bpe_loader_uses_stable_codec_submodule(monkeypatch) -> None:
-    from anytrain.codec import stable_codec
-
-    calls: list[dict[str, object]] = []
-
-    class FakeStableCodec:
-        codebook_sizes = (46_656,)
-
-        @classmethod
-        def from_pretrained(cls, **kwargs: object) -> FakeStableCodec:
-            calls.append(kwargs)
-            return cls()
-
-        def eval(self) -> FakeStableCodec:
-            return self
-
-    monkeypatch.setattr(stable_codec, "StableCodec", FakeStableCodec)
-
-    codec = service.load_codec("stable_codec", device="cuda:1")
-
-    assert isinstance(codec, FakeStableCodec)
-    assert calls == [{"device": "cuda:1"}]
-
-
 def test_stable_store_identity_tracks_quantizer() -> None:
     assert stable.store_dir() == "stable-1x46656_400bps"
-    assert (
-        stable.store_dir(stable.StableQuantizer.FSQ_4X729_1000BPS)
-        == "stable-4x729_1000bps"
-    )
+    assert stable.store_dir(stable.StableQuantizer.FSQ_4X729_1000BPS) == "stable-4x729_1000bps"
+
+
+def test_stable_quantizer_exposes_stored_codebook_contract() -> None:
+    assert stable.StableQuantizer.FSQ_1X46656_400BPS.codebook_sizes == (46_656,)
+    assert stable.StableQuantizer.FSQ_2X15625_700BPS.codebook_sizes == (15_625, 15_625)
+    assert stable.StableQuantizer.FSQ_4X729_1000BPS.codebook_sizes == (729, 729, 729, 729)
 
 
 def test_prepare_unicodec_keeps_source_and_target_text(

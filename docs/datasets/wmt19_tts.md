@@ -340,18 +340,17 @@ python scripts/prepare_wmt19_tts_bpe.py --sample-limit 1000
 
 Stable Codec BPE
 
-Stable Codec BPE uses the waveform `base` store and encodes source/target audio
-with `anytrain.codec.stable_codec.StableCodec` before training. The job keeps the
-artifact in a separate namespace and uses the loaded codec's complete codebook
-contract:
+Stable Codec BPE reads source/target codes directly from the materialized
+`stable-1x46656_400bps` store. Prepare that view first; BPE training does not load
+the Stable Codec model or re-encode waveform. The job keeps the artifact in a
+separate namespace and uses the selected store's complete codebook contract:
 
 ```bash
 jobs/wmt19_tts/bpe/stable.sh --sample-limit 1000
 ```
 
 The default artifact is
-`stable_codec/vocab_100k_minfreq_0_maxlen_none_codes_46656/`; set
-`STABLE_BPE_DEVICE` when the codec should use a specific device.
+`stable_codec/vocab_100k_minfreq_0_maxlen_none_codes_46656/`.
 
 ## Duration metadata 迁移
 
