@@ -137,6 +137,7 @@ Qwen TTS speaker-grid loader 读取已经按 `(text_index, speaker_id)` 展开�
 
 loader 从 store root 的 `role_speaker_manifest.jsonl` 读取并校验 speaker 顺序、原始
 source index 和 role，不接受调用方重复传入 speaker ids。返回的 `SpeakerAudioGrid` 保留
+WMT19 source/target 的逻辑语言 metadata（默认 `zh/en`，可由 loader 参数覆盖），并保留
 `grid[index]` 的按 text 聚合读取，同时通过
 `grid.select(text=...)`、`grid.select(speaker=...)` 和 `grid.select()` 分别选择一行、
 一列和整个网格；选择本身是惰性的，调用 `load(view=...)` 后才读取并 padding 对应区域。

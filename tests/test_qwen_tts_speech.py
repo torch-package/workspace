@@ -16,6 +16,7 @@ from anydataset.dataset import (
 from anydataset.types import (
     AudioItem,
     AudioView,
+    Lang,
     Modality,
     Role,
     TextItem,
@@ -210,7 +211,7 @@ def test_qwen_tts_speaker_grid_loader_returns_generic_grid(
     assert dataset.speaker_ids == ("Vivian", "Ryan")
     assert dataset.source_indices == (0, 0, 1, 1)
     assert dataset.roles == (Role.SOURCE, Role.TARGET, Role.SOURCE, Role.TARGET)
-    assert dataset.cells is flat
+    assert len(dataset.cells) == len(flat)
     assert calls[0].path == str(tmp_path)
     assert calls[0].split == "dev"
 
@@ -248,7 +249,7 @@ def test_qwen_tts_speaker_grid_column_preserves_wmt_rows(
         (1, Role.TARGET, "Vivian"),
         (1, Role.TARGET, "Ryan"),
     )
-    texts = ("hello", "hello", "你好", "你好", "world", "world", "世界", "世界")
+    texts = ("你好", "你好", "hello", "hello", "世界", "世界", "world", "world")
     cells = [
         _flat_role_speaker_sample(
             text,
@@ -260,13 +261,42 @@ def test_qwen_tts_speaker_grid_column_preserves_wmt_rows(
     _write_role_speaker_manifest(tmp_path, entries)
     monkeypatch.setattr(loader, "AnyDataset", lambda _spec: cells)
 
-    block = loader.qwen_tts_speaker_grid(root=tmp_path).select(speaker="Vivian").load()
+    grid = loader.qwen_tts_speaker_grid(root=tmp_path)
+    block = grid.select(speaker="Vivian").load()
 
     assert block.text_indices == (0, 1, 2, 3)
     assert block.source_indices == (0, 0, 1, 1)
     assert block.roles == (Role.SOURCE, Role.TARGET, Role.SOURCE, Role.TARGET)
-    assert block.texts == ("hello", "你好", "world", "世界")
+    assert block.texts == ("你好", "hello", "世界", "world")
     assert block.speaker_ids == ("Vivian",)
+    assert grid.cells[0][(Role.DEFAULT, Modality.TEXT)].meta[TextMeta.LANG] is Lang.ZH
+    assert grid.cells[2][(Role.DEFAULT, Modality.TEXT)].meta[TextMeta.LANG] is Lang.EN
+
+
+def test_qwen_tts_speaker_grid_loader_rejects_conflicting_language(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = (
+        (0, Role.SOURCE, "Vivian"),
+        (0, Role.SOURCE, "Ryan"),
+    )
+    cells = [
+        _flat_role_speaker_sample(
+            "hello",
+            source_index=0,
+            speaker_id=speaker_id,
+            language=Lang.EN,
+        )
+        for _, _, speaker_id in entries
+    ]
+    _write_role_speaker_manifest(tmp_path, entries)
+    monkeypatch.setattr(loader, "AnyDataset", lambda _spec: cells)
+
+    grid = loader.qwen_tts_speaker_grid(root=tmp_path)
+
+    with pytest.raises(ValueError, match="conflicts with manifest role 'source'"):
+        grid.cells[0]
 
 
 def test_qwen_tts_codec_grid_uses_the_same_selection_contract(
@@ -343,16 +373,20 @@ def _flat_role_speaker_sample(
     speaker_id: str,
     audio_view: AudioView = AudioView.WAVEFORM,
     audio_value: object | None = None,
+    language: Lang | None = None,
 ) -> dict[tuple[Role, Modality], TextItem | AudioItem]:
     value = (
         (torch.ones(1, 2), 24_000)
         if audio_value is None
         else audio_value
     )
+    text_meta: dict[TextMeta, object] = {TextMeta.SOURCE_INDEX: source_index}
+    if language is not None:
+        text_meta[TextMeta.LANG] = language
     return {
         (Role.DEFAULT, Modality.TEXT): TextItem(
             views={TextView.TEXT: text, TextView.SPEAKERS: speaker_id},
-            meta={TextMeta.SOURCE_INDEX: source_index},
+            meta=text_meta,
         ),
         (Role.DEFAULT, Modality.AUDIO): AudioItem(
             views={audio_view: value}

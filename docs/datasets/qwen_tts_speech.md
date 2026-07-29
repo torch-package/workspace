@@ -71,6 +71,10 @@ text_index=1, speaker=ryan
 每条 flat sample 的 text meta 保存 `TextMeta.SOURCE_INDEX`。这样 materializer 的 resume、
 sharding、失败重跑和质量过滤仍按单条 waveform 处理。
 
+WMT19 source/target 的语言不重复写入物理 speaker store。workspace loader 根据 manifest role
+在逻辑 cell 上恢复 `TextMeta.LANG`；默认 source 为 `Lang.ZH`、target 为 `Lang.EN`，也可通过
+`source_lang` / `target_lang` 显式覆盖。物理 store 已存在但与 manifest role 冲突的语言会明确失败。
+
 `materialize_qwen_tts_speaker_grid()` 只负责物化 waveform store；可读取的逻辑 grid 还必须有
 同目录的 `role_speaker_manifest.jsonl`。WMT19 role-speaker prepare 入口和 standalone smoke
 入口都会写这份 manifest。
@@ -101,6 +105,7 @@ cell = grid.select(text=0, speaker="vivian").load()
 - `text_indices` 和 `texts` 描述 text 轴。
 - `source_indices` 保存原始 dataset index；WMT19 source/target row 共享同一个值。
 - `roles` 保存每个 text row 的 `Role`。
+- source/target row 的 text meta 带有 loader 恢复的 `TextMeta.LANG`；default-role row 不推断语言。
 - `speaker_ids` 描述 speaker 轴。
 - `audio` 是标准 `AudioItem`，实际 payload 从本次选择的 `audio.views[view]` 读取。
 - `lengths` 是 `[text, speaker]`，保存当前 view padding 前的主 unit 长度。
