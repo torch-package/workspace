@@ -347,3 +347,12 @@ def test_context_rejects_empty_non_workspace_override(
 
     with pytest.raises(ValueError, match="CUSTOM_ENV"), env.context(CUSTOM_ENV=""):
         pass
+
+
+def test_jobs_env_excludes_downstream_project_and_device_defaults() -> None:
+    source = (Path(__file__).parents[1] / "jobs" / "env.sh").read_text()
+
+    assert "SPEECH_TO_SPEECH" not in source
+    assert "CUDA_VISIBLE_DEVICES" not in source
+    assert "HF_HOME" in source
+    assert "DYNAMIC_HOME" in source

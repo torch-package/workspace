@@ -24,9 +24,11 @@ Common environment:
 
 Root `jobs/env.sh` is the only shared workspace environment entry. It activates
 the selected conda environment, resolves `LOCATION` through `jobs/location.sh`
-when unset, and uses the resolved location to fill runtime defaults such as
-cache mirrors and device defaults; currently only `LOCATION=fudan` has concrete
-path defaults.
+when unset, and uses the resolved location to fill workspace paths, cache
+mirrors, and workspace-owned dataset defaults; currently only
+`LOCATION=fudan` has concrete path defaults. It does not choose visible GPUs or
+define downstream-project helpers. Each downstream project composes this entry
+through its own `jobs/env.sh` and owns those launch defaults.
 Do not put location-specific launch defaults in `scripts/`, and do not split
 ordinary job wrappers by location.
 
@@ -50,9 +52,10 @@ jobs/wmt19_tts/qwen_role_speaker/longcat.sh
 jobs/wmt19_tts/qwen_role_speaker/bicodec.sh
 ```
 
-All project jobs source this single `workspace/jobs/env.sh` entry. It owns the
-shared workspace and speech-to-speech runtime variables, cache roots, Qwen
-checkpoint discovery, and dataset-root override helpers.
+All workspace jobs source this single `workspace/jobs/env.sh` entry. It owns the
+shared workspace runtime, location roots, and cache defaults. Project-specific
+roots, dependency paths, model discovery, dataset overrides, and GPU selection
+belong to the consuming project's environment or job wrapper.
 
 Target CLI path contract:
 

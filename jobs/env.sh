@@ -26,41 +26,6 @@ workspace_conda_activate() {
 if [[ -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
   workspace_conda_activate
 fi
-FDU_DATA_ARGS=()
-
-fdu_oracle_data_args() {
-  FDU_DATA_ARGS=()
-  if [[ -n "${SPEECH_TO_SPEECH_ORACLE_DATA_ROOT:-}" ]]; then
-    FDU_DATA_ARGS=("codec_oracle.data.root=${SPEECH_TO_SPEECH_ORACLE_DATA_ROOT}")
-  fi
-}
-
-fdu_p0_data_args() {
-  local key="${1:-data.root}"
-  FDU_DATA_ARGS=()
-  if [[ -n "${SPEECH_TO_SPEECH_P0_DATA_ROOT:-}" ]]; then
-    FDU_DATA_ARGS=("${key}=${SPEECH_TO_SPEECH_P0_DATA_ROOT}")
-  fi
-}
-
-fdu_stage_data_args() {
-  local key="$1"
-  FDU_DATA_ARGS=()
-  if [[ -n "${SPEECH_TO_SPEECH_STAGE_DATA_ROOT:-}" ]]; then
-    FDU_DATA_ARGS=("${key}=${SPEECH_TO_SPEECH_STAGE_DATA_ROOT}")
-  fi
-}
-
-fdu_qwen_root() {
-  local env_name="${1:-SPEECH_TO_SPEECH_STAGE_QWEN_ROOT}"
-  local override="${!env_name-}"
-  local default_qwen_root="${HF_HUB_CACHE}/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca"
-  if [[ -z "${override}" && -d "${default_qwen_root}" ]]; then
-    printf '%s\n' "${default_qwen_root}"
-  else
-    printf '%s\n' "${override:-Qwen/Qwen3-0.6B}"
-  fi
-}
 
 export WORKSPACE_PYTHON="${WORKSPACE_PYTHON:-python}"
 export LOCATION="${LOCATION:-$("$WORKSPACE_JOBS_DIR/location.sh")}"
@@ -92,22 +57,15 @@ for name, value in values.items():
 PY
 )"
 
-export SPEECH_TO_SPEECH_ROOT="${SPEECH_TO_SPEECH_ROOT:-${REPOS_ROOT}/speech-to-speech}"
 export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
 export PYTHONUNBUFFERED=1
-export SPEECH_TO_SPEECH_PYTHON="${SPEECH_TO_SPEECH_PYTHON:-$WORKSPACE_PYTHON}"
 export HF_HOME="${HF_HOME:-${STATIC_HOME}/huggingface}"
 export HF_HUB_CACHE="${HF_HUB_CACHE:-${HF_HOME}/hub}"
 export HF_DATASETS_CACHE="${HF_DATASETS_CACHE:-${HF_HOME}/datasets}"
 export ANYTRAIN_HOME="${ANYTRAIN_HOME:-${STATIC_HOME}/.anytrain}"
-export SPEECH_TO_SPEECH_TRAIN_ROOT="${SPEECH_TO_SPEECH_TRAIN_ROOT:-${DYNAMIC_HOME}/train/speech-to-speech}"
-export SPEECH_TO_SPEECH_AUDIO_TOKENIZER="${SPEECH_TO_SPEECH_AUDIO_TOKENIZER:-${STATIC_HOME}/bpe/longcat/vocab_100k_minfreq_0_maxlen_none_codes_8192}"
-SPEECH_TO_SPEECH_PYTHONPATH="$SPEECH_TO_SPEECH_ROOT/src:$REPOS_ROOT/semantic-acoustic-codec/src:$REPOS_ROOT/UniCodec:$REPOS_ROOT/third_party/LongCat-Audio-Codec:$REPOS_ROOT/third_party/length-based-batching-adapter/src"
-export PYTHONPATH="$WORKSPACE_PYTHONPATH:$SPEECH_TO_SPEECH_PYTHONPATH${PYTHONPATH:+:$PYTHONPATH}"
 
 if [[ "$LOCATION" == "fudan" ]]; then
   export WMT19_TTS_CHUNKS_ROOT="${WMT19_TTS_CHUNKS_ROOT:-/mnt/pami201/zhuyin/datasets/wmt19_tts_chunks_500k}"
   export WMT19_TTS_PYTHON="${WMT19_TTS_PYTHON:-$WORKSPACE_PYTHON}"
-  export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-1,2}"
   export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
 fi
