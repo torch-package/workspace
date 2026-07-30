@@ -7,6 +7,7 @@
 目标公开接口：
 
 ```python
+from zhuyin.datasets.online import max_duration, reject_replace
 from zhuyin.datasets.wmt19_tts import (
     DEFAULT_STABLE_QUANTIZER,
     StableQuantizer,
@@ -18,12 +19,19 @@ from zhuyin.datasets.wmt19_tts import (
     wmt19_tts_unicodec,
 )
 
-tts = wmt19_tts()
-longcat = wmt19_tts_codec()
-dac = wmt19_tts_dac()
-stable = wmt19_tts_stable()
-unicodec = wmt19_tts_unicodec()
-store = wmt19_tts(root=dataset_root())
+# offline revision 名由 location / 调用方显式传入，不是 loader 预置常量
+tts = wmt19_tts(filter="speech_translation_v1")
+longcat = wmt19_tts_codec(filter="speech_translation_v1")
+dac = wmt19_tts_dac(filter="speech_translation_v1")
+stable = wmt19_tts_stable(filter="speech_translation_v1")
+unicodec = wmt19_tts_unicodec(filter="speech_translation_v1")
+store = wmt19_tts(root=dataset_root(), filter="speech_translation_v1")
+bounded = wmt19_tts(filter=("speech_translation_v1", max_duration(20.0)))
+explicit = reject_replace(
+    wmt19_tts(filter="speech_translation_v1"),
+    max_duration(20.0),
+    name="wmt19_duration_le_20s",
+)
 ```
 
 参数规则：
@@ -32,12 +40,46 @@ store = wmt19_tts(root=dataset_root())
 - `root=None`：目前只实现 Fudan 默认来源，读取标准 store。
 - 其他 location 不保留 dataset source 目录；启用时单独补齐 source 实现和测试。
 - 非 Fudan location 临时读取已有标准 store 时传 `root=...`。
+- `filter=` 是统一过滤入口。省略时用当前 location 的默认规则（Fudan →
+  `"speech_translation_v1"`）；未配置规则的 location 会 `RuntimeWarning` 点名该
+  location。显式 `filter=None` 只用于审计/构建完整 store。
 
 `root` 始终指 WMT19 TTS 数据集根目录，其下包含 `base/`、`longcat/`、`dac/`、
 `stable-1x46656_400bps/` 等视图，不指向具体 view 目录。Stable Codec 视图的
 目录名始终包含 quantizer preset。
 
+## filter：offline 名与 online callable
+
+过滤只有一个参数 `filter`。离线/在线靠**值的类型**区分，不靠参数名：
+
+| 值 | 类型 | 职责 | 例子 |
+|---|---|---|---|
+| offline 名 | `str` | 已发布质量分区，改 `__len__` | `"speech_translation_v1"` |
+| online predicate | `callable` | 低拒绝率 CPU 安全网，替换不丢弃 | `max_duration(20.0)` |
+| 序列 | `Sequence` | 按序应用；至多一个 offline 名 | `("speech_translation_v1", max_duration(20.0))` |
+| `None`（显式） | — | 完整 store，跳过 location 默认 | 构建 / 审计 |
+| 省略 `filter` | — | location 默认；未配置则 warning 点名 location | Fudan → `"speech_translation_v1"` |
+
+主力质量筛选仍走 `scripts/filter_wmt19_tts.py` 物化 indices（目录仍叫
+`selections/`）。在线过滤只读已物化 `Sample` 上的廉价 meta（例如
+`AudioMeta.DURATION`），缺 meta 直接报错，不静默解码 waveform。拒绝率显著高于约
+5% 时应做成新 offline revision，而不是加大 online buffer。
+
+```python
+from zhuyin.datasets.online import max_duration, reject_replace
+from zhuyin.datasets.wmt19_tts import wmt19_tts
+
+train = wmt19_tts(filter=("speech_translation_v1", max_duration(20.0)))
+
+train = reject_replace(
+    wmt19_tts(filter="speech_translation_v1"),
+    max_duration(20.0),
+    name="wmt19_duration_le_20s",
+)
+```
+
 默认 TTS 入口：
+
 
 ```text
 LOCATION=fudan  store://$STATIC_HOME/datasets/wmt19_tts/base:train
@@ -48,9 +90,9 @@ LOCATION=fudan  store://$STATIC_HOME/datasets/wmt19_tts/base:train
 ```python
 from zhuyin.datasets.wmt19_tts import dataset_root, wmt19_tts
 
-dataset = wmt19_tts()
-store = wmt19_tts(root=dataset_root())
-temporary = wmt19_tts(root="/data/wmt19_tts", split="dev")
+dataset = wmt19_tts(filter="speech_translation_v1")
+store = wmt19_tts(root=dataset_root(), filter="speech_translation_v1")
+temporary = wmt19_tts(root="/data/wmt19_tts", split="dev", filter="speech_translation_v1")
 ```
 
 默认 LongCat codec 视图：

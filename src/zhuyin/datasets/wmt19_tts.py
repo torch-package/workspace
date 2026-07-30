@@ -1,7 +1,15 @@
 """Load WMT19 zh-en TTS datasets and codec views as logical objects.
 
-This module exposes WMT19 zh-en TTS and its codec-derived views as
-`anydataset.AnyDataset` objects with a stable logical sample schema.
+This module exposes WMT19 zh-en TTS and its codec-derived views as map-style
+datasets with a stable logical sample schema. Filtering is a single ``filter=``
+entry: a published offline revision name (``str``), an online callable
+predicate, or an ordered sequence of those steps. See
+``zhuyin.datasets.online`` for online helpers.
+
+Omitting ``filter`` applies the current location's default filter when one is
+configured (Fudan uses the published ``speech_translation_v1`` offline
+revision). Locations without rules warn with the location name and load the
+raw store. Pass ``filter=None`` only to audit or build the complete store.
 
 Passing `root=...` always reads a prepared standard store. Without an explicit
 root, physical loading is currently implemented only for the Fudan profile and
@@ -10,11 +18,16 @@ uses the standard store under `datasets_home()`.
 
 from __future__ import annotations
 
+import warnings
+from collections.abc import Callable, Mapping, Sequence
 from enum import auto
 from os import PathLike
 from pathlib import Path
+from typing import Any, cast
 
 from anydataset import AnyDataset
+from anydataset.dataset import MapStyleABC
+from anydataset.filter import FilterPredicate
 from anydataset.types import (
     AudioItem,
     AudioView,
@@ -25,6 +38,7 @@ from anydataset.types import (
 )
 
 from zhuyin._compat import StrEnum
+from zhuyin.datasets._wmt19_tts_selection import load as _load_selection
 from zhuyin.datasets._wmt19_tts_stable import (
     DEFAULT_STABLE_QUANTIZER,
     StableQuantizer,
@@ -32,10 +46,15 @@ from zhuyin.datasets._wmt19_tts_stable import (
 from zhuyin.datasets._wmt19_tts_stable import (
     store_dir as _stable_store_dir,
 )
+from zhuyin.datasets.online import reject_replace
 from zhuyin.env import Location, datasets_home, location
 
 WMT19_TTS = "wmt19_tts"
 _TTS_STORE_DIR = "base"
+_FILTER_UNSET: Any = object()
+_LOCATION_FILTERS: Mapping[Location, str] = {
+    Location.FUDAN: "speech_translation_v1",
+}
 
 
 class Codec(StrEnum):
@@ -51,18 +70,30 @@ def wmt19_tts(
     *,
     root: str | PathLike[str] | None = None,
     split: str = "train",
-) -> AnyDataset:
+    filter: str | FilterPredicate | Sequence[str | FilterPredicate] | None = _FILTER_UNSET,
+) -> MapStyleABC:
     """Return the logical WMT19 zh-en TTS dataset.
 
     The returned object contains source and target text items plus audio
-    waveform views.
+    waveform views. Omitting ``filter`` uses the location default when
+    configured; ``filter=None`` loads the complete store.
     """
 
     if root is not None:
-        return _store_view(store_dir=_TTS_STORE_DIR, root=root, split=split)
+        return _store_view(
+            store_dir=_TTS_STORE_DIR,
+            root=root,
+            split=split,
+            filter=filter,
+        )
     if location() is not Location.FUDAN:
         _raise_unimplemented_location("wmt19_tts")
-    return _store_view(store_dir=_TTS_STORE_DIR, root=root, split=split)
+    return _store_view(
+        store_dir=_TTS_STORE_DIR,
+        root=root,
+        split=split,
+        filter=filter,
+    )
 
 
 def wmt19_tts_codec(
@@ -70,7 +101,8 @@ def wmt19_tts_codec(
     codec: Codec | str = Codec.LONGCAT,
     root: str | PathLike[str] | None = None,
     split: str = "train",
-) -> AnyDataset:
+    filter: str | FilterPredicate | Sequence[str | FilterPredicate] | None = _FILTER_UNSET,
+) -> MapStyleABC:
     """Return one codec view over the logical WMT19 zh-en TTS dataset."""
 
     resolved_codec = Codec(codec)
@@ -81,6 +113,7 @@ def wmt19_tts_codec(
         store_dir=store_dir,
         root=root,
         split=split,
+        filter=filter,
         transforms=_longcat_transforms() if resolved_codec is Codec.LONGCAT else None,
     )
 
@@ -90,13 +123,15 @@ def wmt19_tts_stable(
     root: str | PathLike[str] | None = None,
     split: str = "train",
     quantizer: StableQuantizer | str = DEFAULT_STABLE_QUANTIZER,
-) -> AnyDataset:
+    filter: str | FilterPredicate | Sequence[str | FilterPredicate] | None = _FILTER_UNSET,
+) -> MapStyleABC:
     """Return one posthoc-quantized Stable Codec view of WMT19 zh-en TTS."""
 
     return _store_view(
         store_dir=_stable_store_dir(quantizer),
         root=root,
         split=split,
+        filter=filter,
     )
 
 
@@ -104,20 +139,32 @@ def wmt19_tts_dac(
     *,
     root: str | PathLike[str] | None = None,
     split: str = "train",
-) -> AnyDataset:
+    filter: str | FilterPredicate | Sequence[str | FilterPredicate] | None = _FILTER_UNSET,
+) -> MapStyleABC:
     """Return the Descript Audio Codec view of WMT19 zh-en TTS."""
 
-    return wmt19_tts_codec(codec=Codec.DAC, root=root, split=split)
+    return wmt19_tts_codec(
+        codec=Codec.DAC,
+        root=root,
+        split=split,
+        filter=filter,
+    )
 
 
 def wmt19_tts_unicodec(
     *,
     root: str | PathLike[str] | None = None,
     split: str = "train",
-) -> AnyDataset:
+    filter: str | FilterPredicate | Sequence[str | FilterPredicate] | None = _FILTER_UNSET,
+) -> MapStyleABC:
     """Return the UniCodec view of WMT19 zh-en TTS."""
 
-    return wmt19_tts_codec(codec=Codec.UNICODEC, root=root, split=split)
+    return wmt19_tts_codec(
+        codec=Codec.UNICODEC,
+        root=root,
+        split=split,
+        filter=filter,
+    )
 
 
 def _store_view(
@@ -125,14 +172,28 @@ def _store_view(
     store_dir: str,
     root: str | PathLike[str] | None = None,
     split: str = "train",
+    filter: object = _FILTER_UNSET,
     transforms=None,
-) -> AnyDataset:
-    return _store_dataset(
+) -> MapStyleABC:
+    offline_name, online_preds = _filter(_resolve_filter(filter))
+    resolved = dataset_root(root)
+    dataset: MapStyleABC = _store_dataset(
         store_dir=store_dir,
-        root=root,
+        root=resolved,
         split=split,
         transforms=transforms,
     )
+    if offline_name is not None:
+        dataset = _load_selection(
+            dataset,
+            root=resolved,
+            store_dir=store_dir,
+            revision=offline_name,
+            split=split,
+        )
+    if not online_preds:
+        return dataset
+    return reject_replace(dataset, *online_preds)
 
 
 def _store_dataset(
@@ -155,6 +216,76 @@ def dataset_root(root: str | PathLike[str] | None = None) -> Path:
     if root is not None:
         return Path(root).expanduser()
     return datasets_home() / WMT19_TTS
+
+
+def _resolve_filter(value: object) -> object:
+    if value is _FILTER_UNSET:
+        return _location_default_filter()
+    return value
+
+
+def _location_default_filter() -> str | None:
+    loc = location()
+    default = _LOCATION_FILTERS.get(loc)
+    if default is not None:
+        return default
+    warnings.warn(
+        f"location {loc.value!r} has no WMT19 TTS filter rules; do not trust "
+        "the raw store. Pass filter= with a published offline revision name "
+        "and/or an online callable predicate, or add filter rules for this "
+        "location.",
+        RuntimeWarning,
+        stacklevel=5,
+    )
+    return None
+
+
+def _filter(value: object) -> tuple[str | None, tuple[FilterPredicate, ...]]:
+    steps = _filter_steps(value)
+    if not steps:
+        return None, ()
+
+    offline_name: str | None = None
+    online_preds: list[FilterPredicate] = []
+    for step in steps:
+        if isinstance(step, str):
+            if step == "":
+                raise TypeError(
+                    "filter offline revision name must be a non-empty str."
+                )
+            if offline_name is not None:
+                raise ValueError(
+                    "filter accepts at most one offline revision name (str); "
+                    "online steps use callable predicates."
+                )
+            offline_name = step
+            continue
+        if isinstance(step, Callable) and not isinstance(step, type):
+            online_preds.append(cast(FilterPredicate, step))
+            continue
+        raise TypeError(
+            "filter steps must be a non-empty offline revision name (str) or "
+            "an online callable predicate Sample -> accept/reject; "
+            f"got {type(step).__name__}."
+        )
+    return offline_name, tuple(online_preds)
+
+
+def _filter_steps(value: object) -> tuple[object, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str) or (
+        isinstance(value, Callable) and not isinstance(value, type)
+    ):
+        return (value,)
+    if isinstance(value, Sequence):
+        return tuple(value)
+    raise TypeError(
+        "filter must be omitted for the location default, None for the "
+        "complete store, an offline revision name (str), an online callable "
+        "predicate, or a sequence of those steps; "
+        f"got {type(value).__name__}."
+    )
 
 
 def _raise_unimplemented_location(loader: str) -> None:

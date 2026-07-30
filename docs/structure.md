@@ -16,6 +16,7 @@ src/zhuyin/
     aut.py                       # WMT19 TTS prepared Qwen2.5 AuT target 入口
     _aut_store.py                # prepared AuT manifest/index/payload 严格读取
     common_voice.py              # Common Voice 逻辑数据集入口
+    online.py                    # 廉价在线 reject-replace 安全网与 duration predicate
     qwen_tts_speech.py           # prepared Qwen speaker-grid 按 text 聚合读取
     wmt19_tts.py                 # WMT19 TTS 与 codec 视图入口
     _wmt19_tts_stable.py         # Stable Codec quantizer preset 与 store identity
@@ -110,11 +111,11 @@ WMT19 TTS 的公开入口不暴露物理 profile：
 
 ```python
 dataset_root(root=None) -> Path
-wmt19_tts(*, root=None, split="train")
-wmt19_tts_codec(*, codec=Codec.LONGCAT, root=None, split="train")
-wmt19_tts_dac(*, root=None, split="train")
-wmt19_tts_stable(*, root=None, split="train", quantizer=DEFAULT_STABLE_QUANTIZER)
-wmt19_tts_unicodec(*, root=None, split="train")
+wmt19_tts(*, root=None, split="train", filter=None)
+wmt19_tts_codec(*, codec=Codec.LONGCAT, root=None, split="train", filter=None)
+wmt19_tts_dac(*, root=None, split="train", filter=None)
+wmt19_tts_stable(*, root=None, split="train", quantizer=DEFAULT_STABLE_QUANTIZER, filter=None)
+wmt19_tts_unicodec(*, root=None, split="train", filter=None)
 ```
 
 参数规则：
@@ -123,6 +124,11 @@ wmt19_tts_unicodec(*, root=None, split="train")
 - `root=None` 时，目前只实现 Fudan 默认来源，读取标准 store。
 - 其他 location 不保留 dataset source 目录；需要启用时单独补齐 source 实现和测试。
 - 非 Fudan location 临时读取已有标准 store 时，显式传 `root=...`。
+- `filter` 是统一过滤入口：`str` 为 offline revision 名，`callable` 为 online
+  predicate，序列按序组合。省略 `filter` 时使用当前 location 的默认规则（Fudan 为
+  已发布的 `speech_translation_v1`）；location 未配置规则时 warning 并点名该
+  location，然后读原始 store。显式 `filter=None` 只用于审计/构建完整 store。通用
+  online predicate 见 `zhuyin.datasets.online`。
 
 `root` 始终表示标准 WMT19 TTS 数据集根目录，其下包含 `base/`、`longcat/`、`dac/`、
 `stable-1x46656_400bps/` 等逻辑视图。Stable Codec 的目录名包含 posthoc
