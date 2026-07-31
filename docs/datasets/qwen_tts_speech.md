@@ -78,10 +78,9 @@ anydataset store，避免把 float waveform 直接写盘。`qwen_tts_speaker_gri
 物化也通过同一 flat cells 读取。默认压缩级别 0.8 在现有 Qwen 样本上约为 58 kbps；Opus
 编解码依赖 `soundfile>=0.13.1`。
 
-默认规模是 10,000 条 WMT19 样本，source/target × vivian/ryan 后得到 40,000 条 flat audio。
-WMT19 role-speaker prepare 入口和正式 job 的默认并行参数面向 Fudan A100 40GB 长跑：
-batch size 32、4 个读取 worker、prefetch 2、2 个写 worker、写 prefetch 4、每 64 条 commit
-一次。通用 helper 的默认值仍保持更保守，跨机器调用时可以显式传参覆盖。
+WMT19 role-speaker prepare 入口和正式 job 拥有样本范围、speaker 集合、音频格式和并行参数。
+本文只依赖最终输出是带 `role_speaker_manifest.jsonl` 的 flat audio store；运行默认和 benchmark
+分别以 `jobs/wmt19_tts/qwen_role_speaker/base.sh` 与 [`docs/fdu-remote.md`](../fdu-remote.md) 为准。
 
 路径解析优先使用各 view 的 `WMT19_QWEN_TTS_ROLE_SPEAKER*_ROOT`；没有显式 root 时，
 使用 `$WMT19_QWEN_TTS_DATASETS_HOME/wmt19_qwen_tts_role_speaker*/train_0_10000`，再回退到
