@@ -35,7 +35,7 @@ scripts/
   _qwen_tts_speech.py            # 多 text-ref speaker assignment 与 Qwen TTS 物化 workflow
   _*.py                          # 入口复用的私有 argparse、workflow 和 summary helper
 jobs/
-  env.sh                         # 共享 runtime 环境解析：LOCATION、Python、cache、device 默认值
+  env.sh                         # 共享 runtime 环境解析：LOCATION、Python、cache、resource 默认值
   location.sh                    # 按 marker 自动推断 location，优先级 us > hz > fudan
   wmt19_tts/base.sh              # WMT19 TTS base store
   wmt19_tts/codec/*.sh           # LongCat / DAC / Stable Codec / UniCodec 视图
@@ -65,8 +65,8 @@ docs/
 - Fudan 自动探测所需的文件系统 marker。
 - `context()`、`location()`、`static_home()`、`dynamic_home()` 和 `datasets_home()`。
 
-其他 location 只在 `_locations/` 保留 no-implement 占位文件，不注册到运行时 profile，
-不预填真实路径或数据源；需要启用时在同一改动里补齐 profile、loader source 和测试。
+其他 location 只在 `_locations/` 保留 no-implement 占位文件，并保留公开 location 名称；
+它们不提供默认 home、marker 或数据源。需要启用时在同一改动里补齐 profile、loader source 和测试。
 
 数据集 export、模型 checkpoint 等具体资产路径不属于 `zhuyin.env`；它们由对应 loader 或
 资源模块根据 workspace root 解析。
@@ -85,7 +85,8 @@ runtime/cache 环境，由 `jobs/env.sh` 按 `$WORKSPACE_ENV_HOME` 统一派生�
 2. `LOCATION=fudan` 对应的默认值；使用默认 home 时发 `RuntimeWarning`。
 
 `location()` 读取 `$LOCATION`，缺失时根据 marker 探测；多个 marker 同时满足时按
-`us > hz > fudan` 选择。`static_home()`、`dynamic_home()` 和 `datasets_home()` 返回解析结果但不修改 `os.environ`。公开 loader
+`us > hz > fudan` 选择。当前只有 Fudan 提供 marker 和默认 homes，因此自动探测实际只会落到 Fudan。
+`static_home()`、`dynamic_home()` 和 `datasets_home()` 返回解析结果但不修改 `os.environ`。公开 loader
 直接调用这些纯函数获得默认路径，不通过临时环境注入完成普通路径计算。
 
 `context()` 只临时修改 `LOCATION`、`STATIC_HOME`、`DYNAMIC_HOME` 和调用方显式传入的
@@ -212,8 +213,9 @@ job wrapper 按逻辑对象、处理阶段和运行变体组织，例如
 `jobs/wmt19_tts/codec/longcat.sh`。每个路径层级只表达当前位置缺失的信息，不重复父目录，
 也不镜像 `scripts/` 的完整实现名称。wrapper 从自身路径定位并 source 根
 `jobs/env.sh`，进入项目根目录，只调用一个真实 Python 脚本；命令末尾保留 `"$@"`。
-location profile 只定义路径 prefix 和 marker，机器路径、Python 解释器和设备默认值不写进
-统一 `scripts/`。
+location profile 只定义路径 prefix 和 marker；共享 Python 环境、cache 和 workspace-owned
+资源默认值由 `jobs/env.sh` 持有。GPU 选择和训练 launcher 属于具体 job wrapper，不写进统一
+`scripts/`。
 
 WMT19 数据处理脚本统一使用 `--root` 表示数据集根目录。BPE 输出根使用 `--bpe-root`，与
 输入数据集根分开；未传时由 `BPE_CACHE_DIR` 或 workspace 默认路径解析。

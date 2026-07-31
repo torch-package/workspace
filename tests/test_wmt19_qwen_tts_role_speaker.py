@@ -23,6 +23,8 @@ class _RoleSpeakerScript(Protocol):
 
     def configure_args(self, args: argparse.Namespace) -> None: ...
 
+    def load_options(self, args: argparse.Namespace) -> dict[str, object]: ...
+
     def role_speaker_task(
         self,
         flat_index: int,
@@ -168,3 +170,20 @@ def test_parse_args_defaults_to_two_roles_and_two_speakers(tmp_path: Path) -> No
     assert args.write_workers == 2
     assert args.write_prefetch == 4
     assert args.dtype == "bfloat16"
+
+
+def test_load_options_maps_dtype_to_transformers_torch_dtype(tmp_path: Path) -> None:
+    args = script.parse_args([
+        "--output-dir",
+        str(tmp_path / "out"),
+        "--dtype",
+        "bfloat16",
+        "--attn-implementation",
+        "flash_attention_2",
+    ])
+
+    options = script.load_options(args)
+
+    assert "dtype" not in options
+    assert str(options["torch_dtype"]) == "torch.bfloat16"
+    assert options["attn_implementation"] == "flash_attention_2"

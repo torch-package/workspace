@@ -299,7 +299,7 @@ def load_options(args: argparse.Namespace) -> dict[str, object]:
     if args.device_map is not None:
         options["device_map"] = args.device_map
     if args.dtype is not None:
-        options["dtype"] = _torch_dtype(args.dtype)
+        options["torch_dtype"] = _torch_dtype(args.dtype)
     if args.attn_implementation is not None:
         options["attn_implementation"] = args.attn_implementation
     return options

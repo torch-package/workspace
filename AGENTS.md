@@ -33,8 +33,8 @@ from zhuyin import wmt19_tts
 
 - `src/` 存加载入口和轻量适配逻辑，只负责提供已经处理好的具体逻辑对象、路径解析和稳定返回契约。
 - `src/zhuyin/datasets/` 存数据集相关入口；新增数据集按对象或任务建子模块。
-- `scripts/` 提供可复用的构建、过滤、格式转换和模型推理 workflow。WMT19 prepare 入口按 TTS、codec-view、BPE 三件事分开；同一件事只保留一个公开脚本入口，具体动作通过子命令区分；私有 helper 使用 `_` 前缀。脚本应可传参、模块化并复用 `src` 入口拿到具体对象，不写 location 专属路径、镜像或设备默认值。
-- `jobs/` 存 location-neutral 可提交任务，按逻辑对象、处理阶段和运行变体组织，不镜像 Python 脚本名；location 只定义路径 prefix；`jobs/env.sh` 是唯一共享环境入口，根据 `LOCATION` 激活 conda、定义缓存、镜像和设备默认值；shell wrapper 从任意目录深度定位并 source 该入口，只调用一个真实 Python 入口，命令末尾保留 `"$@"`。
+- `scripts/` 提供可复用的构建、过滤、格式转换和模型推理 workflow。WMT19 prepare 入口按 TTS、codec-view、BPE 三件事分开；同一件事只保留一个公开脚本入口，具体动作通过子命令区分；私有 helper 使用 `_` 前缀。脚本应可传参、模块化并复用 `src` 入口拿到具体对象，不写 location 专属路径、镜像或 GPU 选择逻辑。
+- `jobs/` 存 location-neutral 可提交任务，按逻辑对象、处理阶段和运行变体组织，不镜像 Python 脚本名；location 只定义路径 prefix；`jobs/env.sh` 是唯一共享环境入口，根据 `LOCATION` 激活 conda、定义缓存、镜像和 workspace-owned 资源默认值；GPU 选择、训练 launcher 和项目专属模型路径由具体项目或 job wrapper 持有；shell wrapper 从任意目录深度定位并 source 该入口，只调用一个真实 Python 入口，命令末尾保留 `"$@"`。
 - `notebooks/` 存交互式调试，目录和命名尽量与 `src/` 对称。
     1. 不要通过sys.path.insert加载包，而是应该在环境里安装。
 - 大文件、中间输出和临时检查结果不要放进该目录；调试输出统一放到顶层 `debug/`。
@@ -54,6 +54,6 @@ from zhuyin import wmt19_tts
 
 - 先做能跑通的最小闭环，再补齐生产路径、远程路径和错误信息。
 - 新增或修改加载入口时，至少用一个轻量脚本、测试或 notebook 验证默认参数能构造目标对象。
-- 涉及本地 Python、虚拟环境、代理、缓存或临时文件约定时，先阅读顶层 `docs/dev-env.md`。
-- 涉及复旦远程服务器、GPU、SSH、远程数据集或远程训练流程时，先阅读顶层 `docs/fdu-remote.md`。
+- 涉及 workspace runtime、共享 cache 或 job 环境时，先阅读 `docs/dev-env.md`；涉及本地 Python、代理或跨仓库临时文件约定时，再读顶层 `../docs/dev-env.md`。
+- 涉及 workspace 在复旦的 WMT19/Qwen-TTS runbook、GPU 调参或大 store 路径时，先阅读 `docs/fdu-remote.md`；涉及 SSH、代码同步或跨仓库远程约定时，再读顶层 `../docs/fdu-remote.md`。
 - 远程 job 失败时，wrapper 应尽量保留现场并进入便于调试的 loop，而不是直接清理上下文。

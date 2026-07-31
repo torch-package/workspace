@@ -26,8 +26,9 @@ Fudan 的代码 checkout、稳定资产和可复用 runtime 资产应优先放�
 - 会被频繁原地写入的实验目录。
 - 依赖单台机器设备状态的临时文件。
 
-Fudan 的远程运行细节、SSH 习惯、Qwen-TTS/WMT19 大 store 路径和 GPU 调参记录放在
-[docs/fdu-remote.md](fdu-remote.md)。docs/dev-env.md 只保留跨 job 的环境和 cache 约定。
+Workspace 专属的 Fudan 运行细节、Qwen-TTS/WMT19 大 store 路径和 GPU 调参记录放在
+[fdu-remote.md](fdu-remote.md)。本文只保留跨 job 的 runtime、环境 family 和 cache 约定；
+顶层 `../../docs/fdu-remote.md` 只保留跨仓库 SSH、代码同步和远程通用约定。
 
 ## Environment Families
 
@@ -90,13 +91,13 @@ Fudan shared `/mnt` currently has these codec runtime families installed (2026-0
 | --- | --- | --- | --- | --- |
 | `cuda-12.1/py39-torch2.4-stable-sm80` | `121` A100 / `sm80` | `/mnt/pami202/zhuyin/dynamic/env/fudan/cuda-12.1/py39-torch2.4-stable-sm80/conda` | Python 3.9, Torch `2.4.0+cu121` | `stable_codec`, `flash_attn`, `anytrain.codec.stable_codec.StableCodec` |
 | `cuda-12.1/py39-torch2.4-stable-sm89` | `144` RTX 4090 / `sm89` | `/mnt/pami202/zhuyin/dynamic/env/fudan/cuda-12.1/py39-torch2.4-stable-sm89/conda` | Python 3.9, Torch `2.4.0+cu121` | `stable_codec`, `flash_attn`, `anytrain.codec.stable_codec.StableCodec` |
-| `cuda-12.4/py312-torch2.5.1-bicodec-sm80` | `121` A100 / `sm80` | `/mnt/pami202/zhuyin/dynamic/env/fudan/cuda-12.4/py312-torch2.5.1-bicodec-sm80/conda` | Python 3.12, Torch `2.5.1+cu124` | `sparktts`, `transformers`, `anytrain.codec.bicodec.BiCodec` |
-| `cuda-12.4/py312-torch2.5.1-bicodec-sm89` | `144` RTX 4090 / `sm89` | `/mnt/pami202/zhuyin/dynamic/env/fudan/cuda-12.4/py312-torch2.5.1-bicodec-sm89/conda` | Python 3.12, Torch `2.5.1+cu124` | `sparktts`, `transformers`, `anytrain.codec.bicodec.BiCodec` |
+| `cuda-12.4/py312-torch2.5.1-bicodec-sm80` | `121` A100 / `sm80` | `/mnt/pami202/zhuyin/dynamic/env/fudan/cuda-12.4/py312-torch2.5.1-bicodec-sm80/conda` | Python 3.12, Torch `2.5.1+cu124` | `sparktts`, `transformers`, `flash_attn`, `anytrain.codec.bicodec.BiCodec` |
+| `cuda-12.4/py312-torch2.5.1-bicodec-sm89` | `144` RTX 4090 / `sm89` | `/mnt/pami202/zhuyin/dynamic/env/fudan/cuda-12.4/py312-torch2.5.1-bicodec-sm89/conda` | Python 3.12, Torch `2.5.1+cu124` | `sparktts`, `transformers`, `flash_attn`, `anytrain.codec.bicodec.BiCodec` |
 
 Shared wheel/cache locations:
 
 - PyTorch cu121 / Python 3.9 wheels: `/mnt/pami202/zhuyin/dynamic/env/fudan/wheelhouse/cu121-py39`.
-- PyTorch cu124 / Python 3.12 wheels: `/mnt/pami202/zhuyin/dynamic/env/fudan/wheelhouse/cu124-py312`.
+- PyTorch cu124 / Python 3.12 wheels, including `flash_attn-2.7.4.post1+cu12torch2.5cxx11abiFALSE-cp312-cp312-linux_x86_64.whl`: `/mnt/pami202/zhuyin/dynamic/env/fudan/wheelhouse/cu124-py312`.
 - Shared pip cache: `/mnt/pami202/zhuyin/dynamic/env/fudan/cache/pip`.
 
 Activation should use exact prefix paths, for example:
