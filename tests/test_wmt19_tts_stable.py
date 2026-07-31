@@ -57,6 +57,7 @@ def test_prepare_longcat_keeps_source_and_target_text(
     assert calls["write"]["dataset_factory"]() == {
         "root": tmp_path,
         "split": "dev",
+        "filter": None,
     }
     assert isinstance(calls["write"]["provider_factory"], service.LongCatFactory)
     assert calls["write"]["devices"] == "auto"
@@ -238,6 +239,7 @@ def test_prepare_stable_codec_keeps_source_and_target_text(
     assert calls["write"]["dataset_factory"]() == {
         "root": tmp_path,
         "split": "dev",
+        "filter": None,
     }
     assert isinstance(calls["write"]["provider_factory"], service.StableCodecFactory)
     assert calls["write"]["devices"] == "cuda:0"

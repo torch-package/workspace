@@ -262,29 +262,34 @@ def _decode_audio_file(
     if not isinstance(payload, bytes):
         raise TypeError(f"Qwen TTS speaker cell {index} file view must contain bytes.")
 
-    soundfile = _soundfile()
+    torchaudio = _torchaudio()
     try:
-        frames, sample_rate = soundfile.read(
+        waveform, sample_rate = torchaudio.load(
             BytesIO(payload),
-            dtype="float32",
-            always_2d=True,
+            format="ogg",
+            channels_first=True,
         )
+    except ImportError as exc:
+        raise ImportError(
+            "Qwen TTS file audio stores require torchaudio with torchcodec."
+        ) from exc
     except Exception as exc:
         raise ValueError(f"Failed to decode Qwen TTS audio file at cell {index}.") from exc
-    waveform = torch.from_numpy(frames.T.copy())
     views = {key: value for key, value in audio.views.items() if key is not AudioView.FILE}
-    views[AudioView.WAVEFORM] = (waveform, int(sample_rate))
+    views[AudioView.WAVEFORM] = (torch.as_tensor(waveform, dtype=torch.float32), int(sample_rate))
     result = dict(sample)
     result[audio_ref] = AudioItem(views=views, meta=audio.meta)
     return result
 
 
-def _soundfile() -> Any:
+def _torchaudio() -> Any:
     try:
-        import soundfile
+        import torchaudio
     except ImportError as exc:
-        raise ImportError("Opus Qwen TTS stores require soundfile>=0.13.1.") from exc
-    return soundfile
+        raise ImportError(
+            "Qwen TTS file audio stores require torchaudio with torchcodec."
+        ) from exc
+    return torchaudio
 
 
 __all__ = [

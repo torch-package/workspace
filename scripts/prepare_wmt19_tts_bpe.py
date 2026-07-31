@@ -14,10 +14,10 @@ from collections.abc import Callable, Iterable, Sequence
 from functools import partial
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import torch
-from anydataset import AnyDataset
+from anydataset.dataset import MapStyleABC
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample
 
 from zhuyin.datasets.wmt19_tts import (
@@ -88,14 +88,14 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         )
         artifact_dir.mkdir(parents=True, exist_ok=False)
         bpe.save_pretrained(artifact_dir)
-        write_meta(artifact_dir, args, raw_dataset.spec.to_dict(), codebook_sizes)
+        write_meta(artifact_dir, args, cast(Any, raw_dataset).spec.to_dict(), codebook_sizes)
     return summarize(artifact_dir, bpe, make_corpus)
 
 
 def training_input(
     args: argparse.Namespace,
 ) -> tuple[
-    AnyDataset,
+    MapStyleABC,
     Sequence[Sample],
     tuple[int, ...],
     Callable[[], Iterable[list[list[int]]]],

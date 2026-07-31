@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 
-from anydataset.dataset import MapStyleABC
+from anydataset.dataset import AnyDataset
 
 from zhuyin.datasets.wmt19_tts import dataset_root, wmt19_tts, wmt19_tts_text
 
@@ -19,11 +20,11 @@ class StoreFactory:
         self.split = split
         self.text_only = text_only
 
-    def __call__(self) -> MapStyleABC:
+    def __call__(self) -> AnyDataset:
         loader = wmt19_tts_text if self.text_only else wmt19_tts
         if self.root is None:
-            return loader(split=self.split, filter=None)
-        return loader(root=self.root, split=self.split, filter=None)
+            return cast(AnyDataset, loader(split=self.split, filter=None))
+        return cast(AnyDataset, loader(root=self.root, split=self.split, filter=None))
 
 
 def resolve_root(root: Path | None) -> Path:

@@ -185,15 +185,16 @@ def test_qwen_opus_encoder_writes_file_payload(
 ) -> None:
     calls: dict[str, Any] = {}
 
-    class FakeSoundFile:
+    class FakeTorchAudio:
         @staticmethod
-        def write(target, frames, sample_rate: int, **kwargs: Any) -> None:
-            calls["shape"] = frames.shape
+        def save(target, waveform, sample_rate: int, **kwargs: Any) -> None:
+            calls["shape"] = tuple(waveform.shape)
+            calls["dtype"] = waveform.dtype
             calls["sample_rate"] = sample_rate
             calls["options"] = kwargs
-            target.write(b"encoded-opus")
+            Path(target).write_bytes(b"encoded-opus")
 
-    monkeypatch.setattr(workflow, "_soundfile", lambda: FakeSoundFile)
+    monkeypatch.setattr(workflow, "_torchaudio", lambda: FakeTorchAudio)
     item = AudioItem(
         views={AudioView.WAVEFORM: (torch.ones(1, 8), 24_000)},
     )
@@ -202,12 +203,14 @@ def test_qwen_opus_encoder_writes_file_payload(
 
     assert encoded.views == {AudioView.FILE: b"encoded-opus"}
     assert calls == {
-        "shape": (8, 1),
+        "shape": (1, 8),
+        "dtype": torch.float32,
         "sample_rate": 24_000,
         "options": {
-            "format": "OGG",
-            "subtype": "OPUS",
-            "compression_level": 0.5,
+            "channels_first": True,
+            "format": "ogg",
+            "encoding": "OPUS",
+            "compression": 0.5,
         },
     }
 
@@ -325,15 +328,15 @@ def test_qwen_tts_speaker_grid_decodes_file_audio(
         )
     ]
 
-    class FakeSoundFile:
+    class FakeTorchAudio:
         @staticmethod
-        def read(source, **kwargs: Any):
+        def load(source, **kwargs: Any):
             assert source.read() == b"encoded-opus"
-            assert kwargs == {"dtype": "float32", "always_2d": True}
-            return torch.arange(8, dtype=torch.float32).reshape(4, 2).numpy(), 24_000
+            assert kwargs == {"format": "ogg", "channels_first": True}
+            return torch.arange(8, dtype=torch.float32).reshape(2, 4), 24_000
 
     monkeypatch.setattr(loader, "AnyDataset", lambda _spec: cells)
-    monkeypatch.setattr(loader, "_soundfile", lambda: FakeSoundFile)
+    monkeypatch.setattr(loader, "_torchaudio", lambda: FakeTorchAudio)
 
     sample = loader.qwen_tts_speaker_grid(root=tmp_path).cells[0]
     audio = sample[Role.DEFAULT, Modality.AUDIO]

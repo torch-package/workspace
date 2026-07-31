@@ -116,25 +116,27 @@ def write_tts_store(args: argparse.Namespace) -> Stage:
             max_shard_samples=args.max_shard_samples,
             batch_size=args.tts_batch_size,
         ).write(
-            dataset_factory=RoleTextMergedStoreFactory(
+            dataset_factory=TargetTextWithSourceAudioFactory(
                 text_store,
                 source_audio_store,
                 args.split,
-                Role.TARGET,
                 args.tts_reference_seconds,
             ),
             provider_factory=MossTTSFactory(args, reference_role=Role.SOURCE),
             devices=args.devices,
         )
 
-    source_tts = store_dataset(text_store, args.split).merge(
-        store_dataset(source_audio_store, args.split)
-    )
-    source_tts.merge(store_dataset(target_audio_store, args.split)).write(
+    DatasetWriter(
         args.tts_store,
         dataset_id=args.dataset_id,
         split=args.split,
         max_shard_samples=args.max_shard_samples,
+    ).write(
+        PreparedTTSDataset(
+            text=store_dataset(text_store, args.split),
+            source_audio=store_dataset(source_audio_store, args.split),
+            target_audio=store_dataset(target_audio_store, args.split),
+        )
     )
     stage = new_stage(
         "tts",
@@ -158,18 +160,71 @@ class RoleTextStoreFactory:
 
 
 @dataclass(frozen=True)
-class RoleTextMergedStoreFactory:
+class TargetTextWithSourceAudioFactory:
     text: Path
     audio: Path
     split: str
-    role: Role
     reference_seconds: float | None
 
     def __call__(self) -> RoleTextDataset:
-        dataset = store_dataset(self.text, self.split).merge(
-            store_dataset(self.audio, self.split)
+        dataset = TargetTextWithSourceAudioDataset(
+            text=store_dataset(self.text, self.split),
+            source_audio=store_dataset(self.audio, self.split),
         )
-        return RoleTextDataset(dataset, self.role, self.reference_seconds)
+        return RoleTextDataset(dataset, Role.TARGET, self.reference_seconds)
+
+
+@dataclass(frozen=True)
+class TargetTextWithSourceAudioDataset(MapStyleABC):
+    text: MapStyleABC
+    source_audio: MapStyleABC
+
+    def __post_init__(self) -> None:
+        _require_same_sample_count(
+            self.text,
+            self.source_audio,
+            context="target TTS reference source",
+        )
+
+    def __len__(self) -> int:
+        return len(self.text)
+
+    def __getitem__(self, index: int) -> Sample:
+        text = self.text[index]
+        audio = self.source_audio[index]
+        return {
+            (Role.TARGET, Modality.TEXT): text[Role.TARGET, Modality.TEXT],
+            (Role.SOURCE, Modality.AUDIO): audio[Role.SOURCE, Modality.AUDIO],
+        }
+
+
+@dataclass(frozen=True)
+class PreparedTTSDataset(MapStyleABC):
+    text: MapStyleABC
+    source_audio: MapStyleABC
+    target_audio: MapStyleABC
+
+    def __post_init__(self) -> None:
+        _require_same_sample_count(
+            self.text,
+            self.source_audio,
+            self.target_audio,
+            context="prepared TTS store assembly",
+        )
+
+    def __len__(self) -> int:
+        return len(self.text)
+
+    def __getitem__(self, index: int) -> Sample:
+        text = self.text[index]
+        source_audio = self.source_audio[index]
+        target_audio = self.target_audio[index]
+        return {
+            (Role.SOURCE, Modality.TEXT): text[Role.SOURCE, Modality.TEXT],
+            (Role.TARGET, Modality.TEXT): text[Role.TARGET, Modality.TEXT],
+            (Role.SOURCE, Modality.AUDIO): source_audio[Role.SOURCE, Modality.AUDIO],
+            (Role.TARGET, Modality.AUDIO): target_audio[Role.TARGET, Modality.AUDIO],
+        }
 
 
 @dataclass(frozen=True)
@@ -284,6 +339,20 @@ def target_audio_store_name(reference_seconds: float | None) -> str:
 
 def store_dataset(path: Path, split: str) -> AnyDataset:
     return AnyDataset(Spec(source=Source.STORE, path=str(path), split=split))
+
+
+def _require_same_sample_count(
+    first: MapStyleABC,
+    *rest: MapStyleABC,
+    context: str,
+) -> None:
+    expected = len(first)
+    for dataset in rest:
+        actual = len(dataset)
+        if actual != expected:
+            raise ValueError(
+                f"{context} requires equal sample counts; got {expected} and {actual}."
+            )
 
 
 def tts_options(args: argparse.Namespace) -> TTSOptions:

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from io import BytesIO
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -14,7 +14,7 @@ from anydataset.dataset.speaker import (
     TextRef,
 )
 from anydataset.provider import QwenTTSProvider
-from anydataset.store import ModalityMaterializer
+from anydataset.store import MaterializationStatus, ModalityMaterializer
 from anydataset.types import (
     AudioItem,
     AudioView,
@@ -184,31 +184,33 @@ def materialize_qwen_tts_speech(
 ) -> Path:
     """Materialize audio for every explicitly assigned text reference."""
 
-    return ModalityMaterializer(
-        output_dir,
-        split=split,
-        batch_size=batch_size,
-        num_workers=num_workers,
-        prefetch_factor=prefetch_factor,
-        write_workers=write_workers,
-        write_prefetch=write_prefetch,
-        commit_samples=commit_samples,
-        keep_schema=_text_schema(assignments),
-    ).write(
-        dataset_factory=SpeakerDatasetFactory(
-            text_dataset_factory,
-            assignments,
-        ),
-        provider_factory=QwenProviderFactory(
-            model=model,
-            default_language=default_language,
-            default_instruct=default_instruct,
-            runtime_kwargs=runtime_kwargs,
-            load_options=load_options,
-            audio_format=audio_format,
-            opus_compression_level=opus_compression_level,
-        ),
-        devices=devices,
+    return _finalized_path(
+        ModalityMaterializer(
+            output_dir,
+            split=split,
+            batch_size=batch_size,
+            num_workers=num_workers,
+            prefetch_factor=prefetch_factor,
+            write_workers=write_workers,
+            write_prefetch=write_prefetch,
+            commit_samples=commit_samples,
+            keep_schema=_text_schema(assignments),
+        ).write(
+            dataset_factory=SpeakerDatasetFactory(
+                text_dataset_factory,
+                assignments,
+            ),
+            provider_factory=QwenProviderFactory(
+                model=model,
+                default_language=default_language,
+                default_instruct=default_instruct,
+                runtime_kwargs=runtime_kwargs,
+                load_options=load_options,
+                audio_format=audio_format,
+                opus_compression_level=opus_compression_level,
+            ),
+            devices=devices,
+        )
     )
 
 
@@ -236,37 +238,39 @@ def materialize_qwen_tts_speaker_grid(
 ) -> Path:
     """Materialize every speaker id for one selected text reference."""
 
-    return ModalityMaterializer(
-        output_dir,
-        split=split,
-        batch_size=batch_size,
-        num_workers=num_workers,
-        prefetch_factor=prefetch_factor,
-        write_workers=write_workers,
-        write_prefetch=write_prefetch,
-        commit_samples=commit_samples,
-        keep_schema={
-            text_ref: TextReq(
-                views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
-                meta=frozenset({TextMeta.SOURCE_INDEX}),
-            )
-        },
-    ).write(
-        dataset_factory=SpeakerGridDatasetFactory(
-            text_dataset_factory,
-            speaker_ids,
-            text_ref,
-        ),
-        provider_factory=QwenProviderFactory(
-            model=model,
-            default_language=default_language,
-            default_instruct=default_instruct,
-            runtime_kwargs=runtime_kwargs,
-            load_options=load_options,
-            audio_format=audio_format,
-            opus_compression_level=opus_compression_level,
-        ),
-        devices=devices,
+    return _finalized_path(
+        ModalityMaterializer(
+            output_dir,
+            split=split,
+            batch_size=batch_size,
+            num_workers=num_workers,
+            prefetch_factor=prefetch_factor,
+            write_workers=write_workers,
+            write_prefetch=write_prefetch,
+            commit_samples=commit_samples,
+            keep_schema={
+                text_ref: TextReq(
+                    views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
+                    meta=frozenset({TextMeta.SOURCE_INDEX}),
+                )
+            },
+        ).write(
+            dataset_factory=SpeakerGridDatasetFactory(
+                text_dataset_factory,
+                speaker_ids,
+                text_ref,
+            ),
+            provider_factory=QwenProviderFactory(
+                model=model,
+                default_language=default_language,
+                default_instruct=default_instruct,
+                runtime_kwargs=runtime_kwargs,
+                load_options=load_options,
+                audio_format=audio_format,
+                opus_compression_level=opus_compression_level,
+            ),
+            devices=devices,
+        )
     )
 
 
@@ -295,29 +299,41 @@ def _encode_opus(item: AudioItem, compression_level: float) -> AudioItem:
     if not isinstance(sample_rate, int) or isinstance(sample_rate, bool) or sample_rate <= 0:
         raise ValueError("Qwen waveform sample rate must be a positive integer.")
 
-    soundfile = _soundfile()
-    payload = BytesIO()
-    soundfile.write(
-        payload,
-        waveform.detach()
-        .to(device="cpu", dtype=torch.float32)
-        .clamp(-1.0, 1.0)
-        .transpose(0, 1)
-        .numpy(),
-        sample_rate,
-        format="OGG",
-        subtype="OPUS",
-        compression_level=compression_level,
-    )
-    return AudioItem(views={AudioView.FILE: payload.getvalue()}, meta=item.meta)
+    torchaudio = _torchaudio()
+    with NamedTemporaryFile(suffix=".ogg") as output:
+        torchaudio.save(
+            output.name,
+            waveform.detach()
+            .to(device="cpu", dtype=torch.float32)
+            .clamp(-1.0, 1.0),
+            sample_rate,
+            channels_first=True,
+            format="ogg",
+            encoding="OPUS",
+            compression=compression_level,
+        )
+        output.seek(0)
+        payload = output.read()
+    return AudioItem(views={AudioView.FILE: payload}, meta=item.meta)
 
 
-def _soundfile() -> Any:
+def _finalized_path(value: Path | MaterializationStatus) -> Path:
+    if isinstance(value, MaterializationStatus):
+        raise RuntimeError(
+            "Qwen TTS materialization did not finalize: "
+            f"{value.completed}/{value.expected} samples completed."
+        )
+    return value
+
+
+def _torchaudio() -> Any:
     try:
-        import soundfile
+        import torchaudio
     except ImportError as exc:
-        raise ImportError("Opus Qwen TTS stores require soundfile>=0.13.1.") from exc
-    return soundfile
+        raise ImportError(
+            "Qwen Opus audio stores require torchaudio with torchcodec."
+        ) from exc
+    return torchaudio
 
 
 __all__ = [

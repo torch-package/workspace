@@ -11,15 +11,12 @@ from __future__ import annotations
 
 from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from zhuyin.env import datasets_home
 
 if TYPE_CHECKING:
-    from anydataset.dataset import MultipleAnyDataset
-    from anydataset.dataset.abc import IterableAnyDataset
-
-    CommonVoice = IterableAnyDataset | MultipleAnyDataset
+    from anydataset.presets.common_voice import CommonVoice
 else:
     CommonVoice = Any
 
@@ -42,14 +39,17 @@ def common_voice(
 ) -> CommonVoice:
     """Load one Common Voice split."""
 
-    from anydataset import IterableAnyDataset, Preset
+    from anydataset import AnyDataset, Preset
 
     resolved = _root(root)
-    return IterableAnyDataset.preset(
-        Preset.COMMON_VOICE,
-        root=resolved.path,
-        split=split,
-        language=resolved.language,
+    return cast(
+        "CommonVoice",
+        AnyDataset.preset(
+            Preset.COMMON_VOICE,
+            root=resolved.path,
+            split=split,
+            language=resolved.language,
+        ),
     )
 
 

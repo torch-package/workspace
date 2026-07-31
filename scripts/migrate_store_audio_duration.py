@@ -16,8 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from anydataset.store.manifest import SampleManifestEntry
-from anydataset.store.manifestio import read_samples_manifest, write_samples_manifest
+from anydataset.store.manifest.io import read_samples_manifest, write_samples_manifest
+from anydataset.store.manifest.schema import SampleManifestEntry
 from anydataset.store.paths import samples_parquet_path
 from anydataset.store.reader import read_store_dataset, read_store_views
 from anydataset.types import AudioItem, AudioMeta, AudioView, Modality

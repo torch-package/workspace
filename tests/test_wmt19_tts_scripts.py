@@ -233,6 +233,7 @@ def test_filter_uses_wmt19_tts_dataset(tmp_path: Path, monkeypatch: pytest.Monke
         {
             "root": root,
             "split": split,
+            "filter": None,
         }
     ]
 
@@ -250,7 +251,7 @@ def test_filter_default_factory_uses_default_wmt19_tts_dataset(
     factory = speech_filter.StoreFactory(None, "train")
 
     assert factory() == []
-    assert calls == [{"split": "train"}]
+    assert calls == [{"split": "train", "filter": None}]
 
 
 def test_translation_filter_uses_wmt19_tts_dataset(
@@ -273,6 +274,7 @@ def test_translation_filter_uses_wmt19_tts_dataset(
         {
             "root": root,
             "split": split,
+            "filter": None,
         }
     ]
 
@@ -290,7 +292,7 @@ def test_translation_filter_default_factory_uses_default_wmt19_tts_dataset(
     factory = translation_filter.StoreFactory(None, "train")
 
     assert factory() == []
-    assert calls == [{"split": "train"}]
+    assert calls == [{"split": "train", "filter": None}]
 
 
 def test_translation_filter_parser_defaults_to_accept_cpu() -> None:
