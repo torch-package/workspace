@@ -162,9 +162,9 @@ def test_parse_args_defaults_to_two_roles_and_two_speakers(tmp_path: Path) -> No
     assert args.limit == 10_000
     assert args.audio_format == "opus"
     assert args.opus_compression_level == 0.8
-    assert args.batch_size == 8
+    assert args.batch_size == 32
     assert args.num_workers == 4
     assert args.prefetch_factor == 2
-    assert args.write_workers == 4
-    assert args.write_prefetch == 8
+    assert args.write_workers == 2
+    assert args.write_prefetch == 4
     assert args.dtype == "bfloat16"

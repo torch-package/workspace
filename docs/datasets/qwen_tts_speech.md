@@ -10,14 +10,14 @@ Qwen TTS speech 由四层独立能力组合：
    codec audio view。
 4. `zhuyin.datasets.qwen_tts_speech` 用同一个 grid 接口读取 waveform 或 codec store。
 
-## Speaker View
+通用 speaker 条件、assignment、flat speaker grid、`SpeakerAudioGrid` 选择和
+`AudioView.SPEAKERS` / `AudioView.SPEAKER_LENGTHS` 契约属于 `anydataset`，见
+[`third_party/anydataset/docs/design.md`](../../../third_party/anydataset/docs/design.md#speaker-条件)。
 
-`TextView.SPEAKERS` 是独立的生成条件 view。单条 sample 中它是一个 speaker id 字符串，
-不放进 text meta，也不依赖 Qwen。生成后的 audio item 使用
-`AudioMeta.SPEAKER_ID` 记录实际 speaker。
+## Qwen Materialization
 
-普通 assignment 不改变数据集长度，并支持多个 text references。例如同时为 WMT19
-source/target text 指定 speaker：
+普通 Qwen TTS 物化可以同时选择多个 text references。例如同时为 WMT19 source/target
+text 指定 speaker：
 
 ```python
 from anydataset.dataset import SpeakerAssignment
@@ -46,7 +46,7 @@ text reference 不生成 audio。
 
 ## Speaker Grid
 
-需要为每条 text 生成完整 speaker 集合时，使用单 reference Cartesian workflow：
+需要为每条 text 生成完整 speaker 集合时，使用 Qwen role-speaker Cartesian workflow：
 
 ```python
 from scripts._qwen_tts_speech import materialize_qwen_tts_speaker_grid
@@ -60,17 +60,9 @@ materialize_qwen_tts_speaker_grid(
 )
 ```
 
-物理 store 顺序为：
-
-```text
-text_index=0, speaker=vivian
-text_index=0, speaker=ryan
-text_index=1, speaker=vivian
-text_index=1, speaker=ryan
-```
-
-每条 flat sample 的 text meta 保存 `TextMeta.SOURCE_INDEX`。这样 materializer 的 resume、
-sharding、失败重跑和质量过滤仍按单条 waveform 处理。
+物理 store 使用 anydataset 的 text-major flat speaker grid 契约；每条 flat sample 的 text meta
+保存 `TextMeta.SOURCE_INDEX`。这样 materializer 的 resume、sharding、失败重跑和质量过滤仍
+按单条 waveform 处理。
 
 WMT19 source/target 的语言不重复写入物理 speaker store。workspace loader 根据 manifest role
 在逻辑 cell 上恢复 `TextMeta.LANG`；默认 source 为 `Lang.ZH`、target 为 `Lang.EN`，也可通过
@@ -87,12 +79,75 @@ anydataset store，避免把 float waveform 直接写盘。`qwen_tts_speaker_gri
 编解码依赖 `soundfile>=0.13.1`。
 
 默认规模是 10,000 条 WMT19 样本，source/target × vivian/ryan 后得到 40,000 条 flat audio。
-默认并行参数为 batch size 8、4 个读取 worker、prefetch 2、4 个写 worker 和写 prefetch 8；
-显存不足时优先降低 batch size，CPU 或 NAS 压力过大时再降低 worker。
+WMT19 role-speaker prepare 入口和正式 job 的默认并行参数面向 Fudan A100 40GB 长跑：
+batch size 32、4 个读取 worker、prefetch 2、2 个写 worker、写 prefetch 4、每 64 条 commit
+一次。通用 helper 的默认值仍保持更保守，跨机器调用时可以显式传参覆盖。
 
 路径解析优先使用各 view 的 `WMT19_QWEN_TTS_ROLE_SPEAKER*_ROOT`；没有显式 root 时，
 使用 `$WMT19_QWEN_TTS_DATASETS_HOME/wmt19_qwen_tts_role_speaker*/train_0_10000`，再回退到
 `datasets_home()`。复旦 job 在 `jobs/env.sh` 中把前者默认设为 `$STATIC_HOME/datasets`。
+
+## Fudan Production Notes
+
+更完整的复旦远程操作、监控命令和存储约定见 [docs/fdu-remote.md](../fdu-remote.md)。
+
+这些记录属于 workspace 的 WMT19/Qwen-TTS runbook，不属于 anydataset 的通用 API。只有
+materializer 的批量 OOM fallback、resume 和 worker 语义本身才适合未来下沉到
+`third_party/anydataset` 文档。
+
+- 存储：`/mnt/pami202` 容量紧张，只放 checkout、日志和 debug；正式数据集写到
+  `/mnt/pami201/zhuyin/datasets`，并通过 `WMT19_QWEN_TTS_DATASETS_HOME` 或显式
+  `--output-dir` 指向该根目录。
+- 源数据：旧 WMT19 TTS root 只有 1,000 条；大规模 Qwen-TTS 使用
+  `/mnt/pami201/zhuyin/datasets/wmt19_tts_chunks_500k_schema3/chunk-000000`，已验收
+  10,000 条输入样本。
+- 环境：121 的 `py312` 环境可加载 Qwen-TTS、FlashAttention 2 和 CUDA torch；远程执行
+  `jobs/env.sh` 时必须用 `bash -lc`，不要用 zsh source。
+- GPU 选择：A100 40GB 上 `batch_size=32` 已接近显存上限，实测约 38.7/40GB；不要把
+  bs48/bs64 设为默认，除非先在非正式 GPU 上用完整 batch sweep 验证。
+- 批量 fallback：anydataset 的 batch OOM fallback 可以把生成 batch 拆小，但它不能解决
+  provider/model-load 阶段因为其它进程占显存导致的 OOM。
+- worker：`num_workers=24` 相比 `num_workers=4` 没有明显收益；当前瓶颈在 Qwen-TTS
+  autoregressive provider/generate，不在 reader。写入侧 `write_workers=2` 比 4 更稳更快。
+
+推荐正式启动入口仍是 workspace job wrapper；机器选择、GPU 和路径通过环境变量覆盖，具体
+Qwen-TTS 生成参数通过同一个 Python 入口透传：
+
+```bash
+export WMT19_QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets
+CUDA_VISIBLE_DEVICES=3 jobs/wmt19_tts/qwen_role_speaker/base.sh \
+  --attn-implementation flash_attention_2
+```
+
+长跑期间不要只看最终 output 目录；materializer 未 ready 前主要看 hidden resume 和 log：
+
+```bash
+RESUME=/mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_role_speaker/.train_0_10000.resume/fragments
+wc -l "$RESUME/.completed-indexes.jsonl"
+tail -100 /mnt/pami202/zhuyin/dynamic/debug/qwen_tts_jobs/<job>.log
+nvidia-smi
+```
+
+日志里单独出现 `/bin/sh: 1: sox: not found` 或 SoX warning 时不代表失败；只要
+provider、writer 和 completed-indexes 持续前进，可以继续观察。出现 traceback、schema/hash
+mismatch 或 model-load OOM 时，先保留现场，再复跑同一 output/resume 或换更空的 GPU。
+
+121 A100 40GB 上的有效 sweep 结论如下；比较 batch size 时必须让 limit 至少覆盖多个完整
+batch，`limit=8` 不能用来判断 bs16/bs32：
+
+| 样本数 | 配置 | 用时 | 结论 |
+| --- | --- | ---: | --- |
+| 32 | bs8, nw4 | 218.604s | batch 太小，GPU 利用率低 |
+| 32 | bs16, nw4 | 134.303s | 显著快于 bs8 |
+| 32 | bs16, nw24 | 133.976s | nw24 与 nw4 基本相同 |
+| 64 | bs16, nw4 | 221.35s | 可跑但不是最优 |
+| 64 | bs24, nw4 | 196.00s | 有提升 |
+| 64 | bs32, nw4, write2 | 144.57s | 当前最佳正式默认 |
+
+当前正式配置为 `audio_format=opus`、`opus_compression_level=0.8`、`dtype=bfloat16`、
+`attn_implementation=flash_attention_2`、`batch_size=32`、`num_workers=4`、
+`write_workers=2`、`commit_samples=64`。如果 GPU 已被其它进程占用，先换空闲卡或机器；
+不要依赖 batch fallback 处理 model-load OOM。
 
 ## Grid Loader
 
@@ -113,32 +168,9 @@ whole = grid.select().load()
 cell = grid.select(text=0, speaker="vivian").load()
 ```
 
-`select()` 只记录选择，不读取 audio view；`load(view=...)` 才读取并 padding 被选中的矩形。
-当选中 cells 只有一个可合并的 audio view 时可以省略 `view`，多个 view 时必须显式指定。返回的
-`SpeakerAudioBlock` 不压缩长度为 1 的轴：
-
-- `text_indices` 和 `texts` 描述 text 轴。
-- `source_indices` 保存原始 dataset index；WMT19 source/target row 共享同一个值。
-- `roles` 保存每个 text row 的 `Role`。
-- source/target row 的 text meta 带有 loader 恢复的 `TextMeta.LANG`；default-role row 不推断语言。
-- `speaker_ids` 描述 speaker 轴。
-- `audio` 是标准 `AudioItem`，实际 payload 从本次选择的 `audio.views[view]` 读取。
-- `lengths` 是 `[text, speaker]`，保存当前 view padding 前的主 unit 长度。
-- waveform block 继续提供 `waveforms` 和 `sample_rate` 便捷属性。
-
-因此行、列、整体和 cell 的前两维分别是 `[1, S]`、`[N, 1]`、`[N, S]` 和
-`[1, 1]`。`grid.select().load(view=...)` 会一次把整个网格读入内存，只适合规模允许的调用。
-
-训练和逐条读取仍使用 map-style 视图：`grid.rows` 按 text 聚合，`grid.cells` 保留物理
-text-major flat store。为保持原有调用方式，`len(grid)` 和 `grid[index]` 分别委托给
-`grid.rows` 的长度和单行读取。按 text 聚合后的 sample：
-
-- text item 保留原文和 `TextMeta.SOURCE_INDEX`，移除单条 flat sample 的 speaker view。
-- `AudioView.WAVEFORM` 仍是 `(waveform_tensor, sample_rate)`，speaker 是 tensor 第 0 维。
-- `AudioView.SPEAKERS` 定义 speaker 轴顺序。
-- `AudioView.SPEAKER_LENGTHS` 保存当前选择 view 在 padding 前的真实长度。
-- grouped audio 不再使用单值语义的 `AudioMeta.SPEAKER_ID`；speaker 轴只由
-  `AudioView.SPEAKERS` 表达。
+`select()`、`load(view=...)`、行/列/cell/whole block 形状和 map-style `rows` / `cells`
+语义都遵循 anydataset 的 `SpeakerAudioGrid` 契约。workspace loader 额外根据
+`role_speaker_manifest.jsonl` 恢复 WMT19 source/target row 的 role、source index 和语言。
 
 loader 必须在 store root 读取 `role_speaker_manifest.jsonl`。manifest 每条记录严格包含
 `flat_index`、`source_index`、`role` 和 `speaker_id`；第一组相同 `(source_index, role)`

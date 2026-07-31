@@ -205,7 +205,7 @@ def _store_view(
     transforms=None,
     views: tuple[tuple[Role, Modality, TextView], ...] | None = None,
 ) -> MapStyleABC:
-    offline_name, online_preds = _filter(_resolve_filter(filter))
+    offline_name, online_preds = _filter(_filter_value(filter))
     resolved = dataset_root(root)
     dataset: MapStyleABC = _store_dataset(
         store_dir=store_dir,
@@ -257,7 +257,7 @@ def dataset_root(root: str | PathLike[str] | None = None) -> Path:
     return datasets_home() / WMT19_TTS
 
 
-def _resolve_filter(value: object) -> object:
+def _filter_value(value: object) -> object:
     if value is _FILTER_UNSET:
         return _location_default_filter()
     return value

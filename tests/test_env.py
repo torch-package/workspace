@@ -70,7 +70,7 @@ def test_fudan_location_profile_matches_location_file() -> None:
 def test_fudan_defaults_are_shared_mnt_roots() -> None:
     assert fudan.STATIC_HOME == Path("/mnt/pami202/zhuyin")
     assert fudan.DYNAMIC_HOME == Path("/mnt/pami202/zhuyin/dynamic")
-    assert fudan.CODE_HOME == fudan.STATIC_HOME / "repos"
+    assert fudan.CODE_HOME == fudan.DYNAMIC_HOME / "repos"
     assert all(
         str(path).startswith("/mnt/")
         for path in (fudan.STATIC_HOME, fudan.DYNAMIC_HOME, fudan.CODE_HOME)

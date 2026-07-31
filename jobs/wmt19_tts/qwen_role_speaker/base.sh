@@ -22,12 +22,13 @@ cd "$WORKSPACE_ROOT"
   --speaker-id "${WMT19_QWEN_TTS_SPEAKER_B:-ryan}" \
   --audio-format "${WMT19_QWEN_TTS_AUDIO_FORMAT:-opus}" \
   --opus-compression-level "${WMT19_QWEN_TTS_OPUS_COMPRESSION_LEVEL:-0.8}" \
-  --batch-size "${WMT19_QWEN_TTS_BATCH_SIZE:-8}" \
+  --batch-size "${WMT19_QWEN_TTS_BATCH_SIZE:-32}" \
   --num-workers "${WMT19_QWEN_TTS_NUM_WORKERS:-4}" \
   --prefetch-factor "${WMT19_QWEN_TTS_PREFETCH_FACTOR:-2}" \
-  --write-workers "${WMT19_QWEN_TTS_WRITE_WORKERS:-4}" \
-  --write-prefetch "${WMT19_QWEN_TTS_WRITE_PREFETCH:-8}" \
+  --write-workers "${WMT19_QWEN_TTS_WRITE_WORKERS:-2}" \
+  --write-prefetch "${WMT19_QWEN_TTS_WRITE_PREFETCH:-4}" \
   --commit-samples "${WMT19_QWEN_TTS_COMMIT_SAMPLES:-64}" \
   --devices "${WMT19_QWEN_TTS_DEVICES:-auto}" \
   --dtype "${WMT19_QWEN_TTS_DTYPE:-bfloat16}" \
+  --attn-implementation "${WMT19_QWEN_TTS_ATTN_IMPLEMENTATION:-flash_attention_2}" \
   "$@"

@@ -16,7 +16,7 @@ Common environment:
 | --- | --- |
 | `WORKSPACE_ROOT` | The `workspace/` project root. |
 | `REPOS_ROOT` | Parent directory containing `workspace/`, `third_party`, and experiment repos. |
-| `LOCATION` | Resolved machine profile; when unset, `jobs/location.sh` detects markers with `us > hz > fudan` priority. |
+| `LOCATION` | Resolved machine profile; when unset, `jobs/location.sh` follows the registry priority `us > hz > fudan`; currently only Fudan has concrete markers/profile defaults. |
 | `WORKSPACE_CONDA_ENV` | Conda environment activated by `jobs/env.sh`; defaults to `py312`. |
 | `STATIC_HOME` | Resolved stable asset root. |
 | `DYNAMIC_HOME` | Resolved training/debug output root. |
@@ -24,8 +24,11 @@ Common environment:
 
 At Fudan, `STATIC_HOME` and `DYNAMIC_HOME` are shared location roots on `/mnt`,
 not per-server pami201/pami202 homes. Code checkout should also live on `/mnt`,
-with the default shared checkout at `$STATIC_HOME/repos/workspace`; only the
-selected conda environment is expected to differ by server.
+with the default shared checkout at `$DYNAMIC_HOME/repos/workspace`. Shared
+runtime environments should differ by capability family (CUDA, Python,
+framework version, and GPU compute capability), not by server hostname. See
+[`docs/dev-env.md`](../docs/dev-env.md) for the shared `/mnt` environment
+contract.
 
 Root `jobs/env.sh` is the only shared workspace environment entry. It activates
 the selected conda environment, resolves `LOCATION` through `jobs/location.sh`
@@ -108,7 +111,11 @@ source/target roles across two Qwen speakers. The default wrapper writes
 role/speaker manifest. At Fudan, the physical output defaults to
 `$STATIC_HOME/datasets/wmt19_qwen_tts_role_speaker/train_0_10000`
 through `$WMT19_QWEN_TTS_DATASETS_HOME`; other locations use
-`$STATIC_HOME/datasets`:
+`$STATIC_HOME/datasets`. The production wrapper defaults are tuned for
+Fudan A100 40GB runs: `batch_size=32`, `num_workers=4`,
+`write_workers=2`, and `commit_samples=64`. See
+[`docs/datasets/qwen_tts_speech.md`](../docs/datasets/qwen_tts_speech.md#fudan-production-notes)
+for the internal benchmark notes:
 
 ```bash
 jobs/wmt19_tts/qwen_role_speaker/base.sh

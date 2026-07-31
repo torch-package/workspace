@@ -90,7 +90,7 @@ PY
 )"
 
 if [[ "$LOCATION" == "fudan" ]]; then
-  FUDAN_WORKSPACE_ROOT="${FUDAN_WORKSPACE_ROOT:-${STATIC_HOME}/repos/workspace}"
+  FUDAN_WORKSPACE_ROOT="${FUDAN_WORKSPACE_ROOT:-${DYNAMIC_HOME}/repos/workspace}"
   if [[ "$WORKSPACE_ROOT" != /mnt/* ]]; then
     if [[ "$WORKSPACE_ROOT_EXPLICIT" == 0 && -d "$FUDAN_WORKSPACE_ROOT/jobs" ]]; then
       export WORKSPACE_ROOT="$FUDAN_WORKSPACE_ROOT"

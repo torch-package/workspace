@@ -14,7 +14,7 @@ from ._types import LocationProfile
 LOCATION = "fudan"
 STATIC_HOME = Path("/mnt/pami202/zhuyin")
 DYNAMIC_HOME = Path("/mnt/pami202/zhuyin/dynamic")
-CODE_HOME = STATIC_HOME / "repos"
+CODE_HOME = DYNAMIC_HOME / "repos"
 MARKER = Path("/mnt")
 
 

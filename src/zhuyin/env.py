@@ -114,13 +114,13 @@ def location() -> Location:
 def dynamic_home() -> Path:
     """Resolve the dynamic workspace home without modifying the environment."""
 
-    return _resolved_home(DYNAMIC_HOME_ENV)
+    return _workspace_home(DYNAMIC_HOME_ENV)
 
 
 def static_home() -> Path:
     """Resolve the static workspace home without modifying the environment."""
 
-    return _resolved_home(STATIC_HOME_ENV)
+    return _workspace_home(STATIC_HOME_ENV)
 
 
 def datasets_home() -> Path:
@@ -147,7 +147,7 @@ def train_home(project: str | PathLike[str] | None = None) -> Path:
     return root / subdir
 
 
-def _resolved_home(name: str) -> Path:
+def _workspace_home(name: str) -> Path:
     source = os.environ
     return _home(name, source, _location(source))
 
