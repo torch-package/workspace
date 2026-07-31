@@ -28,6 +28,10 @@ ssh -o IPQoS=none -o BatchMode=yes -o ConnectTimeout=30 121 'bash -lc "..."'
 PYTHONPATH、cache 和 Fudan dataset home。SSH 连接 121/125/144 时优先带
 -o IPQoS=none，避免交互连接偶发卡住。
 
+repo 代码同步使用 git，而不是 rsync。推荐流程是在本地 commit/push，然后在远端对应
+checkout 里执行 `git pull --ff-only origin main`；如果远端 worktree 有未提交修改，先明确
+stash 或人工处理，不要静默覆盖。rsync 只适合非 repo 的临时产物、日志或一次性数据检查。
+
 ## Storage
 
 Qwen-TTS 大 store 默认放到容量更大的 /mnt/pami201：
@@ -106,18 +110,84 @@ bs32 的真实吞吐。
 - num_workers 不是主瓶颈；reader 通常已经领先 provider，nw24 与 nw4 差异很小。
 - write_workers=2 比 write_workers=4 更稳更快，避免 Opus 写入和 NAS flush 过度竞争。
 - 低 GPU 利用率主要来自 Qwen-TTS autoregressive generate/provider，本质上不是 reader
-  worker 不够；batch size 是最有效的第一杠杆。
+  worker 不够；batch size 是最有效的第一杠杆，但 bs16 到 bs32 不应预期线性翻倍。
 - anydataset 的 batch OOM fallback 只能处理模型已加载后的生成 batch OOM；如果 GPU 在
   model load 阶段已经被其他进程占满，fallback 不会救，需要先换干净 GPU。
 
+## GPU Utilization Diagnosis
+
+2026-07-31 在 121 / A100-PCIE-40GB / GPU3 上观察到的正式 run：
+
+~~~text
+batch_size=32
+num_workers=4
+write_workers=2
+commit_samples=64
+dtype=bfloat16
+attn_implementation=flash_attention_2
+audio_format=opus
+~~~
+
+现象：
+
+- GPU memory 约 37/40GB，说明模型和 batch 已经实际放在 GPU 上，batch 也接近单卡显存上限。
+- SM utilization 约 38-40%，power draw 约 45-65W/250W；不是典型的满算力状态。
+- 主 Python 进程约 117% CPU，其中一个主线程约 99.6% CPU；其它线程大多在 futex 等待。
+- reader worker 基本空闲，reader 速度可到 900-1100 sample/s；provider 约 0.5-0.6 sample/s，
+  writer 约 0.6 sample/s，pending 通常只有 1。
+- /proc IO 读写量相对运行时间很低；没有看到 disk/NAS 成为主瓶颈。
+
+结论：
+
+- 这不是代理、网络、reader、num_workers 或 Opus 写入导致的低利用率。
+- workspace 和 anydataset 没有把 batch 拆成单条；`QwenTTSProvider.call_batch()` 会把
+  text/speaker list 传给 anytrain 的 `QwenCustomVoiceTTS.synthesize_custom_voice()`，再进入
+  Qwen3-TTS 的 `generate_custom_voice()`。
+- 当前瓶颈更像 Qwen3-TTS / HuggingFace `generate` 的 autoregressive token loop、sampling、
+  hidden_states 收集和同步开销。Qwen3-TTS core 里最终调用 `self.talker.generate(...)`，然后从
+  `talker_result.hidden_states` stack 出 codec codes；这一层天然容易出现 GPU 显存高、SM 不满、
+  单 Python 主线程忙的形态。
+- `num_workers` 从 4 拉到 24 不会显著改善这个形态；`write_workers` 继续增大也不是主杠杆。
+
+后续如果还要提速，优先级如下：
+
+1. 按 `offset/limit` 切 shard，在多张可用 GPU 或多台机器上跑多条独立 job；这是当前最有效的
+   生产提速方式。
+2. 单卡继续调参时，只围绕 `batch_size`、`max_new_tokens`、sampling 参数和输出质量做小 sweep；
+   不要把时间花在大幅增加 `num_workers`。
+3. 如果要优化 Qwen3-TTS 单卡实现，先给 wrapper 加分段计时，拆出 tokenize、`talker.generate`、
+   speech tokenizer decode、Opus encode；再评估是否能减少 hidden_states 收集或改成更直接的
+   codec id 返回路径。
+
+## Resume And Fingerprint Notes
+
+正式 store 的 resume 状态在 hidden path 下，例如：
+
+~~~text
+/mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_role_speaker/.train_0_10000_fa2_bs32_nw4_121.resume
+~~~
+
+materializer 会校验 resume metadata；不匹配时会把旧 resume quarantine 成
+`.resume.stale-...`，然后从 0 开始新 run。这是预期保护机制，但要区分“语义身份”和“执行参数”：
+
+- input range、roles、speaker set、provider/model/load semantics 改变时，resume 变 stale 是合理的。
+- batch_size、num_workers、prefetch、write_workers、write_prefetch、commit_samples 这类执行参数
+  不应改变 resume identity；anydataset 已调整为忽略这些 execution config。
+- 当前 Qwen-TTS run 为了保持老 resume 可用，load option 使用 `dtype=bfloat16`。改成
+  `torch_dtype=bfloat16` 会改变 provider state/fingerprint，并且 transformers 会提示
+  `torch_dtype` deprecated；除非决定重新物化或明确迁移 fingerprint，否则不要在正式 run 中切换。
+- 运行中的 Python 不会热加载 anydataset/workspace 的 git 更新；需要新逻辑生效时必须先停 job，再
+  `git pull --ff-only`，然后用同一语义参数 resume 验证。
+
 ## Monitoring
 
-运行中正式 store 先看 hidden resume，而不是等最终输出目录完成：
+运行中正式 store 先看 hidden resume，而不是等最终输出目录完成。不要把历史 PID 当成固定值；
+先用 wrapper 或脚本名定位当前进程，再看 log、resume 和 GPU：
 
 ~~~bash
 ssh -o IPQoS=none -o BatchMode=yes -o ConnectTimeout=30 121 'bash -lc '\''
-ps -p 3540737 -o pid,stat,etime,cmd || true
-tail -100 /mnt/pami202/zhuyin/dynamic/debug/qwen_tts_jobs/wmt19_qwen_tts_10k_opus_fa2_bs32_nw4_121_gpu3_20260731.log
+pgrep -af "prepare_wmt19_qwen_tts_role_speaker.py|qwen_role_speaker/base.sh" || true
+tail -100 /mnt/pami202/zhuyin/dynamic/debug/qwen_tts_jobs/*.log
 wc -l /mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_role_speaker/.train_0_10000_fa2_bs32_nw4_121.resume/fragments/.completed-indexes.jsonl 2>/dev/null || true
 nvidia-smi -i 3
 '\'''
