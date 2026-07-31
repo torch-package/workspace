@@ -69,6 +69,8 @@ LOCATION=fudan WORKSPACE_CONDA_ENV=py312 WORKSPACE_ENV_HOME=/mnt/<shared-root>/e
 - `WORKSPACE_CONDA_ENV` 是激活名，适合保持短名，例如 `py312` 或 `torch27-cu124`。
 - `WORKSPACE_ENV_HOME` 是该环境对应的 cache home；默认值为 `$DYNAMIC_HOME/env/$WORKSPACE_CONDA_ENV`。
 - `HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE`、`ANYTRAIN_HOME` 和 `TORCH_HOME` 默认从 `WORKSPACE_ENV_HOME` 派生。
+- `ANYDATASET_HOME` 默认指向 `$STATIC_HOME/anydataset`，用于跨机器复用稳定数据源
+  prepare/filter/cache；可通过环境变量显式覆盖。
 - job wrapper 可以选择 `CUDA_VISIBLE_DEVICES`，但不应根据 hostname 选择 conda env。
 
 如果共享 `/mnt` I/O 成为瓶颈，优先共享 package/cache 源，然后把实际环境同步到本机 SSD 或 job scratch 再激活本地副本。同步后的本地环境仍应保留同一个 capability family 名称，避免调用方依赖物理位置。
