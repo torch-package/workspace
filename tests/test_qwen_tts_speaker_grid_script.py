@@ -61,6 +61,12 @@ def test_parser_does_not_resolve_default_root_when_output_dirs_are_supplied(
 
     assert args.output_dir == output_dir
     assert args.export_dir == export_dir
+    assert args.audio_format == "opus"
+    assert args.opus_compression_level == 0.8
+    assert args.num_workers == 2
+    assert args.prefetch_factor == 2
+    assert args.write_workers == 2
+    assert args.write_prefetch == 4
 
 
 def test_writes_default_role_speaker_manifest(tmp_path: Path) -> None:

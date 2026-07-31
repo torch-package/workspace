@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import torch
-from anydataset import AnyDataset, Source, Spec
 from anydataset.dataset.collate import Batch
 from anydataset.provider.abc import AudioProvider
 from anydataset.provider.codec import CodecProvider
@@ -27,6 +26,7 @@ from zhuyin.datasets._qwen_tts_grid import (
 from zhuyin.datasets.qwen_tts_speech import (
     QwenCodec,
     qwen_tts_speaker_codec_grid,
+    qwen_tts_speaker_grid,
 )
 from zhuyin.env import context
 
@@ -87,10 +87,8 @@ class StoreDatasetFactory:
     root: Path
     split: str
 
-    def __call__(self) -> AnyDataset:
-        return AnyDataset(
-            Spec(source=Source.STORE, path=str(self.root), split=self.split)
-        )
+    def __call__(self) -> Any:
+        return qwen_tts_speaker_grid(root=self.root, split=self.split).cells
 
 
 @dataclass(frozen=True)
@@ -222,13 +220,32 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--codec", type=QwenCodec, choices=tuple(QwenCodec), required=True)
     parser.add_argument("--split", default="train")
     parser.add_argument("--devices", default="auto")
-    parser.add_argument("--max-shard-samples", type=int, default=100_000)
-    parser.add_argument("--batch-size", type=int, default=1)
-    parser.add_argument("--num-workers", type=int, default=0)
-    parser.add_argument("--read-prefetch", type=int)
-    parser.add_argument("--write-workers", type=int, default=1)
-    parser.add_argument("--write-prefetch", type=int)
-    return parser.parse_args(argv)
+    parser.add_argument("--max-shard-samples", type=_positive_int_arg, default=100_000)
+    parser.add_argument("--batch-size", type=_positive_int_arg, default=8)
+    parser.add_argument("--num-workers", type=_non_negative_int_arg, default=4)
+    parser.add_argument("--read-prefetch", type=_positive_int_arg, default=2)
+    parser.add_argument("--write-workers", type=_non_negative_int_arg, default=4)
+    parser.add_argument("--write-prefetch", type=_positive_int_arg, default=8)
+    args = parser.parse_args(argv)
+    if args.num_workers == 0:
+        args.read_prefetch = None
+    if args.write_workers == 0:
+        args.write_prefetch = None
+    return args
+
+
+def _positive_int_arg(value: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("value must be positive.")
+    return parsed
+
+
+def _non_negative_int_arg(value: str) -> int:
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("value must be non-negative.")
+    return parsed
 
 
 if __name__ == "__main__":

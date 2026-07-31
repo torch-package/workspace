@@ -35,6 +35,7 @@ from anydataset.types import (
     Role,
     Source,
     Spec,
+    TextView,
 )
 
 from zhuyin._compat import StrEnum
@@ -55,6 +56,10 @@ _FILTER_UNSET: Any = object()
 _LOCATION_FILTERS: Mapping[Location, str] = {
     Location.FUDAN: "speech_translation_v1",
 }
+_TEXT_VIEWS = (
+    (Role.SOURCE, Modality.TEXT, TextView.TEXT),
+    (Role.TARGET, Modality.TEXT, TextView.TEXT),
+)
 
 
 class Codec(StrEnum):
@@ -93,6 +98,30 @@ def wmt19_tts(
         root=root,
         split=split,
         filter=filter,
+    )
+
+
+def wmt19_tts_text(
+    *,
+    root: str | PathLike[str] | None = None,
+    split: str = "train",
+    filter: str | FilterPredicate | Sequence[str | FilterPredicate] | None = _FILTER_UNSET,
+) -> MapStyleABC:
+    """Return the WMT19 zh-en TTS text-only source/target dataset.
+
+    This opens the same logical store as :func:`wmt19_tts` while selecting only
+    source and target text views. It is intended for text-derived workflows such
+    as TTS synthesis that must not page large waveform/file payloads from NAS.
+    """
+
+    if root is None and location() is not Location.FUDAN:
+        _raise_unimplemented_location("wmt19_tts_text")
+    return _store_view(
+        store_dir=_TTS_STORE_DIR,
+        root=root,
+        split=split,
+        filter=filter,
+        views=_TEXT_VIEWS,
     )
 
 
@@ -174,6 +203,7 @@ def _store_view(
     split: str = "train",
     filter: object = _FILTER_UNSET,
     transforms=None,
+    views: tuple[tuple[Role, Modality, TextView], ...] | None = None,
 ) -> MapStyleABC:
     offline_name, online_preds = _filter(_resolve_filter(filter))
     resolved = dataset_root(root)
@@ -182,6 +212,7 @@ def _store_view(
         root=resolved,
         split=split,
         transforms=transforms,
+        views=views,
     )
     if offline_name is not None:
         dataset = _load_selection(
@@ -202,8 +233,16 @@ def _store_dataset(
     root: str | PathLike[str] | None = None,
     split: str = "train",
     transforms=None,
+    views: tuple[tuple[Role, Modality, TextView], ...] | None = None,
 ) -> AnyDataset:
     resolved = dataset_root(root)
+    if views is not None:
+        return AnyDataset.from_store(
+            resolved / store_dir,
+            split=split,
+            views=views,
+            transforms=transforms,
+        )
     return AnyDataset(
         Spec(source=Source.STORE, path=str(resolved / store_dir), split=split),
         transforms=transforms,

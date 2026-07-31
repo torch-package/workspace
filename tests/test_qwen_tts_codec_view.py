@@ -126,6 +126,25 @@ def test_codec_view_parser_has_no_fixed_speaker_filters(tmp_path: Path) -> None:
         )
 
 
+def test_codec_view_parser_uses_parallel_defaults(tmp_path: Path) -> None:
+    args = script.parse_args(
+        [
+            "--input-root",
+            str(tmp_path / "base"),
+            "--output-root",
+            str(tmp_path / "codec"),
+            "--codec",
+            "bicodec",
+        ]
+    )
+
+    assert args.batch_size == 8
+    assert args.num_workers == 4
+    assert args.read_prefetch == 2
+    assert args.write_workers == 4
+    assert args.write_prefetch == 8
+
+
 def _write_manifest(root: Path) -> None:
     entries = (
         (0, Role.SOURCE, "vivian"),

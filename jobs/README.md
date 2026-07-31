@@ -22,6 +22,11 @@ Common environment:
 | `DYNAMIC_HOME` | Resolved training/debug output root. |
 | `PYTHONPATH` | Prepends `workspace/src` and required `third_party` packages. |
 
+At Fudan, `STATIC_HOME` and `DYNAMIC_HOME` are shared location roots on `/mnt`,
+not per-server pami201/pami202 homes. Code checkout should also live on `/mnt`,
+with the default shared checkout at `$STATIC_HOME/repos/workspace`; only the
+selected conda environment is expected to differ by server.
+
 Root `jobs/env.sh` is the only shared workspace environment entry. It activates
 the selected conda environment, resolves `LOCATION` through `jobs/location.sh`
 when unset, and uses the resolved location to fill workspace paths, cache
@@ -99,8 +104,11 @@ jobs/qwen_tts/speaker_grid/smoke.sh
 
 WMT19 Qwen role-speaker preparation expands each selected WMT19 sample into
 source/target roles across two Qwen speakers. The default wrapper writes
-1000 WMT19 samples as 4000 flat generated-audio rows plus a role/speaker
-manifest under `$DYNAMIC_HOME/datasets/wmt19_qwen_tts_role_speaker/train_0_1000`:
+10,000 WMT19 samples as 40,000 flat generated-audio rows in Ogg/Opus plus a
+role/speaker manifest. At Fudan, the physical output defaults to
+`$STATIC_HOME/datasets/wmt19_qwen_tts_role_speaker/train_0_10000`
+through `$WMT19_QWEN_TTS_DATASETS_HOME`; other locations use
+`$STATIC_HOME/datasets`:
 
 ```bash
 jobs/wmt19_tts/qwen_role_speaker/base.sh

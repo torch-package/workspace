@@ -5,19 +5,33 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator, Sequence
 from enum import auto
+from io import BytesIO
 from os import PathLike
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
+import torch
 from anydataset import AnyDataset, Source, Spec
-from anydataset.dataset import MapStyleABC, SpeakerAudioGrid, SpeakerAudioRow, TextRef
-from anydataset.types import Lang, Modality, Role, Sample, TextItem, TextMeta
+from anydataset.dataset import MapStyleABC
+from anydataset.dataset.speaker import SpeakerAudioGrid, SpeakerAudioRow, TextRef
+from anydataset.types import (
+    AudioItem,
+    AudioView,
+    Lang,
+    Modality,
+    Role,
+    Sample,
+    TextItem,
+    TextMeta,
+)
 
 from zhuyin._compat import StrEnum
 from zhuyin.datasets._qwen_tts_grid import load_role_speaker_grid
-from zhuyin.env import dynamic_home
+from zhuyin.env import datasets_home
 
 QWEN_TTS_GRID_ROOT_ENV = "WMT19_QWEN_TTS_ROLE_SPEAKER_ROOT"
+DEFAULT_QWEN_TTS_GRID_VARIANT = "train_0_10000"
+_QWEN_TTS_DATASETS_HOME_ENV = "WMT19_QWEN_TTS_DATASETS_HOME"
 _CODEC_ROOT_ENVS = {
     "bicodec": "WMT19_QWEN_TTS_ROLE_SPEAKER_BICODEC_ROOT",
     "longcat": "WMT19_QWEN_TTS_ROLE_SPEAKER_LONGCAT_ROOT",
@@ -107,6 +121,7 @@ def _grid(
         row_specs=row_specs,
         speaker_count=len(speaker_ids),
         text_ref=text_ref,
+        audio_ref=audio_ref,
         source_lang=source_lang,
         target_lang=target_lang,
     )
@@ -127,6 +142,7 @@ class _LanguageCells(MapStyleABC):
         row_specs: tuple[SpeakerAudioRow, ...],
         speaker_count: int,
         text_ref: TextRef,
+        audio_ref: tuple[Role, Modality],
         source_lang: Lang,
         target_lang: Lang,
     ) -> None:
@@ -134,6 +150,7 @@ class _LanguageCells(MapStyleABC):
         self.row_specs = row_specs
         self.speaker_count = speaker_count
         self.text_ref = text_ref
+        self.audio_ref = audio_ref
         self.languages = {
             Role.SOURCE: source_lang,
             Role.TARGET: target_lang,
@@ -147,7 +164,7 @@ class _LanguageCells(MapStyleABC):
             index += len(self)
         if index < 0 or index >= len(self):
             raise IndexError(index)
-        sample = self.dataset[index]
+        sample = _decode_audio_file(self.dataset[index], self.audio_ref, index=index)
         role = self.row_specs[index // self.speaker_count].role
         language = self.languages.get(role)
         if language is None:
@@ -213,12 +230,65 @@ def _root(
             raise ValueError(f"{env} must not be empty.")
         return Path(value).expanduser()
     return (
-        dynamic_home()
-        / "datasets"
+        _datasets_root()
         / f"wmt19_qwen_tts_role_speaker{suffix}"
-        / "train_0_1000"
+        / DEFAULT_QWEN_TTS_GRID_VARIANT
     )
+
+
+def _datasets_root() -> Path:
+    value = os.environ.get(_QWEN_TTS_DATASETS_HOME_ENV)
+    if value is None:
+        return datasets_home()
+    if not value:
+        raise ValueError(f"{_QWEN_TTS_DATASETS_HOME_ENV} must not be empty.")
+    return Path(value).expanduser()
+
+
+def _decode_audio_file(
+    sample: Sample,
+    audio_ref: tuple[Role, Modality],
+    *,
+    index: int,
+) -> Sample:
+    audio = sample.get(audio_ref)
+    if not isinstance(audio, AudioItem) or AudioView.FILE not in audio.views:
+        return sample
+    if AudioView.WAVEFORM in audio.views:
+        raise ValueError(
+            f"Qwen TTS speaker cell {index} contains both file and waveform audio views."
+        )
+    payload = audio.views[AudioView.FILE]
+    if not isinstance(payload, bytes):
+        raise TypeError(f"Qwen TTS speaker cell {index} file view must contain bytes.")
+
+    soundfile = _soundfile()
+    try:
+        frames, sample_rate = soundfile.read(
+            BytesIO(payload),
+            dtype="float32",
+            always_2d=True,
+        )
+    except Exception as exc:
+        raise ValueError(f"Failed to decode Qwen TTS audio file at cell {index}.") from exc
+    waveform = torch.from_numpy(frames.T.copy())
+    views = {key: value for key, value in audio.views.items() if key is not AudioView.FILE}
+    views[AudioView.WAVEFORM] = (waveform, int(sample_rate))
+    result = dict(sample)
+    result[audio_ref] = AudioItem(views=views, meta=audio.meta)
+    return result
+
+
+def _soundfile() -> Any:
+    try:
+        import soundfile
+    except ImportError as exc:
+        raise ImportError("Opus Qwen TTS stores require soundfile>=0.13.1.") from exc
+    return soundfile
+
+
 __all__ = [
+    "DEFAULT_QWEN_TTS_GRID_VARIANT",
     "QwenCodec",
     "QWEN_TTS_GRID_ROOT_ENV",
     "qwen_tts_speaker_codec_grid",

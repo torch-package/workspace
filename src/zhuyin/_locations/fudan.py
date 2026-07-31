@@ -1,4 +1,9 @@
-"""Fudan workspace location defaults."""
+"""Fudan workspace location defaults.
+
+Fudan defaults live on shared ``/mnt`` storage. Individual servers may keep
+independent Python/conda environments, but workspace code and assets should
+resolve through mounted roots instead of local home directories.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +14,7 @@ from ._types import LocationProfile
 LOCATION = "fudan"
 STATIC_HOME = Path("/mnt/pami202/zhuyin")
 DYNAMIC_HOME = Path("/mnt/pami202/zhuyin/dynamic")
+CODE_HOME = STATIC_HOME / "repos"
 MARKER = Path("/mnt")
 
 
@@ -29,6 +35,7 @@ def markers() -> tuple[Path, ...]:
 
 __all__ = [
     "DYNAMIC_HOME",
+    "CODE_HOME",
     "LOCATION",
     "MARKER",
     "STATIC_HOME",

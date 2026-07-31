@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 import torch
-from anydataset.dataset import (
+from anydataset.dataset.speaker import (
     SpeakerAssignment,
     SpeakerAudioGrid,
     SpeakerCartesianDataset,
@@ -141,6 +141,11 @@ def test_materialize_qwen_tts_speech_builds_multi_ref_schema(
     assert dataset[0][target_ref].views[TextView.SPEAKERS] == "Ryan"
     assert isinstance(calls["write"]["provider_factory"], workflow.QwenProviderFactory)
     assert calls["write"]["devices"] == "cpu"
+    assert calls["init"]["num_workers"] == 4
+    assert calls["init"]["prefetch_factor"] == 2
+    assert calls["init"]["write_workers"] == 4
+    assert calls["init"]["write_prefetch"] == 8
+    assert calls["init"]["commit_samples"] == 64
 
 
 def test_materialize_qwen_tts_speaker_grid_keeps_source_index(
@@ -173,6 +178,38 @@ def test_materialize_qwen_tts_speaker_grid_keeps_source_index(
     dataset = calls["write"]["dataset_factory"]()
     assert dataset[0][text_ref].meta[TextMeta.SOURCE_INDEX] == 0
     assert dataset[1][text_ref].meta[TextMeta.SOURCE_INDEX] == 0
+
+
+def test_qwen_opus_encoder_writes_file_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: dict[str, Any] = {}
+
+    class FakeSoundFile:
+        @staticmethod
+        def write(target, frames, sample_rate: int, **kwargs: Any) -> None:
+            calls["shape"] = frames.shape
+            calls["sample_rate"] = sample_rate
+            calls["options"] = kwargs
+            target.write(b"encoded-opus")
+
+    monkeypatch.setattr(workflow, "_soundfile", lambda: FakeSoundFile)
+    item = AudioItem(
+        views={AudioView.WAVEFORM: (torch.ones(1, 8), 24_000)},
+    )
+
+    encoded = workflow._encode_opus(item, 0.5)
+
+    assert encoded.views == {AudioView.FILE: b"encoded-opus"}
+    assert calls == {
+        "shape": (8, 1),
+        "sample_rate": 24_000,
+        "options": {
+            "format": "OGG",
+            "subtype": "OPUS",
+            "compression_level": 0.5,
+        },
+    }
 
 
 def test_qwen_tts_speaker_grid_loader_returns_generic_grid(
@@ -271,6 +308,40 @@ def test_qwen_tts_speaker_grid_column_preserves_wmt_rows(
     assert block.speaker_ids == ("Vivian",)
     assert grid.cells[0][(Role.DEFAULT, Modality.TEXT)].meta[TextMeta.LANG] is Lang.ZH
     assert grid.cells[2][(Role.DEFAULT, Modality.TEXT)].meta[TextMeta.LANG] is Lang.EN
+
+
+def test_qwen_tts_speaker_grid_decodes_file_audio(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_role_speaker_manifest(tmp_path, ((0, Role.SOURCE, "Vivian"),))
+    cells = [
+        _flat_role_speaker_sample(
+            "hello",
+            source_index=0,
+            speaker_id="Vivian",
+            audio_view=AudioView.FILE,
+            audio_value=b"encoded-opus",
+        )
+    ]
+
+    class FakeSoundFile:
+        @staticmethod
+        def read(source, **kwargs: Any):
+            assert source.read() == b"encoded-opus"
+            assert kwargs == {"dtype": "float32", "always_2d": True}
+            return torch.arange(8, dtype=torch.float32).reshape(4, 2).numpy(), 24_000
+
+    monkeypatch.setattr(loader, "AnyDataset", lambda _spec: cells)
+    monkeypatch.setattr(loader, "_soundfile", lambda: FakeSoundFile)
+
+    sample = loader.qwen_tts_speaker_grid(root=tmp_path).cells[0]
+    audio = sample[Role.DEFAULT, Modality.AUDIO]
+    waveform, sample_rate = audio.views[AudioView.WAVEFORM]
+
+    assert set(audio.views) == {AudioView.WAVEFORM}
+    assert waveform.shape == (2, 4)
+    assert sample_rate == 24_000
 
 
 def test_qwen_tts_speaker_grid_loader_rejects_conflicting_language(

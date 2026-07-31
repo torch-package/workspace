@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
-from anydataset.dataset import SpeakerAudioRow
+from anydataset.dataset.speaker import SpeakerAudioRow
 from anydataset.types import Role
 
 ROLE_SPEAKER_MANIFEST_NAME = "role_speaker_manifest.jsonl"

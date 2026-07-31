@@ -2,24 +2,28 @@
 
 The script expands each WMT19 TTS sample into a flat set of Qwen TTS tasks:
 one task per selected text role and speaker id. For the default source/target
-roles and two speakers, 1000 WMT19 samples become 4000 generated audio rows.
+roles and two speakers, 10,000 WMT19 samples become 40,000 generated audio rows.
 
 The output store is intentionally flat for robust parallel materialization and
-resume. A side manifest records the source sample, role, and speaker for every
-flat row so downstream codec preparation can regroup rows by source_index.
+resume. Production defaults encode Ogg/Opus file payloads and expand 10,000
+WMT19 samples into 40,000 source/target-by-speaker rows. A side manifest records
+the source sample, role, and speaker for every flat row so downstream codec
+preparation can regroup rows by source_index.
 """
 
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import os
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from _qwen_tts_speech import QwenProviderFactory
+from _qwen_tts_speech import QWEN_AUDIO_FORMATS, QwenProviderFactory
 from _wmt19_tts_io import Stage, is_ready_store, ready_stage, store_sample_count, write_json
 from _wmt19_tts_io import stage as new_stage
 from _wmt19_tts_store import StoreFactory, resolve_root
@@ -28,10 +32,19 @@ from anydataset.store import ModalityMaterializer
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextReq, TextView
 
 from zhuyin.datasets.wmt19_tts import WMT19_TTS
-from zhuyin.env import context, dynamic_home
+from zhuyin.env import context, datasets_home
 
 DEFAULT_SPEAKERS = ("vivian", "ryan")
 DEFAULT_ROLES = (Role.SOURCE, Role.TARGET)
+DEFAULT_LIMIT = 10_000
+DEFAULT_BATCH_SIZE = 8
+DEFAULT_NUM_WORKERS = 4
+DEFAULT_PREFETCH_FACTOR = 2
+DEFAULT_WRITE_WORKERS = 4
+DEFAULT_WRITE_PREFETCH = 8
+DEFAULT_COMMIT_SAMPLES = 64
+DEFAULT_AUDIO_FORMAT = "opus"
+QWEN_TTS_DATASETS_HOME_ENV = "WMT19_QWEN_TTS_DATASETS_HOME"
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -57,45 +70,54 @@ def write_role_speaker_store(args: argparse.Namespace) -> Stage:
         return ready_stage("qwen_tts_role_speaker", args.output_dir)
 
     start = time.perf_counter()
-    ModalityMaterializer(
-        args.output_dir,
-        split=args.split,
-        max_shard_samples=args.max_shard_samples,
-        batch_size=args.batch_size,
-        num_workers=args.num_workers,
-        prefetch_factor=args.prefetch_factor,
-        write_workers=args.write_workers,
-        write_prefetch=args.write_prefetch,
-        keep_schema={
-            (Role.DEFAULT, Modality.TEXT): TextReq(
-                views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
-                meta=frozenset({TextMeta.SOURCE_INDEX}),
-            )
-        },
-        input_id=(
-            f"wmt19-qwen-role-speaker-{args.split}-"
-            f"{args.offset}-{args.limit}-"
-            f"{','.join(role.value for role in args.roles)}-"
-            f"{','.join(args.speaker_id)}"
-        ),
-        provider_id="qwen-tts-role-speaker",
-    ).write(
-        dataset_factory=RoleSpeakerDatasetFactory(
-            root=args.root,
+    try:
+        ModalityMaterializer(
+            args.output_dir,
             split=args.split,
-            offset=args.offset,
-            limit=args.limit,
-            roles=tuple(args.roles),
-            speaker_ids=tuple(args.speaker_id),
-        ),
-        provider_factory=QwenProviderFactory(
-            model=args.model,
-            default_language=args.language,
-            runtime_kwargs=runtime_kwargs(args),
-            load_options=load_options(args),
-        ),
-        devices=tuple(args.device) if args.device else args.devices,
-    )
+            max_shard_samples=args.max_shard_samples,
+            commit_samples=args.commit_samples,
+            batch_size=args.batch_size,
+            num_workers=args.num_workers,
+            prefetch_factor=args.prefetch_factor,
+            write_workers=args.write_workers,
+            write_prefetch=args.write_prefetch,
+            keep_schema={
+                (Role.DEFAULT, Modality.TEXT): TextReq(
+                    views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
+                    meta=frozenset({TextMeta.SOURCE_INDEX}),
+                )
+            },
+            input_id=(
+                f"wmt19-qwen-role-speaker-{args.split}-"
+                f"{args.offset}-{args.limit}-"
+                f"{','.join(role.value for role in args.roles)}-"
+                f"{','.join(args.speaker_id)}"
+            ),
+            provider_id=f"qwen-tts-role-speaker-{args.audio_format}",
+        ).write(
+            dataset_factory=RoleSpeakerDatasetFactory(
+                root=args.root,
+                split=args.split,
+                offset=args.offset,
+                limit=args.limit,
+                roles=tuple(args.roles),
+                speaker_ids=tuple(args.speaker_id),
+            ),
+            provider_factory=QwenProviderFactory(
+                model=args.model,
+                default_language=args.language,
+                runtime_kwargs=runtime_kwargs(args),
+                load_options=load_options(args),
+                audio_format=args.audio_format,
+                opus_compression_level=args.opus_compression_level,
+            ),
+            devices=tuple(args.device) if args.device else args.devices,
+        )
+    except OSError as exc:
+        if exc.errno == errno.ENOTEMPTY and is_ready_store(args.output_dir):
+            write_manifest(args)
+            return ready_stage("qwen_tts_role_speaker", args.output_dir)
+        raise
     write_manifest(args)
     return new_stage(
         "qwen_tts_role_speaker",
@@ -116,7 +138,7 @@ class RoleSpeakerDatasetFactory:
 
     def __call__(self) -> RoleSpeakerDataset:
         return RoleSpeakerDataset(
-            StoreFactory(self.root, self.split)(),
+            StoreFactory(self.root, self.split, text_only=True)(),
             offset=self.offset,
             limit=self.limit,
             roles=self.roles,
@@ -219,6 +241,7 @@ def write_manifest(args: argparse.Namespace) -> None:
         "source_count": source_count,
         "roles": [role.value for role in args.roles],
         "speaker_ids": list(args.speaker_id),
+        "audio_format": args.audio_format,
         "output_dir": str(args.output_dir),
         "flat_sample_count": total,
         "entries": entries,
@@ -234,7 +257,7 @@ def write_manifest(args: argparse.Namespace) -> None:
 
 
 def role_speaker_source_count(args: argparse.Namespace) -> int:
-    dataset = StoreFactory(args.root, args.split)()
+    dataset = StoreFactory(args.root, args.split, text_only=True)()
     available = max(0, len(dataset) - args.offset)
     return min(args.limit, available)
 
@@ -259,6 +282,13 @@ def run_config(args: argparse.Namespace) -> dict[str, Any]:
         "speaker_ids": list(args.speaker_id),
         "devices": tuple(args.device) if args.device else args.devices,
         "batch_size": args.batch_size,
+        "num_workers": args.num_workers,
+        "prefetch_factor": args.prefetch_factor,
+        "write_workers": args.write_workers,
+        "write_prefetch": args.write_prefetch,
+        "commit_samples": args.commit_samples,
+        "audio_format": args.audio_format,
+        "opus_compression_level": args.opus_compression_level,
         "model": args.model,
         "language": args.language,
     }
@@ -292,21 +322,48 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--split", default="train")
     parser.add_argument("--offset", type=_non_negative_int_arg, default=0)
-    parser.add_argument("--limit", type=_positive_int_arg, default=1000)
+    parser.add_argument("--limit", type=_positive_int_arg, default=DEFAULT_LIMIT)
     parser.add_argument("--role", action="append", type=_role, default=None)
     parser.add_argument("--speaker-id", action="append", type=_non_empty_str, default=None)
     parser.add_argument("--model", default=None)
     parser.add_argument("--language", default="Auto")
-    parser.add_argument("--batch-size", type=_positive_int_arg, default=4)
-    parser.add_argument("--num-workers", type=_non_negative_int_arg, default=0)
-    parser.add_argument("--prefetch-factor", type=_positive_int_arg, default=None)
-    parser.add_argument("--write-workers", type=_non_negative_int_arg, default=1)
-    parser.add_argument("--write-prefetch", type=_positive_int_arg, default=None)
+    parser.add_argument("--audio-format", choices=QWEN_AUDIO_FORMATS, default=DEFAULT_AUDIO_FORMAT)
+    parser.add_argument(
+        "--opus-compression-level",
+        type=_unit_interval_arg,
+        default=0.8,
+    )
+    parser.add_argument("--batch-size", type=_positive_int_arg, default=DEFAULT_BATCH_SIZE)
+    parser.add_argument(
+        "--num-workers",
+        type=_non_negative_int_arg,
+        default=DEFAULT_NUM_WORKERS,
+    )
+    parser.add_argument(
+        "--prefetch-factor",
+        type=_positive_int_arg,
+        default=DEFAULT_PREFETCH_FACTOR,
+    )
+    parser.add_argument(
+        "--write-workers",
+        type=_non_negative_int_arg,
+        default=DEFAULT_WRITE_WORKERS,
+    )
+    parser.add_argument(
+        "--write-prefetch",
+        type=_positive_int_arg,
+        default=DEFAULT_WRITE_PREFETCH,
+    )
     parser.add_argument("--max-shard-samples", type=_positive_int_arg, default=100_000)
+    parser.add_argument(
+        "--commit-samples",
+        type=_positive_int_arg,
+        default=DEFAULT_COMMIT_SAMPLES,
+    )
     parser.add_argument("--devices", default="auto")
     parser.add_argument("--device", action="append", type=_non_empty_str, default=None)
     parser.add_argument("--device-map", default=None)
-    parser.add_argument("--dtype", default=None)
+    parser.add_argument("--dtype", default="bfloat16")
     parser.add_argument("--attn-implementation", default=None)
     parser.add_argument("--top-k", type=int, default=None)
     parser.add_argument("--top-p", type=float, default=None)
@@ -320,12 +377,24 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         args.speaker_id = list(DEFAULT_SPEAKERS)
     if args.output_dir is None:
         args.output_dir = (
-            dynamic_home()
-            / "datasets"
+            _qwen_tts_datasets_home()
             / "wmt19_qwen_tts_role_speaker"
             / f"{args.split}_{args.offset}_{args.limit}"
         )
+    if args.num_workers == 0:
+        args.prefetch_factor = None
+    if args.write_workers == 0:
+        args.write_prefetch = None
     return args
+
+
+def _qwen_tts_datasets_home() -> Path:
+    value = os.environ.get(QWEN_TTS_DATASETS_HOME_ENV)
+    if value is None:
+        return datasets_home()
+    if not value:
+        raise ValueError(f"{QWEN_TTS_DATASETS_HOME_ENV} must not be empty.")
+    return Path(value).expanduser()
 
 
 def _role(value: str) -> Role:
@@ -403,6 +472,13 @@ def _non_empty_str(value: str) -> str:
     if value == "":
         raise argparse.ArgumentTypeError("value must be non-empty.")
     return value
+
+
+def _unit_interval_arg(value: str) -> float:
+    parsed = float(value)
+    if not 0.0 <= parsed <= 1.0:
+        raise argparse.ArgumentTypeError("value must be between 0 and 1.")
+    return parsed
 
 
 if __name__ == "__main__":

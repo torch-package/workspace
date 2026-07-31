@@ -4,22 +4,30 @@ set -euo pipefail
 JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
-export HF_HOME="${HF_HOME:-${STATIC_HOME}/huggingface}"
-export HF_HUB_CACHE="${HF_HUB_CACHE:-${HF_HOME}/hub}"
-export HF_DATASETS_CACHE="${HF_DATASETS_CACHE:-${HF_HOME}/datasets}"
-export ANYTRAIN_HOME="${ANYTRAIN_HOME:-${STATIC_HOME}/.anytrain}"
-export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,6}"
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1}"
 
-OUTPUT_DIR="${WMT19_QWEN_TTS_ROLE_SPEAKER_ROOT:-${DYNAMIC_HOME}/datasets/wmt19_qwen_tts_role_speaker/train_0_1000}"
+OFFSET="${WMT19_QWEN_TTS_OFFSET:-0}"
+LIMIT="${WMT19_QWEN_TTS_LIMIT:-10000}"
+DATASET_VARIANT="train_${OFFSET}_${LIMIT}"
+OUTPUT_DIR="${WMT19_QWEN_TTS_ROLE_SPEAKER_ROOT:-${WMT19_QWEN_TTS_DATASETS_HOME}/wmt19_qwen_tts_role_speaker/${DATASET_VARIANT}}"
+export WMT19_QWEN_TTS_ROLE_SPEAKER_ROOT="$OUTPUT_DIR"
 
 cd "$WORKSPACE_ROOT"
 
 "$WORKSPACE_PYTHON" scripts/prepare_wmt19_qwen_tts_role_speaker.py \
   --output-dir "$OUTPUT_DIR" \
-  --limit "${WMT19_QWEN_TTS_LIMIT:-1000}" \
+  --offset "$OFFSET" \
+  --limit "$LIMIT" \
   --speaker-id "${WMT19_QWEN_TTS_SPEAKER_A:-vivian}" \
   --speaker-id "${WMT19_QWEN_TTS_SPEAKER_B:-ryan}" \
-  --batch-size "${WMT19_QWEN_TTS_BATCH_SIZE:-4}" \
+  --audio-format "${WMT19_QWEN_TTS_AUDIO_FORMAT:-opus}" \
+  --opus-compression-level "${WMT19_QWEN_TTS_OPUS_COMPRESSION_LEVEL:-0.8}" \
+  --batch-size "${WMT19_QWEN_TTS_BATCH_SIZE:-8}" \
+  --num-workers "${WMT19_QWEN_TTS_NUM_WORKERS:-4}" \
+  --prefetch-factor "${WMT19_QWEN_TTS_PREFETCH_FACTOR:-2}" \
+  --write-workers "${WMT19_QWEN_TTS_WRITE_WORKERS:-4}" \
+  --write-prefetch "${WMT19_QWEN_TTS_WRITE_PREFETCH:-8}" \
+  --commit-samples "${WMT19_QWEN_TTS_COMMIT_SAMPLES:-64}" \
   --devices "${WMT19_QWEN_TTS_DEVICES:-auto}" \
   --dtype "${WMT19_QWEN_TTS_DTYPE:-bfloat16}" \
   "$@"

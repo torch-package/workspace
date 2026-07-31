@@ -56,6 +56,7 @@ materialize_qwen_tts_speaker_grid(
     speaker_ids=("vivian", "ryan"),
     output_dir="/data/qwen_tts_speaker_grid",
     split="train",
+    audio_format="opus",
 )
 ```
 
@@ -75,9 +76,23 @@ WMT19 source/target 的语言不重复写入物理 speaker store。workspace loa
 在逻辑 cell 上恢复 `TextMeta.LANG`；默认 source 为 `Lang.ZH`、target 为 `Lang.EN`，也可通过
 `source_lang` / `target_lang` 显式覆盖。物理 store 已存在但与 manifest role 冲突的语言会明确失败。
 
-`materialize_qwen_tts_speaker_grid()` 只负责物化 waveform store；可读取的逻辑 grid 还必须有
+`materialize_qwen_tts_speaker_grid()` 只负责物化 audio store；可读取的逻辑 grid 还必须有
 同目录的 `role_speaker_manifest.jsonl`。WMT19 role-speaker prepare 入口和 standalone smoke
 入口都会写这份 manifest。
+
+正式 WMT19/Qwen 入口默认把 Qwen 输出编码为 Ogg/Opus，并作为 `AudioView.FILE` 存入
+anydataset store，避免把 float waveform 直接写盘。`qwen_tts_speaker_grid()` 会在 cell 读取时
+透明解码并恢复标准 `AudioView.WAVEFORM`，所以训练和 grid API 不需要区分物理格式；codec
+物化也通过同一 flat cells 读取。默认压缩级别 0.8 在现有 Qwen 样本上约为 58 kbps；Opus
+编解码依赖 `soundfile>=0.13.1`。
+
+默认规模是 10,000 条 WMT19 样本，source/target × vivian/ryan 后得到 40,000 条 flat audio。
+默认并行参数为 batch size 8、4 个读取 worker、prefetch 2、4 个写 worker 和写 prefetch 8；
+显存不足时优先降低 batch size，CPU 或 NAS 压力过大时再降低 worker。
+
+路径解析优先使用各 view 的 `WMT19_QWEN_TTS_ROLE_SPEAKER*_ROOT`；没有显式 root 时，
+使用 `$WMT19_QWEN_TTS_DATASETS_HOME/wmt19_qwen_tts_role_speaker*/train_0_10000`，再回退到
+`datasets_home()`。复旦 job 在 `jobs/env.sh` 中把前者默认设为 `$STATIC_HOME/datasets`。
 
 ## Grid Loader
 
@@ -165,8 +180,8 @@ codec 是同一逻辑 speaker grid 的另一个 audio view，不是独立 fixed-
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
 python scripts/prepare_qwen_tts_codec_view.py \
   --codec bicodec \
-  --input-root /data/wmt19_qwen_tts_role_speaker/train_0_1000 \
-  --output-root /data/wmt19_qwen_tts_role_speaker_bicodec/train_0_1000
+  --input-root /data/wmt19_qwen_tts_role_speaker/train_0_10000 \
+  --output-root /data/wmt19_qwen_tts_role_speaker_bicodec/train_0_10000
 ```
 
 正式 LongCat 和 BiCodec job 使用同一入口：

@@ -147,8 +147,8 @@ workspace/notebooks/datasets/wmt19_tts.ipynb
 存量 v1 store 使用 anydataset 的离线迁移入口生成独立副本：
 
 ```bash
-ROOT=/mnt/pami202/zhuyin/datasets/wmt19_tts
-STAGING=/mnt/pami202/zhuyin/datasets/wmt19_tts-schema-v2-staging
+ROOT=$STATIC_HOME/datasets/wmt19_tts
+STAGING=$STATIC_HOME/datasets/wmt19_tts-schema-v2-staging
 
 PYTHONPATH=../third_party/anydataset/src \
 python -m anydataset.store.maintenance migrate \
@@ -190,7 +190,7 @@ jobs/wmt19_tts/base.sh
 
 ```bash
 jobs/wmt19_tts/base.sh \
-  --root /mnt/pami201/zhuyin/datasets/wmt19_tts_chunks/chunk-000000 \
+  --root $STATIC_HOME/datasets/wmt19_tts_chunks/chunk-000000 \
   --offset 0 \
   --limit 10000 \
   --cleanup-work

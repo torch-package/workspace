@@ -67,6 +67,16 @@ def test_fudan_location_profile_matches_location_file() -> None:
     assert env.Location.FUDAN.dynamic_home == fudan.DYNAMIC_HOME
 
 
+def test_fudan_defaults_are_shared_mnt_roots() -> None:
+    assert fudan.STATIC_HOME == Path("/mnt/pami202/zhuyin")
+    assert fudan.DYNAMIC_HOME == Path("/mnt/pami202/zhuyin/dynamic")
+    assert fudan.CODE_HOME == fudan.STATIC_HOME / "repos"
+    assert all(
+        str(path).startswith("/mnt/")
+        for path in (fudan.STATIC_HOME, fudan.DYNAMIC_HOME, fudan.CODE_HOME)
+    )
+
+
 @pytest.mark.parametrize(
     "item",
     [env.Location.FUDAN, env.Location.HZ, env.Location.US],
@@ -356,3 +366,14 @@ def test_jobs_env_excludes_downstream_project_and_device_defaults() -> None:
     assert "CUDA_VISIBLE_DEVICES" not in source
     assert "HF_HOME" in source
     assert "DYNAMIC_HOME" in source
+
+
+def test_jobs_env_centralizes_environment_cache_homes() -> None:
+    source = (Path(__file__).parents[1] / "jobs" / "env.sh").read_text()
+
+    assert 'export WORKSPACE_ENV_HOME="${WORKSPACE_ENV_HOME:-${DYNAMIC_HOME}/env/${WORKSPACE_CONDA_ENV}}"' in source
+    assert 'export HF_HOME="${HF_HOME:-${WORKSPACE_ENV_HOME}/huggingface}"' in source
+    assert 'export ANYTRAIN_HOME="${ANYTRAIN_HOME:-${WORKSPACE_ENV_HOME}/anytrain}"' in source
+    assert 'export TORCH_HOME="${TORCH_HOME:-${WORKSPACE_ENV_HOME}/torch}"' in source
+    assert "/mnt/pami201/zhuyin/datasets/wmt19_tts_chunks_500k" in source
+    assert "/mnt/pami201/zhuyin/datasets" in source

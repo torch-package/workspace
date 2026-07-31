@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from anydataset.types import AudioMeta, Modality, Role
 
+from zhuyin._locations import fudan
 from zhuyin.datasets.common_voice import common_voice, dataset_root
 from zhuyin.env import context
 
@@ -86,7 +87,7 @@ def test_dataset_root_defaults_to_fudan(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(Path, "exists", lambda _path: False)
 
     with pytest.warns(RuntimeWarning, match="STATIC_HOME"):
-        assert dataset_root() == Path("/mnt/pami202/zhuyin/datasets/common_voice")
+        assert dataset_root() == fudan.STATIC_HOME / "datasets/common_voice"
 
     assert "STATIC_HOME" not in os.environ
 

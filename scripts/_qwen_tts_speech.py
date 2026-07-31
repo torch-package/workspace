@@ -3,22 +3,35 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from anydataset.dataset import (
+import torch
+from anydataset.dataset.speaker import (
     SpeakerCartesianDataset,
     SpeakerIdDataset,
     TextRef,
 )
 from anydataset.provider import QwenTTSProvider
 from anydataset.store import ModalityMaterializer
-from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextReq, TextView
+from anydataset.types import (
+    AudioItem,
+    AudioView,
+    Modality,
+    Role,
+    Sample,
+    TextItem,
+    TextMeta,
+    TextReq,
+    TextView,
+)
 
 if TYPE_CHECKING:
-    from anydataset.dataset import SpeakerAssignment
+    from anydataset.dataset.speaker import SpeakerAssignment
 
 DatasetFactory = Callable[[], Any]
+QWEN_AUDIO_FORMATS = ("waveform", "opus")
 
 
 class SelectedTextDataset:
@@ -91,24 +104,61 @@ class QwenProviderFactory:
         default_instruct: str | None = None,
         runtime_kwargs: Mapping[str, object] | None = None,
         load_options: Mapping[str, object] | None = None,
+        audio_format: str = "waveform",
+        opus_compression_level: float = 0.8,
     ) -> None:
         self.model = model
         self.default_language = default_language
         self.default_instruct = default_instruct
         self.runtime_kwargs = None if runtime_kwargs is None else dict(runtime_kwargs)
         self.load_options = {} if load_options is None else dict(load_options)
+        if audio_format not in QWEN_AUDIO_FORMATS:
+            raise ValueError(f"audio_format must be one of: {', '.join(QWEN_AUDIO_FORMATS)}.")
+        if not 0.0 <= opus_compression_level <= 1.0:
+            raise ValueError("opus_compression_level must be between 0 and 1.")
+        self.audio_format = audio_format
+        self.opus_compression_level = opus_compression_level
 
-    def __call__(self, device: str) -> QwenTTSProvider:
+    def __call__(self, device: str) -> Any:
         load_options = dict(self.load_options)
         if "device_map" not in load_options:
             load_options["device_map"] = device
-        return QwenTTSProvider(
+        provider = QwenTTSProvider(
             self.model,
             default_language=self.default_language,
             default_instruct=self.default_instruct,
             runtime_kwargs=self.runtime_kwargs,
             **load_options,
         )
+        if self.audio_format == "waveform":
+            return provider
+        return QwenOpusProvider(
+            provider,
+            compression_level=self.opus_compression_level,
+        )
+
+
+class QwenOpusProvider:
+    """Encode Qwen waveform outputs as Ogg/Opus file payloads."""
+
+    output = AudioView.FILE
+    batch_only = True
+
+    def __init__(self, provider: QwenTTSProvider, *, compression_level: float) -> None:
+        self.provider = provider
+        self.compression_level = compression_level
+
+    def __call__(self, views: Mapping[Any, Any]) -> AudioItem:
+        return _encode_opus(self.provider(views), self.compression_level)
+
+    def call_batch(self, batch: Any) -> Any:
+        outputs = self.provider.call_batch(batch)
+        if isinstance(outputs, Mapping):
+            return {
+                ref: tuple(_encode_opus(item, self.compression_level) for item in items)
+                for ref, items in outputs.items()
+            }
+        return tuple(_encode_opus(item, self.compression_level) for item in outputs)
 
 
 def materialize_qwen_tts_speech(
@@ -122,8 +172,14 @@ def materialize_qwen_tts_speech(
     default_instruct: str | None = None,
     runtime_kwargs: Mapping[str, object] | None = None,
     load_options: Mapping[str, object] | None = None,
+    audio_format: str = "waveform",
+    opus_compression_level: float = 0.8,
     batch_size: int = 8,
-    num_workers: int = 0,
+    num_workers: int = 4,
+    prefetch_factor: int | None = 2,
+    write_workers: int = 4,
+    write_prefetch: int | None = 8,
+    commit_samples: int = 64,
     devices: Any = "auto",
 ) -> Path:
     """Materialize audio for every explicitly assigned text reference."""
@@ -133,6 +189,10 @@ def materialize_qwen_tts_speech(
         split=split,
         batch_size=batch_size,
         num_workers=num_workers,
+        prefetch_factor=prefetch_factor,
+        write_workers=write_workers,
+        write_prefetch=write_prefetch,
+        commit_samples=commit_samples,
         keep_schema=_text_schema(assignments),
     ).write(
         dataset_factory=SpeakerDatasetFactory(
@@ -145,6 +205,8 @@ def materialize_qwen_tts_speech(
             default_instruct=default_instruct,
             runtime_kwargs=runtime_kwargs,
             load_options=load_options,
+            audio_format=audio_format,
+            opus_compression_level=opus_compression_level,
         ),
         devices=devices,
     )
@@ -162,8 +224,14 @@ def materialize_qwen_tts_speaker_grid(
     default_instruct: str | None = None,
     runtime_kwargs: Mapping[str, object] | None = None,
     load_options: Mapping[str, object] | None = None,
+    audio_format: str = "waveform",
+    opus_compression_level: float = 0.8,
     batch_size: int = 8,
-    num_workers: int = 0,
+    num_workers: int = 4,
+    prefetch_factor: int | None = 2,
+    write_workers: int = 4,
+    write_prefetch: int | None = 8,
+    commit_samples: int = 64,
     devices: Any = "auto",
 ) -> Path:
     """Materialize every speaker id for one selected text reference."""
@@ -173,6 +241,10 @@ def materialize_qwen_tts_speaker_grid(
         split=split,
         batch_size=batch_size,
         num_workers=num_workers,
+        prefetch_factor=prefetch_factor,
+        write_workers=write_workers,
+        write_prefetch=write_prefetch,
+        commit_samples=commit_samples,
         keep_schema={
             text_ref: TextReq(
                 views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
@@ -191,6 +263,8 @@ def materialize_qwen_tts_speaker_grid(
             default_instruct=default_instruct,
             runtime_kwargs=runtime_kwargs,
             load_options=load_options,
+            audio_format=audio_format,
+            opus_compression_level=opus_compression_level,
         ),
         devices=devices,
     )
@@ -207,8 +281,49 @@ def _text_schema(
     }
 
 
+def _encode_opus(item: AudioItem, compression_level: float) -> AudioItem:
+    value = item.views.get(AudioView.WAVEFORM)
+    if not isinstance(value, tuple) or len(value) != 2:
+        raise TypeError("Qwen Opus encoding requires a waveform view.")
+    waveform, sample_rate = value
+    if not isinstance(waveform, torch.Tensor):
+        waveform = torch.as_tensor(waveform)
+    if waveform.ndim == 1:
+        waveform = waveform.unsqueeze(0)
+    if waveform.ndim != 2:
+        raise ValueError("Qwen waveform must have shape [channel, time].")
+    if not isinstance(sample_rate, int) or isinstance(sample_rate, bool) or sample_rate <= 0:
+        raise ValueError("Qwen waveform sample rate must be a positive integer.")
+
+    soundfile = _soundfile()
+    payload = BytesIO()
+    soundfile.write(
+        payload,
+        waveform.detach()
+        .to(device="cpu", dtype=torch.float32)
+        .clamp(-1.0, 1.0)
+        .transpose(0, 1)
+        .numpy(),
+        sample_rate,
+        format="OGG",
+        subtype="OPUS",
+        compression_level=compression_level,
+    )
+    return AudioItem(views={AudioView.FILE: payload.getvalue()}, meta=item.meta)
+
+
+def _soundfile() -> Any:
+    try:
+        import soundfile
+    except ImportError as exc:
+        raise ImportError("Opus Qwen TTS stores require soundfile>=0.13.1.") from exc
+    return soundfile
+
+
 __all__ = [
     "QwenProviderFactory",
+    "QwenOpusProvider",
+    "QWEN_AUDIO_FORMATS",
     "SelectedTextDataset",
     "SpeakerDatasetFactory",
     "SpeakerGridDatasetFactory",

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
-from _qwen_tts_speech import materialize_qwen_tts_speaker_grid
+from _qwen_tts_speech import QWEN_AUDIO_FORMATS, materialize_qwen_tts_speaker_grid
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample, TextItem, TextView
 
 from zhuyin.datasets._qwen_tts_grid import ROLE_SPEAKER_MANIFEST_NAME
@@ -43,9 +43,15 @@ def main(argv: Sequence[str] | None = None) -> None:
             model=args.model,
             default_language=args.language,
             batch_size=args.batch_size,
+            num_workers=args.num_workers,
+            prefetch_factor=args.prefetch_factor,
+            write_workers=args.write_workers,
+            write_prefetch=args.write_prefetch,
             devices=args.devices,
             load_options=_load_options(args),
             runtime_kwargs=_runtime_kwargs(args),
+            audio_format=args.audio_format,
+            opus_compression_level=args.opus_compression_level,
         )
         write_role_speaker_manifest(
             args.output_dir,
@@ -182,7 +188,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--split", default="train")
     parser.add_argument("--model", default=None)
     parser.add_argument("--language", default="Auto")
+    parser.add_argument("--audio-format", choices=QWEN_AUDIO_FORMATS, default="opus")
+    parser.add_argument("--opus-compression-level", type=_unit_interval, default=0.8)
     parser.add_argument("--batch-size", type=_positive_int, default=2)
+    parser.add_argument("--num-workers", type=_non_negative_int, default=2)
+    parser.add_argument("--prefetch-factor", type=_positive_int, default=2)
+    parser.add_argument("--write-workers", type=_non_negative_int, default=2)
+    parser.add_argument("--write-prefetch", type=_positive_int, default=4)
     parser.add_argument("--devices", default="auto")
     parser.add_argument("--device-map", default=None)
     parser.add_argument("--dtype", default=None)
@@ -206,6 +218,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         raise ValueError("at least one --text is required.")
     if not args.speaker_id:
         raise ValueError("at least one --speaker-id is required.")
+    if args.num_workers == 0:
+        args.prefetch_factor = None
+    if args.write_workers == 0:
+        args.write_prefetch = None
     return args
 
 
@@ -242,6 +258,20 @@ def _positive_int(value: str) -> int:
     parsed = int(value)
     if parsed <= 0:
         raise argparse.ArgumentTypeError("value must be positive.")
+    return parsed
+
+
+def _non_negative_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("value must be non-negative.")
+    return parsed
+
+
+def _unit_interval(value: str) -> float:
+    parsed = float(value)
+    if not 0.0 <= parsed <= 1.0:
+        raise argparse.ArgumentTypeError("value must be between 0 and 1.")
     return parsed
 
 

@@ -59,7 +59,7 @@ docs/
 `zhuyin.env` 是机器相关公开信息的唯一所有者，并从私有
 `src/zhuyin/_locations/fudan.py` 读取当前已实现 location 的本地配置，包括：
 
-- `Location.FUDAN` 的 `STATIC_HOME`、`DYNAMIC_HOME` 默认值。
+- `Location.FUDAN` 的 location-wide `STATIC_HOME`、`DYNAMIC_HOME` 默认值。
 - Fudan 自动探测所需的文件系统 marker。
 - `context()`、`location()`、`static_home()`、`dynamic_home()` 和 `datasets_home()`。
 
@@ -68,6 +68,12 @@ docs/
 
 数据集 export、模型 checkpoint 等具体资产路径不属于 `zhuyin.env`；它们由对应 loader 或
 资源模块根据 workspace root 解析。
+
+Fudan 的默认 home 和代码 checkout 都应位于共享 `/mnt` 树下，允许使用 pami201/pami202
+这类共享挂载前缀；不要落到单台服务器本地 home。当前代码默认放在 `$STATIC_HOME/repos/workspace`。
+`HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE`、`ANYTRAIN_HOME` 和 `TORCH_HOME` 属于
+runtime/cache 环境，由 `jobs/env.sh` 按 `$WORKSPACE_ENV_HOME` 统一派生，默认跟随
+`$DYNAMIC_HOME/env/$WORKSPACE_CONDA_ENV`，不在具体 job wrapper 中重复定义。
 
 环境函数按以下顺序纯解析路径：
 
