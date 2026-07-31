@@ -1,47 +1,16 @@
 from __future__ import annotations
 
-import argparse
-import importlib.util
 import json
-import sys
-from collections.abc import Mapping, Sequence
 from pathlib import Path
-from types import ModuleType
-from typing import Any, Protocol, cast
+from typing import cast
 
 import pytest
 import torch
 from anydataset.types import AudioView, Modality, Role, TextMeta, TextView
-from anytrain.codec import SemanticAcousticCodes
+from anytrain.codec import SemanticAcousticCodec, SemanticAcousticCodes
 
-from zhuyin.datasets.qwen_tts_speech import QwenCodec
-
-SCRIPTS_DIR = Path(__file__).parents[1] / "scripts"
-SCRIPT_PATH = SCRIPTS_DIR / "prepare_qwen_tts_codec_view.py"
-sys.path.insert(0, str(SCRIPTS_DIR))
-
-
-class _CodecScript(Protocol):
-    BiCodecProvider: type
-
-    def parse_args(self, argv: Sequence[str] | None = None) -> argparse.Namespace: ...
-
-    def prepare_codec_view(self, args: argparse.Namespace) -> Path: ...
-
-    def flat_text_schema(self) -> Mapping[Any, Any]: ...
-
-
-def _load_script() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("prepare_qwen_tts_codec_view", SCRIPT_PATH)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"failed to load script: {SCRIPT_PATH}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-script = cast(_CodecScript, cast(object, _load_script()))
+from scripts import prepare_qwen_tts_codec_view as script
+from zhuyin.datasets.wmt19 import qwen_tts
 
 
 def test_bicodec_provider_writes_structured_audio_view() -> None:
@@ -54,7 +23,7 @@ def test_bicodec_provider_writes_structured_audio_view() -> None:
                 acoustic=torch.tensor([[[3], [4], [5]]]),
             )
 
-    provider = script.BiCodecProvider(FakeCodec())
+    provider = script.BiCodecProvider(cast(SemanticAcousticCodec, FakeCodec()))
 
     value = provider({AudioView.WAVEFORM: (torch.ones(1, 4), 16_000)})
 
@@ -75,32 +44,164 @@ def test_ready_codec_view_copies_and_validates_grid_manifest(
     (output_root / "manifest.json").write_text("{}", encoding="utf-8")
     (output_root / "_READY").touch()
     calls: list[dict[str, object]] = []
-    module = cast(ModuleType, cast(object, script))
+    selections: list[tuple[int, str | None]] = []
+    loads: list[AudioView | None] = []
+
+    class FakeSelection:
+        @staticmethod
+        def load(*, view: AudioView | None = None) -> object:
+            loads.append(view)
+            return object()
+
+    class FakeGrid:
+        cells = [object()]
+        flat_sample_count = 1
+        speaker_ids = ("vivian",)
+        roles = (Role.SOURCE,)
+
+        @staticmethod
+        def __len__() -> int:
+            return 1
+
+        @staticmethod
+        def select(
+            *,
+            text: int,
+            speaker: str | None = None,
+        ) -> FakeSelection:
+            selections.append((text, speaker))
+            return FakeSelection()
+
+    class FakeView:
+        @staticmethod
+        def load() -> FakeGrid:
+            return FakeGrid()
+
+    class FailingMaterializer:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            raise AssertionError("ready codec view should not be rematerialized")
+
+    monkeypatch.setattr(script, "ViewMaterializer", FailingMaterializer)
     monkeypatch.setattr(
-        module,
-        "qwen_tts_speaker_codec_grid",
-        lambda **kwargs: calls.append(kwargs),
+        qwen_tts,
+        "speaker_grid",
+        lambda **kwargs: calls.append(kwargs) or FakeView(),
     )
+
+    output = script.materialize_qwen_tts_codec_grid(
+        input_root=input_root,
+        output_root=output_root,
+        codec="bicodec",
+    )
+
+    assert output == output_root
+    assert (output_root / "speaker_grid_manifest.jsonl").read_bytes() == (
+        input_root / "speaker_grid_manifest.jsonl"
+    ).read_bytes()
+    assert calls == [
+        {"codec": qwen_tts.Codec.BICODEC, "root": output_root, "split": "train"}
+    ]
+    assert selections == [(0, "vivian")]
+    assert loads == [AudioView.BICODEC]
+
+
+def test_prepare_codec_view_delegates_to_typed_workflow(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+    def fake_materialize(**kwargs: object) -> Path:
+        calls.append(kwargs)
+        return tmp_path / "codec"
+
+    monkeypatch.setattr(script, "materialize_qwen_tts_codec_grid", fake_materialize)
     args = script.parse_args(
         [
             "--input-root",
-            str(input_root),
+            str(tmp_path / "base"),
             "--output-root",
-            str(output_root),
+            str(tmp_path / "codec"),
             "--codec",
-            "bicodec",
+            "longcat",
         ]
     )
 
-    output = script.prepare_codec_view(args)
-
-    assert output == output_root
-    assert (output_root / "role_speaker_manifest.jsonl").read_bytes() == (
-        input_root / "role_speaker_manifest.jsonl"
-    ).read_bytes()
+    assert script.prepare_codec_view(args) == tmp_path / "codec"
     assert calls == [
-        {"codec": QwenCodec.BICODEC, "root": output_root, "split": "train"}
+        {
+            "input_root": tmp_path / "base",
+            "output_root": tmp_path / "codec",
+            "codec": qwen_tts.Codec.LONGCAT,
+            "split": "train",
+            "devices": "auto",
+            "max_shard_samples": 100_000,
+            "batch_size": 8,
+            "num_workers": 4,
+            "read_prefetch": 2,
+            "write_workers": 4,
+            "write_prefetch": 8,
+        }
     ]
+
+
+def test_codec_view_config_normalizes_execution_settings(tmp_path: Path) -> None:
+    config = script.codec_view_config(
+        input_root=tmp_path / "base",
+        output_root=tmp_path / "codec",
+        codec="bicodec",
+        num_workers=0,
+        read_prefetch=8,
+        write_workers=0,
+        write_prefetch=16,
+    )
+
+    assert config.input_root == tmp_path / "base"
+    assert config.output_root == tmp_path / "codec"
+    assert config.codec is qwen_tts.Codec.BICODEC
+    assert config.num_workers == 0
+    assert config.read_prefetch is None
+    assert config.write_workers == 0
+    assert config.write_prefetch is None
+
+
+def test_ready_codec_view_rejects_empty_validated_grid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    input_root = tmp_path / "base"
+    output_root = tmp_path / "bicodec"
+    input_root.mkdir()
+    output_root.mkdir()
+    _write_manifest(input_root)
+    (output_root / "manifest.json").write_text("{}", encoding="utf-8")
+    (output_root / "_READY").touch()
+
+    class FakeGrid:
+        cells: tuple[object, ...] = ()
+        flat_sample_count = 0
+        speaker_ids: tuple[str, ...] = ()
+
+        @staticmethod
+        def __len__() -> int:
+            return 0
+
+    class FakeView:
+        @staticmethod
+        def load() -> FakeGrid:
+            return FakeGrid()
+
+    monkeypatch.setattr(
+        qwen_tts,
+        "speaker_grid",
+        lambda **_kwargs: FakeView(),
+    )
+
+    with pytest.raises(ValueError, match="grid is empty"):
+        script.materialize_qwen_tts_codec_grid(
+            input_root=input_root,
+            output_root=output_root,
+            codec="bicodec",
+        )
 
 
 def test_codec_view_keeps_grid_text_metadata() -> None:
@@ -163,7 +264,7 @@ def _write_manifest(root: Path) -> None:
         )
         for flat_index, (source_index, role, speaker_id) in enumerate(entries)
     ]
-    (root / "role_speaker_manifest.jsonl").write_text(
+    (root / "speaker_grid_manifest.jsonl").write_text(
         "\n".join(lines) + "\n",
         encoding="utf-8",
     )

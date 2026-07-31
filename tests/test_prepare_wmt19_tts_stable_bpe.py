@@ -35,6 +35,14 @@ class FakeDataset(Sequence[Sample]):
         return self.samples[index]
 
 
+class FakeView:
+    def __init__(self, dataset: FakeDataset) -> None:
+        self.dataset = dataset
+
+    def load(self) -> FakeDataset:
+        return self.dataset
+
+
 def test_stable_cli_alias_normalizes_to_codec_name() -> None:
     args = script.parse_args(["stable"])
     option_args = script.parse_args(["--codec-name", "stable"])
@@ -63,9 +71,9 @@ def test_run_trains_stable_bpe_from_materialized_view(
     dataset_calls: list[dict[str, object]] = []
     train_calls: list[dict[str, object]] = []
 
-    def fake_wmt19_tts_stable(**kwargs: object) -> FakeDataset:
+    def fake_stable(**kwargs: object) -> FakeView:
         dataset_calls.append(kwargs)
-        return dataset
+        return FakeView(dataset)
 
     class FakeBPE:
         vocab_size = 2
@@ -88,7 +96,7 @@ def test_run_trains_stable_bpe_from_materialized_view(
             assert list(corpus) == [[[11], [12]], [[21], [22]]]
             return {"encoded_tokens": 2, "num_sequences": 2}
 
-    monkeypatch.setattr(script, "wmt19_tts_stable", fake_wmt19_tts_stable)
+    monkeypatch.setattr(script.moss_tts, "stable", fake_stable)
     monkeypatch.setattr("anytrain.tokenizer.CodecBPE", FakeBPE)
 
     summary = script.run(

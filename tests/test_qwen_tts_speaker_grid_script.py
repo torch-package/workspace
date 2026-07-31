@@ -1,47 +1,12 @@
 from __future__ import annotations
 
-import argparse
-import importlib.util
 import json
-import sys
-from collections.abc import Callable, Sequence
 from pathlib import Path
-from types import ModuleType
-from typing import Protocol, cast
 
 import pytest
 from anydataset.types import Role
 
-SCRIPTS_DIR = Path(__file__).parents[1] / "scripts"
-SCRIPT_PATH = SCRIPTS_DIR / "prepare_qwen_tts_speaker_grid.py"
-sys.path.insert(0, str(SCRIPTS_DIR))
-
-
-class _SpeakerGridScript(Protocol):
-    dynamic_home: Callable[[], Path]
-
-    def parse_args(self, argv: Sequence[str] | None = None) -> argparse.Namespace: ...
-
-    def write_role_speaker_manifest(
-        self,
-        root: Path,
-        *,
-        text_count: int,
-        speaker_ids: tuple[str, ...],
-    ) -> Path: ...
-
-
-def _load_script() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("prepare_qwen_tts_speaker_grid", SCRIPT_PATH)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"failed to load script: {SCRIPT_PATH}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-speaker_grid = cast(_SpeakerGridScript, cast(object, _load_script()))
+from scripts import prepare_qwen_tts_speaker_grid as speaker_grid
 
 
 def test_parser_does_not_resolve_default_root_when_output_dirs_are_supplied(
@@ -69,8 +34,8 @@ def test_parser_does_not_resolve_default_root_when_output_dirs_are_supplied(
     assert args.write_prefetch == 4
 
 
-def test_writes_default_role_speaker_manifest(tmp_path: Path) -> None:
-    path = speaker_grid.write_role_speaker_manifest(
+def test_writes_default_speaker_grid_manifest(tmp_path: Path) -> None:
+    path = speaker_grid.write_speaker_grid_manifest(
         tmp_path,
         text_count=2,
         speaker_ids=("Vivian", "Ryan"),

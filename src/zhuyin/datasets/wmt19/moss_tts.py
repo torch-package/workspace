@@ -1,0 +1,404 @@
+"""Select prepared WMT19 MOSS-TTS waveform, text and codec views.
+
+This module owns the original WMT19/MOSS-TTS prepared stores under the WMT19
+dataset namespace. Public calls follow the resource.view(...).filter(...).load()
+order: choose a MOSS-TTS view, optionally bind a WMT19 source filter, then open
+the logical dataset. The returned object is an anydataset map-style dataset.
+
+Passing root always reads a prepared standard store root containing base/ and
+optional codec sibling directories such as longcat/ or
+stable-1x46656_400bps/. Without an explicit root, physical loading is currently
+implemented only for the Fudan location and resolves through datasets_home().
+"""
+
+from __future__ import annotations
+
+import warnings
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from enum import auto
+from os import PathLike
+from pathlib import Path
+from typing import Any, Literal, cast
+
+from anydataset import AnyDataset
+from anydataset.dataset import MapStyleABC
+from anydataset.filter import FilterPredicate
+from anydataset.types import (
+    AudioItem,
+    AudioView,
+    Modality,
+    Role,
+    Source,
+    Spec,
+    TextView,
+)
+
+from zhuyin._compat import StrEnum
+from zhuyin.datasets._wmt19_tts_selection import load as _load_selection
+from zhuyin.datasets.online import reject_replace
+from zhuyin.env import Location, datasets_home, location
+
+WMT19_TTS = "wmt19_tts"
+_TTS_STORE_DIR = "base"
+_FILTER_UNSET: Any = object()
+_LOCATION_FILTERS: Mapping[Location, str] = {
+    Location.FUDAN: "speech_translation_v1",
+}
+_TEXT_VIEWS = (
+    (Role.SOURCE, Modality.TEXT, TextView.TEXT),
+    (Role.TARGET, Modality.TEXT, TextView.TEXT),
+)
+
+Filter = str | FilterPredicate | Sequence[str | FilterPredicate] | None
+ViewName = Literal["waveform", "text", "codec", "stable"]
+
+
+class Codec(StrEnum):
+    """Logical codec view available under the MOSS-TTS resource."""
+
+    LONGCAT = auto()
+    DAC = auto()
+    STABLE = auto()
+    UNICODEC = auto()
+
+
+class StableQuantizer(StrEnum):
+    """Supported Stable Codec posthoc quantizer presets."""
+
+    FSQ_1X46656_400BPS = "1x46656_400bps"
+    FSQ_2X15625_700BPS = "2x15625_700bps"
+    FSQ_4X729_1000BPS = "4x729_1000bps"
+
+    @property
+    def codebook_sizes(self) -> tuple[int, ...]:
+        """Return the codebook contract stored for this quantizer."""
+
+        return _STABLE_CODEBOOK_SIZES[self]
+
+
+_STABLE_CODEBOOK_SIZES = {
+    StableQuantizer.FSQ_1X46656_400BPS: (46_656,),
+    StableQuantizer.FSQ_2X15625_700BPS: (15_625, 15_625),
+    StableQuantizer.FSQ_4X729_1000BPS: (729, 729, 729, 729),
+}
+DEFAULT_STABLE_QUANTIZER = StableQuantizer.FSQ_1X46656_400BPS
+
+
+def stable_store_dir(
+    quantizer: StableQuantizer | str = DEFAULT_STABLE_QUANTIZER,
+) -> str:
+    """Return the standard store directory for one Stable quantizer preset."""
+
+    return f"stable-{StableQuantizer(quantizer).value}"
+
+
+@dataclass(frozen=True)
+class View:
+    """Deferred MOSS-TTS dataset view.
+
+    The view captures path and view identity without opening the physical store.
+    Call filter(...) to bind a WMT19 selection rule and load() to create the
+    dataset object.
+    """
+
+    name: ViewName
+    root: str | PathLike[str] | None = None
+    split: str = "train"
+    codec_value: Codec | None = None
+    quantizer: StableQuantizer | str = DEFAULT_STABLE_QUANTIZER
+    filter_value: object = _FILTER_UNSET
+
+    def filter(self, value: Filter) -> View:
+        """Bind the WMT19 source filter for this view."""
+
+        return replace(self, filter_value=value)
+
+    def load(self) -> MapStyleABC:
+        """Open the selected MOSS-TTS view."""
+
+        if self.name == "waveform":
+            return _store_view(
+                loader="moss_tts.waveform",
+                store_dir=_TTS_STORE_DIR,
+                root=self.root,
+                split=self.split,
+                filter=self.filter_value,
+            )
+        if self.name == "text":
+            return _store_view(
+                loader="moss_tts.text",
+                store_dir=_TTS_STORE_DIR,
+                root=self.root,
+                split=self.split,
+                filter=self.filter_value,
+                views=_TEXT_VIEWS,
+            )
+        if self.name == "codec":
+            if self.codec_value is None:
+                raise ValueError("codec view requires codec_value.")
+            store_dir = (
+                stable_store_dir()
+                if self.codec_value is Codec.STABLE
+                else self.codec_value.value
+            )
+            return _store_view(
+                loader="moss_tts.codec",
+                store_dir=store_dir,
+                root=self.root,
+                split=self.split,
+                filter=self.filter_value,
+                transforms=(
+                    _longcat_transforms()
+                    if self.codec_value is Codec.LONGCAT
+                    else None
+                ),
+            )
+        if self.name == "stable":
+            return _store_view(
+                loader="moss_tts.stable",
+                store_dir=stable_store_dir(self.quantizer),
+                root=self.root,
+                split=self.split,
+                filter=self.filter_value,
+            )
+        raise ValueError(f"unsupported MOSS-TTS view: {self.name!r}.")
+
+
+def waveform(
+    *,
+    root: str | PathLike[str] | None = None,
+    split: str = "train",
+) -> View:
+    """Select the MOSS-TTS waveform dataset view."""
+
+    return View(name="waveform", root=root, split=split)
+
+
+def text(
+    *,
+    root: str | PathLike[str] | None = None,
+    split: str = "train",
+) -> View:
+    """Select the MOSS-TTS text-only source/target dataset view."""
+
+    return View(name="text", root=root, split=split)
+
+
+def codec(
+    codec: Codec | str = Codec.LONGCAT,
+    *,
+    root: str | PathLike[str] | None = None,
+    split: str = "train",
+) -> View:
+    """Select one MOSS-TTS codec view."""
+
+    return View(name="codec", root=root, split=split, codec_value=Codec(codec))
+
+
+def stable(
+    *,
+    root: str | PathLike[str] | None = None,
+    split: str = "train",
+    quantizer: StableQuantizer | str = DEFAULT_STABLE_QUANTIZER,
+) -> View:
+    """Select one posthoc-quantized Stable Codec view."""
+
+    return View(name="stable", root=root, split=split, quantizer=quantizer)
+
+
+def dac(
+    *,
+    root: str | PathLike[str] | None = None,
+    split: str = "train",
+) -> View:
+    """Select the Descript Audio Codec view."""
+
+    return codec(Codec.DAC, root=root, split=split)
+
+
+def unicodec(
+    *,
+    root: str | PathLike[str] | None = None,
+    split: str = "train",
+) -> View:
+    """Select the UniCodec view."""
+
+    return codec(Codec.UNICODEC, root=root, split=split)
+
+
+def dataset_root(root: str | PathLike[str] | None = None) -> Path:
+    """Resolve the standard WMT19 MOSS-TTS store root."""
+
+    if root is not None:
+        return Path(root).expanduser()
+    return datasets_home() / WMT19_TTS
+
+
+def _store_view(
+    *,
+    loader: str,
+    store_dir: str,
+    root: str | PathLike[str] | None = None,
+    split: str = "train",
+    filter: object = _FILTER_UNSET,
+    transforms=None,
+    views: tuple[tuple[Role, Modality, TextView], ...] | None = None,
+) -> MapStyleABC:
+    if root is None and location() is not Location.FUDAN:
+        _raise_unimplemented_location(loader)
+    offline_name, online_preds = _filter(_filter_value(filter))
+    resolved = dataset_root(root)
+    dataset: MapStyleABC = _store_dataset(
+        store_dir=store_dir,
+        root=resolved,
+        split=split,
+        transforms=transforms,
+        views=views,
+    )
+    if offline_name is not None:
+        dataset = _load_selection(
+            dataset,
+            root=resolved,
+            store_dir=store_dir,
+            revision=offline_name,
+            split=split,
+        )
+    if not online_preds:
+        return dataset
+    return reject_replace(dataset, *online_preds)
+
+
+def _store_dataset(
+    *,
+    store_dir: str,
+    root: str | PathLike[str] | None = None,
+    split: str = "train",
+    transforms=None,
+    views: tuple[tuple[Role, Modality, TextView], ...] | None = None,
+) -> AnyDataset:
+    resolved = dataset_root(root)
+    if views is not None:
+        return AnyDataset.from_store(
+            resolved / store_dir,
+            split=split,
+            views=views,
+            transforms=transforms,
+        )
+    return AnyDataset(
+        Spec(source=Source.STORE, path=str(resolved / store_dir), split=split),
+        transforms=transforms,
+    )
+
+
+def _filter_value(value: object) -> object:
+    if value is _FILTER_UNSET:
+        return _location_default_filter()
+    return value
+
+
+def _location_default_filter() -> str | None:
+    loc = location()
+    default = _LOCATION_FILTERS.get(loc)
+    if default is not None:
+        return default
+    warnings.warn(
+        f"location {loc.value!r} has no WMT19 MOSS-TTS filter rules; do not trust "
+        "the raw store. Pass .filter(...) with a published offline revision "
+        "name and/or an online callable predicate, or add filter rules for "
+        "this location.",
+        RuntimeWarning,
+        stacklevel=5,
+    )
+    return None
+
+
+def _filter(value: object) -> tuple[str | None, tuple[FilterPredicate, ...]]:
+    steps = _filter_steps(value)
+    if not steps:
+        return None, ()
+
+    offline_name: str | None = None
+    online_preds: list[FilterPredicate] = []
+    for step in steps:
+        if isinstance(step, str):
+            if step == "":
+                raise TypeError("filter offline revision name must be a non-empty str.")
+            if offline_name is not None:
+                raise ValueError(
+                    "filter accepts at most one offline revision name (str); "
+                    "online steps use callable predicates."
+                )
+            offline_name = step
+            continue
+        if isinstance(step, Callable) and not isinstance(step, type):
+            online_preds.append(cast(FilterPredicate, step))
+            continue
+        raise TypeError(
+            "filter steps must be a non-empty offline revision name (str) or "
+            "an online callable predicate Sample -> accept/reject; "
+            f"got {type(step).__name__}."
+        )
+    return offline_name, tuple(online_preds)
+
+
+def _filter_steps(value: object) -> tuple[object, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str) or (
+        isinstance(value, Callable) and not isinstance(value, type)
+    ):
+        return (value,)
+    if isinstance(value, Sequence):
+        return tuple(value)
+    raise TypeError(
+        "filter must be omitted for the location default, None for the complete "
+        "store, an offline revision name (str), an online callable predicate, "
+        "or a sequence of those steps; "
+        f"got {type(value).__name__}."
+    )
+
+
+def _raise_unimplemented_location(loader: str) -> None:
+    raise NotImplementedError(
+        f"{loader} default loading is only implemented for Fudan; pass root=... "
+        "or add an explicit source implementation for this location."
+    )
+
+
+def _longcat_transforms():
+    return {(role, Modality.AUDIO): _longcat_item for role in (Role.SOURCE, Role.TARGET)}
+
+
+def _longcat_item(item: AudioItem) -> AudioItem:
+    import torch
+
+    value = item.views[AudioView.LONGCAT]
+    if not isinstance(value, torch.Tensor):
+        raise TypeError(
+            "stored LongCat view must use the anytrain [frame, codebook] Tensor "
+            "contract; rematerialize the longcat store."
+        )
+    if value.ndim != 2:
+        raise ValueError("stored LongCat codes must have shape [frame, codebook].")
+    if value.dtype == torch.bool or value.is_floating_point() or value.is_complex():
+        raise TypeError("stored LongCat codes must contain integer ids.")
+    return item
+
+
+__all__ = [
+    "Codec",
+    "DEFAULT_STABLE_QUANTIZER",
+    "Filter",
+    "StableQuantizer",
+    "View",
+    "WMT19_TTS",
+    "codec",
+    "dac",
+    "dataset_root",
+    "stable",
+    "stable_store_dir",
+    "text",
+    "unicodec",
+    "waveform",
+]

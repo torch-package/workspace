@@ -9,7 +9,7 @@ from anydataset.dataset import MapStyleABC
 from anydataset.types import AudioItem, AudioMeta, AudioView, Modality, Role, Sample
 
 from zhuyin.datasets import online
-from zhuyin.datasets import wmt19_tts as module
+from zhuyin.datasets.wmt19 import moss_tts as module
 
 
 class _Dataset(MapStyleABC):
@@ -148,7 +148,7 @@ def test_wmt19_tts_fudan_default_filter_applies_offline_revision(
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
     monkeypatch.setattr(module, "_load_selection", fake_load)
 
-    dataset = module.wmt19_tts(root="/data/wmt19")
+    dataset = module.waveform(root="/data/wmt19").load()
 
     assert dataset.spec.path == "/data/wmt19/base"
     assert loads == ["speech_translation_v1"]
@@ -162,8 +162,8 @@ def test_wmt19_tts_warns_when_location_has_no_filter_rules(
     monkeypatch.setenv("DYNAMIC_HOME", "/data/dynamic")
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    with pytest.warns(RuntimeWarning, match="location 'hz' has no WMT19 TTS filter rules"):
-        dataset = module.wmt19_tts(root="/data/wmt19")
+    with pytest.warns(RuntimeWarning, match="location 'hz' has no WMT19 MOSS-TTS filter rules"):
+        dataset = module.waveform(root="/data/wmt19").load()
 
     assert dataset.spec.path == "/data/wmt19/base"
 
@@ -182,7 +182,7 @@ def test_wmt19_tts_explicit_none_skips_location_default(
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
     monkeypatch.setattr(module, "_load_selection", fake_load)
 
-    dataset = module.wmt19_tts(root="/data/wmt19", filter=None)
+    dataset = module.waveform(root="/data/wmt19").filter(None).load()
 
     assert dataset.spec.path == "/data/wmt19/base"
     assert loads == []
@@ -209,9 +209,10 @@ def test_wmt19_tts_filter_sequence_applies_offline_then_online(
     monkeypatch.setattr(module, "reject_replace", fake_reject_replace)
     predicate = online.max_duration(20.0)
 
-    dataset = module.wmt19_tts(
-        root="/data/wmt19",
-        filter=("speech_translation_v1", predicate),
+    dataset = (
+        module.waveform(root="/data/wmt19")
+        .filter(("speech_translation_v1", predicate))
+        .load()
     )
 
     assert dataset[0] == "wrapped"
@@ -227,10 +228,7 @@ def test_wmt19_tts_filter_rejects_two_offline_names(
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
     with pytest.raises(ValueError, match="at most one offline"):
-        module.wmt19_tts(
-            root="/data/wmt19",
-            filter=("a", "b"),
-        )
+        module.waveform(root="/data/wmt19").filter(("a", "b")).load()
 
 
 def test_wmt19_tts_filter_rejects_invalid_step(
@@ -239,4 +237,4 @@ def test_wmt19_tts_filter_rejects_invalid_step(
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
     with pytest.raises(TypeError, match="offline revision name"):
-        module.wmt19_tts(root="/data/wmt19", filter=20)  # type: ignore[arg-type]
+        module.waveform(root="/data/wmt19").filter(20).load()  # type: ignore[arg-type]

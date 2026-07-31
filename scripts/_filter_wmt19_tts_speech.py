@@ -1,7 +1,7 @@
 """Apply speech-quality filtering to the prepared WMT19 TTS store.
 
-The script consumes `wmt19_tts()`, writes filter metrics and summary reports,
-and leaves synthesis artifacts untouched.
+The script consumes the MOSS-TTS waveform view, writes filter metrics and
+summary reports, and leaves synthesis artifacts untouched.
 """
 
 from __future__ import annotations
@@ -15,8 +15,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from _wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
-from _wmt19_tts_store import StoreFactory, resolve_root
+if __package__:
+    from ._wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
+    from ._wmt19_tts_store import StoreFactory, resolve_root
+else:
+    from _wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
+    from _wmt19_tts_store import StoreFactory, resolve_root
 from anydataset import FilterRule
 from anydataset.quality.speech import SpeechQuality, SpeechQualityProfile
 from anytrain.evaluator.speech import SpeechEvaluator, UTMOSEvaluator, WhisperASREvaluator
@@ -24,39 +28,62 @@ from anytrain.evaluator.speech import SpeechEvaluator, UTMOSEvaluator, WhisperAS
 from zhuyin.env import context, static_home
 
 
+@dataclass(frozen=True)
+class SpeechFilterConfig:
+    root: Path
+    root_explicit: bool
+    reports_dir: Path
+    split: str
+    filter_device: str
+    filter_rule_name: str
+    filter_commit_samples: int
+    preview_metrics: int
+    max_shard_samples: int
+    num_workers: int
+    read_prefetch: int | None
+    write_workers: int
+    write_prefetch: int | None
+    hf_endpoint: str | None
+    quality_factory: SpeechQualityFactory
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     with context():
-        configure_env(args)
-        args.reports_dir.mkdir(parents=True, exist_ok=True)
+        config = config_from_args(args)
+        configure_env(config)
+        config.reports_dir.mkdir(parents=True, exist_ok=True)
 
         started_at = time.perf_counter()
-        filter_summary = apply_speech_filter(args)
+        filter_summary = apply_speech_filter(config)
         summary = {
-            "config": run_config(args),
+            "config": run_config(config),
             "filter": filter_summary,
             "seconds": time.perf_counter() - started_at,
         }
-        write_json(args.reports_dir / "speech_filter_summary.json", summary)
+        write_json(config.reports_dir / "speech_filter_summary.json", summary)
         print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
 
-def apply_speech_filter(args: argparse.Namespace) -> dict[str, Any]:
-    dataset_factory = StoreFactory(args.root if args.root_explicit else None, args.split)
-    rule = FilterRule(args.filter_rule_name, SpeechQualityFactory.from_args(args))
+def apply_speech_filter(config: SpeechFilterConfig) -> dict[str, Any]:
+    dataset_factory = StoreFactory(
+        config.root if config.root_explicit else None,
+        config.split,
+    )
+    rule = FilterRule(config.filter_rule_name, config.quality_factory)
     start = time.perf_counter()
     result = rule.apply(
         dataset_factory=dataset_factory,
         metrics=True,
-        device=args.filter_device,
-        num_workers=args.num_workers,
-        prefetch_factor=args.read_prefetch,
-        commit_samples=args.filter_commit_samples,
-        max_shard_samples=args.max_shard_samples,
-        write_workers=args.write_workers,
-        write_prefetch=args.write_prefetch,
+        device=config.filter_device,
+        num_workers=config.num_workers,
+        prefetch_factor=config.read_prefetch,
+        commit_samples=config.filter_commit_samples,
+        max_shard_samples=config.max_shard_samples,
+        write_workers=config.write_workers,
+        write_prefetch=config.write_prefetch,
     )
-    metrics_report = args.reports_dir / "speech_quality_metrics.jsonl"
+    metrics_report = config.reports_dir / "speech_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
     return {
         "seconds": time.perf_counter() - start,
@@ -67,7 +94,7 @@ def apply_speech_filter(args: argparse.Namespace) -> dict[str, Any]:
         "cache_path": str(result.cache_path),
         "metrics_path": None if result.metrics_path is None else str(result.metrics_path),
         "metrics_jsonl": str(metrics_report),
-        "preview": preview_metrics(metrics_report, limit=args.preview_metrics),
+        "preview": preview_metrics(metrics_report, limit=config.preview_metrics),
     }
 
 
@@ -82,20 +109,6 @@ class SpeechQualityFactory:
     max_seconds_per_text_unit: float
     min_peak_amplitude: float
     min_bleu: float
-
-    @classmethod
-    def from_args(cls, args: argparse.Namespace) -> SpeechQualityFactory:
-        return cls(
-            whisper_model=args.whisper_model,
-            quality_device=args.quality_device,
-            whisper_root=args.whisper_root,
-            min_utmos=args.min_utmos,
-            max_wer=args.max_wer,
-            min_chrf=args.min_chrf,
-            max_seconds_per_text_unit=args.max_seconds_per_text_unit,
-            min_peak_amplitude=args.min_peak_amplitude,
-            min_bleu=args.min_bleu,
-        )
 
     def __call__(self) -> SpeechQuality:
         device = quality_device(self.quality_device)
@@ -137,16 +150,44 @@ def quality_device(override: str | None) -> str:
     return device
 
 
-def configure_env(args: argparse.Namespace) -> None:
-    args.root_explicit = args.root is not None
-    args.root = resolve_root(args.root)
-    args.reports_dir = args.root / "reports"
-    args.whisper_root = _env_path(
-        "ANYTRAIN_WHISPER_ROOT",
-        static_home() / "whisper",
+def config_from_args(args: argparse.Namespace) -> SpeechFilterConfig:
+    root_explicit = args.root is not None
+    root = resolve_root(args.root)
+    return SpeechFilterConfig(
+        root=root,
+        root_explicit=root_explicit,
+        reports_dir=root / "reports",
+        split=args.split,
+        filter_device=args.filter_device,
+        filter_rule_name=args.filter_rule_name,
+        filter_commit_samples=args.filter_commit_samples,
+        preview_metrics=args.preview_metrics,
+        max_shard_samples=args.max_shard_samples,
+        num_workers=args.num_workers,
+        read_prefetch=args.read_prefetch,
+        write_workers=args.write_workers,
+        write_prefetch=args.write_prefetch,
+        hf_endpoint=args.hf_endpoint,
+        quality_factory=SpeechQualityFactory(
+            whisper_model=args.whisper_model,
+            quality_device=args.quality_device,
+            whisper_root=_env_path(
+                "ANYTRAIN_WHISPER_ROOT",
+                static_home() / "whisper",
+            ),
+            min_utmos=args.min_utmos,
+            max_wer=args.max_wer,
+            min_chrf=args.min_chrf,
+            max_seconds_per_text_unit=args.max_seconds_per_text_unit,
+            min_peak_amplitude=args.min_peak_amplitude,
+            min_bleu=args.min_bleu,
+        ),
     )
-    if args.hf_endpoint is not None:
-        os.environ["HF_ENDPOINT"] = args.hf_endpoint
+
+
+def configure_env(config: SpeechFilterConfig) -> None:
+    if config.hf_endpoint is not None:
+        os.environ["HF_ENDPOINT"] = config.hf_endpoint
 
 
 def _env_path(name: str, default: Path) -> Path:
@@ -158,26 +199,26 @@ def _env_path(name: str, default: Path) -> Path:
     return Path(value).expanduser()
 
 
-def run_config(args: argparse.Namespace) -> dict[str, Any]:
+def run_config(config: SpeechFilterConfig) -> dict[str, Any]:
     return {
-        "root": str(args.root),
-        "tts_store": str(args.root / "base"),
-        "split": args.split,
-        "filter_device": args.filter_device,
-        "quality_device": args.quality_device,
-        "whisper_model": args.whisper_model,
-        "filter_rule_name": args.filter_rule_name,
-        "num_workers": args.num_workers,
-        "read_prefetch": args.read_prefetch,
-        "write_workers": args.write_workers,
-        "write_prefetch": args.write_prefetch,
+        "root": str(config.root),
+        "tts_store": str(config.root / "base"),
+        "split": config.split,
+        "filter_device": config.filter_device,
+        "quality_device": config.quality_factory.quality_device,
+        "whisper_model": config.quality_factory.whisper_model,
+        "filter_rule_name": config.filter_rule_name,
+        "num_workers": config.num_workers,
+        "read_prefetch": config.read_prefetch,
+        "write_workers": config.write_workers,
+        "write_prefetch": config.write_prefetch,
         "thresholds": {
-            "min_utmos": args.min_utmos,
-            "max_wer": args.max_wer,
-            "min_chrf": args.min_chrf,
-            "max_seconds_per_text_unit": args.max_seconds_per_text_unit,
-            "min_peak_amplitude": args.min_peak_amplitude,
-            "min_bleu": args.min_bleu,
+            "min_utmos": config.quality_factory.min_utmos,
+            "max_wer": config.quality_factory.max_wer,
+            "min_chrf": config.quality_factory.min_chrf,
+            "max_seconds_per_text_unit": config.quality_factory.max_seconds_per_text_unit,
+            "min_peak_amplitude": config.quality_factory.min_peak_amplitude,
+            "min_bleu": config.quality_factory.min_bleu,
         },
     }
 

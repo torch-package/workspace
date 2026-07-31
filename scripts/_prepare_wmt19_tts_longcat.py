@@ -8,9 +8,14 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from _wmt19_tts_codec import prepare_longcat
-from _wmt19_tts_io import write_json
-from _wmt19_tts_store import resolve_root
+if __package__:
+    from ._wmt19_tts_codec import prepare_longcat
+    from ._wmt19_tts_io import write_json
+    from ._wmt19_tts_store import resolve_root
+else:
+    from _wmt19_tts_codec import prepare_longcat
+    from _wmt19_tts_io import write_json
+    from _wmt19_tts_store import resolve_root
 
 from zhuyin.env import context
 

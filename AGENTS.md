@@ -17,11 +17,11 @@
 
 ```python
 # Do
-from zhuyin.datasets.wmt19_tts import wmt19_tts
+from zhuyin.datasets.wmt19 import moss_tts
 
 # Don't
-from zhuyin.datasets import wmt19_tts
-from zhuyin import wmt19_tts
+from zhuyin.datasets import moss_tts
+from zhuyin import moss_tts
 ```
 
 - 新增入口时，优先打磨函数签名和返回类型；不要让调用方依赖内部目录结构、临时文件名或第三方对象的隐式副作用。

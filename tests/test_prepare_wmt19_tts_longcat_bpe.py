@@ -24,6 +24,14 @@ class FakeDataset:
         return self.samples[index]
 
 
+class FakeView:
+    def __init__(self, dataset: FakeDataset) -> None:
+        self.dataset = dataset
+
+    def load(self) -> FakeDataset:
+        return self.dataset
+
+
 def test_longcat_corpus_yields_source_and_target_sequences() -> None:
     dataset = FakeDataset([sample(source=[1, 2, 3], target=[4, 5])])
 
@@ -50,11 +58,11 @@ def test_run_writes_bpe_artifact_and_metadata(
     dataset = FakeDataset([sample(source=[1, 2, 1, 2], target=[1, 2])])
     calls: list[dict[str, object]] = []
 
-    def fake_wmt19_tts_codec(**kwargs: object) -> FakeDataset:
-        calls.append(kwargs)
-        return dataset
+    def fake_codec(codec: object, **kwargs: object) -> FakeView:
+        calls.append({"codec": codec, **kwargs})
+        return FakeView(dataset)
 
-    monkeypatch.setattr(script, "wmt19_tts_codec", fake_wmt19_tts_codec)
+    monkeypatch.setattr(script.moss_tts, "codec", fake_codec)
 
     summary = script.run(
         argparse.Namespace(
@@ -104,7 +112,7 @@ def test_run_evaluates_existing_bpe_artifact(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     dataset = FakeDataset([sample(source=[1, 2, 1, 2], target=[1, 2])])
-    monkeypatch.setattr(script, "wmt19_tts_codec", lambda **_: dataset)
+    monkeypatch.setattr(script.moss_tts, "codec", lambda *_args, **_kwargs: FakeView(dataset))
     args = argparse.Namespace(
         root=None,
         split="train",
@@ -133,11 +141,11 @@ def test_run_uses_explicit_root(
     dataset = FakeDataset([sample(source=[1, 2, 1, 2], target=[1, 2])])
     calls: list[dict[str, object]] = []
 
-    def fake_wmt19_tts_codec(**kwargs: object) -> FakeDataset:
-        calls.append(kwargs)
-        return dataset
+    def fake_codec(codec: object, **kwargs: object) -> FakeView:
+        calls.append({"codec": codec, **kwargs})
+        return FakeView(dataset)
 
-    monkeypatch.setattr(script, "wmt19_tts_codec", fake_wmt19_tts_codec)
+    monkeypatch.setattr(script.moss_tts, "codec", fake_codec)
     root = tmp_path / "wmt19_tts"
 
     script.run(

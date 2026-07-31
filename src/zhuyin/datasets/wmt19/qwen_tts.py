@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from enum import auto
 from io import BytesIO
 from os import PathLike
@@ -13,7 +14,11 @@ from typing import Any, Protocol
 import torch
 from anydataset import AnyDataset, Source, Spec
 from anydataset.dataset import MapStyleABC
-from anydataset.dataset.speaker import SpeakerAudioGrid, SpeakerAudioRow, TextRef
+from anydataset.dataset.speaker import (
+    SpeakerAudioGrid,
+    SpeakerAudioRow,
+    TextRef,
+)
 from anydataset.types import (
     AudioItem,
     AudioView,
@@ -26,19 +31,19 @@ from anydataset.types import (
 )
 
 from zhuyin._compat import StrEnum
-from zhuyin.datasets._qwen_tts_grid import load_role_speaker_grid
+from zhuyin.datasets._qwen_tts_grid import load_speaker_grid_manifest
 from zhuyin.env import datasets_home
 
-QWEN_TTS_GRID_ROOT_ENV = "WMT19_QWEN_TTS_ROLE_SPEAKER_ROOT"
-DEFAULT_QWEN_TTS_GRID_VARIANT = "train_0_10000"
-_QWEN_TTS_DATASETS_HOME_ENV = "WMT19_QWEN_TTS_DATASETS_HOME"
+SPEAKER_GRID_ROOT_ENV = "WMT19_QWEN_TTS_SPEAKER_GRID_ROOT"
+DEFAULT_VARIANT = "train_0_10000"
+_DATASETS_HOME_ENV = "WMT19_QWEN_TTS_DATASETS_HOME"
 _CODEC_ROOT_ENVS = {
-    "bicodec": "WMT19_QWEN_TTS_ROLE_SPEAKER_BICODEC_ROOT",
-    "longcat": "WMT19_QWEN_TTS_ROLE_SPEAKER_LONGCAT_ROOT",
+    "bicodec": "WMT19_QWEN_TTS_SPEAKER_GRID_BICODEC_ROOT",
+    "longcat": "WMT19_QWEN_TTS_SPEAKER_GRID_LONGCAT_ROOT",
 }
 
 
-class QwenCodec(StrEnum):
+class Codec(StrEnum):
     """Codec view stored over a Qwen TTS speaker grid."""
 
     BICODEC = auto()
@@ -51,46 +56,68 @@ class _Cells(Protocol):
     def __getitem__(self, index: int) -> Sample: ...
 
 
-def qwen_tts_speaker_grid(
+@dataclass(frozen=True)
+class SpeakerGridView:
+    """Deferred Qwen TTS speaker-grid view.
+
+    The view captures path, codec and language options. Call load() to open the
+    physical store. Qwen grid filtering is intentionally not mapped to WMT19
+    source filtering; source selection belongs to the materialization workflow.
+    """
+
+    root: str | PathLike[str] | None
+    codec: Codec | None
+    split: str
+    text_ref: TextRef
+    audio_ref: tuple[Role, Modality]
+    source_lang: Lang
+    target_lang: Lang
+
+    def filter(self, value: object) -> SpeakerGridView:
+        """Return an unfiltered grid view or reject undefined grid filters."""
+
+        if value is None:
+            return self
+        raise NotImplementedError(
+            "Qwen TTS speaker-grid filters are not defined yet. "
+            "Use source_filter in the materialization workflow for WMT19 "
+            "source selection; add a grid-level selection artifact before "
+            "filtering generated grid cells."
+        )
+
+    def load(self) -> SpeakerAudioGrid:
+        """Open the selected waveform or codec speaker grid."""
+
+        return _grid(
+            root=_root_for_codec(self.root, self.codec),
+            split=self.split,
+            text_ref=self.text_ref,
+            audio_ref=self.audio_ref,
+            source_lang=self.source_lang,
+            target_lang=self.target_lang,
+        )
+
+
+def speaker_grid(
     *,
     root: str | PathLike[str] | None = None,
+    codec: Codec | str | None = None,
     split: str = "train",
     text_ref: TextRef = (Role.DEFAULT, Modality.TEXT),
     audio_ref: tuple[Role, Modality] = (Role.DEFAULT, Modality.AUDIO),
     source_lang: Lang | str = Lang.ZH,
     target_lang: Lang | str = Lang.EN,
-) -> SpeakerAudioGrid:
-    """Load the waveform view of one prepared Qwen TTS speaker grid."""
+) -> SpeakerGridView:
+    """Select one prepared Qwen TTS speaker grid.
 
-    return _grid(
-        root=_root(root, env=QWEN_TTS_GRID_ROOT_ENV, suffix=""),
-        split=split,
-        text_ref=text_ref,
-        audio_ref=audio_ref,
-        source_lang=Lang(source_lang),
-        target_lang=Lang(target_lang),
-    )
+    codec=None selects the waveform store. Passing "longcat" or "bicodec"
+    selects the corresponding codec-view sibling store while preserving the same
+    text × speaker grid contract. Call .load() to open the selected store.
+    """
 
-
-def qwen_tts_speaker_codec_grid(
-    *,
-    codec: QwenCodec | str,
-    root: str | PathLike[str] | None = None,
-    split: str = "train",
-    text_ref: TextRef = (Role.DEFAULT, Modality.TEXT),
-    audio_ref: tuple[Role, Modality] = (Role.DEFAULT, Modality.AUDIO),
-    source_lang: Lang | str = Lang.ZH,
-    target_lang: Lang | str = Lang.EN,
-) -> SpeakerAudioGrid:
-    """Load one codec view with the same text-by-speaker grid contract."""
-
-    resolved = QwenCodec(codec)
-    return _grid(
-        root=_root(
-            root,
-            env=_CODEC_ROOT_ENVS[resolved.value],
-            suffix=f"_{resolved.value}",
-        ),
+    return SpeakerGridView(
+        root=root,
+        codec=None if codec is None else Codec(codec),
         split=split,
         text_ref=text_ref,
         audio_ref=audio_ref,
@@ -109,7 +136,7 @@ def _grid(
     target_lang: Lang,
 ) -> SpeakerAudioGrid:
     store_root = Path(root).expanduser()
-    speaker_ids, row_specs = load_role_speaker_grid(store_root)
+    speaker_ids, row_specs = load_speaker_grid_manifest(store_root)
     dataset = _LanguageCells(
         AnyDataset(
             Spec(
@@ -231,17 +258,31 @@ def _root(
         return Path(value).expanduser()
     return (
         _datasets_root()
-        / f"wmt19_qwen_tts_role_speaker{suffix}"
-        / DEFAULT_QWEN_TTS_GRID_VARIANT
+        / f"wmt19_qwen_tts_speaker_grid{suffix}"
+        / DEFAULT_VARIANT
+    )
+
+
+def _root_for_codec(
+    root: str | PathLike[str] | None,
+    codec: Codec | str | None,
+) -> Path:
+    if codec is None:
+        return _root(root, env=SPEAKER_GRID_ROOT_ENV, suffix="")
+    resolved = Codec(codec)
+    return _root(
+        root,
+        env=_CODEC_ROOT_ENVS[resolved.value],
+        suffix=f"_{resolved.value}",
     )
 
 
 def _datasets_root() -> Path:
-    value = os.environ.get(_QWEN_TTS_DATASETS_HOME_ENV)
+    value = os.environ.get(_DATASETS_HOME_ENV)
     if value is None:
         return datasets_home()
     if not value:
-        raise ValueError(f"{_QWEN_TTS_DATASETS_HOME_ENV} must not be empty.")
+        raise ValueError(f"{_DATASETS_HOME_ENV} must not be empty.")
     return Path(value).expanduser()
 
 
@@ -293,9 +334,9 @@ def _torchaudio() -> Any:
 
 
 __all__ = [
-    "DEFAULT_QWEN_TTS_GRID_VARIANT",
-    "QwenCodec",
-    "QWEN_TTS_GRID_ROOT_ENV",
-    "qwen_tts_speaker_codec_grid",
-    "qwen_tts_speaker_grid",
+    "DEFAULT_VARIANT",
+    "Codec",
+    "SPEAKER_GRID_ROOT_ENV",
+    "SpeakerGridView",
+    "speaker_grid",
 ]

@@ -1,27 +1,35 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import torch
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample, TextItem, TextView
 
-SCRIPTS_DIR = Path(__file__).parents[1] / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
-
-import _filter_wmt19_tts_speech as speech_filter  # noqa: E402
-import _filter_wmt19_tts_speech_translation as speech_translation_filter  # noqa: E402
-import _filter_wmt19_tts_translation as translation_filter  # noqa: E402
-import _prepare_wmt19_tts_codec as codec_prepare  # noqa: E402
-import _prepare_wmt19_tts_longcat as longcat_prepare  # noqa: E402
-import _wmt19_tts_store as wmt19_store  # noqa: E402
-import filter_wmt19_tts  # noqa: E402
-import prepare_wmt19_tts  # noqa: E402
-import prepare_wmt19_tts_codec_view  # noqa: E402
+from scripts import _filter_wmt19_tts_speech as speech_filter
+from scripts import _filter_wmt19_tts_speech_translation as speech_translation_filter
+from scripts import _filter_wmt19_tts_translation as translation_filter
+from scripts import _prepare_wmt19_tts_codec as codec_prepare
+from scripts import _prepare_wmt19_tts_longcat as longcat_prepare
+from scripts import _wmt19_tts_store as wmt19_store
+from scripts import filter_wmt19_tts, prepare_wmt19_tts, prepare_wmt19_tts_codec_view
 
 tts_prepare = prepare_wmt19_tts
+
+
+class FakeView:
+    def __init__(self, dataset: list[object], call: dict[str, Any]) -> None:
+        self.dataset = dataset
+        self.call = call
+
+    def filter(self, value: object) -> FakeView:
+        self.call["filter"] = value
+        return self
+
+    def load(self) -> list[object]:
+        self.call["loaded"] = True
+        return self.dataset
 
 
 def test_prepare_parser_does_not_accept_filter_options() -> None:
@@ -98,7 +106,7 @@ def test_target_role_text_sample_trims_source_reference() -> None:
         reference_seconds=0.5,
     )
 
-    reference = output[Role.SOURCE, Modality.AUDIO]
+    reference = cast(AudioItem, output[Role.SOURCE, Modality.AUDIO])
     clipped, sample_rate = reference.views[AudioView.WAVEFORM]
     assert sample_rate == 10
     assert torch.equal(clipped, waveform[:, :5])
@@ -152,12 +160,13 @@ def test_dac_prepare_parser_accepts_codec_configuration(tmp_path: Path) -> None:
 
 def test_stable_prepare_parser_uses_constrained_default() -> None:
     args = codec_prepare.parse_args(["stable"])
+    config = codec_prepare.config_from_args(args)
 
     assert args.posthoc_bottleneck.value == "1x46656_400bps"
-    assert codec_prepare.prepare_config(args)["posthoc_bottleneck"] is (
+    assert codec_prepare.prepare_config(config)["posthoc_bottleneck"] is (
         args.posthoc_bottleneck
     )
-    assert codec_prepare.run_config(args)["posthoc_bottleneck"] == (
+    assert codec_prepare.run_config(config)["posthoc_bottleneck"] == (
         "1x46656_400bps"
     )
 
@@ -191,10 +200,12 @@ def test_unicodec_prepare_dispatches_codec_configuration(tmp_path: Path) -> None
     args = codec_prepare.parse_args(
         ["unicodec", "--unicodec-cache-dir", str(tmp_path), "--bandwidth-id", "2"]
     )
+    codec_config = codec_prepare.config_from_args(args)
 
-    config = codec_prepare.prepare_config(args)
+    config = codec_prepare.prepare_config(codec_config)
 
     assert args.prepare is codec_prepare.prepare_unicodec
+    assert codec_config.prepare is codec_prepare.prepare_unicodec
     assert config["cache_dir"] == tmp_path
     assert config["domain"] == "0"
     assert config["bandwidth_id"] == 2
@@ -219,11 +230,11 @@ def test_longcat_prepare_parser_rejects_provider_options(option: str) -> None:
 def test_filter_uses_wmt19_tts_dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict[str, Any]] = []
 
-    def fake_wmt19_tts(**kwargs: Any) -> list[object]:
+    def fake_waveform(**kwargs: Any) -> FakeView:
         calls.append(kwargs)
-        return []
+        return FakeView([], calls[-1])
 
-    monkeypatch.setattr(wmt19_store, "wmt19_tts", fake_wmt19_tts)
+    monkeypatch.setattr(wmt19_store, "waveform", fake_waveform)
     root = tmp_path / "wmt19_tts"
     split = "train"
     factory = speech_filter.StoreFactory(root, split)
@@ -234,6 +245,7 @@ def test_filter_uses_wmt19_tts_dataset(tmp_path: Path, monkeypatch: pytest.Monke
             "root": root,
             "split": split,
             "filter": None,
+            "loaded": True,
         }
     ]
 
@@ -243,15 +255,15 @@ def test_filter_default_factory_uses_default_wmt19_tts_dataset(
 ) -> None:
     calls: list[dict[str, Any]] = []
 
-    def fake_wmt19_tts(**kwargs: Any) -> list[object]:
+    def fake_waveform(**kwargs: Any) -> FakeView:
         calls.append(kwargs)
-        return []
+        return FakeView([], calls[-1])
 
-    monkeypatch.setattr(wmt19_store, "wmt19_tts", fake_wmt19_tts)
+    monkeypatch.setattr(wmt19_store, "waveform", fake_waveform)
     factory = speech_filter.StoreFactory(None, "train")
 
     assert factory() == []
-    assert calls == [{"split": "train", "filter": None}]
+    assert calls == [{"split": "train", "filter": None, "loaded": True}]
 
 
 def test_translation_filter_uses_wmt19_tts_dataset(
@@ -260,11 +272,11 @@ def test_translation_filter_uses_wmt19_tts_dataset(
 ) -> None:
     calls: list[dict[str, Any]] = []
 
-    def fake_wmt19_tts(**kwargs: Any) -> list[object]:
+    def fake_waveform(**kwargs: Any) -> FakeView:
         calls.append(kwargs)
-        return []
+        return FakeView([], calls[-1])
 
-    monkeypatch.setattr(wmt19_store, "wmt19_tts", fake_wmt19_tts)
+    monkeypatch.setattr(wmt19_store, "waveform", fake_waveform)
     root = tmp_path / "wmt19_tts"
     split = "train"
     factory = translation_filter.StoreFactory(root, split)
@@ -275,6 +287,7 @@ def test_translation_filter_uses_wmt19_tts_dataset(
             "root": root,
             "split": split,
             "filter": None,
+            "loaded": True,
         }
     ]
 
@@ -284,15 +297,15 @@ def test_translation_filter_default_factory_uses_default_wmt19_tts_dataset(
 ) -> None:
     calls: list[dict[str, Any]] = []
 
-    def fake_wmt19_tts(**kwargs: Any) -> list[object]:
+    def fake_waveform(**kwargs: Any) -> FakeView:
         calls.append(kwargs)
-        return []
+        return FakeView([], calls[-1])
 
-    monkeypatch.setattr(wmt19_store, "wmt19_tts", fake_wmt19_tts)
+    monkeypatch.setattr(wmt19_store, "waveform", fake_waveform)
     factory = translation_filter.StoreFactory(None, "train")
 
     assert factory() == []
-    assert calls == [{"split": "train", "filter": None}]
+    assert calls == [{"split": "train", "filter": None, "loaded": True}]
 
 
 def test_translation_filter_parser_defaults_to_accept_cpu() -> None:
@@ -308,10 +321,11 @@ def test_translation_filter_parser_rejects_prefetch_factor_alias() -> None:
         translation_filter.parse_args(["--prefetch-factor", "4"])
 
 
-def test_translation_filter_factory_builds_translation_predicate() -> None:
-    args = translation_filter.parse_args([])
+def test_translation_filter_factory_builds_translation_predicate(tmp_path: Path) -> None:
+    args = translation_filter.parse_args(["--root", str(tmp_path)])
+    config = translation_filter.config_from_args(args)
 
-    predicate = translation_filter.TranslationQualityFactory.from_args(args)()
+    predicate = config.quality_factory()
 
     assert isinstance(predicate, translation_filter.TranslationQuality)
 

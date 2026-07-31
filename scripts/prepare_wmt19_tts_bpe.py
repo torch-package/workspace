@@ -20,12 +20,7 @@ import torch
 from anydataset.dataset import MapStyleABC
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample
 
-from zhuyin.datasets.wmt19_tts import (
-    DEFAULT_STABLE_QUANTIZER,
-    Codec,
-    wmt19_tts_codec,
-    wmt19_tts_stable,
-)
+from zhuyin.datasets.wmt19 import moss_tts
 from zhuyin.env import context
 from zhuyin.tokenizers._codec_bpe_artifact import (
     DEFAULT_CODEBOOK_SIZES,
@@ -43,6 +38,8 @@ if TYPE_CHECKING:
 STATE_FILE = "codec_bpe.json"
 META_FILE = "meta.json"
 EVAL_FILE = "eval.json"
+Codec = moss_tts.Codec
+DEFAULT_STABLE_QUANTIZER = moss_tts.DEFAULT_STABLE_QUANTIZER
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -103,11 +100,11 @@ def training_input(
     """Resolve the dataset, codebook contract, and replayable BPE corpus."""
 
     if args.codec_name == "longcat":
-        raw_dataset = wmt19_tts_codec(
-            codec=Codec.LONGCAT,
+        raw_dataset = moss_tts.codec(
+            Codec.LONGCAT,
             root=args.root,
             split=args.split,
-        )
+        ).load()
         dataset = cast(Sequence[Sample], raw_dataset)
         codebook_sizes = tuple(args.codebook_sizes or DEFAULT_CODEBOOK_SIZES)
         return (
@@ -125,7 +122,7 @@ def training_input(
                 "Stable Codec codebook sizes are fixed by the selected store: "
                 f"requested {requested_sizes}, expected {actual_sizes}."
             )
-        raw_dataset = wmt19_tts_stable(root=args.root, split=args.split)
+        raw_dataset = moss_tts.stable(root=args.root, split=args.split).load()
         dataset = cast(Sequence[Sample], raw_dataset)
         return (
             raw_dataset,

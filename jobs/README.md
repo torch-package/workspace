@@ -55,9 +55,9 @@ jobs/wmt19_tts/filter/speech_translation.sh
 jobs/wmt19_tts/bpe/longcat.sh
 jobs/wmt19_tts/bpe/stable.sh
 jobs/qwen_tts/speaker_grid/smoke.sh
-jobs/wmt19_tts/qwen_role_speaker/base.sh
-jobs/wmt19_tts/qwen_role_speaker/longcat.sh
-jobs/wmt19_tts/qwen_role_speaker/bicodec.sh
+jobs/wmt19_tts/qwen_speaker_grid/base.sh
+jobs/wmt19_tts/qwen_speaker_grid/longcat.sh
+jobs/wmt19_tts/qwen_speaker_grid/bicodec.sh
 ```
 
 All workspace jobs source this single `workspace/jobs/env.sh` entry. It owns the
@@ -105,19 +105,19 @@ exports grouped wav files under
 jobs/qwen_tts/speaker_grid/smoke.sh
 ```
 
-WMT19 Qwen role-speaker preparation expands each selected WMT19 sample into
+WMT19 Qwen speaker-grid preparation expands each selected WMT19 sample into
 source/target roles across two Qwen speakers. The default wrapper writes
 10,000 WMT19 samples as 40,000 flat generated-audio rows in Ogg/Opus plus a
 role/speaker manifest. At Fudan, `jobs/env.sh` defaults
 `WMT19_QWEN_TTS_DATASETS_HOME` to `/mnt/pami201/zhuyin/datasets`; other
 locations use `$STATIC_HOME/datasets`. The wrapper writes under
-`$WMT19_QWEN_TTS_DATASETS_HOME/wmt19_qwen_tts_role_speaker/train_0_10000`
-unless `WMT19_QWEN_TTS_ROLE_SPEAKER_ROOT` overrides it. The production
+`$WMT19_QWEN_TTS_DATASETS_HOME/wmt19_qwen_tts_speaker_grid/train_0_10000`
+unless `WMT19_QWEN_TTS_SPEAKER_GRID_ROOT` overrides it. The production
 wrapper defaults are tuned for Fudan A100 40GB runs; keep the concrete
 GPU/batch benchmark notes in [`docs/fdu-remote.md`](../docs/fdu-remote.md):
 
 ```bash
-jobs/wmt19_tts/qwen_role_speaker/base.sh
+jobs/wmt19_tts/qwen_speaker_grid/base.sh
 ```
 
 The derived LongCat and BiCodec stores preserve the complete flat grid and copy
@@ -125,6 +125,6 @@ the same role/speaker manifest. They are loaded through the same row/column/full
 grid interface as waveform; only the selected `AudioView` changes:
 
 ```bash
-jobs/wmt19_tts/qwen_role_speaker/longcat.sh
-jobs/wmt19_tts/qwen_role_speaker/bicodec.sh
+jobs/wmt19_tts/qwen_speaker_grid/longcat.sh
+jobs/wmt19_tts/qwen_speaker_grid/bicodec.sh
 ```

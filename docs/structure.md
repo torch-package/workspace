@@ -17,9 +17,8 @@ src/zhuyin/
     _aut_store.py                # prepared AuT manifest/index/payload 严格读取
     common_voice.py              # Common Voice 逻辑数据集入口
     online.py                    # 廉价在线 reject-replace 安全网与 duration predicate
-    qwen_tts_speech.py           # prepared Qwen speaker-grid 按 text 聚合读取
-    wmt19_tts.py                 # WMT19 TTS 与 codec 视图入口
-    _wmt19_tts_stable.py         # Stable Codec quantizer preset 与 store identity
+    wmt19/moss_tts.py           # WMT19 MOSS-TTS waveform/text/codec 链式入口
+    wmt19/qwen_tts.py           # prepared Qwen speaker-grid 按 text 聚合读取
   tokenizers/
     _codec_bpe_artifact.py       # BPE 训练默认值和 artifact 命名
     codec_bpe.py                 # tokenizer artifact 定位与加载
@@ -32,7 +31,7 @@ scripts/
   _wmt19_tts_codec.py            # LongCat / DAC / Stable Codec / UniCodec view 生成 workflow
   _wmt19_tts_io.py               # store 状态和报告 IO
   _wmt19_tts_store.py            # 标准 store dataset factory 和脚本 root 解析
-  _qwen_tts_speech.py            # 多 text-ref speaker assignment 与 Qwen TTS 物化 workflow
+  _wmt19/qwen_tts.py            # 多 text-ref speaker assignment 与 Qwen TTS 物化 workflow
   _*.py                          # 入口复用的私有 argparse、workflow 和 summary helper
 jobs/
   env.sh                         # 共享 runtime 环境解析：LOCATION、Python、cache、resource 默认值
@@ -41,7 +40,7 @@ jobs/
   wmt19_tts/codec/*.sh           # LongCat / DAC / Stable Codec / UniCodec 视图
   wmt19_tts/filter/*.sh          # speech / translation / 组合过滤
   wmt19_tts/bpe/*.sh             # codec BPE 训练任务
-  wmt19_tts/qwen_role_speaker/*.sh # role-speaker base store 及其派生表示
+  wmt19_tts/qwen_speaker_grid/*.sh # speaker-grid base store 及其派生表示
   qwen_tts/speaker_grid/*.sh     # 独立 Qwen TTS speaker-grid 任务
 docs/
   datasets/                      # 公开数据集契约
@@ -118,15 +117,15 @@ prepared_aut(*, root=None, split="train", revision=DEFAULT_REVISION)
 不提供兼容或在线转换分支。完整 artifact 和 sample 契约见
 [`docs/datasets/aut.md`](datasets/aut.md)。
 
-WMT19 TTS 的公开入口不暴露物理 profile：
+WMT19 TTS 的公开入口不暴露物理 profile。资源族挂在
+`zhuyin.datasets.wmt19` 下，公开调用顺序是 `resource.view(...).filter(...).load()`：
 
 ```python
-dataset_root(root=None) -> Path
-wmt19_tts(*, root=None, split="train", filter=None)
-wmt19_tts_codec(*, codec=Codec.LONGCAT, root=None, split="train", filter=None)
-wmt19_tts_dac(*, root=None, split="train", filter=None)
-wmt19_tts_stable(*, root=None, split="train", quantizer=DEFAULT_STABLE_QUANTIZER, filter=None)
-wmt19_tts_unicodec(*, root=None, split="train", filter=None)
+from zhuyin.datasets.wmt19 import moss_tts, qwen_tts
+
+moss_tts.waveform(root=None, split="train").filter("speech_translation_v1").load()
+moss_tts.text(root=None, split="train").filter("speech_translation_v1").load()
+moss_tts.codec(moss_tts.Codec.LONGCAT, root=None, split="train").filter("speech_translation_v1").load()
 ```
 
 参数规则：
@@ -135,10 +134,10 @@ wmt19_tts_unicodec(*, root=None, split="train", filter=None)
 - `root=None` 时，目前只实现 Fudan 默认来源，读取标准 store。
 - 其他 location 不保留 dataset source 目录；需要启用时单独补齐 source 实现和测试。
 - 非 Fudan location 临时读取已有标准 store 时，显式传 `root=...`。
-- `filter` 是统一过滤入口：`str` 为 offline revision 名，`callable` 为 online
-  predicate，序列按序组合。省略 `filter` 时使用当前 location 的默认规则（Fudan 为
+- `.filter(...)` 是统一过滤入口：`str` 为 offline revision 名，`callable` 为 online
+  predicate，序列按序组合。省略 `.filter(...)` 时使用当前 location 的默认规则（Fudan 为
   已发布的 `speech_translation_v1`）；location 未配置规则时 warning 并点名该
-  location，然后读原始 store。显式 `filter=None` 只用于审计/构建完整 store。通用
+  location，然后读原始 store。显式 `.filter(None)` 只用于审计/构建完整 store。通用
   online predicate 见 `zhuyin.datasets.online`。
 
 `root` 始终表示标准 WMT19 TTS 数据集根目录，其下包含 `base/`、`longcat/`、`dac/`、
@@ -146,22 +145,21 @@ wmt19_tts_unicodec(*, root=None, split="train", filter=None)
 quantizer preset；旧 `stable/` native-FSQ store 不在公开 loader 的兼容范围内。`root` 不表示
 具体 view 目录，也不覆盖 location 默认来源。
 
-Qwen TTS speaker-grid loader 读取已经按 `(text_index, speaker_id)` 展开的物理 store，
-并返回保留完整二维语义的逻辑对象：
+Qwen TTS speaker-grid loader 读取已经按 flat cell 展开的物理 store，
+并返回 text-row × speaker 的逻辑对象；WMT19 source/target 作为 row metadata 保留：
 
-    qwen_tts_speaker_grid(root=..., split="train")
-    qwen_tts_speaker_codec_grid(codec=..., root=..., split="train")
+    qwen_tts.speaker_grid(root=..., split="train").load()
+    qwen_tts.speaker_grid(codec=..., root=..., split="train").load()
 
-loader 从 store root 的 `role_speaker_manifest.jsonl` 读取并校验 speaker 顺序、原始
-source index 和 role，不接受调用方重复传入 speaker ids。返回的 `SpeakerAudioGrid` 保留
-WMT19 source/target 的逻辑语言 metadata（默认 `zh/en`，可由 loader 参数覆盖），并保留
-`grid[index]` 的按 text 聚合读取，同时通过
-`grid.select(text=...)`、`grid.select(speaker=...)` 和 `grid.select()` 分别选择一行、
-一列和整个网格；选择本身是惰性的，调用 `load(view=...)` 后才读取并 padding 对应区域。
-waveform 和 codec loader 返回相同 grid 类型，差异只在可读取的 `AudioItem.views`。
+loader 从 store root 的 `speaker_grid_manifest.jsonl` 读取并校验 speaker 顺序、原始
+source index 和 role，不接受调用方重复传入 speaker ids。返回的 `SpeakerAudioGrid`
+保留 WMT19 source/target 的逻辑语言 metadata（默认 `zh/en`，可由 loader 参数覆盖），
+通过 `grid.select(text=..., speaker=...)` 选择一个 text row 和可选
+speaker；选择本身是惰性的，调用 `load(view=...)` 后才读取并 padding 对应区域。
+waveform 和 codec view 返回相同 grid 类型，差异只在可读取的 `AudioItem.views`。
 
 通用 speaker assignment 属于 `anydataset.dataset`；Qwen 物化组合位于
-`scripts/_qwen_tts_speech.py`。完整契约见
+`scripts/_wmt19/qwen_tts.py`。完整契约见
 [docs/datasets/qwen_tts_speech.md](datasets/qwen_tts_speech.md)。
 
 ### Tokenizer Artifacts

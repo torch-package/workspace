@@ -12,6 +12,7 @@ import json
 import os
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import auto
 from pathlib import Path
 from typing import Any
@@ -22,8 +23,12 @@ if __package__:
 else:
     import _filter_wmt19_tts_speech as speech_filter
     import _filter_wmt19_tts_translation as translation_filter
-from _wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
-from _wmt19_tts_store import StoreFactory, resolve_root
+if __package__:
+    from ._wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
+    from ._wmt19_tts_store import StoreFactory, resolve_root
+else:
+    from _wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
+    from _wmt19_tts_store import StoreFactory, resolve_root
 from anydataset import FilterRule
 from anydataset.filter import FilteredDataset
 
@@ -36,48 +41,79 @@ class Stage(StrEnum):
     SPEECH = auto()
 
 
+@dataclass(frozen=True)
+class SpeechTranslationConfig:
+    root: Path
+    root_explicit: bool
+    reports_dir: Path
+    split: str
+    order: tuple[Stage, ...]
+    max_shard_samples: int
+    preview_metrics: int
+    hf_endpoint: str | None
+    translation_rule_name: str
+    translation_labels: tuple[str, ...]
+    translation_device: str
+    translation_commit_samples: int
+    translation_batch_size: int
+    translation_num_workers: int
+    translation_read_prefetch: int | None
+    translation_write_workers: int
+    translation_write_prefetch: int | None
+    translation_quality_factory: translation_filter.TranslationQualityFactory
+    speech_rule_name: str
+    speech_filter_device: str
+    speech_commit_samples: int
+    speech_num_workers: int
+    speech_read_prefetch: int | None
+    speech_write_workers: int
+    speech_write_prefetch: int | None
+    speech_quality_factory: speech_filter.SpeechQualityFactory
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     with context():
-        configure_env(args)
-        args.reports_dir.mkdir(parents=True, exist_ok=True)
+        config = config_from_args(args)
+        configure_env(config)
+        config.reports_dir.mkdir(parents=True, exist_ok=True)
 
         started_at = time.perf_counter()
-        stages = apply_filters(args)
+        stages = apply_filters(config)
         summary = {
-            "config": run_config(args),
+            "config": run_config(config),
             "stages": stages,
             "final": stages[-1],
             "seconds": time.perf_counter() - started_at,
         }
-        write_json(args.reports_dir / "summary.json", summary)
+        write_json(config.reports_dir / "summary.json", summary)
         print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
 
-def apply_filters(args: argparse.Namespace) -> list[dict[str, Any]]:
+def apply_filters(config: SpeechTranslationConfig) -> list[dict[str, Any]]:
     factory: Any = StoreFactory(
-        args.root if args.root_explicit else None,
-        args.split,
+        config.root if config.root_explicit else None,
+        config.split,
     )
     summaries: list[dict[str, Any]] = []
-    for stage in args.order:
+    for stage in config.order:
         if stage is Stage.TRANSLATION:
             started_at = time.perf_counter()
-            result = apply_translation_stage(args, factory)
+            result = apply_translation_stage(config, factory)
             summaries.append(
                 translation_summary(
-                    args,
+                    config,
                     result,
                     seconds=time.perf_counter() - started_at,
                 )
             )
-            factory = result.select_by(*args.translation_labels).dataset_factory
+            factory = result.select_by(*config.translation_labels).dataset_factory
         if stage is Stage.SPEECH:
             started_at = time.perf_counter()
-            result = apply_speech_stage(args, factory)
+            result = apply_speech_stage(config, factory)
             summaries.append(
                 speech_summary(
-                    args,
+                    config,
                     result,
                     seconds=time.perf_counter() - started_at,
                 )
@@ -87,82 +123,84 @@ def apply_filters(args: argparse.Namespace) -> list[dict[str, Any]]:
 
 
 def apply_translation_stage(
-    args: argparse.Namespace,
+    config: SpeechTranslationConfig,
     dataset_factory: Any,
 ) -> FilteredDataset:
     rule = FilterRule(
-        args.translation_rule_name,
-        translation_filter.TranslationQualityFactory.from_args(args),
+        config.translation_rule_name,
+        config.translation_quality_factory,
     )
     return rule.apply(
         dataset_factory=dataset_factory,
         metrics=True,
-        device=args.translation_device,
-        batch_size=args.translation_batch_size,
-        num_workers=args.translation_num_workers,
-        prefetch_factor=args.translation_read_prefetch,
-        commit_samples=args.translation_commit_samples,
-        max_shard_samples=args.max_shard_samples,
-        write_workers=args.translation_write_workers,
-        write_prefetch=args.translation_write_prefetch,
+        device=config.translation_device,
+        batch_size=config.translation_batch_size,
+        num_workers=config.translation_num_workers,
+        prefetch_factor=config.translation_read_prefetch,
+        commit_samples=config.translation_commit_samples,
+        max_shard_samples=config.max_shard_samples,
+        write_workers=config.translation_write_workers,
+        write_prefetch=config.translation_write_prefetch,
     )
 
 
 def apply_speech_stage(
-    args: argparse.Namespace,
+    config: SpeechTranslationConfig,
     dataset_factory: Any,
 ) -> FilteredDataset:
     rule = FilterRule(
-        args.speech_rule_name,
-        speech_filter.SpeechQualityFactory.from_args(args),
+        config.speech_rule_name,
+        config.speech_quality_factory,
     )
     return rule.apply(
         dataset_factory=dataset_factory,
         metrics=True,
-        device=args.speech_filter_device,
-        num_workers=args.speech_num_workers,
-        prefetch_factor=args.speech_read_prefetch,
-        commit_samples=args.speech_commit_samples,
-        max_shard_samples=args.max_shard_samples,
-        write_workers=args.speech_write_workers,
-        write_prefetch=args.speech_write_prefetch,
+        device=config.speech_filter_device,
+        num_workers=config.speech_num_workers,
+        prefetch_factor=config.speech_read_prefetch,
+        commit_samples=config.speech_commit_samples,
+        max_shard_samples=config.max_shard_samples,
+        write_workers=config.speech_write_workers,
+        write_prefetch=config.speech_write_prefetch,
     )
 
 
 def translation_summary(
-    args: argparse.Namespace,
+    config: SpeechTranslationConfig,
     result: FilteredDataset,
     *,
     seconds: float,
 ) -> dict[str, Any]:
-    metrics_report = args.reports_dir / "translation_quality_metrics.jsonl"
+    metrics_report = config.reports_dir / "translation_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
     return {
         "name": Stage.TRANSLATION.value,
-        "rule_name": args.translation_rule_name,
+        "rule_name": config.translation_rule_name,
         "seconds": seconds,
         "counts": dict(result.counts),
         "labels": list(result.labels),
-        "selected_labels": list(args.translation_labels),
-        "selected_count": sum(result.counts.get(label, 0) for label in args.translation_labels),
+        "selected_labels": list(config.translation_labels),
+        "selected_count": sum(
+            result.counts.get(label, 0) for label in config.translation_labels
+        ),
         "cache_path": str(result.cache_path),
         "metrics_path": None if result.metrics_path is None else str(result.metrics_path),
         "metrics_jsonl": str(metrics_report),
-        "preview": preview_metrics(metrics_report, limit=args.preview_metrics),
+        "preview": preview_metrics(metrics_report, limit=config.preview_metrics),
     }
 
 
 def speech_summary(
-    args: argparse.Namespace,
+    config: SpeechTranslationConfig,
     result: FilteredDataset,
     *,
     seconds: float,
 ) -> dict[str, Any]:
-    metrics_report = args.reports_dir / "speech_quality_metrics.jsonl"
+    metrics_report = config.reports_dir / "speech_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
     return {
         "name": Stage.SPEECH.value,
-        "rule_name": args.speech_rule_name,
+        "rule_name": config.speech_rule_name,
         "seconds": seconds,
         "counts": dict(result.counts),
         "labels": list(result.labels),
@@ -171,20 +209,67 @@ def speech_summary(
         "cache_path": str(result.cache_path),
         "metrics_path": None if result.metrics_path is None else str(result.metrics_path),
         "metrics_jsonl": str(metrics_report),
-        "preview": preview_metrics(metrics_report, limit=args.preview_metrics),
+        "preview": preview_metrics(metrics_report, limit=config.preview_metrics),
     }
 
 
-def configure_env(args: argparse.Namespace) -> None:
-    args.root_explicit = args.root is not None
-    args.root = resolve_root(args.root)
-    args.reports_dir = args.root / "reports" / "speech_translation"
-    args.whisper_root = _env_path(
-        "ANYTRAIN_WHISPER_ROOT",
-        static_home() / "whisper",
+def config_from_args(args: argparse.Namespace) -> SpeechTranslationConfig:
+    root_explicit = args.root is not None
+    root = resolve_root(args.root)
+    return SpeechTranslationConfig(
+        root=root,
+        root_explicit=root_explicit,
+        reports_dir=root / "reports" / "speech_translation",
+        split=args.split,
+        order=args.order,
+        max_shard_samples=args.max_shard_samples,
+        preview_metrics=args.preview_metrics,
+        hf_endpoint=args.hf_endpoint,
+        translation_rule_name=args.translation_rule_name,
+        translation_labels=tuple(args.translation_labels),
+        translation_device=args.translation_device,
+        translation_commit_samples=args.translation_commit_samples,
+        translation_batch_size=args.translation_batch_size,
+        translation_num_workers=args.translation_num_workers,
+        translation_read_prefetch=args.translation_read_prefetch,
+        translation_write_workers=args.translation_write_workers,
+        translation_write_prefetch=args.translation_write_prefetch,
+        translation_quality_factory=translation_filter.TranslationQualityFactory(
+            source_lang=translation_filter.Lang(args.source_lang),
+            target_lang=translation_filter.Lang(args.target_lang),
+            review_min_ratio=args.review_min_ratio,
+            review_max_ratio=args.review_max_ratio,
+            reject_min_ratio=args.reject_min_ratio,
+            reject_max_ratio=args.reject_max_ratio,
+            min_identical_script_chars=args.min_identical_script_chars,
+        ),
+        speech_rule_name=args.speech_rule_name,
+        speech_filter_device=args.speech_filter_device,
+        speech_commit_samples=args.speech_commit_samples,
+        speech_num_workers=args.speech_num_workers,
+        speech_read_prefetch=args.speech_read_prefetch,
+        speech_write_workers=args.speech_write_workers,
+        speech_write_prefetch=args.speech_write_prefetch,
+        speech_quality_factory=speech_filter.SpeechQualityFactory(
+            whisper_model=args.whisper_model,
+            quality_device=args.quality_device,
+            whisper_root=_env_path(
+                "ANYTRAIN_WHISPER_ROOT",
+                static_home() / "whisper",
+            ),
+            min_utmos=args.min_utmos,
+            max_wer=args.max_wer,
+            min_chrf=args.min_chrf,
+            max_seconds_per_text_unit=args.max_seconds_per_text_unit,
+            min_peak_amplitude=args.min_peak_amplitude,
+            min_bleu=args.min_bleu,
+        ),
     )
-    if args.hf_endpoint is not None:
-        os.environ["HF_ENDPOINT"] = args.hf_endpoint
+
+
+def configure_env(config: SpeechTranslationConfig) -> None:
+    if config.hf_endpoint is not None:
+        os.environ["HF_ENDPOINT"] = config.hf_endpoint
 
 
 def _env_path(name: str, default: Path) -> Path:
@@ -196,47 +281,47 @@ def _env_path(name: str, default: Path) -> Path:
     return Path(value).expanduser()
 
 
-def run_config(args: argparse.Namespace) -> dict[str, Any]:
+def run_config(config: SpeechTranslationConfig) -> dict[str, Any]:
     return {
-        "root": str(args.root),
-        "tts_store": str(args.root / "base"),
-        "split": args.split,
-        "order": [stage.value for stage in args.order],
+        "root": str(config.root),
+        "tts_store": str(config.root / "base"),
+        "split": config.split,
+        "order": [stage.value for stage in config.order],
         "translation": {
-            "rule_name": args.translation_rule_name,
-            "device": args.translation_device,
-            "selected_labels": list(args.translation_labels),
-            "batch_size": args.translation_batch_size,
-            "num_workers": args.translation_num_workers,
-            "read_prefetch": args.translation_read_prefetch,
-            "write_workers": args.translation_write_workers,
-            "write_prefetch": args.translation_write_prefetch,
-            "source_lang": args.source_lang,
-            "target_lang": args.target_lang,
+            "rule_name": config.translation_rule_name,
+            "device": config.translation_device,
+            "selected_labels": list(config.translation_labels),
+            "batch_size": config.translation_batch_size,
+            "num_workers": config.translation_num_workers,
+            "read_prefetch": config.translation_read_prefetch,
+            "write_workers": config.translation_write_workers,
+            "write_prefetch": config.translation_write_prefetch,
+            "source_lang": config.translation_quality_factory.source_lang.value,
+            "target_lang": config.translation_quality_factory.target_lang.value,
             "thresholds": {
-                "review_min_ratio": args.review_min_ratio,
-                "review_max_ratio": args.review_max_ratio,
-                "reject_min_ratio": args.reject_min_ratio,
-                "reject_max_ratio": args.reject_max_ratio,
-                "min_identical_script_chars": args.min_identical_script_chars,
+                "review_min_ratio": config.translation_quality_factory.review_min_ratio,
+                "review_max_ratio": config.translation_quality_factory.review_max_ratio,
+                "reject_min_ratio": config.translation_quality_factory.reject_min_ratio,
+                "reject_max_ratio": config.translation_quality_factory.reject_max_ratio,
+                "min_identical_script_chars": config.translation_quality_factory.min_identical_script_chars,
             },
         },
         "speech": {
-            "rule_name": args.speech_rule_name,
-            "filter_device": args.speech_filter_device,
-            "quality_device": args.quality_device,
-            "whisper_model": args.whisper_model,
-            "num_workers": args.speech_num_workers,
-            "read_prefetch": args.speech_read_prefetch,
-            "write_workers": args.speech_write_workers,
-            "write_prefetch": args.speech_write_prefetch,
+            "rule_name": config.speech_rule_name,
+            "filter_device": config.speech_filter_device,
+            "quality_device": config.speech_quality_factory.quality_device,
+            "whisper_model": config.speech_quality_factory.whisper_model,
+            "num_workers": config.speech_num_workers,
+            "read_prefetch": config.speech_read_prefetch,
+            "write_workers": config.speech_write_workers,
+            "write_prefetch": config.speech_write_prefetch,
             "thresholds": {
-                "min_utmos": args.min_utmos,
-                "max_wer": args.max_wer,
-                "min_chrf": args.min_chrf,
-                "max_seconds_per_text_unit": args.max_seconds_per_text_unit,
-                "min_peak_amplitude": args.min_peak_amplitude,
-                "min_bleu": args.min_bleu,
+                "min_utmos": config.speech_quality_factory.min_utmos,
+                "max_wer": config.speech_quality_factory.max_wer,
+                "min_chrf": config.speech_quality_factory.min_chrf,
+                "max_seconds_per_text_unit": config.speech_quality_factory.max_seconds_per_text_unit,
+                "min_peak_amplitude": config.speech_quality_factory.min_peak_amplitude,
+                "min_bleu": config.speech_quality_factory.min_bleu,
             },
         },
     }

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
+from typing import cast
 
 import pytest
 import torch
@@ -9,10 +9,7 @@ from anydataset.store import DatasetWriter
 from anydataset.store.reader import read_store_dataset
 from anydataset.types import AudioItem, AudioMeta, AudioView, Modality, Role
 
-SCRIPTS_DIR = Path(__file__).parents[1] / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
-
-import migrate_store_audio_duration as migration  # noqa: E402
+from scripts import migrate_store_audio_duration as migration
 
 
 @pytest.fixture(autouse=True)
@@ -42,7 +39,7 @@ def test_waveform_migration_adds_seconds_without_rewriting_payload(tmp_path: Pat
         )
     )
 
-    audio = read_store_dataset(store)[0][Role.DEFAULT, Modality.AUDIO]
+    audio = cast(AudioItem, read_store_dataset(store)[0][Role.DEFAULT, Modality.AUDIO])
     assert audio.meta[AudioMeta.DURATION] == pytest.approx(2.0)
     assert payload.read_bytes() == before
     assert summary["updated_audio_items"] == 1
@@ -74,8 +71,10 @@ def test_codec_migration_uses_frame_rate_without_loading_a_model(tmp_path: Path)
     )
 
     sample = read_store_dataset(store)[0]
-    assert sample[Role.SOURCE, Modality.AUDIO].meta[AudioMeta.DURATION] == 1.0
-    assert sample[Role.TARGET, Modality.AUDIO].meta[AudioMeta.DURATION] == 2.0
+    source = cast(AudioItem, sample[Role.SOURCE, Modality.AUDIO])
+    target = cast(AudioItem, sample[Role.TARGET, Modality.AUDIO])
+    assert source.meta[AudioMeta.DURATION] == 1.0
+    assert target.meta[AudioMeta.DURATION] == 2.0
     assert summary["updated_audio_items"] == 2
 
 

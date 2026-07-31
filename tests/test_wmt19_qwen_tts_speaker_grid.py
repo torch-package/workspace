@@ -1,65 +1,13 @@
 from __future__ import annotations
 
-import argparse
-import importlib.util
 import json
-import sys
-from collections.abc import Sequence
 from pathlib import Path
-from types import ModuleType
-from typing import Protocol, cast
+from typing import cast
 
+from anydataset.dataset import MapStyleABC
 from anydataset.types import Modality, Role, TextItem, TextMeta, TextView
 
-SCRIPTS_DIR = Path(__file__).parents[1] / "scripts"
-SCRIPT_PATH = SCRIPTS_DIR / "prepare_wmt19_qwen_tts_role_speaker.py"
-sys.path.insert(0, str(SCRIPTS_DIR))
-
-
-class _RoleSpeakerScript(Protocol):
-    DEFAULT_ROLES: tuple[Role, ...]
-
-    def parse_args(self, argv: Sequence[str] | None = None) -> argparse.Namespace: ...
-
-    def configure_args(self, args: argparse.Namespace) -> None: ...
-
-    def load_options(self, args: argparse.Namespace) -> dict[str, object]: ...
-
-    def role_speaker_task(
-        self,
-        flat_index: int,
-        *,
-        roles: tuple[Role, ...],
-        speaker_ids: tuple[str, ...],
-    ): ...
-
-    def write_manifest(self, args: argparse.Namespace) -> None: ...
-
-    class RoleSpeakerDataset:
-        def __init__(
-            self,
-            dataset,
-            *,
-            offset: int,
-            limit: int,
-            roles: tuple[Role, ...],
-            speaker_ids: tuple[str, ...],
-        ) -> None: ...
-
-
-def _load_script() -> ModuleType:
-    spec = importlib.util.spec_from_file_location(
-        "prepare_wmt19_qwen_tts_role_speaker", SCRIPT_PATH
-    )
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"failed to load script: {SCRIPT_PATH}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-script = cast(_RoleSpeakerScript, cast(object, _load_script()))
+from scripts import prepare_wmt19_qwen_tts_speaker_grid as script
 
 
 def _sample(source: str, target: str):
@@ -69,12 +17,12 @@ def _sample(source: str, target: str):
     }
 
 
-def test_role_speaker_task_orders_roles_then_speakers() -> None:
+def test_speaker_grid_task_orders_roles_then_speakers() -> None:
     roles = (Role.SOURCE, Role.TARGET)
     speakers = ("vivian", "ryan")
 
     tasks = [
-        script.role_speaker_task(index, roles=roles, speaker_ids=speakers)
+        script.speaker_grid_task(index, roles=roles, speaker_ids=speakers)
         for index in range(8)
     ]
 
@@ -90,10 +38,10 @@ def test_role_speaker_task_orders_roles_then_speakers() -> None:
     ]
 
 
-def test_role_speaker_dataset_projects_offset_role_and_speaker() -> None:
+def test_speaker_grid_dataset_projects_offset_role_and_speaker() -> None:
     dataset = [_sample("s0", "t0"), _sample("s1", "t1"), _sample("s2", "t2")]
-    view = script.RoleSpeakerDataset(
-        dataset,
+    view = script.SpeakerGridDataset(
+        cast(MapStyleABC, dataset),
         offset=1,
         limit=2,
         roles=(Role.SOURCE, Role.TARGET),
@@ -101,9 +49,9 @@ def test_role_speaker_dataset_projects_offset_role_and_speaker() -> None:
     )
 
     assert len(view) == 8
-    first = view[0][Role.DEFAULT, Modality.TEXT]
-    third = view[2][Role.DEFAULT, Modality.TEXT]
-    last = view[7][Role.DEFAULT, Modality.TEXT]
+    first = cast(TextItem, view[0][Role.DEFAULT, Modality.TEXT])
+    third = cast(TextItem, view[2][Role.DEFAULT, Modality.TEXT])
+    last = cast(TextItem, view[7][Role.DEFAULT, Modality.TEXT])
 
     assert first.views[TextView.TEXT] == "s1"
     assert first.views[TextView.SPEAKERS] == "vivian"
@@ -126,7 +74,7 @@ def test_write_manifest_uses_available_source_count(tmp_path: Path, monkeypatch)
         "--limit",
         "10",
     ])
-    script.configure_args(args)
+    config = script.config_from_args(args)
     monkeypatch.setattr(
         script,
         "StoreFactory",
@@ -137,11 +85,12 @@ def test_write_manifest_uses_available_source_count(tmp_path: Path, monkeypatch)
         ],
     )
 
-    script.write_manifest(args)
+    script.write_manifest(config)
 
-    manifest = json.loads(args.manifest_path.read_text(encoding="utf-8"))
-    lines = args.manifest_jsonl_path.read_text(encoding="utf-8").splitlines()
+    manifest = json.loads(config.manifest_path.read_text(encoding="utf-8"))
+    lines = config.manifest_jsonl_path.read_text(encoding="utf-8").splitlines()
     assert manifest["source_count"] == 2
+    assert manifest["source_filter"] == "speech_translation_v1"
     assert manifest["flat_sample_count"] == 8
     assert len(manifest["entries"]) == 8
     assert len(lines) == 8
@@ -161,6 +110,7 @@ def test_parse_args_defaults_to_two_roles_and_two_speakers(tmp_path: Path) -> No
 
     assert args.roles == (Role.SOURCE, Role.TARGET)
     assert args.speaker_id == ["vivian", "ryan"]
+    assert args.source_filter == "speech_translation_v1"
     assert args.limit == 10_000
     assert args.audio_format == "opus"
     assert args.opus_compression_level == 0.8
@@ -170,6 +120,16 @@ def test_parse_args_defaults_to_two_roles_and_two_speakers(tmp_path: Path) -> No
     assert args.write_workers == 2
     assert args.write_prefetch == 4
     assert args.dtype == "bfloat16"
+
+
+def test_parse_args_can_select_raw_source(tmp_path: Path) -> None:
+    args = script.parse_args([
+        "--output-dir",
+        str(tmp_path / "out"),
+        "--raw-source",
+    ])
+
+    assert args.source_filter is None
 
 
 def test_load_options_maps_dtype_to_qwen_loader_dtype(tmp_path: Path) -> None:
@@ -182,7 +142,7 @@ def test_load_options_maps_dtype_to_qwen_loader_dtype(tmp_path: Path) -> None:
         "flash_attention_2",
     ])
 
-    options = script.load_options(args)
+    options = script.load_options(script.config_from_args(args))
 
     assert "torch_dtype" not in options
     assert str(options["dtype"]) == "torch.bfloat16"

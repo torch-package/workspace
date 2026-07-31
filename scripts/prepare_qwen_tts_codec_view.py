@@ -7,6 +7,7 @@ import json
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -20,18 +21,31 @@ from anytrain.codec import SemanticAcousticCodes, load_frame, load_semantic_acou
 from torch import Tensor, nn
 
 from zhuyin.datasets._qwen_tts_grid import (
-    ROLE_SPEAKER_MANIFEST_NAME,
-    load_role_speaker_grid,
+    SPEAKER_GRID_MANIFEST_NAME,
+    load_speaker_grid_manifest,
 )
-from zhuyin.datasets.qwen_tts_speech import (
-    QwenCodec,
-    qwen_tts_speaker_codec_grid,
-    qwen_tts_speaker_grid,
-)
+from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.env import context
 
 if TYPE_CHECKING:
     from anytrain.codec import SemanticAcousticCodec
+
+
+@dataclass(frozen=True)
+class CodecViewConfig:
+    """Typed configuration for materializing one Qwen TTS speaker-grid codec view."""
+
+    input_root: Path
+    output_root: Path
+    codec: qwen_tts.Codec
+    split: str
+    devices: str
+    max_shard_samples: int
+    batch_size: int
+    num_workers: int
+    read_prefetch: int | None
+    write_workers: int
+    write_prefetch: int | None
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -50,36 +64,128 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 def prepare_codec_view(args: argparse.Namespace) -> Path:
-    input_root = args.input_root.expanduser()
-    output_root = args.output_root.expanduser()
-    load_role_speaker_grid(input_root)
+    """Adapt CLI-parsed arguments to the reusable workflow API.
 
-    if not _ready(output_root):
+    Code should prefer materialize_qwen_tts_codec_grid(), whose signature defines
+    the reusable workflow API directly.
+    """
+
+    return materialize_qwen_tts_codec_grid(
+        input_root=args.input_root,
+        output_root=args.output_root,
+        codec=args.codec,
+        split=args.split,
+        devices=args.devices,
+        max_shard_samples=args.max_shard_samples,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        read_prefetch=args.read_prefetch,
+        write_workers=args.write_workers,
+        write_prefetch=args.write_prefetch,
+    )
+
+
+def materialize_qwen_tts_codec_grid(
+    *,
+    input_root: str | PathLike[str],
+    output_root: str | PathLike[str],
+    codec: qwen_tts.Codec | str,
+    split: str = "train",
+    devices: str = "auto",
+    max_shard_samples: int = 100_000,
+    batch_size: int = 8,
+    num_workers: int = 4,
+    read_prefetch: int | None = 2,
+    write_workers: int = 4,
+    write_prefetch: int | None = 8,
+) -> Path:
+    """Materialize and validate one codec view over a Qwen TTS speaker grid."""
+
+    config = codec_view_config(
+        input_root=input_root,
+        output_root=output_root,
+        codec=codec,
+        split=split,
+        devices=devices,
+        max_shard_samples=max_shard_samples,
+        batch_size=batch_size,
+        num_workers=num_workers,
+        read_prefetch=read_prefetch,
+        write_workers=write_workers,
+        write_prefetch=write_prefetch,
+    )
+    _materialize_codec_view(config)
+    return config.output_root
+
+
+def codec_view_config(
+    *,
+    input_root: str | PathLike[str],
+    output_root: str | PathLike[str],
+    codec: qwen_tts.Codec | str,
+    split: str = "train",
+    devices: str = "auto",
+    max_shard_samples: int = 100_000,
+    batch_size: int = 8,
+    num_workers: int = 4,
+    read_prefetch: int | None = 2,
+    write_workers: int = 4,
+    write_prefetch: int | None = 8,
+) -> CodecViewConfig:
+    """Return the validated config used by the codec-grid workflow."""
+
+    resolved_num_workers = _non_negative_int(num_workers, name="num_workers")
+    resolved_write_workers = _non_negative_int(write_workers, name="write_workers")
+    return CodecViewConfig(
+        input_root=Path(input_root).expanduser(),
+        output_root=Path(output_root).expanduser(),
+        codec=qwen_tts.Codec(codec),
+        split=_non_empty_string(split, name="split"),
+        devices=_non_empty_string(devices, name="devices"),
+        max_shard_samples=_positive_int(
+            max_shard_samples,
+            name="max_shard_samples",
+        ),
+        batch_size=_positive_int(batch_size, name="batch_size"),
+        num_workers=resolved_num_workers,
+        read_prefetch=(
+            None
+            if resolved_num_workers == 0
+            else _optional_positive_int(read_prefetch, name="read_prefetch")
+        ),
+        write_workers=resolved_write_workers,
+        write_prefetch=(
+            None
+            if resolved_write_workers == 0
+            else _optional_positive_int(write_prefetch, name="write_prefetch")
+        ),
+    )
+
+
+def _materialize_codec_view(config: CodecViewConfig) -> None:
+    load_speaker_grid_manifest(config.input_root)
+
+    if not _ready(config.output_root):
         ViewMaterializer(
-            output_root,
-            split=args.split,
-            max_shard_samples=args.max_shard_samples,
-            batch_size=args.batch_size,
-            num_workers=args.num_workers,
-            prefetch_factor=args.read_prefetch,
-            write_workers=args.write_workers,
-            write_prefetch=args.write_prefetch,
+            config.output_root,
+            split=config.split,
+            max_shard_samples=config.max_shard_samples,
+            batch_size=config.batch_size,
+            num_workers=config.num_workers,
+            prefetch_factor=config.read_prefetch,
+            write_workers=config.write_workers,
+            write_prefetch=config.write_prefetch,
             keep_schema=flat_text_schema(),
-            input_id=f"qwen-tts-grid-{input_root.name}-{args.split}",
-            provider_id=args.codec.value,
+            input_id=f"qwen-tts-grid-{config.input_root.name}-{config.split}",
+            provider_id=config.codec.value,
         ).write(
-            dataset_factory=StoreDatasetFactory(input_root, args.split),
-            provider_factory=_provider_factory(args.codec),
-            devices=args.devices,
+            dataset_factory=StoreDatasetFactory(config.input_root, config.split),
+            provider_factory=_provider_factory(config.codec),
+            devices=config.devices,
         )
 
-    _copy_grid_manifest(input_root, output_root)
-    qwen_tts_speaker_codec_grid(
-        codec=args.codec,
-        root=output_root,
-        split=args.split,
-    )
-    return output_root
+    _copy_grid_manifest(config.input_root, config.output_root)
+    _validate_codec_grid(config.codec, root=config.output_root, split=config.split)
 
 
 @dataclass(frozen=True)
@@ -88,7 +194,10 @@ class StoreDatasetFactory:
     split: str
 
     def __call__(self) -> Any:
-        return qwen_tts_speaker_grid(root=self.root, split=self.split).cells
+        return qwen_tts.speaker_grid(
+            root=self.root,
+            split=self.split,
+        ).load().cells
 
 
 @dataclass(frozen=True)
@@ -159,11 +268,33 @@ def flat_text_schema() -> dict[tuple[Role, Modality], TextReq]:
     }
 
 
-def _provider_factory(codec: QwenCodec) -> FrameCodecFactory | BiCodecFactory:
-    if codec is QwenCodec.LONGCAT:
+def _provider_factory(codec: qwen_tts.Codec) -> FrameCodecFactory | BiCodecFactory:
+    if codec is qwen_tts.Codec.LONGCAT:
         return FrameCodecFactory("longcat", AudioView.LONGCAT)
-    if codec is QwenCodec.BICODEC:
+    if codec is qwen_tts.Codec.BICODEC:
         return BiCodecFactory()
+    raise ValueError(f"unsupported Qwen codec: {codec!r}.")
+
+
+def _validate_codec_grid(codec: qwen_tts.Codec, *, root: Path, split: str) -> None:
+    grid = qwen_tts.speaker_grid(
+        codec=codec,
+        root=root,
+        split=split,
+    ).load()
+    if len(grid.cells) < 1 or len(grid) < 1 or not grid.speaker_ids:
+        raise ValueError(f"Qwen TTS {codec.value} grid is empty: {root}.")
+    grid.select(
+        text=0,
+        speaker=grid.speaker_ids[0],
+    ).load(view=_codec_audio_view(codec))
+
+
+def _codec_audio_view(codec: qwen_tts.Codec) -> AudioView:
+    if codec is qwen_tts.Codec.LONGCAT:
+        return AudioView.LONGCAT
+    if codec is qwen_tts.Codec.BICODEC:
+        return AudioView.BICODEC
     raise ValueError(f"unsupported Qwen codec: {codec!r}.")
 
 
@@ -197,8 +328,8 @@ def _sample_rate(values: Tensor) -> int:
 
 
 def _copy_grid_manifest(input_root: Path, output_root: Path) -> None:
-    source = input_root / ROLE_SPEAKER_MANIFEST_NAME
-    target = output_root / ROLE_SPEAKER_MANIFEST_NAME
+    source = input_root / SPEAKER_GRID_MANIFEST_NAME
+    target = output_root / SPEAKER_GRID_MANIFEST_NAME
     payload = source.read_bytes()
     if target.exists() and target.read_bytes() != payload:
         raise ValueError(
@@ -206,7 +337,7 @@ def _copy_grid_manifest(input_root: Path, output_root: Path) -> None:
         )
     if not target.exists():
         target.write_bytes(payload)
-    load_role_speaker_grid(output_root)
+    load_speaker_grid_manifest(output_root)
 
 
 def _ready(root: Path) -> bool:
@@ -217,7 +348,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-root", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
-    parser.add_argument("--codec", type=QwenCodec, choices=tuple(QwenCodec), required=True)
+    parser.add_argument(
+        "--codec",
+        type=qwen_tts.Codec,
+        choices=tuple(qwen_tts.Codec),
+        required=True,
+    )
     parser.add_argument("--split", default="train")
     parser.add_argument("--devices", default="auto")
     parser.add_argument("--max-shard-samples", type=_positive_int_arg, default=100_000)
@@ -232,6 +368,30 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if args.write_workers == 0:
         args.write_prefetch = None
     return args
+
+
+def _non_empty_string(value: str, *, name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{name} must be a non-empty string.")
+    return value
+
+
+def _positive_int(value: int, *, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer.")
+    return value
+
+
+def _non_negative_int(value: int, *, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer.")
+    return value
+
+
+def _optional_positive_int(value: int | None, *, name: str) -> int | None:
+    if value is None:
+        return None
+    return _positive_int(value, name=name)
 
 
 def _positive_int_arg(value: str) -> int:

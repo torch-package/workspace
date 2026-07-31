@@ -15,7 +15,7 @@ from anydataset.types import (
 )
 
 from zhuyin import env
-from zhuyin.datasets import wmt19_tts as module
+from zhuyin.datasets.wmt19 import moss_tts as module
 
 
 class BuiltDataset:
@@ -42,7 +42,7 @@ def test_wmt19_tts_uses_explicit_root(
     monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    dataset = module.wmt19_tts(root="/data/wmt19", split="dev", filter=None)
+    dataset = module.waveform(root="/data/wmt19", split="dev").filter(None).load()
 
     assert dataset.spec.source == Source.STORE
     assert dataset.spec.path == "/data/wmt19/base"
@@ -54,7 +54,7 @@ def test_wmt19_tts_uses_static_home(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("STATIC_HOME", "/data/static")
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    dataset = module.wmt19_tts(filter=None)
+    dataset = module.waveform().filter(None).load()
 
     assert dataset.spec.path == "/data/static/datasets/wmt19_tts/base"
 
@@ -72,12 +72,11 @@ def test_wmt19_tts_codec_longcat_uses_longcat_store(
     monkeypatch.setenv("STATIC_HOME", "/data/static")
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    dataset = module.wmt19_tts_codec(
-        codec=module.Codec.LONGCAT,
+    dataset = module.codec(
+        module.Codec.LONGCAT,
         root="/data/wmt19",
         split="dev",
-        filter=None,
-    )
+    ).filter(None).load()
 
     assert dataset.spec.source == Source.STORE
     assert dataset.spec.path == "/data/wmt19/longcat"
@@ -95,11 +94,10 @@ def test_wmt19_tts_codec_longcat_fudan_default_uses_store(
     monkeypatch.setenv("STATIC_HOME", "/data/static")
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    dataset = module.wmt19_tts_codec(
-        codec=module.Codec.LONGCAT,
+    dataset = module.codec(
+        module.Codec.LONGCAT,
         split="train",
-        filter=None,
-    )
+    ).filter(None).load()
 
     assert dataset.spec.source == Source.STORE
     assert dataset.spec.path == "/data/static/datasets/wmt19_tts/longcat"
@@ -139,11 +137,10 @@ def test_wmt19_tts_codec_stable_uses_stable_store(
     monkeypatch.setenv("STATIC_HOME", "/data/static")
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    dataset = module.wmt19_tts_codec(
-        codec=module.Codec.STABLE,
+    dataset = module.codec(
+        module.Codec.STABLE,
         split="dev",
-        filter=None,
-    )
+    ).filter(None).load()
 
     assert dataset.spec.source == Source.STORE
     assert dataset.spec.path == ("/data/static/datasets/wmt19_tts/stable-1x46656_400bps")
@@ -158,7 +155,7 @@ def test_wmt19_tts_codec_dac_uses_store(
     monkeypatch.setenv("STATIC_HOME", "/data/static")
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    dataset = module.wmt19_tts_codec(codec=module.Codec.DAC, split="dev", filter=None)
+    dataset = module.codec(module.Codec.DAC, split="dev").filter(None).load()
 
     assert dataset.spec.source == Source.STORE
     assert dataset.spec.path == "/data/static/datasets/wmt19_tts/dac"
@@ -173,11 +170,10 @@ def test_wmt19_tts_codec_unicodec_uses_store(
     monkeypatch.setenv("STATIC_HOME", "/data/static")
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    dataset = module.wmt19_tts_codec(
-        codec=module.Codec.UNICODEC,
+    dataset = module.codec(
+        module.Codec.UNICODEC,
         split="dev",
-        filter=None,
-    )
+    ).filter(None).load()
 
     assert dataset.spec.source == Source.STORE
     assert dataset.spec.path == "/data/static/datasets/wmt19_tts/unicodec"
@@ -191,12 +187,11 @@ def test_wmt19_tts_codec_stable_explicit_root(
 ) -> None:
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    dataset = module.wmt19_tts_codec(
-        codec="stable",
+    dataset = module.codec(
+        "stable",
         root=tmp_path / "wmt19",
         split="train",
-        filter=None,
-    )
+    ).filter(None).load()
 
     assert dataset.spec.path == str(tmp_path / "wmt19" / "stable-1x46656_400bps")
     assert dataset.merged is None
@@ -207,7 +202,7 @@ def test_wmt19_tts_stable_uses_named_codec_entry(
 ) -> None:
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    dataset = module.wmt19_tts_stable(root="/data/wmt19", split="dev", filter=None)
+    dataset = module.stable(root="/data/wmt19", split="dev").filter(None).load()
 
     assert dataset.spec.source == Source.STORE
     assert dataset.spec.path == "/data/wmt19/stable-1x46656_400bps"
@@ -219,11 +214,10 @@ def test_wmt19_tts_stable_selects_quantizer_store(
 ) -> None:
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    dataset = module.wmt19_tts_stable(
+    dataset = module.stable(
         root="/data/wmt19",
         quantizer=module.StableQuantizer.FSQ_2X15625_700BPS,
-        filter=None,
-    )
+    ).filter(None).load()
 
     assert dataset.spec.path == "/data/wmt19/stable-2x15625_700bps"
 
@@ -233,7 +227,7 @@ def test_wmt19_tts_dac_uses_named_codec_entry(
 ) -> None:
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    dataset = module.wmt19_tts_dac(root="/data/wmt19", split="dev", filter=None)
+    dataset = module.dac(root="/data/wmt19", split="dev").filter(None).load()
 
     assert dataset.spec.source == Source.STORE
     assert dataset.spec.path == "/data/wmt19/dac"
@@ -245,7 +239,7 @@ def test_wmt19_tts_unicodec_uses_named_codec_entry(
 ) -> None:
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    dataset = module.wmt19_tts_unicodec(root="/data/wmt19", split="dev", filter=None)
+    dataset = module.unicodec(root="/data/wmt19", split="dev").filter(None).load()
 
     assert dataset.spec.source == Source.STORE
     assert dataset.spec.path == "/data/wmt19/unicodec"
@@ -265,7 +259,7 @@ def test_wmt19_tts_rejects_empty_static_home(
     monkeypatch.setenv("STATIC_HOME", "")
 
     with pytest.raises(ValueError, match="STATIC_HOME"):
-        module.wmt19_tts(filter=None)
+        module.waveform().filter(None).load()
 
 
 def test_wmt19_tts_defaults_to_fudan_static_home(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -276,7 +270,7 @@ def test_wmt19_tts_defaults_to_fudan_static_home(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(Path, "exists", lambda _path: False)
 
     with pytest.warns(RuntimeWarning, match=env.STATIC_HOME_ENV):
-        dataset = module.wmt19_tts()
+        dataset = module.waveform().load()
 
     assert dataset.spec.path == str(env.Location.FUDAN.static_home / "datasets/wmt19_tts/base")
     assert env.STATIC_HOME_ENV not in os.environ
@@ -299,7 +293,7 @@ def test_wmt19_tts_does_not_configure_derived_environment(
     monkeypatch.delenv("ANYTRAIN_WHISPER_ROOT", raising=False)
     monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
 
-    module.wmt19_tts(filter=None)
+    module.waveform().filter(None).load()
 
     assert "ANYDATASET_HOME" not in os.environ
     assert "ANYTRAIN_HOME" not in os.environ

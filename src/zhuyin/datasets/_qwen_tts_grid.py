@@ -1,4 +1,4 @@
-"""Read the row and speaker axes of a prepared Qwen TTS role-speaker grid."""
+"""Read the row and speaker axes of a prepared Qwen TTS speaker grid."""
 
 from __future__ import annotations
 
@@ -10,22 +10,22 @@ from typing import Any, cast
 from anydataset.dataset.speaker import SpeakerAudioRow
 from anydataset.types import Role
 
-ROLE_SPEAKER_MANIFEST_NAME = "role_speaker_manifest.jsonl"
+SPEAKER_GRID_MANIFEST_NAME = "speaker_grid_manifest.jsonl"
 _FIELDS = frozenset({"flat_index", "source_index", "role", "speaker_id"})
 
 
-def load_role_speaker_grid(
+def load_speaker_grid_manifest(
     root: Path,
 ) -> tuple[tuple[str, ...], tuple[SpeakerAudioRow, ...]]:
-    path = root / ROLE_SPEAKER_MANIFEST_NAME
+    path = root / SPEAKER_GRID_MANIFEST_NAME
     if not path.is_file():
-        raise FileNotFoundError(f"Qwen TTS role-speaker manifest does not exist: {path}.")
+        raise FileNotFoundError(f"Qwen TTS speaker-grid manifest does not exist: {path}.")
     entries = tuple(
         _entry(value, flat_index=index, path=path)
         for index, value in enumerate(_lines(path))
     )
     if not entries:
-        raise ValueError(f"Qwen TTS role-speaker manifest is empty: {path}.")
+        raise ValueError(f"Qwen TTS speaker-grid manifest is empty: {path}.")
 
     first_source, first_role, _ = entries[0]
     speaker_ids: list[str] = []
@@ -35,10 +35,10 @@ def load_role_speaker_grid(
         speaker_ids.append(speaker_id)
     speakers = tuple(speaker_ids)
     if len(set(speakers)) != len(speakers):
-        raise ValueError("the first role-speaker manifest row has duplicate speaker ids.")
+        raise ValueError("the first speaker-grid manifest row has duplicate speaker ids.")
     if len(entries) % len(speakers) != 0:
         raise ValueError(
-            "role-speaker manifest entry count must be divisible by speaker count."
+            "speaker-grid manifest entry count must be divisible by speaker count."
         )
 
     rows: list[SpeakerAudioRow] = []
@@ -49,17 +49,17 @@ def load_role_speaker_grid(
         key = (source_index, role)
         if key in row_keys:
             raise ValueError(
-                f"role-speaker manifest repeats row {key!r} at text index {text_index}."
+                f"speaker-grid manifest repeats row {key!r} at text index {text_index}."
             )
         row_keys.add(key)
         if any((entry[0], entry[1]) != key for entry in group):
             raise ValueError(
-                f"role-speaker manifest text row {text_index} mixes source indices or roles."
+                f"speaker-grid manifest text row {text_index} mixes source indices or roles."
             )
         actual_speakers = tuple(entry[2] for entry in group)
         if actual_speakers != speakers:
             raise ValueError(
-                f"role-speaker manifest text row {text_index} has speakers "
+                f"speaker-grid manifest text row {text_index} has speakers "
                 f"{actual_speakers!r}; expected {speakers!r}."
             )
         rows.append(SpeakerAudioRow(source_index=source_index, role=role))
@@ -107,9 +107,9 @@ def _entry(
 
 def _integer(value: object, *, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"role-speaker manifest {name} must be an integer.")
+        raise TypeError(f"speaker-grid manifest {name} must be an integer.")
     if value < 0:
-        raise ValueError(f"role-speaker manifest {name} must be non-negative.")
+        raise ValueError(f"speaker-grid manifest {name} must be non-negative.")
     return value
 
 
@@ -118,10 +118,10 @@ def _role(value: object) -> Role:
     try:
         return Role(role_name)
     except ValueError as error:
-        raise ValueError(f"unknown role in role-speaker manifest: {role_name!r}.") from error
+        raise ValueError(f"unknown role in speaker-grid manifest: {role_name!r}.") from error
 
 
 def _string(value: object, *, name: str) -> str:
     if not isinstance(value, str) or not value:
-        raise ValueError(f"role-speaker manifest {name} must be a non-empty string.")
+        raise ValueError(f"speaker-grid manifest {name} must be a non-empty string.")
     return value

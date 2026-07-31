@@ -8,7 +8,7 @@ Qwen TTS speech 由四层独立能力组合：
    `QwenTTSProvider` 和 `ModalityMaterializer` 生成同 role audio。
 3. `scripts/prepare_qwen_tts_codec_view.py` 从 prepared waveform store 物化完整 grid 的
    codec audio view。
-4. `zhuyin.datasets.qwen_tts_speech` 用同一个 grid 接口读取 waveform 或 codec store。
+4. `zhuyin.datasets.wmt19.qwen_tts` 用同一个 grid 接口读取 waveform 或 codec store。
 
 通用 speaker 条件、assignment、flat speaker grid、`SpeakerAudioGrid` 选择和
 `AudioView.SPEAKERS` / `AudioView.SPEAKER_LENGTHS` 契约属于 `anydataset`，见
@@ -46,7 +46,7 @@ text reference 不生成 audio。
 
 ## Speaker Grid
 
-需要为每条 text 生成完整 speaker 集合时，使用 Qwen role-speaker Cartesian workflow：
+需要为每条 text 生成完整 speaker 集合时，使用 Qwen speaker-grid Cartesian workflow：
 
 ```python
 from scripts._qwen_tts_speech import materialize_qwen_tts_speaker_grid
@@ -69,21 +69,23 @@ WMT19 source/target 的语言不重复写入物理 speaker store。workspace loa
 `source_lang` / `target_lang` 显式覆盖。物理 store 已存在但与 manifest role 冲突的语言会明确失败。
 
 `materialize_qwen_tts_speaker_grid()` 只负责物化 audio store；可读取的逻辑 grid 还必须有
-同目录的 `role_speaker_manifest.jsonl`。WMT19 role-speaker prepare 入口和 standalone smoke
+同目录的 `speaker_grid_manifest.jsonl`。WMT19 speaker-grid prepare 入口和 standalone smoke
 入口都会写这份 manifest。
 
 正式 WMT19/Qwen 入口默认把 Qwen 输出编码为 Ogg/Opus，并作为 `AudioView.FILE` 存入
-anydataset store，避免把 float waveform 直接写盘。`qwen_tts_speaker_grid()` 会在 cell 读取时
+anydataset store，避免把 float waveform 直接写盘。`speaker_grid()` 会在 cell 读取时
 透明解码并恢复标准 `AudioView.WAVEFORM`，所以训练和 grid API 不需要区分物理格式；codec
 物化也通过同一 flat cells 读取。默认压缩级别 0.8 在现有 Qwen 样本上约为 58 kbps；Opus
 编解码依赖 `soundfile>=0.13.1`。
 
-WMT19 role-speaker prepare 入口和正式 job 拥有样本范围、speaker 集合、音频格式和并行参数。
-本文只依赖最终输出是带 `role_speaker_manifest.jsonl` 的 flat audio store；运行默认和 benchmark
-分别以 `jobs/wmt19_tts/qwen_role_speaker/base.sh` 与 [`docs/fdu-remote.md`](../fdu-remote.md) 为准。
+WMT19 speaker-grid prepare 入口和正式 job 拥有 source selection、样本范围、speaker 集合、
+音频格式和并行参数。WMT19 源数据过滤发生在生成侧：默认 `--source-filter
+speech_translation_v1`，需要审计完整 raw store 时显式传 `--raw-source`。本文只依赖最终输出
+是带 `speaker_grid_manifest.jsonl` 的 flat audio store；运行默认和 benchmark 分别以
+`jobs/wmt19_tts/qwen_speaker_grid/base.sh` 与 [`docs/fdu-remote.md`](../fdu-remote.md) 为准。
 
-路径解析优先使用各 view 的 `WMT19_QWEN_TTS_ROLE_SPEAKER*_ROOT`；没有显式 root 时，
-使用 `$WMT19_QWEN_TTS_DATASETS_HOME/wmt19_qwen_tts_role_speaker*/train_0_10000`，再回退到
+路径解析优先使用各 view 的 `WMT19_QWEN_TTS_SPEAKER_GRID*_ROOT`；没有显式 root 时，
+使用 `$WMT19_QWEN_TTS_DATASETS_HOME/wmt19_qwen_tts_speaker_grid*/train_0_10000`，再回退到
 `datasets_home()`。Fudan 的 `jobs/env.sh` 默认把 `WMT19_QWEN_TTS_DATASETS_HOME` 设为
 `/mnt/pami201/zhuyin/datasets`；其他 location 默认使用 `$STATIC_HOME/datasets`。
 
@@ -99,50 +101,62 @@ materializer 的批量 OOM fallback、resume 和 worker 语义本身才适合未
 
 ## Grid Loader
 
-prepared grid 通过 workspace loader 暴露为 `text × speaker` 二维逻辑对象：
+prepared store 的物理样本仍是 flat audio cell。对 WMT19 默认设置来说，10,000 条
+source sample × 2 个 role × 2 个 speaker 会物化为 40,000 条 flat audio；这不是
+20,000 条二维数据。workspace 公开 loader 位于 `zhuyin.datasets.wmt19.qwen_tts`；
+只有 Qwen-TTS 支持 speaker list，因此这里暴露的是 WMT19 语义 grid view。公开调用顺序是
+`resource.view(...).load()`：
+
+- `qwen_tts.speaker_grid(codec=None).load()`：waveform view，shape 是 `text_row × speaker`。
+- `qwen_tts.speaker_grid(codec=...).load()`：codec view，同样是 `text_row × speaker`。
+
+普通 WMT19 MOSS-TTS waveform/text/codec 入口位于
+`zhuyin.datasets.wmt19.moss_tts`，使用 `moss_tts.waveform().filter(...).load()`、
+`moss_tts.text().filter(...).load()` 和 `moss_tts.codec(...).filter(...).load()`，不暴露
+speaker grid。
+
+Qwen grid loader 读取已经物化好的 generated grid，不复用 WMT19 source filter。
+`qwen_tts.*_grid().filter(None)` 是 no-op；非空 grid filter 会明确失败，直到存在独立的
+grid-level selection artifact。需要控制哪些 WMT19 source 进入 Qwen 生成时，使用 prepare
+入口的 `--source-filter` / `--raw-source`。
+
+WMT19 Qwen 数据使用二维 speaker grid；source/target 只作为每个 text row 的 metadata：
 
 ```python
 from anydataset.types import Role
-from zhuyin.datasets.qwen_tts_speech import qwen_tts_speaker_grid
+from zhuyin.datasets.wmt19 import qwen_tts
 
-grid = qwen_tts_speaker_grid(
+grid = qwen_tts.speaker_grid(
     root="/data/qwen_tts_speaker_grid",
-)
-assert grid.shape == (2, 2)
+).load()
+assert grid.shape == (20_000, 2)
+assert grid.roles[:2] == (Role.SOURCE, Role.TARGET)
 
-row = grid.select(text=0).load()
-column = grid.select(speaker="vivian").load()
-whole = grid.select().load()
 cell = grid.select(text=0, speaker="vivian").load()
 ```
 
-`select()`、`load(view=...)`、行/列/cell/whole block 形状和 map-style `rows` / `cells`
-语义都遵循 anydataset 的 `SpeakerAudioGrid` 契约。workspace loader 额外根据
-`role_speaker_manifest.jsonl` 恢复 WMT19 source/target row 的 role、source index 和语言。
+`select(text=..., speaker=...)` 会读取一个 text row，可选收窄到单个 speaker。workspace
+loader 根据 `speaker_grid_manifest.jsonl` 恢复 WMT19 source/target row 的 role、source index
+和语言；`role` 不作为 public loader 名称或选择轴暴露。
 
-loader 必须在 store root 读取 `role_speaker_manifest.jsonl`。manifest 每条记录严格包含
+loader 必须在 store root 读取 `speaker_grid_manifest.jsonl`。manifest 每条记录严格包含
 `flat_index`、`source_index`、`role` 和 `speaker_id`；第一组相同 `(source_index, role)`
 记录定义 speaker 轴，后续每个 text row 必须完整复现相同 speaker 顺序。manifest entry
 数量必须与物理 store 相同，row key 不得重复。source index、text speaker view、已存在的
 audio speaker meta、采样率或 waveform shape 不匹配时 loader 明确报错，不静默重排或重标。
 
-WMT19 默认 flat 顺序因此恢复为：
+内部物理 flat 顺序为：
 
 ```text
-text_index=0, source_index=0, role=source
-text_index=1, source_index=0, role=target
-text_index=2, source_index=1, role=source
-text_index=3, source_index=1, role=target
+flat_index=0, source_index=0, role=source, speaker=vivian
+flat_index=1, source_index=0, role=source, speaker=ryan
+flat_index=2, source_index=0, role=target, speaker=vivian
+flat_index=3, source_index=0, role=target, speaker=ryan
 ```
 
-同一 speaker 的 column block 对应：
-
-```python
-block = grid.select(speaker="vivian").load()
-assert block.text_indices == (0, 1, 2, 3)
-assert block.source_indices == (0, 0, 1, 1)
-assert block.roles == (Role.SOURCE, Role.TARGET, Role.SOURCE, Role.TARGET)
-```
+这个折叠布局只作为 store/resume/materializer 实现细节保留；公开 API 不暴露
+(source × role) × speaker 的兼容 view。需要遍历底层物理 cell 的 workflow 使用
+grid.cells，并保持输出仍由 manifest 校验。
 
 Smoke 入口会生成 2 条文本 × 2 个 speaker，写入 default-role manifest，并导出 grouped wav：
 
@@ -154,41 +168,41 @@ jobs/qwen_tts/speaker_grid/smoke.sh
 
 codec 是同一逻辑 speaker grid 的另一个 audio view，不是独立 fixed-speaker dataset。物化入口
 遍历完整 flat grid，不接受 role、speaker 或 text limit 过滤；输出 store 复制并校验同一份
-`role_speaker_manifest.jsonl`：
+`speaker_grid_manifest.jsonl`：
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
 python scripts/prepare_qwen_tts_codec_view.py \
   --codec bicodec \
-  --input-root /data/wmt19_qwen_tts_role_speaker/train_0_10000 \
-  --output-root /data/wmt19_qwen_tts_role_speaker_bicodec/train_0_10000
+  --input-root /data/wmt19_qwen_tts_speaker_grid/train_0_10000 \
+  --output-root /data/wmt19_qwen_tts_speaker_grid_bicodec/train_0_10000
 ```
 
 正式 LongCat 和 BiCodec job 使用同一入口：
 
 ```text
-jobs/wmt19_tts/qwen_role_speaker/bicodec.sh
-jobs/wmt19_tts/qwen_role_speaker/longcat.sh
+jobs/wmt19_tts/qwen_speaker_grid/bicodec.sh
+jobs/wmt19_tts/qwen_speaker_grid/longcat.sh
 ```
 
-waveform 和 codec loader 都返回 `SpeakerAudioGrid`：
+waveform 和 codec 都使用同一个 text-row × speaker grid：
 
 ```python
-from anydataset.types import AudioView
-from zhuyin.datasets.qwen_tts_speech import (
-    QwenCodec,
-    qwen_tts_speaker_codec_grid,
-    qwen_tts_speaker_grid,
-)
+from anydataset.types import AudioView, Role
+from zhuyin.datasets.wmt19 import qwen_tts
 
-wav_grid = qwen_tts_speaker_grid(root="/data/qwen-grid")
-codec_grid = qwen_tts_speaker_codec_grid(
-    codec=QwenCodec.BICODEC,
+wav_grid = qwen_tts.speaker_grid(root="/data/qwen-grid").load()
+codec_grid = qwen_tts.speaker_grid(
+    codec=qwen_tts.Codec.BICODEC,
     root="/data/qwen-grid-bicodec",
-)
+).load()
 
-wav = wav_grid.select(speaker="vivian").load(view=AudioView.WAVEFORM)
-codec = codec_grid.select(speaker="vivian").load(view=AudioView.BICODEC)
+wav = wav_grid.select(text=0, speaker="vivian").load(
+    view=AudioView.WAVEFORM,
+)
+codec = codec_grid.select(text=0, speaker="vivian").load(
+    view=AudioView.BICODEC,
+)
 
 waveforms, sample_rate = wav.audio.views[AudioView.WAVEFORM]
 semantic = codec.audio.views[AudioView.BICODEC]["semantic"]
@@ -199,7 +213,9 @@ assert wav.roles == codec.roles
 assert wav.texts == codec.texts
 ```
 
-LongCat view 是 `[text, speaker, frame, codebook]` Tensor。BiCodec view 保留独立的
-`semantic` 和 `acoustic` `[text, speaker, unit, codebook]` Tensor；固定 acoustic unit 不广播
+LongCat selection block 是 `[selected_text, speaker, frame, codebook]` Tensor。
+如果需要完整 source/target 配对 tensor，可以按 `grid.source_indices` / `grid.roles` 在训练采样器中
+组合。BiCodec view 保留独立的 `semantic` 和 `acoustic`
+`[selected_text, speaker, unit, codebook]` Tensor；固定 acoustic unit 不广播
 到 semantic frame。需要“同 speaker、不同 text”时直接取 column block，再由训练采样器在
 text 轴选择 target/reference，不再维护第二套 paired dataset。

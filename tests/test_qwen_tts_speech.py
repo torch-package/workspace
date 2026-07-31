@@ -1,15 +1,13 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import torch
 from anydataset.dataset.speaker import (
     SpeakerAssignment,
-    SpeakerAudioGrid,
     SpeakerCartesianDataset,
     SpeakerIdDataset,
 )
@@ -24,12 +22,25 @@ from anydataset.types import (
     TextView,
 )
 
-from zhuyin.datasets import qwen_tts_speech as loader
+from scripts import _qwen_tts_speech as workflow
+from zhuyin.datasets.wmt19 import moss_tts
+from zhuyin.datasets.wmt19 import qwen_tts as loader
 
-SCRIPTS_DIR = Path(__file__).parents[1] / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
-import _qwen_tts_speech as workflow  # noqa: E402
+def test_wmt19_tts_family_modules_expose_semantic_entrances() -> None:
+    assert loader.Codec("longcat") is loader.Codec.LONGCAT
+    assert loader.speaker_grid.__name__ == "speaker_grid"
+    assert isinstance(loader.speaker_grid(), loader.SpeakerGridView)
+    assert not hasattr(loader, "speaker_grid_grid")
+    assert not hasattr(loader, "SpeakerGridGrid")
+    assert not hasattr(loader, "SpeakerGridGridView")
+    assert loader.speaker_grid().filter(None) == loader.speaker_grid()
+    with pytest.raises(NotImplementedError, match="source_filter"):
+        loader.speaker_grid().filter("speech_translation_v1")
+    assert isinstance(moss_tts.waveform(), moss_tts.View)
+    assert moss_tts.text().filter(None).filter_value is None
+    assert moss_tts.codec("longcat").codec_value is moss_tts.Codec.LONGCAT
+    assert not hasattr(moss_tts, "dataset")
 
 
 def test_speaker_dataset_factory_assigns_multiple_text_references() -> None:
@@ -60,8 +71,10 @@ def test_speaker_dataset_factory_assigns_multiple_text_references() -> None:
 
     assert isinstance(dataset.dataset, SpeakerIdDataset)
     assert set(sample) == {source_ref, target_ref}
-    assert sample[source_ref].views[TextView.SPEAKERS] == "Vivian"
-    assert sample[target_ref].views[TextView.SPEAKERS] == "Ryan"
+    source = cast(TextItem, sample[source_ref])
+    target = cast(TextItem, sample[target_ref])
+    assert source.views[TextView.SPEAKERS] == "Vivian"
+    assert target.views[TextView.SPEAKERS] == "Ryan"
 
 
 def test_speaker_dataset_factory_rejects_empty_assignments() -> None:
@@ -93,10 +106,12 @@ def test_speaker_grid_factory_expands_selected_text_reference() -> None:
     assert isinstance(dataset.dataset, SpeakerCartesianDataset)
     assert len(dataset) == 2
     assert set(dataset[0]) == {text_ref}
-    assert dataset[0][text_ref].views[TextView.SPEAKERS] == "Vivian"
-    assert dataset[1][text_ref].views[TextView.SPEAKERS] == "Ryan"
-    assert dataset[0][text_ref].meta[TextMeta.SOURCE_INDEX] == 0
-    assert dataset[1][text_ref].meta[TextMeta.SOURCE_INDEX] == 0
+    first = cast(TextItem, dataset[0][text_ref])
+    second = cast(TextItem, dataset[1][text_ref])
+    assert first.views[TextView.SPEAKERS] == "Vivian"
+    assert second.views[TextView.SPEAKERS] == "Ryan"
+    assert first.meta[TextMeta.SOURCE_INDEX] == 0
+    assert second.meta[TextMeta.SOURCE_INDEX] == 0
 
 
 def test_materialize_qwen_tts_speech_builds_multi_ref_schema(
@@ -215,13 +230,13 @@ def test_qwen_opus_encoder_writes_file_payload(
     }
 
 
-def test_qwen_tts_speaker_grid_loader_returns_generic_grid(
+def test_qwen_tts_speaker_grid_loader_returns_text_speaker_grid(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     flat = [{}, {}, {}, {}, {}, {}, {}, {}]
     calls: list[Any] = []
-    _write_role_speaker_manifest(
+    _write_speaker_grid_manifest(
         tmp_path,
         (
             (0, Role.SOURCE, "Vivian"),
@@ -241,26 +256,95 @@ def test_qwen_tts_speaker_grid_loader_returns_generic_grid(
 
     monkeypatch.setattr(loader, "AnyDataset", fake_dataset)
 
-    dataset = loader.qwen_tts_speaker_grid(
+    grid = loader.speaker_grid(
         root=tmp_path,
         split="dev",
-    )
+    ).load()
 
-    assert isinstance(dataset, SpeakerAudioGrid)
-    assert dataset.shape == (4, 2)
-    assert dataset.speaker_ids == ("Vivian", "Ryan")
-    assert dataset.source_indices == (0, 0, 1, 1)
-    assert dataset.roles == (Role.SOURCE, Role.TARGET, Role.SOURCE, Role.TARGET)
-    assert len(dataset.cells) == len(flat)
+    assert grid.shape == (4, 2)
+    assert grid.speaker_ids == ("Vivian", "Ryan")
+    assert grid.source_indices == (0, 0, 1, 1)
+    assert grid.roles == (Role.SOURCE, Role.TARGET, Role.SOURCE, Role.TARGET)
+    assert len(grid.cells) == len(flat)
     assert calls[0].path == str(tmp_path)
     assert calls[0].split == "dev"
+
+
+def test_qwen_tts_speaker_grid_exposes_row_metadata_and_speaker_axis(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = (
+        (0, Role.SOURCE, "Vivian"),
+        (0, Role.SOURCE, "Ryan"),
+        (0, Role.TARGET, "Vivian"),
+        (0, Role.TARGET, "Ryan"),
+        (1, Role.SOURCE, "Vivian"),
+        (1, Role.SOURCE, "Ryan"),
+        (1, Role.TARGET, "Vivian"),
+        (1, Role.TARGET, "Ryan"),
+    )
+    cells = [
+        _flat_speaker_grid_sample(
+            text,
+            source_index=source_index,
+            speaker_id=speaker_id,
+        )
+        for text, (source_index, _role, speaker_id) in zip(
+            ("你好", "你好", "hello", "hello", "世界", "世界", "world", "world"),
+            entries,
+        )
+    ]
+    _write_speaker_grid_manifest(tmp_path, entries)
+    monkeypatch.setattr(loader, "AnyDataset", lambda _spec: cells)
+
+    grid = loader.speaker_grid(root=tmp_path).load()
+    block = grid.select(text=3, speaker="Ryan").load()
+
+    assert grid.shape == (4, 2)
+    assert grid.source_indices == (0, 0, 1, 1)
+    assert grid.roles == (Role.SOURCE, Role.TARGET, Role.SOURCE, Role.TARGET)
+    assert grid.speaker_ids == ("Vivian", "Ryan")
+    assert len(grid.cells) == 8
+    assert block.shape == (1, 1)
+    assert block.text_indices == (3,)
+    assert block.source_indices == (1,)
+    assert block.roles == (Role.TARGET,)
+    assert block.texts == ("world",)
+    assert block.speaker_ids == ("Ryan",)
+
+
+def test_qwen_tts_speaker_grid_preserves_manifest_row_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_speaker_grid_manifest(
+        tmp_path,
+        (
+            (0, Role.SOURCE, "Vivian"),
+            (0, Role.SOURCE, "Ryan"),
+            (0, Role.TARGET, "Vivian"),
+            (0, Role.TARGET, "Ryan"),
+            (1, Role.TARGET, "Vivian"),
+            (1, Role.TARGET, "Ryan"),
+            (1, Role.SOURCE, "Vivian"),
+            (1, Role.SOURCE, "Ryan"),
+        ),
+    )
+    monkeypatch.setattr(loader, "AnyDataset", lambda _spec: [{}, {}, {}, {}, {}, {}, {}, {}])
+
+    grid = loader.speaker_grid(root=tmp_path).load()
+
+    assert grid.shape == (4, 2)
+    assert grid.source_indices == (0, 0, 1, 1)
+    assert grid.roles == (Role.SOURCE, Role.TARGET, Role.TARGET, Role.SOURCE)
 
 
 def test_qwen_tts_speaker_grid_loader_rejects_reordered_speakers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _write_role_speaker_manifest(
+    _write_speaker_grid_manifest(
         tmp_path,
         (
             (0, Role.SOURCE, "Vivian"),
@@ -272,10 +356,10 @@ def test_qwen_tts_speaker_grid_loader_rejects_reordered_speakers(
     monkeypatch.setattr(loader, "AnyDataset", lambda _spec: [{}, {}, {}, {}])
 
     with pytest.raises(ValueError, match=r"expected \('Vivian', 'Ryan'\)"):
-        loader.qwen_tts_speaker_grid(root=tmp_path)
+        loader.speaker_grid(root=tmp_path).load()
 
 
-def test_qwen_tts_speaker_grid_column_preserves_wmt_rows(
+def test_qwen_tts_speaker_grid_preserves_wmt_rows(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -291,35 +375,43 @@ def test_qwen_tts_speaker_grid_column_preserves_wmt_rows(
     )
     texts = ("你好", "你好", "hello", "hello", "世界", "世界", "world", "world")
     cells = [
-        _flat_role_speaker_sample(
+        _flat_speaker_grid_sample(
             text,
             source_index=source_index,
             speaker_id=speaker_id,
         )
         for text, (source_index, _role, speaker_id) in zip(texts, entries)
     ]
-    _write_role_speaker_manifest(tmp_path, entries)
+    _write_speaker_grid_manifest(tmp_path, entries)
     monkeypatch.setattr(loader, "AnyDataset", lambda _spec: cells)
 
-    grid = loader.qwen_tts_speaker_grid(root=tmp_path)
-    block = grid.select(speaker="Vivian").load()
+    grid = loader.speaker_grid(root=tmp_path).load()
+    source_block = grid.select(text=0, speaker="Vivian").load()
+    target_block = grid.select(text=3, speaker="Vivian").load()
 
-    assert block.text_indices == (0, 1, 2, 3)
-    assert block.source_indices == (0, 0, 1, 1)
-    assert block.roles == (Role.SOURCE, Role.TARGET, Role.SOURCE, Role.TARGET)
-    assert block.texts == ("你好", "hello", "世界", "world")
-    assert block.speaker_ids == ("Vivian",)
-    assert grid.cells[0][(Role.DEFAULT, Modality.TEXT)].meta[TextMeta.LANG] is Lang.ZH
-    assert grid.cells[2][(Role.DEFAULT, Modality.TEXT)].meta[TextMeta.LANG] is Lang.EN
+    assert source_block.text_indices == (0,)
+    assert source_block.source_indices == (0,)
+    assert source_block.roles == (Role.SOURCE,)
+    assert source_block.texts == ("你好",)
+    assert source_block.speaker_ids == ("Vivian",)
+    assert target_block.text_indices == (3,)
+    assert target_block.source_indices == (1,)
+    assert target_block.roles == (Role.TARGET,)
+    assert target_block.texts == ("world",)
+    assert target_block.speaker_ids == ("Vivian",)
+    source_text = cast(TextItem, grid.cells[0][(Role.DEFAULT, Modality.TEXT)])
+    target_text = cast(TextItem, grid.cells[2][(Role.DEFAULT, Modality.TEXT)])
+    assert source_text.meta[TextMeta.LANG] is Lang.ZH
+    assert target_text.meta[TextMeta.LANG] is Lang.EN
 
 
 def test_qwen_tts_speaker_grid_decodes_file_audio(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _write_role_speaker_manifest(tmp_path, ((0, Role.SOURCE, "Vivian"),))
+    _write_speaker_grid_manifest(tmp_path, ((0, Role.SOURCE, "Vivian"),))
     cells = [
-        _flat_role_speaker_sample(
+        _flat_speaker_grid_sample(
             "hello",
             source_index=0,
             speaker_id="Vivian",
@@ -338,8 +430,8 @@ def test_qwen_tts_speaker_grid_decodes_file_audio(
     monkeypatch.setattr(loader, "AnyDataset", lambda _spec: cells)
     monkeypatch.setattr(loader, "_torchaudio", lambda: FakeTorchAudio)
 
-    sample = loader.qwen_tts_speaker_grid(root=tmp_path).cells[0]
-    audio = sample[Role.DEFAULT, Modality.AUDIO]
+    sample = loader.speaker_grid(root=tmp_path).load().cells[0]
+    audio = cast(AudioItem, sample[Role.DEFAULT, Modality.AUDIO])
     waveform, sample_rate = audio.views[AudioView.WAVEFORM]
 
     assert set(audio.views) == {AudioView.WAVEFORM}
@@ -356,7 +448,7 @@ def test_qwen_tts_speaker_grid_loader_rejects_conflicting_language(
         (0, Role.SOURCE, "Ryan"),
     )
     cells = [
-        _flat_role_speaker_sample(
+        _flat_speaker_grid_sample(
             "hello",
             source_index=0,
             speaker_id=speaker_id,
@@ -364,16 +456,16 @@ def test_qwen_tts_speaker_grid_loader_rejects_conflicting_language(
         )
         for _, _, speaker_id in entries
     ]
-    _write_role_speaker_manifest(tmp_path, entries)
+    _write_speaker_grid_manifest(tmp_path, entries)
     monkeypatch.setattr(loader, "AnyDataset", lambda _spec: cells)
 
-    grid = loader.qwen_tts_speaker_grid(root=tmp_path)
+    grid = loader.speaker_grid(root=tmp_path).load()
 
     with pytest.raises(ValueError, match="conflicts with manifest role 'source'"):
-        grid.cells[0]
+        grid.select(text=0, speaker="Vivian").load()
 
 
-def test_qwen_tts_codec_grid_uses_the_same_selection_contract(
+def test_qwen_tts_speaker_grid_codec_view_uses_the_same_selection_contract(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -384,7 +476,7 @@ def test_qwen_tts_codec_grid_uses_the_same_selection_contract(
         (0, Role.TARGET, "Ryan"),
     )
     cells = [
-        _flat_role_speaker_sample(
+        _flat_speaker_grid_sample(
             text,
             source_index=source_index,
             speaker_id=speaker_id,
@@ -395,37 +487,70 @@ def test_qwen_tts_codec_grid_uses_the_same_selection_contract(
             zip(("source", "source", "target", "target"), entries)
         )
     ]
-    _write_role_speaker_manifest(tmp_path, entries)
+    _write_speaker_grid_manifest(tmp_path, entries)
     monkeypatch.setattr(loader, "AnyDataset", lambda _spec: cells)
 
-    grid = loader.qwen_tts_speaker_codec_grid(
-        codec=loader.QwenCodec.LONGCAT,
+    grid = loader.speaker_grid(
+        codec=loader.Codec.LONGCAT,
         root=tmp_path,
-    )
-    block = grid.select(speaker="Vivian").load(view=AudioView.LONGCAT)
-
-    assert block.text_indices == (0, 1)
-    assert block.source_indices == (0, 0)
-    assert block.roles == (Role.SOURCE, Role.TARGET)
-    assert block.texts == ("source", "target")
-    assert torch.equal(
-        block.audio.views[AudioView.LONGCAT],
-        torch.tensor([[[[1]]], [[[3]]]]),
+    ).load()
+    cell = grid.select(text=1, speaker="Vivian").load(
+        view=AudioView.LONGCAT
     )
 
+    assert grid.shape == (2, 2)
+    assert grid.source_indices == (0, 0)
+    assert grid.roles == (Role.SOURCE, Role.TARGET)
+    assert cell.text_indices == (1,)
+    assert cell.source_indices == (0,)
+    assert cell.roles == (Role.TARGET,)
+    assert torch.equal(cell.audio.views[AudioView.LONGCAT], torch.tensor([[[[3]]]]))
 
-def test_qwen_tts_speaker_grid_loader_requires_role_speaker_manifest(
+
+def test_qwen_tts_speaker_grid_codec_view_uses_unified_loader(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = (
+        (0, Role.SOURCE, "Vivian"),
+        (0, Role.TARGET, "Vivian"),
+    )
+    cells = [
+        _flat_speaker_grid_sample(
+            text,
+            source_index=source_index,
+            speaker_id=speaker_id,
+            audio_view=AudioView.LONGCAT,
+            audio_value=torch.tensor([[index + 1]]),
+        )
+        for index, (text, (source_index, _role, speaker_id)) in enumerate(
+            zip(("source", "target"), entries)
+        )
+    ]
+    _write_speaker_grid_manifest(tmp_path, entries)
+    monkeypatch.setattr(loader, "AnyDataset", lambda _spec: cells)
+
+    grid = loader.speaker_grid(
+        codec=loader.Codec.LONGCAT,
+        root=tmp_path,
+    ).load()
+
+    assert grid.shape == (2, 1)
+    assert grid.roles == (Role.SOURCE, Role.TARGET)
+
+
+def test_qwen_tts_speaker_grid_loader_requires_manifest(
     tmp_path: Path,
 ) -> None:
-    with pytest.raises(FileNotFoundError, match="role-speaker manifest does not exist"):
-        loader.qwen_tts_speaker_grid(root=tmp_path)
+    with pytest.raises(FileNotFoundError, match="speaker-grid manifest does not exist"):
+        loader.speaker_grid(root=tmp_path).load()
 
 
 def test_qwen_tts_speaker_grid_loader_validates_manifest_store_length(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _write_role_speaker_manifest(
+    _write_speaker_grid_manifest(
         tmp_path,
         (
             (0, Role.SOURCE, "Vivian"),
@@ -437,10 +562,10 @@ def test_qwen_tts_speaker_grid_loader_validates_manifest_store_length(
     monkeypatch.setattr(loader, "AnyDataset", lambda _spec: [{}, {}])
 
     with pytest.raises(ValueError, match="row_specs contains 2 rows, expected 1"):
-        loader.qwen_tts_speaker_grid(root=tmp_path)
+        loader.speaker_grid(root=tmp_path).load()
 
 
-def _flat_role_speaker_sample(
+def _flat_speaker_grid_sample(
     text: str,
     *,
     source_index: int,
@@ -468,11 +593,11 @@ def _flat_role_speaker_sample(
     }
 
 
-def _write_role_speaker_manifest(
+def _write_speaker_grid_manifest(
     root: Path,
     entries: tuple[tuple[int, Role, str], ...],
 ) -> None:
-    path = root / "role_speaker_manifest.jsonl"
+    path = root / "speaker_grid_manifest.jsonl"
     lines = [
         json.dumps(
             {

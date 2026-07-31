@@ -6,7 +6,7 @@
 
 ## Documentation Boundary
 
-Qwen-TTS / WMT19 role-speaker 数据集的生产经验放在 workspace：
+Qwen-TTS / WMT19 speaker-grid 数据集的生产经验放在 workspace：
 
 - workspace 负责 WMT19 数据根、Qwen-TTS speaker/role 展开、Opus store、复旦 /mnt
   路径、job wrapper 和本项目推荐默认值。
@@ -49,7 +49,27 @@ export WMT19_QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets
 这个 root 已验证 train 可取 10,000 条样本。/mnt/pami202 容量紧张，只适合代码
 checkout、日志和 debug 输出；不要把正式 Qwen-TTS audio store 写到 /mnt/pami202。
 
-## Qwen-TTS WMT19 Role-Speaker Job
+## Host Scheduling Notes
+
+144 是 8 张 RTX 4090 机器，优先承接单卡 CUDA 任务，尤其是可以按 `offset/limit` 拆 shard 的
+数据生成、codec view、特征抽取和单卡 smoke。这样可以把 121/125 等更适合多卡或 A100 显存需求的
+机器留给 DDP/NCCL 任务。
+
+2026-07-31 在 144 上验证到本机 NCCL 初始化异常：
+
+- `/home/zhuyin/anaconda3/envs/py312`：Torch `2.9.0+cu129`、NCCL `2.27.5`，单进程单 GPU
+  `init_process_group("nccl")` 直接 `SIGSEGV`。
+- `/home/zhuyin/anaconda3/envs/py39`：Torch `2.8.0+cu128`、NCCL `2.27.3`，同样单进程单 GPU
+  NCCL `SIGSEGV`。
+- 2 进程 `gloo` all-reduce 正常，说明 `torchrun`、rendezvous 和普通多进程路径不是主因。
+- `NCCL_IB_DISABLE=1 NCCL_P2P_DISABLE=1` 未能修复，且单进程 NCCL 也崩，因此不像是纯多卡
+  P2P/IB 路径问题；更像 144 当前 driver / CUDA runtime / NCCL 组合或驱动状态异常。
+
+在 144 重启、重载 NVIDIA driver 或重新固定 runtime family 并重新通过 NCCL smoke 前，不要把
+DDP/NCCL 正式任务放到 144。需要利用 144 多张卡时，优先提交多条互相独立的单卡 shard job，而不是
+一个多卡 NCCL job。
+
+## Qwen-TTS WMT19 Speaker-Grid Job
 
 生产入口：
 
@@ -57,13 +77,13 @@ checkout、日志和 debug 输出；不要把正式 Qwen-TTS audio store 写到 
 LOCATION=fudan \
 CUDA_VISIBLE_DEVICES=3 \
 WMT19_QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets \
-WMT19_QWEN_TTS_ROLE_SPEAKER_ROOT=/mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_role_speaker/train_0_10000_fa2_bs32_nw4_121 \
+WMT19_QWEN_TTS_SPEAKER_GRID_ROOT=/mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_speaker_grid/train_0_10000_fa2_bs32_nw4_121 \
 WMT19_QWEN_TTS_BATCH_SIZE=32 \
 WMT19_QWEN_TTS_NUM_WORKERS=4 \
 WMT19_QWEN_TTS_WRITE_WORKERS=2 \
 WMT19_QWEN_TTS_WRITE_PREFETCH=4 \
 WMT19_QWEN_TTS_COMMIT_SAMPLES=64 \
-jobs/wmt19_tts/qwen_role_speaker/base.sh \
+jobs/wmt19_tts/qwen_speaker_grid/base.sh \
   --attn-implementation flash_attention_2
 ~~~
 
@@ -151,8 +171,8 @@ audio_format=opus
 
 后续如果还要提速，优先级如下：
 
-1. 按 `offset/limit` 切 shard，在多张可用 GPU 或多台机器上跑多条独立 job；这是当前最有效的
-   生产提速方式。
+1. 按 `offset/limit` 切 shard，在 144 或其它可用 GPU 上跑多条独立单卡 job；这是当前最有效的
+   生产提速方式，也避开 144 当前的 NCCL 风险。
 2. 单卡继续调参时，只围绕 `batch_size`、`max_new_tokens`、sampling 参数和输出质量做小 sweep；
    不要把时间花在大幅增加 `num_workers`。
 3. 如果要优化 Qwen3-TTS 单卡实现，先给 wrapper 加分段计时，拆出 tokenize、`talker.generate`、
@@ -164,7 +184,7 @@ audio_format=opus
 正式 store 的 resume 状态在 hidden path 下，例如：
 
 ~~~text
-/mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_role_speaker/.train_0_10000_fa2_bs32_nw4_121.resume
+/mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_speaker_grid/.train_0_10000_fa2_bs32_nw4_121.resume
 ~~~
 
 materializer 会校验 resume metadata；不匹配时会把旧 resume quarantine 成
@@ -186,9 +206,9 @@ materializer 会校验 resume metadata；不匹配时会把旧 resume quarantine
 
 ~~~bash
 ssh -o IPQoS=none -o BatchMode=yes -o ConnectTimeout=30 121 'bash -lc '\''
-pgrep -af "prepare_wmt19_qwen_tts_role_speaker.py|qwen_role_speaker/base.sh" || true
+pgrep -af "prepare_wmt19_qwen_tts_speaker_grid.py|qwen_speaker_grid/base.sh" || true
 tail -100 /mnt/pami202/zhuyin/dynamic/debug/qwen_tts_jobs/*.log
-wc -l /mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_role_speaker/.train_0_10000_fa2_bs32_nw4_121.resume/fragments/.completed-indexes.jsonl 2>/dev/null || true
+wc -l /mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_speaker_grid/.train_0_10000_fa2_bs32_nw4_121.resume/fragments/.completed-indexes.jsonl 2>/dev/null || true
 nvidia-smi -i 3
 '\'''
 ~~~

@@ -1,18 +1,29 @@
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
 
 from anydataset.types import AudioView, Modality, Role, TextMeta, TextView
 
-from zhuyin.datasets import _wmt19_tts_stable as stable
+from scripts import _wmt19_tts_codec as service
+from scripts import _wmt19_tts_store as store
+from zhuyin.datasets.wmt19 import moss_tts
 
-SCRIPTS_DIR = Path(__file__).parents[1] / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
-import _wmt19_tts_codec as service  # noqa: E402
-import _wmt19_tts_store as store  # noqa: E402
+class _LoadedView:
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self.payload = payload
+
+    def filter(self, value: object) -> _LoadedView:
+        self.payload["filter"] = value
+        return self
+
+    def load(self) -> dict[str, Any]:
+        return self.payload
+
+
+def _loaded_view(**kwargs: Any) -> _LoadedView:
+    return _LoadedView(kwargs)
 
 
 def test_prepare_longcat_keeps_source_and_target_text(
@@ -32,7 +43,7 @@ def test_prepare_longcat_keeps_source_and_target_text(
     monkeypatch.setattr(service, "ViewMaterializer", FakeMaterializer)
     monkeypatch.setattr(service, "is_ready_store", lambda _path: False)
     monkeypatch.setattr(service, "store_sample_count", lambda _path: 5)
-    monkeypatch.setattr(store, "wmt19_tts", lambda **kwargs: kwargs)
+    monkeypatch.setattr(store, "waveform", _loaded_view)
 
     stage = service.prepare_longcat(
         root=tmp_path,
@@ -108,7 +119,7 @@ def test_prepare_dac_keeps_source_and_target_text(
     monkeypatch.setattr(service, "ViewMaterializer", FakeMaterializer)
     monkeypatch.setattr(service, "is_ready_store", lambda _path: False)
     monkeypatch.setattr(service, "store_sample_count", lambda _path: 6)
-    monkeypatch.setattr(store, "wmt19_tts", lambda **kwargs: kwargs)
+    monkeypatch.setattr(store, "waveform", _loaded_view)
 
     stage = service.prepare_dac(
         root=tmp_path,
@@ -209,7 +220,7 @@ def test_prepare_stable_codec_keeps_source_and_target_text(
         lambda path: path == tmp_path / "stable",
     )
     monkeypatch.setattr(service, "store_sample_count", lambda _path: 7)
-    monkeypatch.setattr(store, "wmt19_tts", lambda **kwargs: kwargs)
+    monkeypatch.setattr(store, "waveform", _loaded_view)
 
     stage = service.prepare_stable_codec(
         root=tmp_path,
@@ -223,7 +234,7 @@ def test_prepare_stable_codec_keeps_source_and_target_text(
         write_prefetch=2,
         version="speech-16k",
         pretrained_model=None,
-        posthoc_bottleneck=stable.DEFAULT_STABLE_QUANTIZER,
+        posthoc_bottleneck=moss_tts.DEFAULT_STABLE_QUANTIZER,
         normalize=True,
     )
 
@@ -268,7 +279,7 @@ def test_stable_factory_identity_and_pretrained_configuration(monkeypatch) -> No
     factory = service.StableCodecFactory(
         version="speech-16k-base",
         pretrained_model="local/stable",
-        posthoc_bottleneck=stable.StableQuantizer.FSQ_2X15625_700BPS,
+        posthoc_bottleneck=moss_tts.StableQuantizer.FSQ_2X15625_700BPS,
         normalize=False,
     )
 
@@ -293,14 +304,25 @@ def test_stable_factory_identity_and_pretrained_configuration(monkeypatch) -> No
 
 
 def test_stable_store_identity_tracks_quantizer() -> None:
-    assert stable.store_dir() == "stable-1x46656_400bps"
-    assert stable.store_dir(stable.StableQuantizer.FSQ_4X729_1000BPS) == "stable-4x729_1000bps"
+    assert moss_tts.stable_store_dir() == "stable-1x46656_400bps"
+    assert (
+        moss_tts.stable_store_dir(moss_tts.StableQuantizer.FSQ_4X729_1000BPS)
+        == "stable-4x729_1000bps"
+    )
 
 
 def test_stable_quantizer_exposes_stored_codebook_contract() -> None:
-    assert stable.StableQuantizer.FSQ_1X46656_400BPS.codebook_sizes == (46_656,)
-    assert stable.StableQuantizer.FSQ_2X15625_700BPS.codebook_sizes == (15_625, 15_625)
-    assert stable.StableQuantizer.FSQ_4X729_1000BPS.codebook_sizes == (729, 729, 729, 729)
+    assert moss_tts.StableQuantizer.FSQ_1X46656_400BPS.codebook_sizes == (46_656,)
+    assert moss_tts.StableQuantizer.FSQ_2X15625_700BPS.codebook_sizes == (
+        15_625,
+        15_625,
+    )
+    assert moss_tts.StableQuantizer.FSQ_4X729_1000BPS.codebook_sizes == (
+        729,
+        729,
+        729,
+        729,
+    )
 
 
 def test_prepare_unicodec_keeps_source_and_target_text(
@@ -320,7 +342,7 @@ def test_prepare_unicodec_keeps_source_and_target_text(
     monkeypatch.setattr(service, "ViewMaterializer", FakeMaterializer)
     monkeypatch.setattr(service, "is_ready_store", lambda _path: False)
     monkeypatch.setattr(service, "store_sample_count", lambda _path: 9)
-    monkeypatch.setattr(store, "wmt19_tts", lambda **kwargs: kwargs)
+    monkeypatch.setattr(store, "waveform", _loaded_view)
 
     stage = service.prepare_unicodec(
         root=tmp_path,
