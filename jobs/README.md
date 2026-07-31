@@ -108,14 +108,13 @@ jobs/qwen_tts/speaker_grid/smoke.sh
 WMT19 Qwen role-speaker preparation expands each selected WMT19 sample into
 source/target roles across two Qwen speakers. The default wrapper writes
 10,000 WMT19 samples as 40,000 flat generated-audio rows in Ogg/Opus plus a
-role/speaker manifest. At Fudan, the physical output defaults to
-`$STATIC_HOME/datasets/wmt19_qwen_tts_role_speaker/train_0_10000`
-through `$WMT19_QWEN_TTS_DATASETS_HOME`; other locations use
-`$STATIC_HOME/datasets`. The production wrapper defaults are tuned for
-Fudan A100 40GB runs: `batch_size=32`, `num_workers=4`,
-`write_workers=2`, and `commit_samples=64`. See
-[`docs/datasets/qwen_tts_speech.md`](../docs/datasets/qwen_tts_speech.md#fudan-production-notes)
-for the internal benchmark notes:
+role/speaker manifest. At Fudan, `jobs/env.sh` defaults
+`WMT19_QWEN_TTS_DATASETS_HOME` to `/mnt/pami201/zhuyin/datasets`; other
+locations use `$STATIC_HOME/datasets`. The wrapper writes under
+`$WMT19_QWEN_TTS_DATASETS_HOME/wmt19_qwen_tts_role_speaker/train_0_10000`
+unless `WMT19_QWEN_TTS_ROLE_SPEAKER_ROOT` overrides it. The production
+wrapper defaults are tuned for Fudan A100 40GB runs; keep the concrete
+GPU/batch benchmark notes in [`docs/fdu-remote.md`](../docs/fdu-remote.md):
 
 ```bash
 jobs/wmt19_tts/qwen_role_speaker/base.sh

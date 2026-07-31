@@ -85,69 +85,18 @@ batch size 32、4 个读取 worker、prefetch 2、2 个写 worker、写 prefetch
 
 路径解析优先使用各 view 的 `WMT19_QWEN_TTS_ROLE_SPEAKER*_ROOT`；没有显式 root 时，
 使用 `$WMT19_QWEN_TTS_DATASETS_HOME/wmt19_qwen_tts_role_speaker*/train_0_10000`，再回退到
-`datasets_home()`。复旦 job 在 `jobs/env.sh` 中把前者默认设为 `$STATIC_HOME/datasets`。
+`datasets_home()`。Fudan 的 `jobs/env.sh` 默认把 `WMT19_QWEN_TTS_DATASETS_HOME` 设为
+`/mnt/pami201/zhuyin/datasets`；其他 location 默认使用 `$STATIC_HOME/datasets`。
 
 ## Fudan Production Notes
 
-更完整的复旦远程操作、监控命令和存储约定见 [docs/fdu-remote.md](../fdu-remote.md)。
+本文只记录 Qwen TTS grid 的数据契约和 loader 边界。复旦远程操作、具体 host/GPU 选择、
+大 store 路径、batch/worker benchmark、监控命令和长跑注意事项统一维护在
+[`docs/fdu-remote.md`](../fdu-remote.md)，避免同一批实验结论在多个文档里分叉。
 
 这些记录属于 workspace 的 WMT19/Qwen-TTS runbook，不属于 anydataset 的通用 API。只有
 materializer 的批量 OOM fallback、resume 和 worker 语义本身才适合未来下沉到
 `third_party/anydataset` 文档。
-
-- 存储：`/mnt/pami202` 容量紧张，只放 checkout、日志和 debug；正式数据集写到
-  `/mnt/pami201/zhuyin/datasets`，并通过 `WMT19_QWEN_TTS_DATASETS_HOME` 或显式
-  `--output-dir` 指向该根目录。
-- 源数据：旧 WMT19 TTS root 只有 1,000 条；大规模 Qwen-TTS 使用
-  `/mnt/pami201/zhuyin/datasets/wmt19_tts_chunks_500k_schema3/chunk-000000`，已验收
-  10,000 条输入样本。
-- 环境：121 的 `py312` 环境可加载 Qwen-TTS、FlashAttention 2 和 CUDA torch；远程执行
-  `jobs/env.sh` 时必须用 `bash -lc`，不要用 zsh source。
-- GPU 选择：A100 40GB 上 `batch_size=32` 已接近显存上限，实测约 38.7/40GB；不要把
-  bs48/bs64 设为默认，除非先在非正式 GPU 上用完整 batch sweep 验证。
-- 批量 fallback：anydataset 的 batch OOM fallback 可以把生成 batch 拆小，但它不能解决
-  provider/model-load 阶段因为其它进程占显存导致的 OOM。
-- worker：`num_workers=24` 相比 `num_workers=4` 没有明显收益；当前瓶颈在 Qwen-TTS
-  autoregressive provider/generate，不在 reader。写入侧 `write_workers=2` 比 4 更稳更快。
-
-推荐正式启动入口仍是 workspace job wrapper；机器选择、GPU 和路径通过环境变量覆盖，具体
-Qwen-TTS 生成参数通过同一个 Python 入口透传：
-
-```bash
-export WMT19_QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets
-CUDA_VISIBLE_DEVICES=3 jobs/wmt19_tts/qwen_role_speaker/base.sh \
-  --attn-implementation flash_attention_2
-```
-
-长跑期间不要只看最终 output 目录；materializer 未 ready 前主要看 hidden resume 和 log：
-
-```bash
-RESUME=/mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_role_speaker/.train_0_10000.resume/fragments
-wc -l "$RESUME/.completed-indexes.jsonl"
-tail -100 /mnt/pami202/zhuyin/dynamic/debug/qwen_tts_jobs/<job>.log
-nvidia-smi
-```
-
-日志里单独出现 `/bin/sh: 1: sox: not found` 或 SoX warning 时不代表失败；只要
-provider、writer 和 completed-indexes 持续前进，可以继续观察。出现 traceback、schema/hash
-mismatch 或 model-load OOM 时，先保留现场，再复跑同一 output/resume 或换更空的 GPU。
-
-121 A100 40GB 上的有效 sweep 结论如下；比较 batch size 时必须让 limit 至少覆盖多个完整
-batch，`limit=8` 不能用来判断 bs16/bs32：
-
-| 样本数 | 配置 | 用时 | 结论 |
-| --- | --- | ---: | --- |
-| 32 | bs8, nw4 | 218.604s | batch 太小，GPU 利用率低 |
-| 32 | bs16, nw4 | 134.303s | 显著快于 bs8 |
-| 32 | bs16, nw24 | 133.976s | nw24 与 nw4 基本相同 |
-| 64 | bs16, nw4 | 221.35s | 可跑但不是最优 |
-| 64 | bs24, nw4 | 196.00s | 有提升 |
-| 64 | bs32, nw4, write2 | 144.57s | 当前最佳正式默认 |
-
-当前正式配置为 `audio_format=opus`、`opus_compression_level=0.8`、`dtype=bfloat16`、
-`attn_implementation=flash_attention_2`、`batch_size=32`、`num_workers=4`、
-`write_workers=2`、`commit_samples=64`。如果 GPU 已被其它进程占用，先换空闲卡或机器；
-不要依赖 batch fallback 处理 model-load OOM。
 
 ## Grid Loader
 
