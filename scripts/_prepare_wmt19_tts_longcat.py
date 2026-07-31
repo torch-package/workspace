@@ -6,6 +6,7 @@ import argparse
 import json
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 if __package__:
@@ -20,44 +21,71 @@ else:
 from zhuyin.env import context
 
 
+@dataclass(frozen=True)
+class LongCatPrepareConfig:
+    root: Path
+    split: str
+    devices: str
+    max_shard_samples: int
+    batch_size: int
+    num_workers: int
+    read_prefetch: int | None
+    write_workers: int
+    write_prefetch: int | None
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     with context():
-        args.root = resolve_root(args.root)
-        args.root.mkdir(parents=True, exist_ok=True)
+        config = config_from_args(args)
+        config.root.mkdir(parents=True, exist_ok=True)
         started_at = time.perf_counter()
         stage = prepare_longcat(
-            root=args.root,
-            split=args.split,
-            devices=args.devices,
-            max_shard_samples=args.max_shard_samples,
-            batch_size=args.batch_size,
-            num_workers=args.num_workers,
-            read_prefetch=args.read_prefetch,
-            write_workers=args.write_workers,
-            write_prefetch=args.write_prefetch,
+            root=config.root,
+            split=config.split,
+            devices=config.devices,
+            max_shard_samples=config.max_shard_samples,
+            batch_size=config.batch_size,
+            num_workers=config.num_workers,
+            read_prefetch=config.read_prefetch,
+            write_workers=config.write_workers,
+            write_prefetch=config.write_prefetch,
         )
         summary = {
-            "config": run_config(args),
+            "config": run_config(config),
             "stage": stage,
             "seconds": time.perf_counter() - started_at,
         }
-        write_json(args.root / "reports" / "prepare_longcat_summary.json", summary)
+        write_json(config.root / "reports" / "prepare_longcat_summary.json", summary)
     print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
 
-def run_config(args: argparse.Namespace) -> dict[str, object]:
+def config_from_args(args: argparse.Namespace) -> LongCatPrepareConfig:
+    return LongCatPrepareConfig(
+        root=resolve_root(args.root),
+        split=args.split,
+        devices=args.devices,
+        max_shard_samples=args.max_shard_samples,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        read_prefetch=args.read_prefetch,
+        write_workers=args.write_workers,
+        write_prefetch=args.write_prefetch,
+    )
+
+
+def run_config(config: LongCatPrepareConfig) -> dict[str, object]:
     return {
-        "root": str(args.root),
-        "tts_store": str(args.root / "base"),
-        "longcat_store": str(args.root / "longcat"),
-        "split": args.split,
-        "devices": args.devices,
-        "batch_size": args.batch_size,
-        "num_workers": args.num_workers,
-        "read_prefetch": args.read_prefetch,
-        "write_workers": args.write_workers,
-        "write_prefetch": args.write_prefetch,
+        "root": str(config.root),
+        "tts_store": str(config.root / "base"),
+        "longcat_store": str(config.root / "longcat"),
+        "split": config.split,
+        "devices": config.devices,
+        "batch_size": config.batch_size,
+        "num_workers": config.num_workers,
+        "read_prefetch": config.read_prefetch,
+        "write_workers": config.write_workers,
+        "write_prefetch": config.write_prefetch,
         "resume": True,
     }
 

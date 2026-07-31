@@ -66,6 +66,40 @@ def test_prepare_tts_parser_accepts_chunk_options() -> None:
     assert args.cleanup_work is True
 
 
+def test_prepare_tts_config_resolves_derived_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    root = tmp_path / "wmt19_tts"
+    args = tts_prepare.parse_args(
+        [
+            "--root",
+            str(root),
+            "--split",
+            "dev",
+            "--tts-batch-size",
+            "4",
+            "--hf-endpoint",
+            "https://hf.example.test",
+        ]
+    )
+
+    config = tts_prepare.config_from_args(args)
+
+    assert config.root == root
+    assert config.tts_store == root / "base"
+    assert config.reports_dir == root / "reports"
+    assert config.split == "dev"
+    assert config.tts_batch_size == 4
+    assert config.hf_endpoint == "https://hf.example.test"
+    assert config.moss.hf_home == tmp_path / "hf"
+    run_config = tts_prepare.run_config(config)
+    assert run_config["root"] == str(root)
+    assert run_config["tts_store"] == str(root / "base")
+
+
 def test_limited_wmt19_samples_uses_offset(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeWMT19:
         @staticmethod
@@ -122,6 +156,26 @@ def test_longcat_prepare_parser_uses_batch_size() -> None:
     args = longcat_prepare.parse_args(["--batch-size", "8"])
 
     assert args.batch_size == 8
+
+
+def test_longcat_prepare_config_resolves_root(tmp_path: Path) -> None:
+    args = longcat_prepare.parse_args([
+        "--root",
+        str(tmp_path / "wmt19_tts"),
+        "--split",
+        "dev",
+        "--batch-size",
+        "8",
+    ])
+
+    config = longcat_prepare.config_from_args(args)
+
+    assert config.root == tmp_path / "wmt19_tts"
+    assert config.split == "dev"
+    assert config.batch_size == 8
+    assert longcat_prepare.run_config(config)["longcat_store"] == str(
+        tmp_path / "wmt19_tts" / "longcat"
+    )
 
 
 def test_dac_prepare_parser_uses_official_defaults() -> None:

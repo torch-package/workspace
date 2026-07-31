@@ -4,14 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import cast
+from typing import Union, cast
 
 from anydataset.dataset import AnyDataset
 from anydataset.filter import FilterPredicate
 
 from zhuyin.datasets.wmt19.moss_tts import dataset_root, text, waveform
 
-Filter = str | FilterPredicate | Sequence[str | FilterPredicate] | None
+_FilterStep = Union[str, FilterPredicate]
+Filter = Union[_FilterStep, Sequence[_FilterStep], None]
 
 
 class StoreFactory:

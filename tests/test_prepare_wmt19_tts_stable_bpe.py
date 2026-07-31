@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import json
 from collections.abc import Sequence
 from pathlib import Path
@@ -46,9 +45,11 @@ class FakeView:
 def test_stable_cli_alias_normalizes_to_codec_name() -> None:
     args = script.parse_args(["stable"])
     option_args = script.parse_args(["--codec-name", "stable"])
+    config = script.config_from_args(args)
 
     assert args.codec_name == "stable_codec"
     assert option_args.codec_name == "stable_codec"
+    assert config.codec_name == "stable_codec"
 
 
 def test_stable_corpus_uses_complete_stored_frames() -> None:
@@ -99,21 +100,7 @@ def test_run_trains_stable_bpe_from_materialized_view(
     monkeypatch.setattr(script.moss_tts, "stable", fake_stable)
     monkeypatch.setattr("anytrain.tokenizer.CodecBPE", FakeBPE)
 
-    summary = script.run(
-        argparse.Namespace(
-            root=tmp_path / "wmt19_tts",
-            split="dev",
-            bpe_root=tmp_path / "bpe",
-            codec_name="stable_codec",
-            vocab_size=100_000,
-            min_frequency=0,
-            max_token_length=None,
-            codebook_sizes=None,
-            sample_limit=None,
-            overwrite=False,
-            show_progress=False,
-        )
-    )
+    summary = script.run(stable_config(tmp_path, root=tmp_path / "wmt19_tts", split="dev"))
 
     artifact = tmp_path / "bpe" / "stable_codec" / "vocab_100k_minfreq_0_maxlen_none_codes_46656"
     meta = json.loads((artifact / script.META_FILE).read_text(encoding="utf-8"))
@@ -139,16 +126,32 @@ def test_run_trains_stable_bpe_from_materialized_view(
 
 
 def test_stable_codebook_override_must_match_store() -> None:
-    args = argparse.Namespace(
-        codec_name="stable_codec",
-        codebook_sizes=[15_625, 15_625],
-        root=None,
-        split="train",
-        sample_limit=None,
-    )
+    config = stable_config(Path("/unused"), codebook_sizes=(15_625, 15_625))
 
     with pytest.raises(ValueError, match="fixed by the selected store"):
-        script.training_input(args)
+        script.training_input(config)
+
+
+def stable_config(
+    tmp_path: Path,
+    *,
+    root: Path | None = None,
+    split: str = "train",
+    codebook_sizes: tuple[int, ...] | None = None,
+) -> script.BPEConfig:
+    return script.BPEConfig(
+        root=root,
+        split=split,
+        bpe_root=tmp_path / "bpe",
+        codec_name="stable_codec",
+        vocab_size=100_000,
+        min_frequency=0,
+        max_token_length=None,
+        codebook_sizes=codebook_sizes,
+        sample_limit=None,
+        overwrite=False,
+        show_progress=False,
+    )
 
 
 def sample(*, source: list[list[int]], target: list[list[int]]) -> Sample:

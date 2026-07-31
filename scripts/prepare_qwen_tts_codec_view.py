@@ -51,26 +51,28 @@ class CodecViewConfig:
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     with context():
+        config = config_from_args(args)
         started_at = time.perf_counter()
-        output = prepare_codec_view(args)
+        output = prepare_codec_view(config)
         summary = {
-            "codec": args.codec.value,
-            "input_root": str(args.input_root),
+            "config": run_config(config),
             "output_root": str(output),
-            "split": args.split,
             "seconds": time.perf_counter() - started_at,
         }
         print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
 
-def prepare_codec_view(args: argparse.Namespace) -> Path:
-    """Adapt CLI-parsed arguments to the reusable workflow API.
+def prepare_codec_view(config: CodecViewConfig) -> Path:
+    """Materialize the codec view described by a stable typed config."""
 
-    Code should prefer materialize_qwen_tts_codec_grid(), whose signature defines
-    the reusable workflow API directly.
-    """
+    _materialize_codec_view(config)
+    return config.output_root
 
-    return materialize_qwen_tts_codec_grid(
+
+def config_from_args(args: argparse.Namespace) -> CodecViewConfig:
+    """Build the stable runtime configuration from parsed CLI options."""
+
+    return codec_view_config(
         input_root=args.input_root,
         output_root=args.output_root,
         codec=args.codec,
@@ -83,6 +85,24 @@ def prepare_codec_view(args: argparse.Namespace) -> Path:
         write_workers=args.write_workers,
         write_prefetch=args.write_prefetch,
     )
+
+
+def run_config(config: CodecViewConfig) -> dict[str, object]:
+    """Return the JSON-serializable runtime config for reporting."""
+
+    return {
+        "input_root": str(config.input_root),
+        "output_root": str(config.output_root),
+        "codec": config.codec.value,
+        "split": config.split,
+        "devices": config.devices,
+        "max_shard_samples": config.max_shard_samples,
+        "batch_size": config.batch_size,
+        "num_workers": config.num_workers,
+        "read_prefetch": config.read_prefetch,
+        "write_workers": config.write_workers,
+        "write_prefetch": config.write_prefetch,
+    }
 
 
 def materialize_qwen_tts_codec_grid(
@@ -263,7 +283,7 @@ def flat_text_schema() -> dict[tuple[Role, Modality], TextReq]:
     return {
         (Role.DEFAULT, Modality.TEXT): TextReq(
             views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
-            meta=frozenset({TextMeta.SOURCE_INDEX}),
+            meta=frozenset({TextMeta.SOURCE_INDEX, TextMeta.LANG}),
         )
     }
 

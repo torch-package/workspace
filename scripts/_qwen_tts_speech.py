@@ -251,7 +251,7 @@ def materialize_qwen_tts_speaker_grid(
             keep_schema={
                 text_ref: TextReq(
                     views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
-                    meta=frozenset({TextMeta.SOURCE_INDEX}),
+                    meta=frozenset({TextMeta.SOURCE_INDEX, TextMeta.LANG}),
                 )
             },
         ).write(

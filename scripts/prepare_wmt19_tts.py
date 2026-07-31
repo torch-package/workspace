@@ -71,94 +71,132 @@ DEFAULT_TTS_REFERENCE_SECONDS = 8.0
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     with context():
-        configure_env(args)
-        args.reports_dir.mkdir(parents=True, exist_ok=True)
+        config = config_from_args(args)
+        configure_env(config)
+        config.reports_dir.mkdir(parents=True, exist_ok=True)
 
         started_at = time.perf_counter()
-        stage = write_tts_store(args)
+        stage = write_tts_store(config)
         summary = {
-            "config": run_config(args),
+            "config": run_config(config),
             "stage": stage,
             "seconds": time.perf_counter() - started_at,
         }
-        write_json(args.reports_dir / "prepare_tts_summary.json", summary)
+        write_json(config.reports_dir / "prepare_tts_summary.json", summary)
         print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
 
-def write_tts_store(args: argparse.Namespace) -> Stage:
-    if is_ready_store(args.tts_store):
-        return ready_stage("tts", args.tts_store)
+@dataclass(frozen=True)
+class MossTTSConfig:
+    model: str
+    codec_model: str
+    hf_home: Path
+    local_files_only: bool
+    trust_remote_code: bool
+    dtype: str
+    attn_implementation: str
+    sample_rate: int | None
+    max_new_tokens: int | None
+    temperature: float | None
+    top_p: float | None
+    seed: int | None
+    do_sample: bool | None
+
+
+@dataclass(frozen=True)
+class TTSPrepareConfig:
+    root: Path
+    tts_store: Path
+    reports_dir: Path
+    split: str
+    source_lang: str
+    target_lang: str
+    offset: int
+    limit: int
+    cleanup_work: bool
+    dataset_id: str
+    devices: str
+    max_shard_samples: int
+    tts_batch_size: int
+    tts_reference_seconds: float | None
+    hf_endpoint: str | None
+    moss: MossTTSConfig
+
+
+def write_tts_store(config: TTSPrepareConfig) -> Stage:
+    if is_ready_store(config.tts_store):
+        return ready_stage("tts", config.tts_store)
 
     start = time.perf_counter()
-    work = args.root / "work" / "base"
+    work = config.root / "work" / "base"
     text_store = work / "text"
     source_audio_store = work / "source-audio"
-    target_audio_store = work / target_audio_store_name(args.tts_reference_seconds)
+    target_audio_store = work / target_audio_store_name(config.tts_reference_seconds)
 
     if not is_ready_store(text_store):
         DatasetWriter(
             text_store,
-            dataset_id=args.dataset_id,
-            split=args.split,
-            max_shard_samples=args.max_shard_samples,
+            dataset_id=config.dataset_id,
+            split=config.split,
+            max_shard_samples=config.max_shard_samples,
         ).write(
             limited_wmt19_samples(
-                split=args.split,
-                source_lang=args.source_lang,
-                target_lang=args.target_lang,
-                offset=args.offset,
-                limit=args.limit,
+                split=config.split,
+                source_lang=config.source_lang,
+                target_lang=config.target_lang,
+                offset=config.offset,
+                limit=config.limit,
             )
         )
 
     if not is_ready_store(source_audio_store):
         ModalityMaterializer(
             source_audio_store,
-            split=args.split,
-            max_shard_samples=args.max_shard_samples,
-            batch_size=args.tts_batch_size,
+            split=config.split,
+            max_shard_samples=config.max_shard_samples,
+            batch_size=config.tts_batch_size,
         ).write(
-            dataset_factory=RoleTextStoreFactory(text_store, args.split, Role.SOURCE),
-            provider_factory=MossTTSFactory(args, reference_role=None),
-            devices=args.devices,
+            dataset_factory=RoleTextStoreFactory(text_store, config.split, Role.SOURCE),
+            provider_factory=MossTTSFactory(config.moss, reference_role=None),
+            devices=config.devices,
         )
 
     if not is_ready_store(target_audio_store):
         ModalityMaterializer(
             target_audio_store,
-            split=args.split,
-            max_shard_samples=args.max_shard_samples,
-            batch_size=args.tts_batch_size,
+            split=config.split,
+            max_shard_samples=config.max_shard_samples,
+            batch_size=config.tts_batch_size,
         ).write(
             dataset_factory=TargetTextWithSourceAudioFactory(
                 text_store,
                 source_audio_store,
-                args.split,
-                args.tts_reference_seconds,
+                config.split,
+                config.tts_reference_seconds,
             ),
-            provider_factory=MossTTSFactory(args, reference_role=Role.SOURCE),
-            devices=args.devices,
+            provider_factory=MossTTSFactory(config.moss, reference_role=Role.SOURCE),
+            devices=config.devices,
         )
 
     DatasetWriter(
-        args.tts_store,
-        dataset_id=args.dataset_id,
-        split=args.split,
-        max_shard_samples=args.max_shard_samples,
+        config.tts_store,
+        dataset_id=config.dataset_id,
+        split=config.split,
+        max_shard_samples=config.max_shard_samples,
     ).write(
         PreparedTTSDataset(
-            text=store_dataset(text_store, args.split),
-            source_audio=store_dataset(source_audio_store, args.split),
-            target_audio=store_dataset(target_audio_store, args.split),
+            text=store_dataset(text_store, config.split),
+            source_audio=store_dataset(source_audio_store, config.split),
+            target_audio=store_dataset(target_audio_store, config.split),
         )
     )
     stage = new_stage(
         "tts",
-        args.tts_store,
+        config.tts_store,
         seconds=time.perf_counter() - start,
-        sample_count=store_sample_count(args.tts_store),
+        sample_count=store_sample_count(config.tts_store),
     )
-    if args.cleanup_work:
+    if config.cleanup_work:
         shutil.rmtree(work)
     return stage
 
@@ -264,22 +302,25 @@ class RoleTextDataset:
 
 @dataclass(frozen=True)
 class MossTTSFactory:
-    args: argparse.Namespace
+    config: MossTTSConfig
     reference_role: Role | None
 
     def __call__(self, device: str) -> MossTTSProvider:
         return MossTTSProvider(
-            resolve_pretrained_source(self.args.moss_model, self.args),
-            options=tts_options(self.args),
+            resolve_pretrained_source(self.config.model, self.config),
+            options=tts_options(self.config),
             reference_role=self.reference_role,
-            cache_dir=self.args.hf_home,
-            codec_model=resolve_pretrained_source(self.args.moss_codec_model, self.args),
+            cache_dir=self.config.hf_home,
+            codec_model=resolve_pretrained_source(
+                self.config.codec_model,
+                self.config,
+            ),
             device=device if device != "cpu" else None,
-            local_files_only=self.args.local_files_only,
-            trust_remote_code=self.args.trust_remote_code,
-            dtype=self.args.tts_dtype,
-            attn_implementation=self.args.tts_attn_implementation,
-            runtime_kwargs=tts_runtime_kwargs(self.args),
+            local_files_only=self.config.local_files_only,
+            trust_remote_code=self.config.trust_remote_code,
+            dtype=self.config.dtype,
+            attn_implementation=self.config.attn_implementation,
+            runtime_kwargs=tts_runtime_kwargs(self.config),
         )
 
 
@@ -369,25 +410,25 @@ def _require_same_sample_count(
             )
 
 
-def tts_options(args: argparse.Namespace) -> TTSOptions:
+def tts_options(config: MossTTSConfig) -> TTSOptions:
     kwargs: dict[str, Any] = {
-        "sample_rate": args.tts_sample_rate,
-        "max_new_tokens": args.tts_max_new_tokens,
-        "temperature": args.tts_temperature,
-        "top_p": args.tts_top_p,
-        "seed": args.tts_seed,
+        "sample_rate": config.sample_rate,
+        "max_new_tokens": config.max_new_tokens,
+        "temperature": config.temperature,
+        "top_p": config.top_p,
+        "seed": config.seed,
     }
     return TTSOptions(**{key: value for key, value in kwargs.items() if value is not None})
 
 
-def tts_runtime_kwargs(args: argparse.Namespace) -> dict[str, object]:
-    output: dict[str, object] = {"do_sample": args.tts_do_sample}
+def tts_runtime_kwargs(config: MossTTSConfig) -> dict[str, object]:
+    output: dict[str, object] = {"do_sample": config.do_sample}
     return {key: value for key, value in output.items() if value is not None}
 
 
-def resolve_pretrained_source(source: str, args: argparse.Namespace) -> str:
+def resolve_pretrained_source(source: str, config: MossTTSConfig) -> str:
     path = Path(source).expanduser()
-    if path.exists() or not args.local_files_only:
+    if path.exists() or not config.local_files_only:
         return str(path) if path.exists() else source
 
     try:
@@ -397,7 +438,7 @@ def resolve_pretrained_source(source: str, args: argparse.Namespace) -> str:
 
     return snapshot_download(
         source,
-        cache_dir=str(args.hf_home / "hub"),
+        cache_dir=str(config.hf_home / "hub"),
         local_files_only=True,
     )
 
@@ -418,14 +459,46 @@ def inspect_sample(path: Path, split: str) -> dict[str, Any]:
     return output
 
 
-def configure_env(args: argparse.Namespace) -> None:
-    args.root = resolve_root(args.root)
-    args.root.mkdir(parents=True, exist_ok=True)
-    args.tts_store = args.root / TTS_STORE_DIR
-    args.reports_dir = args.root / "reports"
-    args.hf_home = _env_path("HF_HOME", static_home() / "huggingface")
-    if args.hf_endpoint is not None:
-        os.environ["HF_ENDPOINT"] = args.hf_endpoint
+def config_from_args(args: argparse.Namespace) -> TTSPrepareConfig:
+    root = resolve_root(args.root)
+    return TTSPrepareConfig(
+        root=root,
+        tts_store=root / TTS_STORE_DIR,
+        reports_dir=root / "reports",
+        split=args.split,
+        source_lang=args.source_lang,
+        target_lang=args.target_lang,
+        offset=args.offset,
+        limit=args.limit,
+        cleanup_work=args.cleanup_work,
+        dataset_id=args.dataset_id,
+        devices=args.devices,
+        max_shard_samples=args.max_shard_samples,
+        tts_batch_size=args.tts_batch_size,
+        tts_reference_seconds=args.tts_reference_seconds,
+        hf_endpoint=args.hf_endpoint,
+        moss=MossTTSConfig(
+            model=args.moss_model,
+            codec_model=args.moss_codec_model,
+            hf_home=_env_path("HF_HOME", static_home() / "huggingface"),
+            local_files_only=args.local_files_only,
+            trust_remote_code=args.trust_remote_code,
+            dtype=args.tts_dtype,
+            attn_implementation=args.tts_attn_implementation,
+            sample_rate=args.tts_sample_rate,
+            max_new_tokens=args.tts_max_new_tokens,
+            temperature=args.tts_temperature,
+            top_p=args.tts_top_p,
+            seed=args.tts_seed,
+            do_sample=args.tts_do_sample,
+        ),
+    )
+
+
+def configure_env(config: TTSPrepareConfig) -> None:
+    config.root.mkdir(parents=True, exist_ok=True)
+    if config.hf_endpoint is not None:
+        os.environ["HF_ENDPOINT"] = config.hf_endpoint
 
 
 def _env_path(name: str, default: Path) -> Path:
@@ -437,23 +510,23 @@ def _env_path(name: str, default: Path) -> Path:
     return Path(value).expanduser()
 
 
-def run_config(args: argparse.Namespace) -> dict[str, Any]:
+def run_config(config: TTSPrepareConfig) -> dict[str, Any]:
     return {
-        "root": str(args.root),
-        "tts_store": str(args.tts_store),
-        "split": args.split,
-        "source_lang": args.source_lang,
-        "target_lang": args.target_lang,
-        "offset": args.offset,
-        "limit": args.limit,
-        "cleanup_work": args.cleanup_work,
-        "devices": args.devices,
-        "tts_batch_size": args.tts_batch_size,
-        "tts_reference_seconds": args.tts_reference_seconds,
-        "moss_model": args.moss_model,
-        "moss_codec_model": args.moss_codec_model,
-        "first_sample": inspect_sample(args.tts_store, args.split)
-        if is_ready_store(args.tts_store)
+        "root": str(config.root),
+        "tts_store": str(config.tts_store),
+        "split": config.split,
+        "source_lang": config.source_lang,
+        "target_lang": config.target_lang,
+        "offset": config.offset,
+        "limit": config.limit,
+        "cleanup_work": config.cleanup_work,
+        "devices": config.devices,
+        "tts_batch_size": config.tts_batch_size,
+        "tts_reference_seconds": config.tts_reference_seconds,
+        "moss_model": config.moss.model,
+        "moss_codec_model": config.moss.codec_model,
+        "first_sample": inspect_sample(config.tts_store, config.split)
+        if is_ready_store(config.tts_store)
         else None,
     }
 

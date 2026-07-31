@@ -35,30 +35,46 @@ from anydataset.store import ViewMaterializer
 from anydataset.types import Modality, Role, TextMeta, TextReq, TextView
 
 
+@dataclass(frozen=True)
+class StoreLongCatViewConfig:
+    input_dir: Path
+    output_dir: Path
+    split: str
+    devices: str
+    max_shard_samples: int
+    batch_size: int
+    num_workers: int
+    read_prefetch: int | None
+    write_workers: int
+    write_prefetch: int | None
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
-    args.input_dir = args.input_dir.expanduser().resolve()
-    args.output_dir = args.output_dir.expanduser().resolve()
+    config = config_from_args(args)
 
     started_at = time.perf_counter()
     result = prepare_longcat_view(
-        input_dir=args.input_dir,
-        output_dir=args.output_dir,
-        split=args.split,
-        devices=args.devices,
-        max_shard_samples=args.max_shard_samples,
-        batch_size=args.batch_size,
-        num_workers=args.num_workers,
-        read_prefetch=args.read_prefetch,
-        write_workers=args.write_workers,
-        write_prefetch=args.write_prefetch,
+        input_dir=config.input_dir,
+        output_dir=config.output_dir,
+        split=config.split,
+        devices=config.devices,
+        max_shard_samples=config.max_shard_samples,
+        batch_size=config.batch_size,
+        num_workers=config.num_workers,
+        read_prefetch=config.read_prefetch,
+        write_workers=config.write_workers,
+        write_prefetch=config.write_prefetch,
     )
     summary = {
-        "config": run_config(args),
+        "config": run_config(config),
         "stage": result,
         "seconds": time.perf_counter() - started_at,
     }
-    write_json(args.output_dir / "reports" / "prepare_store_longcat_summary.json", summary)
+    write_json(
+        config.output_dir / "reports" / "prepare_store_longcat_summary.json",
+        summary,
+    )
     print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
 
@@ -117,22 +133,37 @@ def flat_text_schema() -> dict[tuple[Role, Modality], TextReq]:
     return {
         (Role.DEFAULT, Modality.TEXT): TextReq(
             views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
-            meta=frozenset({TextMeta.SOURCE_INDEX}),
+            meta=frozenset({TextMeta.SOURCE_INDEX, TextMeta.LANG}),
         )
     }
 
 
-def run_config(args: argparse.Namespace) -> dict[str, Any]:
+def config_from_args(args: argparse.Namespace) -> StoreLongCatViewConfig:
+    return StoreLongCatViewConfig(
+        input_dir=args.input_dir.expanduser().resolve(),
+        output_dir=args.output_dir.expanduser().resolve(),
+        split=args.split,
+        devices=args.devices,
+        max_shard_samples=args.max_shard_samples,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        read_prefetch=args.read_prefetch,
+        write_workers=args.write_workers,
+        write_prefetch=args.write_prefetch,
+    )
+
+
+def run_config(config: StoreLongCatViewConfig) -> dict[str, Any]:
     return {
-        "input_dir": str(args.input_dir),
-        "output_dir": str(args.output_dir),
-        "split": args.split,
-        "devices": args.devices,
-        "batch_size": args.batch_size,
-        "num_workers": args.num_workers,
-        "read_prefetch": args.read_prefetch,
-        "write_workers": args.write_workers,
-        "write_prefetch": args.write_prefetch,
+        "input_dir": str(config.input_dir),
+        "output_dir": str(config.output_dir),
+        "split": config.split,
+        "devices": config.devices,
+        "batch_size": config.batch_size,
+        "num_workers": config.num_workers,
+        "read_prefetch": config.read_prefetch,
+        "write_workers": config.write_workers,
+        "write_prefetch": config.write_prefetch,
         "resume": True,
     }
 

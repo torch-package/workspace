@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import argparse
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast, overload
 
 import pytest
 import torch
@@ -12,7 +12,7 @@ from anydataset.types import AudioItem, AudioView, Modality, Role, Sample, Sourc
 from scripts import prepare_wmt19_tts_bpe as script
 
 
-class FakeDataset:
+class FakeDataset(Sequence[Sample]):
     def __init__(self, samples: Sequence[Sample]) -> None:
         self.samples = list(samples)
         self.spec = Spec(source=Source.STORE, path="/data/wmt19/longcat", split="train")
@@ -20,7 +20,13 @@ class FakeDataset:
     def __len__(self) -> int:
         return len(self.samples)
 
-    def __getitem__(self, index: int) -> Sample:
+    @overload
+    def __getitem__(self, index: int) -> Sample: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[Sample]: ...
+
+    def __getitem__(self, index: int | slice) -> Sample | Sequence[Sample]:
         return self.samples[index]
 
 
@@ -64,21 +70,7 @@ def test_run_writes_bpe_artifact_and_metadata(
 
     monkeypatch.setattr(script.moss_tts, "codec", fake_codec)
 
-    summary = script.run(
-        argparse.Namespace(
-            root=None,
-            split="train",
-            bpe_root=tmp_path / "bpe",
-            codec_name="longcat",
-            vocab_size=100_000,
-            min_frequency=0,
-            max_token_length=None,
-            codebook_sizes=[8192],
-            sample_limit=None,
-            overwrite=False,
-            show_progress=False,
-        )
-    )
+    summary = script.run(longcat_config(tmp_path))
 
     artifact_dir = tmp_path / "bpe" / "longcat" / "vocab_100k_minfreq_0_maxlen_none_codes_8192"
     meta = json.loads((artifact_dir / script.META_FILE).read_text(encoding="utf-8"))
@@ -89,13 +81,13 @@ def test_run_writes_bpe_artifact_and_metadata(
     assert meta["datasets"] == [dataset.spec.to_dict()]
     assert meta["min_frequency"] == 0
     assert meta["max_token_length"] is None
-    assert summary["actual_vocab_size"] >= 2
+    assert cast(int, summary["actual_vocab_size"]) >= 2
     assert summary["artifact_dir"] == str(artifact_dir)
     assert "codec_bpe" not in summary
     assert "tokenizer" not in summary
     assert "meta" not in summary
     assert "reused" not in summary
-    eval_stats = summary["eval"]
+    eval_stats = cast(dict[str, float | int], summary["eval"])
     assert eval_stats["encoded_tokens"] == 2
     assert eval_stats["num_sequences"] == 2
     assert eval_stats["original_frames"] == 6
@@ -113,22 +105,10 @@ def test_run_evaluates_existing_bpe_artifact(
 ) -> None:
     dataset = FakeDataset([sample(source=[1, 2, 1, 2], target=[1, 2])])
     monkeypatch.setattr(script.moss_tts, "codec", lambda *_args, **_kwargs: FakeView(dataset))
-    args = argparse.Namespace(
-        root=None,
-        split="train",
-        bpe_root=tmp_path / "bpe",
-        codec_name="longcat",
-        vocab_size=100_000,
-        min_frequency=0,
-        max_token_length=None,
-        codebook_sizes=[8192],
-        sample_limit=None,
-        overwrite=False,
-        show_progress=False,
-    )
+    config = longcat_config(tmp_path)
 
-    first = script.run(args)
-    second = script.run(args)
+    first = script.run(config)
+    second = script.run(config)
 
     assert second == first
     assert "reused" not in second
@@ -148,21 +128,7 @@ def test_run_uses_explicit_root(
     monkeypatch.setattr(script.moss_tts, "codec", fake_codec)
     root = tmp_path / "wmt19_tts"
 
-    script.run(
-        argparse.Namespace(
-            root=root,
-            split="train",
-            bpe_root=tmp_path / "bpe",
-            codec_name="longcat",
-            vocab_size=100_000,
-            min_frequency=0,
-            max_token_length=None,
-            codebook_sizes=[8192],
-            sample_limit=None,
-            overwrite=False,
-            show_progress=False,
-        )
-    )
+    script.run(longcat_config(tmp_path, root=root))
 
     assert calls == [
         {
@@ -171,6 +137,22 @@ def test_run_uses_explicit_root(
             "split": "train",
         }
     ]
+
+
+def longcat_config(tmp_path: Path, *, root: Path | None = None) -> script.BPEConfig:
+    return script.BPEConfig(
+        root=root,
+        split="train",
+        bpe_root=tmp_path / "bpe",
+        codec_name="longcat",
+        vocab_size=100_000,
+        min_frequency=0,
+        max_token_length=None,
+        codebook_sizes=(8192,),
+        sample_limit=None,
+        overwrite=False,
+        show_progress=False,
+    )
 
 
 def sample(*, source: Sequence[int], target: Sequence[int]) -> Sample:

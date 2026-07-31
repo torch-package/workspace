@@ -109,12 +109,12 @@ def test_prepare_codec_view_delegates_to_typed_workflow(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[dict[str, object]] = []
-    def fake_materialize(**kwargs: object) -> Path:
-        calls.append(kwargs)
-        return tmp_path / "codec"
+    calls: list[script.CodecViewConfig] = []
 
-    monkeypatch.setattr(script, "materialize_qwen_tts_codec_grid", fake_materialize)
+    def fake_materialize(config: script.CodecViewConfig) -> None:
+        calls.append(config)
+
+    monkeypatch.setattr(script, "_materialize_codec_view", fake_materialize)
     args = script.parse_args(
         [
             "--input-root",
@@ -125,23 +125,23 @@ def test_prepare_codec_view_delegates_to_typed_workflow(
             "longcat",
         ]
     )
+    config = script.config_from_args(args)
 
-    assert script.prepare_codec_view(args) == tmp_path / "codec"
-    assert calls == [
-        {
-            "input_root": tmp_path / "base",
-            "output_root": tmp_path / "codec",
-            "codec": qwen_tts.Codec.LONGCAT,
-            "split": "train",
-            "devices": "auto",
-            "max_shard_samples": 100_000,
-            "batch_size": 8,
-            "num_workers": 4,
-            "read_prefetch": 2,
-            "write_workers": 4,
-            "write_prefetch": 8,
-        }
-    ]
+    assert script.prepare_codec_view(config) == tmp_path / "codec"
+    assert calls == [config]
+    assert script.run_config(config) == {
+        "input_root": str(tmp_path / "base"),
+        "output_root": str(tmp_path / "codec"),
+        "codec": "longcat",
+        "split": "train",
+        "devices": "auto",
+        "max_shard_samples": 100_000,
+        "batch_size": 8,
+        "num_workers": 4,
+        "read_prefetch": 2,
+        "write_workers": 4,
+        "write_prefetch": 8,
+    }
 
 
 def test_codec_view_config_normalizes_execution_settings(tmp_path: Path) -> None:
@@ -208,7 +208,7 @@ def test_codec_view_keeps_grid_text_metadata() -> None:
     requirement = script.flat_text_schema()[(Role.DEFAULT, Modality.TEXT)]
 
     assert requirement.views == frozenset({TextView.TEXT, TextView.SPEAKERS})
-    assert requirement.meta == frozenset({TextMeta.SOURCE_INDEX})
+    assert requirement.meta == frozenset({TextMeta.SOURCE_INDEX, TextMeta.LANG})
 
 
 def test_codec_view_parser_has_no_fixed_speaker_filters(tmp_path: Path) -> None:

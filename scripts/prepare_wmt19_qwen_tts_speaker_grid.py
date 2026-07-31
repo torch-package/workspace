@@ -35,7 +35,7 @@ else:
     from _wmt19_tts_store import StoreFactory, resolve_root
 from anydataset.dataset import MapStyleABC
 from anydataset.store import ModalityMaterializer
-from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextReq, TextView
+from anydataset.types import Lang, Modality, Role, Sample, TextItem, TextMeta, TextReq, TextView
 
 from zhuyin.datasets.wmt19.moss_tts import WMT19_TTS
 from zhuyin.env import context, datasets_home
@@ -136,7 +136,7 @@ def write_speaker_grid_store(config: SpeakerGridConfig) -> Stage:
             keep_schema={
                 (Role.DEFAULT, Modality.TEXT): TextReq(
                     views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
-                    meta=frozenset({TextMeta.SOURCE_INDEX}),
+                    meta=frozenset({TextMeta.SOURCE_INDEX, TextMeta.LANG}),
                 )
             },
             input_id=(
@@ -240,6 +240,7 @@ class SpeakerGridDataset:
         text = _text_item(source_sample[task.role, Modality.TEXT], task.role)
         meta = dict(text.meta)
         meta[TextMeta.SOURCE_INDEX] = source_index
+        meta[TextMeta.LANG] = _role_lang(task.role)
         return {
             (Role.DEFAULT, Modality.TEXT): TextItem(
                 views={
@@ -537,6 +538,14 @@ def _text_item(value: object, role: Role) -> TextItem:
     if TextView.TEXT not in value.views:
         raise ValueError(f"{role.value} text entry is missing TextView.TEXT.")
     return value
+
+
+def _role_lang(role: Role) -> Lang:
+    if role is Role.SOURCE:
+        return Lang.ZH
+    if role is Role.TARGET:
+        return Lang.EN
+    raise ValueError(f"speaker-grid role {role.value!r} does not have a language.")
 
 
 def _torch_dtype(value: str) -> object:

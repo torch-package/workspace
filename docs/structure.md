@@ -131,9 +131,9 @@ moss_tts.codec(moss_tts.Codec.LONGCAT, root=None, split="train").filter("speech_
 参数规则：
 
 - 显式 `root` 始终读取标准 store。
-- `root=None` 时，目前只实现 Fudan 默认来源，读取标准 store。
-- 其他 location 不保留 dataset source 目录；需要启用时单独补齐 source 实现和测试。
-- 非 Fudan location 临时读取已有标准 store 时，显式传 `root=...`。
+- `root=None` 时，loader 根据当前 location 私有选择物理 source；Fudan 默认 source 读取标准 store。
+- 其他 location 不保留 dataset source 目录；需要启用时在具体 loader 内注册 source 实现并补齐测试。
+- 非默认 source location 临时读取已有标准 store 时，显式传 `root=...`。
 - `.filter(...)` 是统一过滤入口：`str` 为 offline revision 名，`callable` 为 online
   predicate，序列按序组合。省略 `.filter(...)` 时使用当前 location 的默认规则（Fudan 为
   已发布的 `speech_translation_v1`）；location 未配置规则时 warning 并点名该
@@ -143,7 +143,7 @@ moss_tts.codec(moss_tts.Codec.LONGCAT, root=None, split="train").filter("speech_
 `root` 始终表示标准 WMT19 TTS 数据集根目录，其下包含 `base/`、`longcat/`、`dac/`、
 `stable-1x46656_400bps/` 等逻辑视图。Stable Codec 的目录名包含 posthoc
 quantizer preset；旧 `stable/` native-FSQ store 不在公开 loader 的兼容范围内。`root` 不表示
-具体 view 目录，也不覆盖 location 默认来源。
+具体 view 目录，也不覆盖 location 默认 source registry。
 
 Qwen TTS speaker-grid loader 读取已经按 flat cell 展开的物理 store，
 并返回 text-row × speaker 的逻辑对象；WMT19 source/target 作为 row metadata 保留：

@@ -3,20 +3,18 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import auto
 from io import BytesIO
 from os import PathLike
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, cast
 
 import torch
 from anydataset import AnyDataset, Source, Spec
-from anydataset.dataset import MapStyleABC
 from anydataset.dataset.speaker import (
     SpeakerAudioGrid,
-    SpeakerAudioRow,
     TextRef,
 )
 from anydataset.types import (
@@ -48,12 +46,6 @@ class Codec(StrEnum):
 
     BICODEC = auto()
     LONGCAT = auto()
-
-
-class _Cells(Protocol):
-    def __len__(self) -> int: ...
-
-    def __getitem__(self, index: int) -> Sample: ...
 
 
 @dataclass(frozen=True)
@@ -137,20 +129,17 @@ def _grid(
 ) -> SpeakerAudioGrid:
     store_root = Path(root).expanduser()
     speaker_ids, row_specs = load_speaker_grid_manifest(store_root)
-    dataset = _LanguageCells(
-        AnyDataset(
-            Spec(
-                source=Source.STORE,
-                path=str(store_root),
-                split=split,
-            )
+    dataset = AnyDataset(
+        Spec(
+            source=Source.STORE,
+            path=str(store_root),
+            split=split,
         ),
-        row_specs=row_specs,
-        speaker_count=len(speaker_ids),
-        text_ref=text_ref,
-        audio_ref=audio_ref,
-        source_lang=source_lang,
-        target_lang=target_lang,
+        parse_fn=_SpeakerGridParser(
+            text_ref=text_ref,
+            audio_ref=audio_ref,
+            languages=frozenset({source_lang, target_lang}),
+        ),
     )
     return SpeakerAudioGrid(
         dataset,
@@ -161,85 +150,42 @@ def _grid(
     )
 
 
-class _LanguageCells(MapStyleABC):
-    def __init__(
-        self,
-        dataset: _Cells,
-        *,
-        row_specs: tuple[SpeakerAudioRow, ...],
-        speaker_count: int,
-        text_ref: TextRef,
-        audio_ref: tuple[Role, Modality],
-        source_lang: Lang,
-        target_lang: Lang,
-    ) -> None:
-        self.dataset = dataset
-        self.row_specs = row_specs
-        self.speaker_count = speaker_count
-        self.text_ref = text_ref
-        self.audio_ref = audio_ref
-        self.languages = {
-            Role.SOURCE: source_lang,
-            Role.TARGET: target_lang,
-        }
+@dataclass(frozen=True)
+class _SpeakerGridParser:
+    text_ref: TextRef
+    audio_ref: tuple[Role, Modality]
+    languages: frozenset[Lang]
 
-    def __len__(self) -> int:
-        return len(self.dataset)
+    def __call__(self, row: Any) -> Sample:
+        if not isinstance(row, Mapping):
+            raise TypeError("Qwen TTS speaker cell must be a sample mapping.")
+        sample = cast(Sample, row)
+        _require_text_language(sample, self.text_ref, languages=self.languages)
+        return _decode_audio_file(sample, self.audio_ref)
 
-    def __getitem__(self, index: int) -> Sample:
-        if index < 0:
-            index += len(self)
-        if index < 0 or index >= len(self):
-            raise IndexError(index)
-        sample = _decode_audio_file(self.dataset[index], self.audio_ref, index=index)
-        role = self.row_specs[index // self.speaker_count].role
-        language = self.languages.get(role)
-        if language is None:
-            return sample
-        text = sample.get(self.text_ref)
-        if not isinstance(text, TextItem):
-            raise TypeError(
-                f"Qwen TTS speaker cell {index} must contain text at {self.text_ref!r}."
-            )
-        existing = text.meta.get(TextMeta.LANG)
-        if existing is not None and existing is not language:
-            raise ValueError(
-                f"Qwen TTS speaker cell {index} language {existing!r} conflicts "
-                f"with manifest role {role.value!r}."
-            )
-        if existing is language:
-            return sample
-        result = dict(sample)
-        result[self.text_ref] = TextItem(
-            views=text.views,
-            meta={**text.meta, TextMeta.LANG: language},
+
+def _require_text_language(
+    sample: Sample,
+    text_ref: TextRef,
+    *,
+    languages: frozenset[Lang],
+) -> None:
+    text = sample.get(text_ref)
+    if not isinstance(text, TextItem):
+        raise TypeError(f"Qwen TTS speaker cell must contain text at {text_ref!r}.")
+    language = text.meta.get(TextMeta.LANG)
+    if language is None:
+        raise ValueError(
+            f"Qwen TTS speaker cell text at {text_ref!r} is missing TextMeta.LANG."
         )
-        return result
-
-    def _shuffle(
-        self,
-        *,
-        shuffle: bool,
-        seed: int,
-        epoch: int,
-        num_replicas: int,
-        rank: int,
-    ) -> Iterator[Sequence[int]]:
-        if isinstance(self.dataset, MapStyleABC):
-            yield from self.dataset._shuffle(
-                shuffle=shuffle,
-                seed=seed,
-                epoch=epoch,
-                num_replicas=num_replicas,
-                rank=rank,
-            )
-            return
-        yield from super()._shuffle(
-            shuffle=shuffle,
-            seed=seed,
-            epoch=epoch,
-            num_replicas=num_replicas,
-            rank=rank,
+    if not isinstance(language, Lang):
+        raise TypeError(
+            f"Qwen TTS speaker cell text at {text_ref!r} has non-Lang language metadata."
+        )
+    if language not in languages:
+        expected = ", ".join(sorted(lang.value for lang in languages))
+        raise ValueError(
+            f"Qwen TTS speaker cell language {language.value!r} is not one of: {expected}."
         )
 
 
@@ -289,19 +235,17 @@ def _datasets_root() -> Path:
 def _decode_audio_file(
     sample: Sample,
     audio_ref: tuple[Role, Modality],
-    *,
-    index: int,
 ) -> Sample:
     audio = sample.get(audio_ref)
     if not isinstance(audio, AudioItem) or AudioView.FILE not in audio.views:
         return sample
     if AudioView.WAVEFORM in audio.views:
         raise ValueError(
-            f"Qwen TTS speaker cell {index} contains both file and waveform audio views."
+            "Qwen TTS speaker cell contains both file and waveform audio views."
         )
     payload = audio.views[AudioView.FILE]
     if not isinstance(payload, bytes):
-        raise TypeError(f"Qwen TTS speaker cell {index} file view must contain bytes.")
+        raise TypeError("Qwen TTS speaker cell file view must contain bytes.")
 
     torchaudio = _torchaudio()
     try:
@@ -315,9 +259,16 @@ def _decode_audio_file(
             "Qwen TTS file audio stores require torchaudio with torchcodec."
         ) from exc
     except Exception as exc:
-        raise ValueError(f"Failed to decode Qwen TTS audio file at cell {index}.") from exc
-    views = {key: value for key, value in audio.views.items() if key is not AudioView.FILE}
-    views[AudioView.WAVEFORM] = (torch.as_tensor(waveform, dtype=torch.float32), int(sample_rate))
+        raise ValueError("Failed to decode Qwen TTS audio file.") from exc
+    views = {
+        key: value
+        for key, value in audio.views.items()
+        if key is not AudioView.FILE
+    }
+    views[AudioView.WAVEFORM] = (
+        torch.as_tensor(waveform, dtype=torch.float32),
+        int(sample_rate),
+    )
     result = dict(sample)
     result[audio_ref] = AudioItem(views=views, meta=audio.meta)
     return result

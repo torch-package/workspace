@@ -7,8 +7,9 @@ the logical dataset. The returned object is an anydataset map-style dataset.
 
 Passing root always reads a prepared standard store root containing base/ and
 optional codec sibling directories such as longcat/ or
-stable-1x46656_400bps/. Without an explicit root, physical loading is currently
-implemented only for the Fudan location and resolves through datasets_home().
+stable-1x46656_400bps/. Without an explicit root, the loader chooses a private
+physical source registered for the current location; Fudan uses the standard
+store under datasets_home().
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from dataclasses import dataclass, replace
 from enum import auto
 from os import PathLike
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, NoReturn, Protocol, Union, cast
 
 from anydataset import AnyDataset
 from anydataset.dataset import MapStyleABC
@@ -50,7 +51,8 @@ _TEXT_VIEWS = (
     (Role.TARGET, Modality.TEXT, TextView.TEXT),
 )
 
-Filter = str | FilterPredicate | Sequence[str | FilterPredicate] | None
+_FilterStep = Union[str, FilterPredicate]
+Filter = Union[_FilterStep, Sequence[_FilterStep], None]
 ViewName = Literal["waveform", "text", "codec", "stable"]
 
 
@@ -91,6 +93,80 @@ def stable_store_dir(
     """Return the standard store directory for one Stable quantizer preset."""
 
     return f"stable-{StableQuantizer(quantizer).value}"
+
+
+@dataclass(frozen=True)
+class _ViewRequest:
+    """Logical MOSS-TTS view request independent of its physical source."""
+
+    store_dir: str
+    split: str
+    transforms: Any = None
+    views: tuple[tuple[Role, Modality, TextView], ...] | None = None
+
+
+class _PhysicalSource(Protocol):
+    """Physical source able to open one logical MOSS-TTS view."""
+
+    def open(self, request: _ViewRequest) -> MapStyleABC:
+        """Open the requested logical view."""
+        ...
+
+    def select(
+        self,
+        dataset: MapStyleABC,
+        request: _ViewRequest,
+        revision: str,
+    ) -> MapStyleABC:
+        """Apply one offline source selection to an already-opened view."""
+        ...
+
+
+@dataclass(frozen=True)
+class _StandardStoreSource:
+    """Read the standard WMT19 TTS store layout under one dataset root."""
+
+    root: Path
+
+    def open(self, request: _ViewRequest) -> MapStyleABC:
+        return _store_dataset(
+            store_dir=request.store_dir,
+            root=self.root,
+            split=request.split,
+            transforms=request.transforms,
+            views=request.views,
+        )
+
+    def select(
+        self,
+        dataset: MapStyleABC,
+        request: _ViewRequest,
+        revision: str,
+    ) -> MapStyleABC:
+        return _load_selection(
+            dataset,
+            root=self.root,
+            store_dir=request.store_dir,
+            revision=revision,
+            split=request.split,
+        )
+
+
+_SourceFactory = Callable[[], _PhysicalSource]
+_LOCATION_SOURCES: dict[Location, _SourceFactory] = {}
+
+
+def _register_source(loc: Location) -> Callable[[_SourceFactory], _SourceFactory]:
+    def register(factory: _SourceFactory) -> _SourceFactory:
+        _LOCATION_SOURCES[loc] = factory
+        return factory
+
+    return register
+
+
+@_register_source(Location.FUDAN)
+def _fudan_source() -> _PhysicalSource:
+    return _StandardStoreSource(dataset_root())
 
 
 @dataclass(frozen=True)
@@ -245,48 +321,49 @@ def _store_view(
     transforms=None,
     views: tuple[tuple[Role, Modality, TextView], ...] | None = None,
 ) -> MapStyleABC:
-    if root is None and location() is not Location.FUDAN:
-        _raise_unimplemented_location(loader)
+    source = _source(loader=loader, root=root)
     offline_name, online_preds = _filter(_filter_value(filter))
-    resolved = dataset_root(root)
-    dataset: MapStyleABC = _store_dataset(
+    request = _ViewRequest(
         store_dir=store_dir,
-        root=resolved,
         split=split,
         transforms=transforms,
         views=views,
     )
+    dataset = source.open(request)
     if offline_name is not None:
-        dataset = _load_selection(
-            dataset,
-            root=resolved,
-            store_dir=store_dir,
-            revision=offline_name,
-            split=split,
-        )
+        dataset = source.select(dataset, request, offline_name)
     if not online_preds:
         return dataset
     return reject_replace(dataset, *online_preds)
 
 
+def _source(*, loader: str, root: str | PathLike[str] | None) -> _PhysicalSource:
+    if root is not None:
+        return _StandardStoreSource(dataset_root(root))
+    loc = location()
+    factory = _LOCATION_SOURCES.get(loc)
+    if factory is None:
+        _raise_unimplemented_location(loader, loc)
+    return factory()
+
+
 def _store_dataset(
     *,
     store_dir: str,
-    root: str | PathLike[str] | None = None,
+    root: Path,
     split: str = "train",
     transforms=None,
     views: tuple[tuple[Role, Modality, TextView], ...] | None = None,
 ) -> AnyDataset:
-    resolved = dataset_root(root)
     if views is not None:
         return AnyDataset.from_store(
-            resolved / store_dir,
+            root / store_dir,
             split=split,
             views=views,
             transforms=transforms,
         )
     return AnyDataset(
-        Spec(source=Source.STORE, path=str(resolved / store_dir), split=split),
+        Spec(source=Source.STORE, path=str(root / store_dir), split=split),
         transforms=transforms,
     )
 
@@ -359,10 +436,10 @@ def _filter_steps(value: object) -> tuple[object, ...]:
     )
 
 
-def _raise_unimplemented_location(loader: str) -> None:
+def _raise_unimplemented_location(loader: str, loc: Location) -> NoReturn:
     raise NotImplementedError(
-        f"{loader} default loading is only implemented for Fudan; pass root=... "
-        "or add an explicit source implementation for this location."
+        f"{loader} default loading has no source implementation for {loc.value!r}; "
+        "pass root=... or add an explicit source implementation for this location."
     )
 
 

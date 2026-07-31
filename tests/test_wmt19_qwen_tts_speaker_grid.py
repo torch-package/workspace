@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import cast
 
 from anydataset.dataset import MapStyleABC
-from anydataset.types import Modality, Role, TextItem, TextMeta, TextView
+from anydataset.types import Lang, Modality, Role, TextItem, TextMeta, TextView
 
 from scripts import prepare_wmt19_qwen_tts_speaker_grid as script
 
@@ -56,11 +56,14 @@ def test_speaker_grid_dataset_projects_offset_role_and_speaker() -> None:
     assert first.views[TextView.TEXT] == "s1"
     assert first.views[TextView.SPEAKERS] == "vivian"
     assert first.meta[TextMeta.SOURCE_INDEX] == 1
+    assert first.meta[TextMeta.LANG] is Lang.ZH
     assert third.views[TextView.TEXT] == "t1"
     assert third.views[TextView.SPEAKERS] == "vivian"
+    assert third.meta[TextMeta.LANG] is Lang.EN
     assert last.views[TextView.TEXT] == "t2"
     assert last.views[TextView.SPEAKERS] == "ryan"
     assert last.meta[TextMeta.SOURCE_INDEX] == 2
+    assert last.meta[TextMeta.LANG] is Lang.EN
 
 
 def test_write_manifest_uses_available_source_count(tmp_path: Path, monkeypatch) -> None:
