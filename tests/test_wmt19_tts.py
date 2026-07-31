@@ -258,6 +258,28 @@ def test_wmt19_tts_codec_dac_uses_store(
     assert dataset.merged is None
 
 
+def test_wmt19_tts_codec_uses_registered_view_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transforms = {(Role.SOURCE, Modality.AUDIO): object()}
+    monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
+    monkeypatch.setattr(
+        module,
+        "_CODEC_VIEWS",
+        {
+            module.Codec.DAC: lambda _quantizer: module._CodecViewConfig(
+                store_dir="custom-dac",
+                transforms=transforms,
+            )
+        },
+    )
+
+    dataset = _built(module.codec(module.Codec.DAC, root="/data/wmt19").filter(None).load())
+
+    assert dataset.spec.path == "/data/wmt19/custom-dac"
+    assert dataset.transforms is transforms
+
+
 def test_wmt19_tts_codec_unicodec_uses_store(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

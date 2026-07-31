@@ -105,6 +105,14 @@ class _ViewRequest:
     views: tuple[tuple[Role, Modality, TextView], ...] | None = None
 
 
+@dataclass(frozen=True)
+class _CodecViewConfig:
+    """Store contract for one registered MOSS-TTS codec view."""
+
+    store_dir: str
+    transforms: Any = None
+
+
 class _PhysicalSource(Protocol):
     """Physical source able to open one logical MOSS-TTS view."""
 
@@ -169,6 +177,41 @@ def _fudan_source() -> _PhysicalSource:
     return _StandardStoreSource(dataset_root())
 
 
+_CodecViewFactory = Callable[[StableQuantizer | str], _CodecViewConfig]
+_CODEC_VIEWS: dict[Codec, _CodecViewFactory] = {}
+
+
+def _register_codec(codec: Codec) -> Callable[[_CodecViewFactory], _CodecViewFactory]:
+    def register(factory: _CodecViewFactory) -> _CodecViewFactory:
+        _CODEC_VIEWS[codec] = factory
+        return factory
+
+    return register
+
+
+@_register_codec(Codec.LONGCAT)
+def _longcat_codec(_quantizer: StableQuantizer | str) -> _CodecViewConfig:
+    return _CodecViewConfig(
+        store_dir=Codec.LONGCAT.value,
+        transforms=_longcat_transforms(),
+    )
+
+
+@_register_codec(Codec.DAC)
+def _dac_codec(_quantizer: StableQuantizer | str) -> _CodecViewConfig:
+    return _CodecViewConfig(store_dir=Codec.DAC.value)
+
+
+@_register_codec(Codec.STABLE)
+def _stable_codec(quantizer: StableQuantizer | str) -> _CodecViewConfig:
+    return _CodecViewConfig(store_dir=stable_store_dir(quantizer))
+
+
+@_register_codec(Codec.UNICODEC)
+def _unicodec_codec(_quantizer: StableQuantizer | str) -> _CodecViewConfig:
+    return _CodecViewConfig(store_dir=Codec.UNICODEC.value)
+
+
 @dataclass(frozen=True)
 class View:
     """Deferred MOSS-TTS dataset view.
@@ -213,30 +256,24 @@ class View:
         if self.name == "codec":
             if self.codec_value is None:
                 raise ValueError("codec view requires codec_value.")
-            store_dir = (
-                stable_store_dir()
-                if self.codec_value is Codec.STABLE
-                else self.codec_value.value
-            )
+            config = _codec_view_config(self.codec_value, self.quantizer)
             return _store_view(
                 loader="moss_tts.codec",
-                store_dir=store_dir,
+                store_dir=config.store_dir,
                 root=self.root,
                 split=self.split,
                 filter=self.filter_value,
-                transforms=(
-                    _longcat_transforms()
-                    if self.codec_value is Codec.LONGCAT
-                    else None
-                ),
+                transforms=config.transforms,
             )
         if self.name == "stable":
+            config = _codec_view_config(Codec.STABLE, self.quantizer)
             return _store_view(
                 loader="moss_tts.stable",
-                store_dir=stable_store_dir(self.quantizer),
+                store_dir=config.store_dir,
                 root=self.root,
                 split=self.split,
                 filter=self.filter_value,
+                transforms=config.transforms,
             )
         raise ValueError(f"unsupported MOSS-TTS view: {self.name!r}.")
 
@@ -345,6 +382,20 @@ def _source(*, loader: str, root: str | PathLike[str] | None) -> _PhysicalSource
     if factory is None:
         _raise_unimplemented_location(loader, loc)
     return factory()
+
+
+def _codec_view_config(
+    codec: Codec,
+    quantizer: StableQuantizer | str,
+) -> _CodecViewConfig:
+    factory = _CODEC_VIEWS.get(codec)
+    if factory is None:
+        available = ", ".join(sorted(entry.value for entry in _CODEC_VIEWS))
+        raise ValueError(
+            f"unsupported MOSS-TTS codec view {codec.value!r}; "
+            f"available codec views: {available}."
+        )
+    return factory(quantizer)
 
 
 def _store_dataset(
