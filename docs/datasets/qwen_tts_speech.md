@@ -61,16 +61,29 @@ materialize_qwen_tts_speaker_grid(
 ```
 
 物理 store 使用 anydataset 的 text-major flat speaker grid 契约；每条 flat sample 的 text meta
-保存 `TextMeta.SOURCE_INDEX`。这样 materializer 的 resume、sharding、失败重跑和质量过滤仍
-按单条 waveform 处理。
+保存 `TextMeta.SOURCE_INDEX` 和 `TextMeta.LANG`。这样 materializer 的 resume、sharding、
+失败重跑和质量过滤仍按单条 waveform 处理，同时 loader 不需要为旧 store 做隐式兼容。
 
-WMT19 source/target 的语言不重复写入物理 speaker store。workspace loader 根据 manifest role
-在逻辑 cell 上恢复 `TextMeta.LANG`；默认 source 为 `Lang.ZH`、target 为 `Lang.EN`，也可通过
-`source_lang` / `target_lang` 显式覆盖。物理 store 已存在但与 manifest role 冲突的语言会明确失败。
+WMT19 speaker-grid prepare 入口写入默认语言：source 为 `Lang.ZH`，target 为 `Lang.EN`。
+workspace loader 只校验物理 store 中的 `TextMeta.LANG` 已存在且属于调用方允许的语言集合，
+不再根据 manifest role 现场补语言。
 
 `materialize_qwen_tts_speaker_grid()` 只负责物化 audio store；可读取的逻辑 grid 还必须有
 同目录的 `speaker_grid_manifest.jsonl`。WMT19 speaker-grid prepare 入口和 standalone smoke
 入口都会写这份 manifest。
+
+旧版 speaker-grid store 如果已经生成但缺少 `TextMeta.LANG`，使用 manifest-only 迁移补齐；
+该脚本只重写 `samples.parquet`，不解码或重写 payload shards：
+
+```bash
+PYTHONPATH=src:../third_party/anydataset/src \
+python scripts/migrate_qwen_tts_speaker_grid_lang.py /data/qwen_tts_speaker_grid
+```
+
+正式修改前可先加 `--dry-run` 查看待更新数量；默认会备份
+`samples.parquet` 到 `samples.before-text-lang.parquet`。如果已有错误语言值，脚本默认报错，
+确认要按 `speaker_grid_manifest.jsonl` 覆盖时再显式传 `--overwrite`。waveform、LongCat 和
+BiCodec store 是独立物理 store，需要分别迁移。
 
 正式 WMT19/Qwen 入口默认把 Qwen 输出编码为 Ogg/Opus，并作为 `AudioView.FILE` 存入
 anydataset store，避免把 float waveform 直接写盘。`speaker_grid()` 会在 cell 读取时
