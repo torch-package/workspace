@@ -208,13 +208,12 @@ def _decode_audio_file(
             "Qwen TTS speaker cell contains both file and waveform audio views."
         )
     payload = audio.views[AudioView.FILE]
-    if not isinstance(payload, bytes):
-        raise TypeError("Qwen TTS speaker cell file view must contain bytes.")
+    payload_bytes = _audio_file_payload_bytes(payload)
 
     torchaudio = _torchaudio()
     try:
         waveform, sample_rate = torchaudio.load(
-            BytesIO(payload),
+            BytesIO(payload_bytes),
             format="ogg",
             channels_first=True,
         )
@@ -236,6 +235,25 @@ def _decode_audio_file(
     result = dict(sample)
     result[audio_ref] = AudioItem(views=views, meta=audio.meta)
     return result
+
+
+def _audio_file_payload_bytes(payload: object) -> bytes:
+    if isinstance(payload, (bytes, bytearray, memoryview)):
+        return bytes(payload)
+    if isinstance(payload, (str, PathLike)):
+        path = Path(cast(str | PathLike[str], payload)).expanduser()
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Qwen TTS speaker cell file view path does not exist: {path}"
+            )
+        if not path.is_file():
+            raise ValueError(
+                f"Qwen TTS speaker cell file view path is not a file: {path}"
+            )
+        return path.read_bytes()
+    raise TypeError(
+        "Qwen TTS speaker cell file view must contain bytes-like data or a file path."
+    )
 
 
 def _torchaudio() -> Any:

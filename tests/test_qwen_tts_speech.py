@@ -446,6 +446,43 @@ def test_qwen_tts_speaker_grid_decodes_file_audio(
     assert sample_rate == 24_000
 
 
+def test_qwen_tts_speaker_grid_decodes_file_audio_path_string(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = b"encoded-opus-from-path"
+    audio_path = tmp_path / "encoded.ogg"
+    audio_path.write_bytes(payload)
+    _write_speaker_grid_manifest(tmp_path, ((0, Role.SOURCE, "Vivian"),))
+    cells = [
+        _flat_speaker_grid_sample(
+            "hello",
+            source_index=0,
+            speaker_id="Vivian",
+            audio_view=AudioView.FILE,
+            audio_value=str(audio_path),
+        )
+    ]
+
+    class FakeTorchAudio:
+        @staticmethod
+        def load(source, **kwargs: Any):
+            assert source.read() == payload
+            assert kwargs == {"format": "ogg", "channels_first": True}
+            return torch.arange(4, dtype=torch.float32).reshape(1, 4), 24_000
+
+    monkeypatch.setattr(loader, "AnyDataset", _any_dataset(cells))
+    monkeypatch.setattr(loader, "_torchaudio", lambda: FakeTorchAudio)
+
+    sample = loader.speaker_grid(root=tmp_path).load().cells[0]
+    audio = cast(AudioItem, sample[Role.DEFAULT, Modality.AUDIO])
+    waveform, sample_rate = audio.views[AudioView.WAVEFORM]
+
+    assert set(audio.views) == {AudioView.WAVEFORM}
+    assert torch.equal(waveform, torch.arange(4, dtype=torch.float32).reshape(1, 4))
+    assert sample_rate == 24_000
+
+
 def test_qwen_tts_speaker_grid_loader_requires_cell_language(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
