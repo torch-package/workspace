@@ -8,7 +8,7 @@ from enum import auto
 from io import BytesIO
 from os import PathLike
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Union, cast
 
 import torch
 from anydataset import AnyDataset, Source, Spec
@@ -238,7 +238,7 @@ def _audio_file_payload_bytes(payload: object) -> bytes:
     if isinstance(payload, (bytes, bytearray, memoryview)):
         return bytes(payload)
     if isinstance(payload, (str, PathLike)):
-        path = Path(cast(str | PathLike[str], payload)).expanduser()
+        path = Path(cast(Union[str, PathLike[str]], payload)).expanduser()
         if not path.exists():
             raise FileNotFoundError(
                 f"Qwen TTS speaker cell file view path does not exist: {path}"

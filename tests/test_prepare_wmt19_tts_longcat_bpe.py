@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from pathlib import Path
-from typing import cast, overload
+from typing import Union, cast, overload
 
 import pytest
 import torch
@@ -87,7 +87,7 @@ def test_run_writes_bpe_artifact_and_metadata(
     assert "tokenizer" not in summary
     assert "meta" not in summary
     assert "reused" not in summary
-    eval_stats = cast(dict[str, float | int], summary["eval"])
+    eval_stats = cast(dict[str, Union[float, int]], summary["eval"])
     assert eval_stats["encoded_tokens"] == 2
     assert eval_stats["num_sequences"] == 2
     assert eval_stats["original_frames"] == 6

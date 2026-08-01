@@ -177,7 +177,7 @@ def _fudan_source() -> _PhysicalSource:
     return _StandardStoreSource(dataset_root())
 
 
-_CodecViewFactory = Callable[[StableQuantizer | str], _CodecViewConfig]
+_CodecViewFactory = Callable[[Union[StableQuantizer, str]], _CodecViewConfig]
 _CODEC_VIEWS: dict[Codec, _CodecViewFactory] = {}
 
 
