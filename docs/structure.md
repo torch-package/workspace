@@ -146,16 +146,17 @@ quantizer preset；旧 `stable/` native-FSQ store 不在公开 loader 的兼容�
 具体 view 目录，也不覆盖 location 默认 source registry。
 
 Qwen TTS speaker-grid loader 读取已经按 flat cell 展开的物理 store，
-并返回 text-row × speaker 的逻辑对象；WMT19 source/target 作为 row metadata 保留：
+并返回 source × text × speaker 的逻辑对象；WMT19 source/target 是每个 source
+sample 内 text 轴上的 role 标签：
 
     qwen_tts.speaker_grid(root=..., split="train").load()
     qwen_tts.speaker_grid(codec=..., root=..., split="train").load()
 
 loader 从 store root 的 `speaker_grid_manifest.jsonl` 读取并校验 speaker 顺序、原始
-source index 和 role，不接受调用方重复传入 speaker ids。返回的 `SpeakerAudioGrid`
+source index 和 role，不接受调用方重复传入 speaker ids。返回的 `SpeakerGrid`
 保留 WMT19 source/target 的逻辑语言 metadata（默认 `zh/en`，可由 loader 参数覆盖），
-通过 `grid.select(text=..., speaker=...)` 选择一个 text row 和可选
-speaker；选择本身是惰性的，调用 `load(view=...)` 后才读取并 padding 对应区域。
+通过 `grid.select(source=..., text=..., speaker=...)` 选择一个 source、可选 text slot
+和可选 speaker；选择本身是惰性的，调用 `load(view=...)` 后才读取并 padding 对应区域。
 waveform 和 codec view 返回相同 grid 类型，差异只在可读取的 `AudioItem.views`。
 
 通用 speaker assignment 属于 `anydataset.dataset`；Qwen 物化组合位于

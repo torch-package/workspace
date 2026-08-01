@@ -9,10 +9,10 @@ import wave
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import torch
-from anydataset.types import AudioItem, AudioView, Modality, Role, Sample, TextItem, TextView
+from anydataset.types import Modality, Role, Sample, TextItem, TextView
 
 from zhuyin.datasets._qwen_tts_grid import speaker_grid_manifest_path
 from zhuyin.datasets.wmt19 import qwen_tts
@@ -150,33 +150,42 @@ def export_grouped_wavs(
 ) -> dict[str, Any]:
     dataset = qwen_tts.speaker_grid(root=root, split=split).load()
     samples: list[dict[str, Any]] = []
-    for sample_index in range(len(dataset)):
-        sample = cast(Sample, dataset.select(text=sample_index).load())
-        text = _text_item(sample[Role.DEFAULT, Modality.TEXT]).views[TextView.TEXT]
-        audio = _audio_item(sample[Role.DEFAULT, Modality.AUDIO])
-        waveform, sample_rate = audio.views[AudioView.WAVEFORM]
-        speakers = tuple(audio.views[AudioView.SPEAKERS])
-        lengths = audio.views[AudioView.SPEAKER_LENGTHS].tolist()
-        exports: list[dict[str, Any]] = []
-        for speaker_index, speaker_id in enumerate(speakers):
-            length = int(lengths[speaker_index])
-            speaker_waveform = waveform[speaker_index, :, :length]
-            filename = f"sample{sample_index:04d}_{_safe_name(speaker_id)}.wav"
-            path = export_dir / filename
-            write_wav(path, speaker_waveform, int(sample_rate))
-            exports.append(
+    for source_index in dataset.source_indices:
+        block = dataset.select(source=source_index).load()
+        waveform = block.waveforms
+        sample_rate = block.sample_rate
+        text_entries: list[dict[str, Any]] = []
+        for text_index, text_role in enumerate(block.roles):
+            exports: list[dict[str, Any]] = []
+            for speaker_index, speaker_id in enumerate(block.speaker_ids):
+                length = int(block.lengths[text_index, speaker_index].item())
+                speaker_waveform = waveform[text_index, speaker_index, :, :length]
+                filename = (
+                    f"source{source_index:04d}_{text_role.value}_{_safe_name(speaker_id)}.wav"
+                )
+                path = export_dir / filename
+                write_wav(path, speaker_waveform, int(sample_rate))
+                exports.append(
+                    {
+                        "speaker_id": speaker_id,
+                        "path": str(path),
+                        "sample_rate": int(sample_rate),
+                        "samples": length,
+                    }
+                )
+            text_entries.append(
                 {
-                    "speaker_id": speaker_id,
-                    "path": str(path),
-                    "sample_rate": int(sample_rate),
-                    "samples": length,
+                    "role": text_role.value,
+                    "text": block.texts[text_index],
+                    "exports": exports,
                 }
             )
-        samples.append({"sample_index": sample_index, "text": text, "exports": exports})
+        samples.append({"source_index": source_index, "texts": text_entries})
     manifest = {
         "root": str(root),
         "export_dir": str(export_dir),
         "speaker_ids": list(dataset.speaker_ids),
+        "text_roles": [role.value for role in dataset.text_roles],
         "samples": samples,
     }
     (export_dir / "manifest.json").write_text(
@@ -197,18 +206,6 @@ def write_wav(path: Path, waveform: torch.Tensor, sample_rate: int) -> None:
         handle.setsampwidth(2)
         handle.setframerate(sample_rate)
         handle.writeframes(frames)
-
-
-def _text_item(value: object) -> TextItem:
-    if not isinstance(value, TextItem):
-        raise TypeError("sample text entry must be a TextItem.")
-    return value
-
-
-def _audio_item(value: object) -> AudioItem:
-    if not isinstance(value, AudioItem):
-        raise TypeError("sample audio entry must be an AudioItem.")
-    return value
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:

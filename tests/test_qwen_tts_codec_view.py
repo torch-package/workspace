@@ -48,7 +48,7 @@ def test_ready_codec_view_copies_and_validates_grid_manifest(
     (output_root / "manifest.json").write_text("{}", encoding="utf-8")
     (output_root / "_READY").touch()
     calls: list[dict[str, object]] = []
-    selections: list[tuple[int, str | None]] = []
+    selections: list[tuple[int, Role, str | None]] = []
     loads: list[AudioView | None] = []
 
     class FakeSelection:
@@ -61,7 +61,8 @@ def test_ready_codec_view_copies_and_validates_grid_manifest(
         cells = [object()]
         flat_sample_count = 1
         speaker_ids = ("vivian",)
-        roles = (Role.SOURCE,)
+        source_indices = (0,)
+        text_roles = (Role.SOURCE,)
 
         @staticmethod
         def __len__() -> int:
@@ -70,10 +71,11 @@ def test_ready_codec_view_copies_and_validates_grid_manifest(
         @staticmethod
         def select(
             *,
-            text: int,
+            source: int,
+            text: Role,
             speaker: str | None = None,
         ) -> FakeSelection:
-            selections.append((text, speaker))
+            selections.append((source, text, speaker))
             return FakeSelection()
 
     class FakeView:
@@ -105,7 +107,7 @@ def test_ready_codec_view_copies_and_validates_grid_manifest(
     assert calls == [
         {"codec": qwen_tts.Codec.BICODEC, "root": output_root, "split": "train"}
     ]
-    assert selections == [(0, "vivian")]
+    assert selections == [(0, Role.SOURCE, "vivian")]
     assert loads == [AudioView.BICODEC]
 
 

@@ -8,6 +8,7 @@ import pytest
 import torch
 from anydataset.dataset.speaker import (
     SpeakerAssignment,
+    SpeakerAudioGrid,
     SpeakerCartesianDataset,
     SpeakerIdDataset,
 )
@@ -231,7 +232,7 @@ def test_qwen_opus_encoder_writes_file_payload(
     }
 
 
-def test_qwen_tts_speaker_grid_loader_returns_text_speaker_grid(
+def test_qwen_tts_speaker_grid_loader_returns_source_text_speaker_grid(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -262,10 +263,20 @@ def test_qwen_tts_speaker_grid_loader_returns_text_speaker_grid(
         split="dev",
     ).load()
 
-    assert grid.shape == (4, 2)
+    assert isinstance(grid, SpeakerAudioGrid)
+    assert grid.shape == (2, 2, 2)
+    assert len(grid) == 2
     assert grid.speaker_ids == ("Vivian", "Ryan")
-    assert grid.source_indices == (0, 0, 1, 1)
-    assert grid.roles == (Role.SOURCE, Role.TARGET, Role.SOURCE, Role.TARGET)
+    assert grid.source_indices == (0, 1)
+    assert grid.text_roles == (Role.SOURCE, Role.TARGET)
+    assert not hasattr(grid, "roles")
+    assert tuple(row.source_index for row in grid.row_specs) == (0, 0, 1, 1)
+    assert tuple(row.role for row in grid.row_specs) == (
+        Role.SOURCE,
+        Role.TARGET,
+        Role.SOURCE,
+        Role.TARGET,
+    )
     assert len(grid.cells) == len(flat)
     assert calls[0].path == str(tmp_path)
     assert calls[0].split == "dev"
@@ -301,22 +312,32 @@ def test_qwen_tts_speaker_grid_exposes_row_metadata_and_speaker_axis(
     monkeypatch.setattr(loader, "AnyDataset", _any_dataset(cells))
 
     grid = loader.speaker_grid(root=tmp_path).load()
-    block = grid.select(text=3, speaker="Ryan").load()
+    source_block = grid[1]
+    block = grid.select(source=1, text=Role.TARGET, speaker="Ryan").load()
+    slot_block = grid.select(source=1, text=1, speaker="Ryan").load()
 
-    assert grid.shape == (4, 2)
-    assert grid.source_indices == (0, 0, 1, 1)
-    assert grid.roles == (Role.SOURCE, Role.TARGET, Role.SOURCE, Role.TARGET)
+    assert grid.shape == (2, 2, 2)
+    assert grid.source_indices == (0, 1)
+    assert grid.text_roles == (Role.SOURCE, Role.TARGET)
     assert grid.speaker_ids == ("Vivian", "Ryan")
     assert len(grid.cells) == 8
+    assert source_block.shape == (2, 2)
+    assert source_block.text_indices == (2, 3)
+    assert source_block.source_indices == (1, 1)
+    assert source_block.roles == (Role.SOURCE, Role.TARGET)
+    assert source_block.texts == ("世界", "world")
     assert block.shape == (1, 1)
     assert block.text_indices == (3,)
     assert block.source_indices == (1,)
     assert block.roles == (Role.TARGET,)
     assert block.texts == ("world",)
     assert block.speaker_ids == ("Ryan",)
+    assert slot_block.text_indices == block.text_indices
+    assert slot_block.roles == block.roles
+    assert slot_block.texts == block.texts
 
 
-def test_qwen_tts_speaker_grid_preserves_manifest_row_order(
+def test_qwen_tts_speaker_grid_rejects_inconsistent_role_order(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -339,11 +360,8 @@ def test_qwen_tts_speaker_grid_preserves_manifest_row_order(
         _any_dataset([{}, {}, {}, {}, {}, {}, {}, {}]),
     )
 
-    grid = loader.speaker_grid(root=tmp_path).load()
-
-    assert grid.shape == (4, 2)
-    assert grid.source_indices == (0, 0, 1, 1)
-    assert grid.roles == (Role.SOURCE, Role.TARGET, Role.TARGET, Role.SOURCE)
+    with pytest.raises(ValueError, match="text role order"):
+        loader.speaker_grid(root=tmp_path).load()
 
 
 def test_qwen_tts_speaker_grid_loader_rejects_reordered_speakers(
@@ -393,8 +411,8 @@ def test_qwen_tts_speaker_grid_preserves_wmt_rows(
     monkeypatch.setattr(loader, "AnyDataset", _any_dataset(cells))
 
     grid = loader.speaker_grid(root=tmp_path).load()
-    source_block = grid.select(text=0, speaker="Vivian").load()
-    target_block = grid.select(text=3, speaker="Vivian").load()
+    source_block = grid.select(source=0, text=Role.SOURCE, speaker="Vivian").load()
+    target_block = grid.select(source=1, text=Role.TARGET, speaker="Vivian").load()
 
     assert source_block.text_indices == (0,)
     assert source_block.source_indices == (0,)
@@ -506,7 +524,7 @@ def test_qwen_tts_speaker_grid_loader_requires_cell_language(
     grid = loader.speaker_grid(root=tmp_path).load()
 
     with pytest.raises(ValueError, match="missing TextMeta.LANG"):
-        grid.select(text=0, speaker="Vivian").load()
+        grid.select(source=0, text=Role.SOURCE, speaker="Vivian").load()
 
 
 def test_qwen_tts_speaker_grid_codec_view_uses_the_same_selection_contract(
@@ -539,13 +557,13 @@ def test_qwen_tts_speaker_grid_codec_view_uses_the_same_selection_contract(
         codec=loader.Codec.LONGCAT,
         root=tmp_path,
     ).load()
-    cell = grid.select(text=1, speaker="Vivian").load(
+    cell = grid.select(source=0, text=Role.TARGET, speaker="Vivian").load(
         view=AudioView.LONGCAT
     )
 
-    assert grid.shape == (2, 2)
-    assert grid.source_indices == (0, 0)
-    assert grid.roles == (Role.SOURCE, Role.TARGET)
+    assert grid.shape == (1, 2, 2)
+    assert grid.source_indices == (0,)
+    assert grid.text_roles == (Role.SOURCE, Role.TARGET)
     assert cell.text_indices == (1,)
     assert cell.source_indices == (0,)
     assert cell.roles == (Role.TARGET,)
@@ -581,8 +599,9 @@ def test_qwen_tts_speaker_grid_codec_view_uses_unified_loader(
         root=tmp_path,
     ).load()
 
-    assert grid.shape == (2, 1)
-    assert grid.roles == (Role.SOURCE, Role.TARGET)
+    assert grid.shape == (1, 2, 1)
+    assert grid.source_indices == (0,)
+    assert grid.text_roles == (Role.SOURCE, Role.TARGET)
 
 
 def test_qwen_tts_speaker_grid_loader_requires_manifest(

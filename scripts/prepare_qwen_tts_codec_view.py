@@ -308,10 +308,11 @@ def _validate_codec_grid(codec: qwen_tts.Codec, *, root: Path, split: str) -> No
         root=root,
         split=split,
     ).load()
-    if len(grid.cells) < 1 or len(grid) < 1 or not grid.speaker_ids:
+    if len(grid.cells) < 1 or len(grid) < 1 or not grid.text_roles or not grid.speaker_ids:
         raise ValueError(f"Qwen TTS {codec.value} grid is empty: {root}.")
     grid.select(
-        text=0,
+        source=grid.source_indices[0],
+        text=grid.text_roles[0],
         speaker=grid.speaker_ids[0],
     ).load(view=_codec_audio_view(codec))
 

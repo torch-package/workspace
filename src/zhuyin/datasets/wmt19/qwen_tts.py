@@ -12,10 +12,7 @@ from typing import Any, cast
 
 import torch
 from anydataset import AnyDataset, Source, Spec
-from anydataset.dataset.speaker import (
-    SpeakerAudioGrid,
-    TextRef,
-)
+from anydataset.dataset.speaker import SpeakerAudioGrid, TextRef
 from anydataset.types import (
     AudioItem,
     AudioView,
@@ -101,7 +98,7 @@ def speaker_grid(
 
     codec=None selects the waveform store. Passing "longcat" or "bicodec"
     selects the corresponding codec-view sibling store while preserving the same
-    text × speaker grid contract. Call .load() to open the selected store.
+    source × text × speaker grid contract. Call .load() to open the selected store.
     """
 
     return SpeakerGridView(
