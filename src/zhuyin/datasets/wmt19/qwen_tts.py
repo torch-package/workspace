@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import auto
@@ -29,16 +28,14 @@ from anydataset.types import (
 )
 
 from zhuyin._compat import StrEnum
-from zhuyin.datasets._qwen_tts_grid import load_speaker_grid_manifest
-from zhuyin.env import datasets_home
+from zhuyin.datasets._qwen_tts_grid import (
+    SPEAKER_GRID_DEFAULT_VARIANT,
+    SPEAKER_GRID_ROOT_ENV,
+    load_speaker_grid_manifest,
+    speaker_grid_root,
+)
 
-SPEAKER_GRID_ROOT_ENV = "WMT19_QWEN_TTS_SPEAKER_GRID_ROOT"
-DEFAULT_VARIANT = "train_0_10000"
-_DATASETS_HOME_ENV = "WMT19_QWEN_TTS_DATASETS_HOME"
-_CODEC_ROOT_ENVS = {
-    "bicodec": "WMT19_QWEN_TTS_SPEAKER_GRID_BICODEC_ROOT",
-    "longcat": "WMT19_QWEN_TTS_SPEAKER_GRID_LONGCAT_ROOT",
-}
+DEFAULT_VARIANT = SPEAKER_GRID_DEFAULT_VARIANT
 
 
 class Codec(StrEnum):
@@ -189,47 +186,14 @@ def _require_text_language(
         )
 
 
-def _root(
-    root: str | PathLike[str] | None,
-    *,
-    env: str,
-    suffix: str,
-) -> Path:
-    if root is not None:
-        return Path(root).expanduser()
-    value = os.environ.get(env)
-    if value is not None:
-        if not value:
-            raise ValueError(f"{env} must not be empty.")
-        return Path(value).expanduser()
-    return (
-        _datasets_root()
-        / f"wmt19_qwen_tts_speaker_grid{suffix}"
-        / DEFAULT_VARIANT
-    )
-
-
 def _root_for_codec(
     root: str | PathLike[str] | None,
     codec: Codec | str | None,
 ) -> Path:
     if codec is None:
-        return _root(root, env=SPEAKER_GRID_ROOT_ENV, suffix="")
+        return speaker_grid_root(root)
     resolved = Codec(codec)
-    return _root(
-        root,
-        env=_CODEC_ROOT_ENVS[resolved.value],
-        suffix=f"_{resolved.value}",
-    )
-
-
-def _datasets_root() -> Path:
-    value = os.environ.get(_DATASETS_HOME_ENV)
-    if value is None:
-        return datasets_home()
-    if not value:
-        raise ValueError(f"{_DATASETS_HOME_ENV} must not be empty.")
-    return Path(value).expanduser()
+    return speaker_grid_root(root, codec=resolved.value)
 
 
 def _decode_audio_file(

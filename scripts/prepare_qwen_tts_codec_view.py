@@ -21,8 +21,10 @@ from anytrain.codec import SemanticAcousticCodes, load_frame, load_semantic_acou
 from torch import Tensor, nn
 
 from zhuyin.datasets._qwen_tts_grid import (
-    SPEAKER_GRID_MANIFEST_NAME,
+    SPEAKER_GRID_DEFAULT_VARIANT,
+    copy_speaker_grid_manifest,
     load_speaker_grid_manifest,
+    speaker_grid_root,
 )
 from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.env import context
@@ -73,8 +75,12 @@ def config_from_args(args: argparse.Namespace) -> CodecViewConfig:
     """Build the stable runtime configuration from parsed CLI options."""
 
     return codec_view_config(
-        input_root=args.input_root,
-        output_root=args.output_root,
+        input_root=speaker_grid_root(args.input_root, variant=args.variant),
+        output_root=speaker_grid_root(
+            args.output_root,
+            codec=args.codec.value,
+            variant=args.variant,
+        ),
         codec=args.codec,
         split=args.split,
         devices=args.devices,
@@ -204,7 +210,7 @@ def _materialize_codec_view(config: CodecViewConfig) -> None:
             devices=config.devices,
         )
 
-    _copy_grid_manifest(config.input_root, config.output_root)
+    copy_speaker_grid_manifest(config.input_root, config.output_root)
     _validate_codec_grid(config.codec, root=config.output_root, split=config.split)
 
 
@@ -347,33 +353,21 @@ def _sample_rate(values: Tensor) -> int:
     return first
 
 
-def _copy_grid_manifest(input_root: Path, output_root: Path) -> None:
-    source = input_root / SPEAKER_GRID_MANIFEST_NAME
-    target = output_root / SPEAKER_GRID_MANIFEST_NAME
-    payload = source.read_bytes()
-    if target.exists() and target.read_bytes() != payload:
-        raise ValueError(
-            f"codec grid manifest differs from source grid manifest: {target}."
-        )
-    if not target.exists():
-        target.write_bytes(payload)
-    load_speaker_grid_manifest(output_root)
-
-
 def _ready(root: Path) -> bool:
     return (root / "_READY").is_file() and (root / "manifest.json").is_file()
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input-root", type=Path, required=True)
-    parser.add_argument("--output-root", type=Path, required=True)
+    parser.add_argument("--input-root", type=Path, default=None)
+    parser.add_argument("--output-root", type=Path, default=None)
     parser.add_argument(
         "--codec",
         type=qwen_tts.Codec,
         choices=tuple(qwen_tts.Codec),
         required=True,
     )
+    parser.add_argument("--variant", default=SPEAKER_GRID_DEFAULT_VARIANT)
     parser.add_argument("--split", default="train")
     parser.add_argument("--devices", default="auto")
     parser.add_argument("--max-shard-samples", type=_positive_int_arg, default=100_000)

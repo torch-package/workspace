@@ -8,6 +8,11 @@ from anydataset.dataset import MapStyleABC
 from anydataset.types import Lang, Modality, Role, TextItem, TextMeta, TextView
 
 from scripts import prepare_wmt19_qwen_tts_speaker_grid as script
+from zhuyin.datasets._qwen_tts_grid import (
+    SPEAKER_GRID_DATASETS_HOME_ENV,
+    speaker_grid_manifest_path,
+    speaker_grid_summary_manifest_path,
+)
 
 
 def _sample(source: str, target: str):
@@ -123,6 +128,32 @@ def test_parse_args_defaults_to_two_roles_and_two_speakers(tmp_path: Path) -> No
     assert args.write_workers == 2
     assert args.write_prefetch == 4
     assert args.dtype == "bfloat16"
+
+
+def test_parse_args_defaults_output_dir_from_resource_contract(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv(SPEAKER_GRID_DATASETS_HOME_ENV, str(tmp_path / "datasets"))
+    args = script.parse_args(
+        [
+            "--root",
+            str(tmp_path / "wmt19"),
+            "--offset",
+            "2",
+            "--limit",
+            "3",
+        ]
+    )
+    config = script.config_from_args(args)
+
+    expected = (
+        tmp_path / "datasets" / "wmt19_qwen_tts_speaker_grid" / "train_2_3"
+    )
+    assert args.output_dir is None
+    assert config.output_dir == expected
+    assert config.manifest_path == speaker_grid_summary_manifest_path(expected)
+    assert config.manifest_jsonl_path == speaker_grid_manifest_path(expected)
 
 
 def test_parse_args_can_select_raw_source(tmp_path: Path) -> None:

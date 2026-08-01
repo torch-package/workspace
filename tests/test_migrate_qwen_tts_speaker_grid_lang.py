@@ -10,6 +10,7 @@ from anydataset.store.reader import read_store_dataset
 from anydataset.types import Lang, Modality, Role, TextItem, TextMeta, TextView
 
 from scripts import migrate_qwen_tts_speaker_grid_lang as migration
+from zhuyin.datasets._qwen_tts_grid import speaker_grid_manifest_path
 
 
 @pytest.fixture(autouse=True)
@@ -151,7 +152,7 @@ def _write_manifest(
     root: Path,
     entries: tuple[tuple[int, Role, str], ...],
 ) -> None:
-    with (root / "speaker_grid_manifest.jsonl").open("w", encoding="utf-8") as handle:
+    with speaker_grid_manifest_path(root).open("w", encoding="utf-8") as handle:
         for flat_index, (source_index, role, speaker_id) in enumerate(entries):
             handle.write(
                 json.dumps(

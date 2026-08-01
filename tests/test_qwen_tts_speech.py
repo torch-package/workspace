@@ -23,6 +23,7 @@ from anydataset.types import (
 )
 
 from scripts import _qwen_tts_speech as workflow
+from zhuyin.datasets._qwen_tts_grid import speaker_grid_manifest_path
 from zhuyin.datasets.wmt19 import moss_tts
 from zhuyin.datasets.wmt19 import qwen_tts as loader
 
@@ -641,7 +642,7 @@ def _write_speaker_grid_manifest(
     root: Path,
     entries: tuple[tuple[int, Role, str], ...],
 ) -> None:
-    path = root / "speaker_grid_manifest.jsonl"
+    path = speaker_grid_manifest_path(root)
     lines = [
         json.dumps(
             {

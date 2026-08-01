@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import errno
 import json
-import os
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -37,8 +36,14 @@ from anydataset.dataset import MapStyleABC
 from anydataset.store import ModalityMaterializer
 from anydataset.types import Lang, Modality, Role, Sample, TextItem, TextMeta, TextReq, TextView
 
+from zhuyin.datasets._qwen_tts_grid import (
+    speaker_grid_manifest_path,
+    speaker_grid_root,
+    speaker_grid_summary_manifest_path,
+    speaker_grid_variant,
+)
 from zhuyin.datasets.wmt19.moss_tts import WMT19_TTS
-from zhuyin.env import context, datasets_home
+from zhuyin.env import context
 
 DEFAULT_SPEAKERS = ("vivian", "ryan")
 DEFAULT_ROLES = (Role.SOURCE, Role.TARGET)
@@ -51,7 +56,6 @@ DEFAULT_WRITE_PREFETCH = 4
 DEFAULT_COMMIT_SAMPLES = 64
 DEFAULT_AUDIO_FORMAT = "opus"
 DEFAULT_SOURCE_FILTER = "speech_translation_v1"
-QWEN_TTS_DATASETS_HOME_ENV = "WMT19_QWEN_TTS_DATASETS_HOME"
 
 
 @dataclass(frozen=True)
@@ -331,13 +335,20 @@ def speaker_grid_source_count(config: SpeakerGridConfig) -> int:
 
 
 def config_from_args(args: argparse.Namespace) -> SpeakerGridConfig:
-    output_dir = args.output_dir.expanduser()
+    output_dir = speaker_grid_root(
+        args.output_dir,
+        variant=speaker_grid_variant(
+            split=args.split,
+            offset=args.offset,
+            limit=args.limit,
+        ),
+    )
     return SpeakerGridConfig(
         root=resolve_root(args.root),
         output_dir=output_dir,
         reports_dir=output_dir / "reports",
-        manifest_path=output_dir / "speaker_grid_manifest.json",
-        manifest_jsonl_path=output_dir / "speaker_grid_manifest.jsonl",
+        manifest_path=speaker_grid_summary_manifest_path(output_dir),
+        manifest_jsonl_path=speaker_grid_manifest_path(output_dir),
         split=args.split,
         source_filter=args.source_filter,
         offset=args.offset,
@@ -482,26 +493,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         args.roles = tuple(args.role)
     if args.speaker_id is None:
         args.speaker_id = list(DEFAULT_SPEAKERS)
-    if args.output_dir is None:
-        args.output_dir = (
-            _qwen_tts_datasets_home()
-            / "wmt19_qwen_tts_speaker_grid"
-            / f"{args.split}_{args.offset}_{args.limit}"
-        )
     if args.num_workers == 0:
         args.prefetch_factor = None
     if args.write_workers == 0:
         args.write_prefetch = None
     return args
-
-
-def _qwen_tts_datasets_home() -> Path:
-    value = os.environ.get(QWEN_TTS_DATASETS_HOME_ENV)
-    if value is None:
-        return datasets_home()
-    if not value:
-        raise ValueError(f"{QWEN_TTS_DATASETS_HOME_ENV} must not be empty.")
-    return Path(value).expanduser()
 
 
 def _role(value: str) -> Role:

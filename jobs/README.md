@@ -110,7 +110,9 @@ source/target roles across two Qwen speakers. The default wrapper writes
 10,000 WMT19 samples as 40,000 flat generated-audio rows in Ogg/Opus plus a
 role/speaker manifest. At Fudan, `jobs/env.sh` defaults
 `WMT19_QWEN_TTS_DATASETS_HOME` to `/mnt/pami201/zhuyin/datasets`; other
-locations use `$STATIC_HOME/datasets`. The wrapper writes under
+locations use `$STATIC_HOME/datasets`. The Qwen speaker-grid resource contract
+in `zhuyin.datasets._qwen_tts_grid` owns the default store suffixes, variant
+and manifest filenames. The wrapper writes under
 `$WMT19_QWEN_TTS_DATASETS_HOME/wmt19_qwen_tts_speaker_grid/train_0_10000`
 unless `WMT19_QWEN_TTS_SPEAKER_GRID_ROOT` overrides it. The production
 wrapper defaults are tuned for Fudan A100 40GB runs; keep the concrete

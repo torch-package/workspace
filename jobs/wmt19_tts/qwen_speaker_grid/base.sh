@@ -3,21 +3,15 @@ set -euo pipefail
 
 JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
+source "${JOB_DIR}/env.sh"
 
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1}"
-
-OFFSET="${WMT19_QWEN_TTS_OFFSET:-0}"
-LIMIT="${WMT19_QWEN_TTS_LIMIT:-10000}"
-DATASET_VARIANT="train_${OFFSET}_${LIMIT}"
-OUTPUT_DIR="${WMT19_QWEN_TTS_SPEAKER_GRID_ROOT:-${WMT19_QWEN_TTS_DATASETS_HOME}/wmt19_qwen_tts_speaker_grid/${DATASET_VARIANT}}"
-export WMT19_QWEN_TTS_SPEAKER_GRID_ROOT="$OUTPUT_DIR"
 
 cd "$WORKSPACE_ROOT"
 
 "$WORKSPACE_PYTHON" scripts/prepare_wmt19_qwen_tts_speaker_grid.py \
-  --output-dir "$OUTPUT_DIR" \
-  --offset "$OFFSET" \
-  --limit "$LIMIT" \
+  --offset "$QWEN_TTS_SPEAKER_GRID_OFFSET" \
+  --limit "$QWEN_TTS_SPEAKER_GRID_LIMIT" \
   --speaker-id "${WMT19_QWEN_TTS_SPEAKER_A:-vivian}" \
   --speaker-id "${WMT19_QWEN_TTS_SPEAKER_B:-ryan}" \
   --audio-format "${WMT19_QWEN_TTS_AUDIO_FORMAT:-opus}" \

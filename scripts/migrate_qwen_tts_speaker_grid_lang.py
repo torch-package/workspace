@@ -22,8 +22,8 @@ from anydataset.store.reader import read_store_dataset
 from anydataset.types import Lang, Modality, Role, TextMeta, remap_lang
 
 from zhuyin.datasets._qwen_tts_grid import (
-    SPEAKER_GRID_MANIFEST_NAME,
     load_speaker_grid_manifest,
+    speaker_grid_manifest_path,
 )
 
 
@@ -53,7 +53,7 @@ def migrate(config: Config) -> dict[str, object]:
     stats = _scan(store, config=config, roles=roles)
     summary: dict[str, object] = {
         "store": str(store),
-        "manifest": str(store / SPEAKER_GRID_MANIFEST_NAME),
+        "manifest": str(speaker_grid_manifest_path(store)),
         "text_ref": [config.text_role.value, Modality.TEXT.value],
         "source_lang": config.source_lang.value,
         "target_lang": config.target_lang.value,

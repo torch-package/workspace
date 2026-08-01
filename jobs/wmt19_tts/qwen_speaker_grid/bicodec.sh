@@ -3,19 +3,13 @@ set -euo pipefail
 
 JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
-
-OFFSET="${WMT19_QWEN_TTS_OFFSET:-0}"
-LIMIT="${WMT19_QWEN_TTS_LIMIT:-10000}"
-DATASET_VARIANT="train_${OFFSET}_${LIMIT}"
-INPUT_ROOT="${WMT19_QWEN_TTS_SPEAKER_GRID_ROOT:-${WMT19_QWEN_TTS_DATASETS_HOME}/wmt19_qwen_tts_speaker_grid/${DATASET_VARIANT}}"
-OUTPUT_ROOT="${WMT19_QWEN_TTS_SPEAKER_GRID_BICODEC_ROOT:-${WMT19_QWEN_TTS_DATASETS_HOME}/wmt19_qwen_tts_speaker_grid_bicodec/${DATASET_VARIANT}}"
+source "${JOB_DIR}/env.sh"
 
 cd "$WORKSPACE_ROOT"
 
 "$WORKSPACE_PYTHON" scripts/prepare_qwen_tts_codec_view.py \
-  --input-root "$INPUT_ROOT" \
-  --output-root "$OUTPUT_ROOT" \
   --codec bicodec \
+  --variant "$QWEN_TTS_SPEAKER_GRID_VARIANT" \
   --batch-size "${WMT19_QWEN_TTS_BICODEC_BATCH_SIZE:-8}" \
   --num-workers "${WMT19_QWEN_TTS_BICODEC_NUM_WORKERS:-4}" \
   --read-prefetch "${WMT19_QWEN_TTS_BICODEC_READ_PREFETCH:-2}" \

@@ -14,7 +14,7 @@ from typing import Any, cast
 import torch
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample, TextItem, TextView
 
-from zhuyin.datasets._qwen_tts_grid import SPEAKER_GRID_MANIFEST_NAME
+from zhuyin.datasets._qwen_tts_grid import speaker_grid_manifest_path
 from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.env import context, dynamic_home
 
@@ -127,7 +127,7 @@ def write_speaker_grid_manifest(
     text_count: int,
     speaker_ids: tuple[str, ...],
 ) -> Path:
-    path = root / SPEAKER_GRID_MANIFEST_NAME
+    path = speaker_grid_manifest_path(root)
     with path.open("w", encoding="utf-8") as handle:
         for source_index in range(text_count):
             for speaker_index, speaker_id in enumerate(speaker_ids):

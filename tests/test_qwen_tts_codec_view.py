@@ -10,6 +10,10 @@ from anydataset.types import AudioView, Modality, Role, TextMeta, TextView
 from anytrain.codec import SemanticAcousticCodec, SemanticAcousticCodes
 
 from scripts import prepare_qwen_tts_codec_view as script
+from zhuyin.datasets._qwen_tts_grid import (
+    SPEAKER_GRID_DATASETS_HOME_ENV,
+    speaker_grid_manifest_path,
+)
 from zhuyin.datasets.wmt19 import qwen_tts
 
 
@@ -95,9 +99,9 @@ def test_ready_codec_view_copies_and_validates_grid_manifest(
     )
 
     assert output == output_root
-    assert (output_root / "speaker_grid_manifest.jsonl").read_bytes() == (
-        input_root / "speaker_grid_manifest.jsonl"
-    ).read_bytes()
+    assert speaker_grid_manifest_path(output_root).read_bytes() == (
+        speaker_grid_manifest_path(input_root).read_bytes()
+    )
     assert calls == [
         {"codec": qwen_tts.Codec.BICODEC, "root": output_root, "split": "train"}
     ]
@@ -246,6 +250,36 @@ def test_codec_view_parser_uses_parallel_defaults(tmp_path: Path) -> None:
     assert args.write_prefetch == 8
 
 
+def test_codec_view_parser_defaults_roots_from_resource_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(SPEAKER_GRID_DATASETS_HOME_ENV, str(tmp_path / "datasets"))
+
+    args = script.parse_args(
+        [
+            "--codec",
+            "longcat",
+            "--variant",
+            "train_2_3",
+        ]
+    )
+
+    config = script.config_from_args(args)
+
+    assert args.input_root is None
+    assert args.output_root is None
+    assert config.input_root == (
+        tmp_path / "datasets" / "wmt19_qwen_tts_speaker_grid" / "train_2_3"
+    )
+    assert config.output_root == (
+        tmp_path
+        / "datasets"
+        / "wmt19_qwen_tts_speaker_grid_longcat"
+        / "train_2_3"
+    )
+
+
 def _write_manifest(root: Path) -> None:
     entries = (
         (0, Role.SOURCE, "vivian"),
@@ -264,7 +298,7 @@ def _write_manifest(root: Path) -> None:
         )
         for flat_index, (source_index, role, speaker_id) in enumerate(entries)
     ]
-    (root / "speaker_grid_manifest.jsonl").write_text(
+    speaker_grid_manifest_path(root).write_text(
         "\n".join(lines) + "\n",
         encoding="utf-8",
     )
