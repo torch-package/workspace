@@ -1,0 +1,325 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from typing import Any, ClassVar, cast
+
+import pytest
+
+from scripts import _filter_wmt19_tts_speech as speech_filter
+from scripts import _filter_wmt19_tts_speech_translation as speech_translation_filter
+from scripts import _filter_wmt19_tts_translation as translation_filter
+
+
+class FakeSelection:
+    def __init__(self, dataset_factory: object) -> None:
+        self.dataset_factory = dataset_factory
+
+
+class FakeFilteredResult:
+    def __init__(
+        self,
+        *,
+        counts: Mapping[str, int],
+        labels: tuple[str, ...],
+        cache_path: Path,
+        metrics_path: Path | None,
+        metrics: tuple[Mapping[str, Any], ...],
+        selected_factory: object | None = None,
+    ) -> None:
+        self.counts = dict(counts)
+        self.labels = labels
+        self.cache_path = cache_path
+        self.metrics_path = metrics_path
+        self._metrics = metrics
+        self._selected_factory = selected_factory
+        self.selected_calls: list[tuple[str, ...]] = []
+
+    def iter_metrics(self) -> Iterator[Mapping[str, Any]]:
+        return iter(self._metrics)
+
+    def select_by(self, *labels: str) -> FakeSelection:
+        self.selected_calls.append(labels)
+        return FakeSelection(self._selected_factory)
+
+
+class FakeRule:
+    results: ClassVar[list[FakeFilteredResult]] = []
+    calls: ClassVar[list[dict[str, Any]]] = []
+
+    def __init__(self, name: str, quality_factory: object) -> None:
+        self.name = name
+        self.quality_factory = quality_factory
+
+    def apply(self, **kwargs: Any) -> FakeFilteredResult:
+        self.calls.append(
+            {
+                "rule_name": self.name,
+                "quality_factory": self.quality_factory,
+                "kwargs": kwargs,
+            }
+        )
+        return self.results.pop(0)
+
+
+def _jsonl(path: Path) -> list[dict[str, Any]]:
+    return [
+        cast(dict[str, Any], json.loads(line))
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+
+
+def _install_fake_rule(
+    monkeypatch: pytest.MonkeyPatch,
+    module: object,
+    results: list[FakeFilteredResult],
+) -> type[FakeRule]:
+    class Rule(FakeRule):
+        pass
+
+    Rule.results = list(results)
+    Rule.calls = []
+    monkeypatch.setattr(module, "FilterRule", Rule)
+    return Rule
+
+
+def test_translation_filter_writes_metrics_report_and_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "wmt19_tts"
+    dataset_factory = object()
+    store_calls: list[tuple[Path | None, str]] = []
+
+    def store_factory(root_arg: Path | None, split: str) -> object:
+        store_calls.append((root_arg, split))
+        return dataset_factory
+
+    result = FakeFilteredResult(
+        counts={"accept": 2, "review": 1, "reject": 3},
+        labels=("accept", "review", "reject"),
+        cache_path=tmp_path / "cache",
+        metrics_path=tmp_path / "cache" / "metrics.parquet",
+        metrics=(
+            {"index": 0, "label": "accept", "ratio": 1.0},
+            {"index": 1, "label": "review", "ratio": 0.2},
+        ),
+    )
+    rule = _install_fake_rule(monkeypatch, translation_filter, [result])
+    monkeypatch.setattr(translation_filter, "StoreFactory", store_factory)
+
+    args = translation_filter.parse_args(
+        [
+            "--root",
+            str(root),
+            "--split",
+            "dev",
+            "--selected-labels",
+            "accept",
+            "review",
+            "--preview-metrics",
+            "1",
+            "--batch-size",
+            "4",
+        ]
+    )
+    config = translation_filter.config_from_args(args)
+
+    summary = translation_filter.apply_translation_filter(config)
+
+    metrics_report = root / "reports" / "translation_quality_metrics.jsonl"
+    assert store_calls == [(root, "dev")]
+    assert rule.calls[0]["rule_name"] == "wmt19_zh_en_translation_quality_rules_v1"
+    assert rule.calls[0]["quality_factory"] is config.quality_factory
+    assert rule.calls[0]["kwargs"] == {
+        "dataset_factory": dataset_factory,
+        "metrics": True,
+        "device": "cpu",
+        "batch_size": 4,
+        "num_workers": 0,
+        "prefetch_factor": None,
+        "commit_samples": 100_000,
+        "max_shard_samples": 100_000,
+        "write_workers": 1,
+        "write_prefetch": None,
+    }
+    assert _jsonl(metrics_report) == [
+        {"index": 0, "label": "accept", "ratio": 1.0},
+        {"index": 1, "label": "review", "ratio": 0.2},
+    ]
+    assert summary["counts"] == {"accept": 2, "review": 1, "reject": 3}
+    assert summary["labels"] == ["accept", "review", "reject"]
+    assert summary["selected_labels"] == ["accept", "review"]
+    assert summary["selected_count"] == 3
+    assert summary["metrics_path"] == str(tmp_path / "cache" / "metrics.parquet")
+    assert summary["metrics_jsonl"] == str(metrics_report)
+    assert summary["preview"] == [{"index": 0, "label": "accept", "ratio": 1.0}]
+
+
+def test_speech_filter_writes_metrics_report_and_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "wmt19_tts"
+    dataset_factory = object()
+    store_calls: list[tuple[Path | None, str]] = []
+
+    def store_factory(root_arg: Path | None, split: str) -> object:
+        store_calls.append((root_arg, split))
+        return dataset_factory
+
+    result = FakeFilteredResult(
+        counts={"accept": 5, "reject": 2},
+        labels=("accept", "reject"),
+        cache_path=tmp_path / "speech-cache",
+        metrics_path=None,
+        metrics=(
+            {"index": 0, "label": "accept", "utmos": 3.2},
+            {"index": 1, "label": "reject", "utmos": 2.1},
+        ),
+    )
+    rule = _install_fake_rule(monkeypatch, speech_filter, [result])
+    monkeypatch.setattr(speech_filter, "StoreFactory", store_factory)
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.setenv("ANYTRAIN_WHISPER_ROOT", str(tmp_path / "whisper"))
+
+    args = speech_filter.parse_args(
+        [
+            "--root",
+            str(root),
+            "--split",
+            "dev",
+            "--preview-metrics",
+            "1",
+            "--num-workers",
+            "2",
+        ]
+    )
+    config = speech_filter.config_from_args(args)
+
+    summary = speech_filter.apply_speech_filter(config)
+
+    metrics_report = root / "reports" / "speech_quality_metrics.jsonl"
+    assert store_calls == [(root, "dev")]
+    assert rule.calls[0]["rule_name"] == (
+        "wmt19_zh_en_tts_speech_quality_v2_utmos28_chrf50_len4_peak005_zhsimp"
+    )
+    assert rule.calls[0]["quality_factory"] is config.quality_factory
+    assert rule.calls[0]["kwargs"] == {
+        "dataset_factory": dataset_factory,
+        "metrics": True,
+        "device": "auto",
+        "num_workers": 2,
+        "prefetch_factor": None,
+        "commit_samples": 16,
+        "max_shard_samples": 100_000,
+        "write_workers": 1,
+        "write_prefetch": None,
+    }
+    assert _jsonl(metrics_report) == [
+        {"index": 0, "label": "accept", "utmos": 3.2},
+        {"index": 1, "label": "reject", "utmos": 2.1},
+    ]
+    assert summary["counts"] == {"accept": 5, "reject": 2}
+    assert summary["accepted"] == 5
+    assert summary["rejected"] == 2
+    assert summary["metrics_path"] is None
+    assert summary["metrics_jsonl"] == str(metrics_report)
+    assert summary["preview"] == [{"index": 0, "label": "accept", "utmos": 3.2}]
+
+
+def test_speech_translation_filter_chains_factories_and_writes_stage_reports(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "wmt19_tts"
+    source_factory = object()
+    translation_selected_factory = object()
+    speech_selected_factory = object()
+    store_calls: list[tuple[Path | None, str]] = []
+
+    def store_factory(root_arg: Path | None, split: str) -> object:
+        store_calls.append((root_arg, split))
+        return source_factory
+
+    translation_result = FakeFilteredResult(
+        counts={"accept": 3, "review": 1},
+        labels=("accept", "review"),
+        cache_path=tmp_path / "translation-cache",
+        metrics_path=tmp_path / "translation-cache" / "metrics.parquet",
+        metrics=(
+            {"index": 0, "label": "accept"},
+            {"index": 1, "label": "review"},
+        ),
+        selected_factory=translation_selected_factory,
+    )
+    speech_result = FakeFilteredResult(
+        counts={"accept": 2, "reject": 1},
+        labels=("accept", "reject"),
+        cache_path=tmp_path / "speech-cache",
+        metrics_path=None,
+        metrics=(
+            {"index": 0, "label": "accept"},
+            {"index": 1, "label": "reject"},
+        ),
+        selected_factory=speech_selected_factory,
+    )
+    rule = _install_fake_rule(
+        monkeypatch,
+        speech_translation_filter,
+        [translation_result, speech_result],
+    )
+    monkeypatch.setattr(speech_translation_filter, "StoreFactory", store_factory)
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.setenv("ANYTRAIN_WHISPER_ROOT", str(tmp_path / "whisper"))
+
+    args = speech_translation_filter.parse_args(
+        [
+            "--root",
+            str(root),
+            "--split",
+            "dev",
+            "--preview-metrics",
+            "1",
+            "--translation-labels",
+            "accept",
+            "review",
+        ]
+    )
+    config = speech_translation_filter.config_from_args(args)
+
+    summaries = speech_translation_filter.apply_filters(config)
+
+    assert store_calls == [(root, "dev")]
+    assert [call["rule_name"] for call in rule.calls] == [
+        "wmt19_zh_en_translation_quality_rules_v1",
+        "wmt19_zh_en_tts_speech_quality_v2_utmos28_chrf50_len4_peak005_zhsimp",
+    ]
+    assert rule.calls[0]["kwargs"]["dataset_factory"] is source_factory
+    assert rule.calls[0]["kwargs"]["batch_size"] == 1
+    assert rule.calls[1]["kwargs"]["dataset_factory"] is translation_selected_factory
+    assert "batch_size" not in rule.calls[1]["kwargs"]
+    assert translation_result.selected_calls == [("accept", "review")]
+    assert speech_result.selected_calls == [("accept",)]
+
+    translation_metrics = (
+        root / "reports" / "speech_translation" / "translation_quality_metrics.jsonl"
+    )
+    speech_metrics = root / "reports" / "speech_translation" / "speech_quality_metrics.jsonl"
+    assert _jsonl(translation_metrics) == [
+        {"index": 0, "label": "accept"},
+        {"index": 1, "label": "review"},
+    ]
+    assert _jsonl(speech_metrics) == [
+        {"index": 0, "label": "accept"},
+        {"index": 1, "label": "reject"},
+    ]
+    assert summaries[0]["name"] == "translation"
+    assert summaries[0]["selected_labels"] == ["accept", "review"]
+    assert summaries[0]["selected_count"] == 4
+    assert summaries[0]["preview"] == [{"index": 0, "label": "accept"}]
+    assert summaries[1]["name"] == "speech"
+    assert summaries[1]["selected_labels"] == ["accept"]
+    assert summaries[1]["selected_count"] == 2
+    assert summaries[1]["preview"] == [{"index": 0, "label": "accept"}]
