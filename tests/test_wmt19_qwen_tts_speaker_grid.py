@@ -168,6 +168,8 @@ def test_parse_args_can_select_raw_source(tmp_path: Path) -> None:
 
 def test_load_options_maps_dtype_to_qwen_loader_dtype(tmp_path: Path) -> None:
     args = script.parse_args([
+        "--root",
+        str(tmp_path / "wmt19"),
         "--output-dir",
         str(tmp_path / "out"),
         "--dtype",
