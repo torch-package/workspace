@@ -110,6 +110,118 @@ def test_write_manifest_uses_available_source_count(tmp_path: Path, monkeypatch)
     }
 
 
+def test_write_speaker_grid_store_materializes_flat_grid_and_manifest(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    root = tmp_path / "wmt19"
+    output_dir = tmp_path / "out"
+    datasets = [[_sample("s0", "t0"), _sample("s1", "t1")]]
+    materializer_calls = []
+    write_calls = []
+
+    class FakeMaterializer:
+        def __init__(self, output: Path, **kwargs: object) -> None:
+            materializer_calls.append({"output": output, "kwargs": kwargs})
+
+        def write(self, **kwargs: object) -> None:
+            write_calls.append(kwargs)
+            dataset_factory = kwargs["dataset_factory"]
+            dataset = dataset_factory()
+            first = cast(TextItem, dataset[0][Role.DEFAULT, Modality.TEXT])
+            assert len(dataset) == 1
+            assert first.views[TextView.TEXT] == "s1"
+            assert first.views[TextView.SPEAKERS] == "vivian"
+            assert first.meta[TextMeta.SOURCE_INDEX] == 1
+
+    def store_factory(root_arg: Path | None, split: str, **kwargs: object):
+        assert root_arg == root
+        assert split == "dev"
+        assert kwargs == {"text_only": True, "filter": "speech_translation_v1"}
+        return lambda: datasets[0]
+
+    monkeypatch.setattr(script, "is_ready_store", lambda _path: False)
+    monkeypatch.setattr(script, "store_sample_count", lambda _path: 1)
+    monkeypatch.setattr(script, "StoreFactory", store_factory)
+    monkeypatch.setattr(script, "ModalityMaterializer", FakeMaterializer)
+    args = script.parse_args(
+        [
+            "--root",
+            str(root),
+            "--output-dir",
+            str(output_dir),
+            "--split",
+            "dev",
+            "--offset",
+            "1",
+            "--limit",
+            "1",
+            "--role",
+            "source",
+            "--speaker-id",
+            "vivian",
+            "--model",
+            "qwen-test",
+            "--audio-format",
+            "opus",
+            "--batch-size",
+            "2",
+            "--num-workers",
+            "0",
+            "--write-workers",
+            "0",
+            "--device",
+            "cpu",
+            "--top-k",
+            "20",
+            "--attn-implementation",
+            "flash_attention_2",
+        ]
+    )
+    config = script.config_from_args(args)
+
+    stage = script.write_speaker_grid_store(config)
+
+    assert stage["name"] == "qwen_tts_speaker_grid"
+    assert stage["path"] == str(output_dir)
+    assert stage["reused"] is False
+    assert stage["sample_count"] == 1
+    assert materializer_calls[0]["output"] == output_dir
+    assert materializer_calls[0]["kwargs"]["split"] == "dev"
+    assert materializer_calls[0]["kwargs"]["batch_size"] == 2
+    assert materializer_calls[0]["kwargs"]["num_workers"] == 0
+    assert materializer_calls[0]["kwargs"]["prefetch_factor"] is None
+    assert materializer_calls[0]["kwargs"]["write_workers"] == 0
+    assert materializer_calls[0]["kwargs"]["write_prefetch"] is None
+    assert materializer_calls[0]["kwargs"]["input_id"] == (
+        "wmt19-qwen-speaker-grid-dev-speech_translation_v1-1-1-source-vivian"
+    )
+    assert materializer_calls[0]["kwargs"]["provider_id"] == "qwen-tts-speaker-grid-opus"
+    provider_factory = write_calls[0]["provider_factory"]
+    assert provider_factory.model == "qwen-test"
+    assert provider_factory.audio_format == "opus"
+    assert provider_factory.runtime_kwargs == {"top_k": 20}
+    assert str(provider_factory.load_options["dtype"]) == "torch.bfloat16"
+    assert provider_factory.load_options["attn_implementation"] == "flash_attention_2"
+    assert write_calls[0]["devices"] == ("cpu",)
+
+    manifest = json.loads(config.manifest_path.read_text(encoding="utf-8"))
+    lines = [
+        json.loads(line)
+        for line in config.manifest_jsonl_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert manifest["flat_sample_count"] == 1
+    assert manifest["entries"] == [
+        {
+            "flat_index": 0,
+            "role": "source",
+            "source_index": 1,
+            "speaker_id": "vivian",
+        }
+    ]
+    assert lines == manifest["entries"]
+
+
 def test_parse_args_defaults_to_two_roles_and_two_speakers(tmp_path: Path) -> None:
     args = script.parse_args([
         "--output-dir",
