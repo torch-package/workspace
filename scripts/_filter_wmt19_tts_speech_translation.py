@@ -11,11 +11,11 @@ import argparse
 import json
 import os
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import auto
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 if __package__:
     from . import _filter_wmt19_tts_speech as speech_filter
@@ -30,7 +30,7 @@ else:
     from _wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
     from _wmt19_tts_store import StoreFactory, resolve_root
 from anydataset import FilterRule
-from anydataset.filter import FilteredDataset
+from anydataset.filter import FilterApplyReport, FilterApplyResult, FilteredDataset
 
 from zhuyin._compat import StrEnum
 from zhuyin.env import context, static_home
@@ -99,24 +99,26 @@ def apply_filters(config: SpeechTranslationConfig) -> list[dict[str, Any]]:
     for stage in config.order:
         if stage is Stage.TRANSLATION:
             started_at = time.perf_counter()
-            result, observability = apply_translation_stage(config, factory)
+            applied = apply_translation_stage(config, factory)
+            result = applied.dataset
             summaries.append(
                 translation_summary(
                     config,
                     result,
-                    observability,
+                    applied.report,
                     seconds=time.perf_counter() - started_at,
                 )
             )
             factory = result.select_by(*config.translation_labels).dataset_factory
         if stage is Stage.SPEECH:
             started_at = time.perf_counter()
-            result, observability = apply_speech_stage(config, factory)
+            applied = apply_speech_stage(config, factory)
+            result = applied.dataset
             summaries.append(
                 speech_summary(
                     config,
                     result,
-                    observability,
+                    applied.report,
                     seconds=time.perf_counter() - started_at,
                 )
             )
@@ -127,13 +129,12 @@ def apply_filters(config: SpeechTranslationConfig) -> list[dict[str, Any]]:
 def apply_translation_stage(
     config: SpeechTranslationConfig,
     dataset_factory: Any,
-) -> tuple[FilteredDataset, dict[str, Any]]:
+) -> FilterApplyResult:
     rule = FilterRule(
         config.translation_rule_name,
         config.translation_quality_factory,
     )
-    return apply_rule_with_observability(
-        rule,
+    return rule.apply_with_report(
         dataset_factory=dataset_factory,
         metrics=True,
         device=config.translation_device,
@@ -150,13 +151,12 @@ def apply_translation_stage(
 def apply_speech_stage(
     config: SpeechTranslationConfig,
     dataset_factory: Any,
-) -> tuple[FilteredDataset, dict[str, Any]]:
+) -> FilterApplyResult:
     rule = FilterRule(
         config.speech_rule_name,
         config.speech_quality_factory,
     )
-    return apply_rule_with_observability(
-        rule,
+    return rule.apply_with_report(
         dataset_factory=dataset_factory,
         metrics=True,
         device=config.speech_filter_device,
@@ -172,12 +172,13 @@ def apply_speech_stage(
 def translation_summary(
     config: SpeechTranslationConfig,
     result: FilteredDataset,
-    observability: Mapping[str, Any],
+    report: FilterApplyReport,
     *,
     seconds: float,
 ) -> dict[str, Any]:
     metrics_report = config.reports_dir / "translation_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
+    observability = filter_observability(report)
     return {
         "name": Stage.TRANSLATION.value,
         "rule_name": config.translation_rule_name,
@@ -202,12 +203,13 @@ def translation_summary(
 def speech_summary(
     config: SpeechTranslationConfig,
     result: FilteredDataset,
-    observability: Mapping[str, Any],
+    report: FilterApplyReport,
     *,
     seconds: float,
 ) -> dict[str, Any]:
     metrics_report = config.reports_dir / "speech_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
+    observability = filter_observability(report)
     return {
         "name": Stage.SPEECH.value,
         "rule_name": config.speech_rule_name,
@@ -227,34 +229,12 @@ def speech_summary(
     }
 
 
-def apply_rule_with_observability(
-    rule: Any,
-    **kwargs: Any,
-) -> tuple[FilteredDataset, dict[str, Any]]:
-    apply_with_report = getattr(rule, "apply_with_report", None)
-    if callable(apply_with_report):
-        applied = cast(Any, apply_with_report(**kwargs))
-        return applied.dataset, filter_observability_from_report(applied.report)
-    result = rule.apply(**kwargs)
-    return result, filter_observability_from_result(result)
-
-
-def filter_observability_from_report(report: Any) -> dict[str, Any]:
+def filter_observability(report: FilterApplyReport) -> dict[str, Any]:
     return {
         "logs_dir": str(report.logs_dir),
         "elapsed_seconds": report.elapsed_seconds,
         "base_count": report.sample_count,
         "samples_per_second": report.samples_per_second,
-    }
-
-
-def filter_observability_from_result(result: Any) -> dict[str, Any]:
-    logs_dir = getattr(result, "logs_dir", None)
-    return {
-        "logs_dir": None if logs_dir is None else str(logs_dir),
-        "elapsed_seconds": getattr(result, "elapsed_seconds", None),
-        "base_count": getattr(result, "base_count", None),
-        "samples_per_second": getattr(result, "samples_per_second", None),
     }
 
 

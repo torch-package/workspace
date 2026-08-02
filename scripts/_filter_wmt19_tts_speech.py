@@ -13,7 +13,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 if __package__:
     from ._wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
@@ -22,6 +22,7 @@ else:
     from _wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
     from _wmt19_tts_store import StoreFactory, resolve_root
 from anydataset import FilterRule
+from anydataset.filter import FilterApplyReport
 from anydataset.quality.speech import SpeechQuality, SpeechQualityProfile
 from anytrain.evaluator.speech import SpeechEvaluator, UTMOSEvaluator, WhisperASREvaluator
 
@@ -72,8 +73,7 @@ def apply_speech_filter(config: SpeechFilterConfig) -> dict[str, Any]:
     )
     rule = FilterRule(config.filter_rule_name, config.quality_factory)
     start = time.perf_counter()
-    result, observability = apply_rule_with_observability(
-        rule,
+    applied = rule.apply_with_report(
         dataset_factory=dataset_factory,
         metrics=True,
         device=config.filter_device,
@@ -84,8 +84,10 @@ def apply_speech_filter(config: SpeechFilterConfig) -> dict[str, Any]:
         write_workers=config.write_workers,
         write_prefetch=config.write_prefetch,
     )
+    result = applied.dataset
     metrics_report = config.reports_dir / "speech_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
+    observability = filter_observability(applied.report)
     return {
         "seconds": time.perf_counter() - start,
         "elapsed_seconds": observability["elapsed_seconds"],
@@ -103,31 +105,12 @@ def apply_speech_filter(config: SpeechFilterConfig) -> dict[str, Any]:
     }
 
 
-def apply_rule_with_observability(rule: Any, **kwargs: Any) -> tuple[Any, dict[str, Any]]:
-    apply_with_report = getattr(rule, "apply_with_report", None)
-    if callable(apply_with_report):
-        applied = cast(Any, apply_with_report(**kwargs))
-        return applied.dataset, filter_observability_from_report(applied.report)
-    result = rule.apply(**kwargs)
-    return result, filter_observability_from_result(result)
-
-
-def filter_observability_from_report(report: Any) -> dict[str, Any]:
+def filter_observability(report: FilterApplyReport) -> dict[str, Any]:
     return {
         "logs_dir": str(report.logs_dir),
         "elapsed_seconds": report.elapsed_seconds,
         "base_count": report.sample_count,
         "samples_per_second": report.samples_per_second,
-    }
-
-
-def filter_observability_from_result(result: Any) -> dict[str, Any]:
-    logs_dir = getattr(result, "logs_dir", None)
-    return {
-        "logs_dir": None if logs_dir is None else str(logs_dir),
-        "elapsed_seconds": getattr(result, "elapsed_seconds", None),
-        "base_count": getattr(result, "base_count", None),
-        "samples_per_second": getattr(result, "samples_per_second", None),
     }
 
 
