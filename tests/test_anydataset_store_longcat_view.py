@@ -4,7 +4,7 @@ from pathlib import Path
 
 from anydataset.types import Modality, Role, TextMeta, TextView
 
-from scripts.store import longcat_view as script
+from scripts.anydataset_store import longcat_view as script
 
 
 def test_parse_args_requires_input_and_output(tmp_path: Path) -> None:

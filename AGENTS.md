@@ -33,7 +33,7 @@ from zhuyin import moss_tts
 
 - `src/` 存加载入口和轻量适配逻辑，只负责提供已经处理好的具体逻辑对象、路径解析和稳定返回契约。
 - `src/zhuyin/datasets/` 存数据集相关入口；新增数据集按对象或任务建子模块。
-- `scripts/` 提供可复用的构建、过滤、格式转换和模型推理 workflow。WMT19 prepare 入口按 TTS、codec-view、BPE 三件事分开；同一件事只保留一个公开脚本入口，具体动作通过子命令区分；私有 helper 使用 `_` 前缀。脚本应可传参、模块化并复用 `src` 入口拿到具体对象，不写 location 专属路径、镜像或 GPU 选择逻辑。
+- `scripts/` 提供可复用的构建、过滤、格式转换和模型推理 workflow。目录和命名应尽量与 `src/zhuyin/datasets/` 的资源族对称；例如 WMT19 TTS 相关 workflow 放在 `scripts/wmt19_tts/`，Qwen TTS speaker-grid 相关 workflow 放在 `scripts/qwen_tts/`。无法对应单一 `src` 资源族的跨资源 store 维护、schema/metadata 迁移和兼容修补逻辑，统一放进单独的 `scripts/anydataset_store/` 模块，不散落在资源族入口里。WMT19 prepare 入口按 TTS、codec-view、BPE 三件事分开；同一件事只保留一个公开脚本入口，具体动作通过子命令区分。脚本应可传参、模块化并复用 `src` 入口拿到具体对象，不写 location 专属路径、镜像或 GPU 选择逻辑。
 - `jobs/` 存 location-neutral 可提交任务，按逻辑对象、处理阶段和运行变体组织，不镜像 Python 脚本名；location 只定义路径 prefix；`jobs/env.sh` 是唯一共享环境入口，根据 `LOCATION` 激活 conda、定义缓存、镜像和 workspace-owned 资源默认值；GPU 选择、训练 launcher 和项目专属模型路径由具体项目或 job wrapper 持有；shell wrapper 从任意目录深度定位并 source 该入口，只调用一个真实 Python 入口，命令末尾保留 `"$@"`。
 - `notebooks/` 存交互式调试，目录和命名尽量与 `src/` 对称。
     1. 不要通过sys.path.insert加载包，而是应该在环境里安装。

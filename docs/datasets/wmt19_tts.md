@@ -385,22 +385,22 @@ The default artifact is
 store 直接用采样点数和采样率计算秒数：
 
 ```bash
-python -m scripts.store.audio_duration waveform \
+python -m scripts.anydataset_store.audio_duration waveform \
   "$STATIC_HOME/datasets/wmt19_tts/base"
 ```
 
 codec store 使用已有 frame 数和固定 frame rate 计算秒数，迁移过程不加载 codec 模型：
 
 ```bash
-python -m scripts.store.audio_duration codec \
+python -m scripts.anydataset_store.audio_duration codec \
   "$STATIC_HOME/datasets/wmt19_tts/longcat" \
   --codec longcat
 
-python -m scripts.store.audio_duration codec \
+python -m scripts.anydataset_store.audio_duration codec \
   "$STATIC_HOME/datasets/wmt19_tts/stable-1x46656_400bps" \
   --codec stable
 
-python -m scripts.store.audio_duration codec \
+python -m scripts.anydataset_store.audio_duration codec \
   "$STATIC_HOME/datasets/wmt19_tts/unicodec" \
   --codec unicodec
 ```

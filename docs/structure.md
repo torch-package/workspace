@@ -36,9 +36,9 @@ scripts/
     wmt19_speaker_grid.py        # WMT19 text × Qwen speaker-grid 物化入口
     codec_view.py                # Qwen speaker-grid LongCat/BiCodec 视图
     speech.py                    # 多 text-ref speaker assignment 与 Qwen TTS 物化 workflow
-  store/
-    audio_duration.py            # store audio duration metadata 迁移
-    longcat_view.py              # 通用 prepared audio store LongCat 视图
+  anydataset_store/
+    audio_duration.py            # anydataset store audio duration metadata 迁移
+    longcat_view.py              # 通用 anydataset prepared audio store LongCat 视图
 jobs/
   env.sh                         # 共享 runtime 环境解析：LOCATION、Python、cache、resource 默认值
   location.sh                    # 按 marker 自动推断 location，优先级 us > hz > fudan
@@ -195,8 +195,14 @@ WMT19 TTS 的 prepare、codec、filter 和 BPE 规则放在 `scripts.wmt19_tts` 
 只提供稳定 loader、路径解析和对象契约，不承接数据构建、过滤、模型推理或报告写入规则。
 
 脚本层可以依赖 `anydataset` 和 `anytrain` 的公开接口，也可以依赖 `src` 的公开入口来拿到
-具体逻辑对象。与 WMT19 资产布局、report 命名、物化顺序或筛选阈值相关的抽象优先放在
+具体逻辑对象。脚本目录尽量与 `src/zhuyin/datasets/` 的资源族对称：WMT19 TTS 相关
+workflow 放在 `scripts.wmt19_tts`，Qwen TTS speaker-grid 相关 workflow 放在
+`scripts.qwen_tts`。与 WMT19 资产布局、report 命名、物化顺序或筛选阈值相关的抽象优先放在
 `scripts.wmt19_tts` 的 helper 模块中，不要反向塞进 `src/zhuyin/datasets/`。
+
+无法对应单一 `src` 资源族的跨资源 store 维护、schema/metadata 迁移和兼容修补逻辑，统一放在
+`scripts.anydataset_store`。资源族入口不内嵌这类兼容分支；需要修补旧 store 时显式运行对应
+维护模块，让数据迁移和正常构建路径分开。
 
 公开 prepare 脚本按 TTS、codec-view 和 BPE 三件事分开；codec-view 内部再用子命令选择
 LongCat、DAC、Stable Codec 或 UniCodec。同一件事不再保留多个 location-neutral Python
