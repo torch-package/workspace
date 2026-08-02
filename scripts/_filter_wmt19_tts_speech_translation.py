@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import auto
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 if __package__:
     from . import _filter_wmt19_tts_speech as speech_filter
@@ -173,10 +173,14 @@ def translation_summary(
 ) -> dict[str, Any]:
     metrics_report = config.reports_dir / "translation_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
+    observability = filter_observability(result)
     return {
         "name": Stage.TRANSLATION.value,
         "rule_name": config.translation_rule_name,
         "seconds": seconds,
+        "elapsed_seconds": observability["elapsed_seconds"],
+        "base_count": observability["base_count"],
+        "samples_per_second": observability["samples_per_second"],
         "counts": dict(result.counts),
         "labels": list(result.labels),
         "selected_labels": list(config.translation_labels),
@@ -184,6 +188,7 @@ def translation_summary(
             result.counts.get(label, 0) for label in config.translation_labels
         ),
         "cache_path": str(result.cache_path),
+        "logs_dir": observability["logs_dir"],
         "metrics_path": None if result.metrics_path is None else str(result.metrics_path),
         "metrics_jsonl": str(metrics_report),
         "preview": preview_metrics(metrics_report, limit=config.preview_metrics),
@@ -198,18 +203,36 @@ def speech_summary(
 ) -> dict[str, Any]:
     metrics_report = config.reports_dir / "speech_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
+    observability = filter_observability(result)
     return {
         "name": Stage.SPEECH.value,
         "rule_name": config.speech_rule_name,
         "seconds": seconds,
+        "elapsed_seconds": observability["elapsed_seconds"],
+        "base_count": observability["base_count"],
+        "samples_per_second": observability["samples_per_second"],
         "counts": dict(result.counts),
         "labels": list(result.labels),
         "selected_labels": ["accept"],
         "selected_count": result.counts.get("accept", 0),
         "cache_path": str(result.cache_path),
+        "logs_dir": observability["logs_dir"],
         "metrics_path": None if result.metrics_path is None else str(result.metrics_path),
         "metrics_jsonl": str(metrics_report),
         "preview": preview_metrics(metrics_report, limit=config.preview_metrics),
+    }
+
+
+def filter_observability(result: FilteredDataset) -> dict[str, Any]:
+    logs_dir = cast("Path | None", getattr(result, "logs_dir", None))
+    return {
+        "logs_dir": None if logs_dir is None else str(logs_dir),
+        "elapsed_seconds": cast("float | None", getattr(result, "elapsed_seconds", None)),
+        "base_count": cast("int | None", getattr(result, "base_count", None)),
+        "samples_per_second": cast(
+            "float | None",
+            getattr(result, "samples_per_second", None),
+        ),
     }
 
 

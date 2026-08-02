@@ -26,12 +26,20 @@ class FakeFilteredResult:
         cache_path: Path,
         metrics_path: Path | None,
         metrics: tuple[Mapping[str, Any], ...],
+        logs_dir: Path | None = None,
+        elapsed_seconds: float = 0.0,
+        base_count: int = 0,
+        samples_per_second: float | None = None,
         selected_factory: object | None = None,
     ) -> None:
         self.counts = dict(counts)
         self.labels = labels
         self.cache_path = cache_path
         self.metrics_path = metrics_path
+        self.logs_dir = logs_dir
+        self.elapsed_seconds = elapsed_seconds
+        self.base_count = base_count
+        self.samples_per_second = samples_per_second
         self._metrics = metrics
         self._selected_factory = selected_factory
         self.selected_calls: list[tuple[str, ...]] = []
@@ -101,6 +109,10 @@ def test_translation_filter_writes_metrics_report_and_summary(
         labels=("accept", "review", "reject"),
         cache_path=tmp_path / "cache",
         metrics_path=tmp_path / "cache" / "metrics.parquet",
+        logs_dir=tmp_path / "cache" / "logs",
+        elapsed_seconds=1.25,
+        base_count=6,
+        samples_per_second=4.8,
         metrics=(
             {"index": 0, "label": "accept", "ratio": 1.0},
             {"index": 1, "label": "review", "ratio": 0.2},
@@ -152,6 +164,10 @@ def test_translation_filter_writes_metrics_report_and_summary(
     assert summary["labels"] == ["accept", "review", "reject"]
     assert summary["selected_labels"] == ["accept", "review"]
     assert summary["selected_count"] == 3
+    assert summary["logs_dir"] == str(tmp_path / "cache" / "logs")
+    assert summary["elapsed_seconds"] == 1.25
+    assert summary["base_count"] == 6
+    assert summary["samples_per_second"] == 4.8
     assert summary["metrics_path"] == str(tmp_path / "cache" / "metrics.parquet")
     assert summary["metrics_jsonl"] == str(metrics_report)
     assert summary["preview"] == [{"index": 0, "label": "accept", "ratio": 1.0}]
@@ -174,6 +190,10 @@ def test_speech_filter_writes_metrics_report_and_summary(
         labels=("accept", "reject"),
         cache_path=tmp_path / "speech-cache",
         metrics_path=None,
+        logs_dir=None,
+        elapsed_seconds=2.5,
+        base_count=7,
+        samples_per_second=2.8,
         metrics=(
             {"index": 0, "label": "accept", "utmos": 3.2},
             {"index": 1, "label": "reject", "utmos": 2.1},
@@ -224,6 +244,10 @@ def test_speech_filter_writes_metrics_report_and_summary(
     assert summary["counts"] == {"accept": 5, "reject": 2}
     assert summary["accepted"] == 5
     assert summary["rejected"] == 2
+    assert summary["logs_dir"] is None
+    assert summary["elapsed_seconds"] == 2.5
+    assert summary["base_count"] == 7
+    assert summary["samples_per_second"] == 2.8
     assert summary["metrics_path"] is None
     assert summary["metrics_jsonl"] == str(metrics_report)
     assert summary["preview"] == [{"index": 0, "label": "accept", "utmos": 3.2}]
@@ -248,6 +272,10 @@ def test_speech_translation_filter_chains_factories_and_writes_stage_reports(
         labels=("accept", "review"),
         cache_path=tmp_path / "translation-cache",
         metrics_path=tmp_path / "translation-cache" / "metrics.parquet",
+        logs_dir=tmp_path / "translation-cache" / "logs",
+        elapsed_seconds=3.0,
+        base_count=4,
+        samples_per_second=1.33,
         metrics=(
             {"index": 0, "label": "accept"},
             {"index": 1, "label": "review"},
@@ -259,6 +287,10 @@ def test_speech_translation_filter_chains_factories_and_writes_stage_reports(
         labels=("accept", "reject"),
         cache_path=tmp_path / "speech-cache",
         metrics_path=None,
+        logs_dir=tmp_path / "speech-cache" / "logs",
+        elapsed_seconds=4.0,
+        base_count=3,
+        samples_per_second=0.75,
         metrics=(
             {"index": 0, "label": "accept"},
             {"index": 1, "label": "reject"},
@@ -318,8 +350,16 @@ def test_speech_translation_filter_chains_factories_and_writes_stage_reports(
     assert summaries[0]["name"] == "translation"
     assert summaries[0]["selected_labels"] == ["accept", "review"]
     assert summaries[0]["selected_count"] == 4
+    assert summaries[0]["logs_dir"] == str(tmp_path / "translation-cache" / "logs")
+    assert summaries[0]["elapsed_seconds"] == 3.0
+    assert summaries[0]["base_count"] == 4
+    assert summaries[0]["samples_per_second"] == 1.33
     assert summaries[0]["preview"] == [{"index": 0, "label": "accept"}]
     assert summaries[1]["name"] == "speech"
     assert summaries[1]["selected_labels"] == ["accept"]
     assert summaries[1]["selected_count"] == 2
+    assert summaries[1]["logs_dir"] == str(tmp_path / "speech-cache" / "logs")
+    assert summaries[1]["elapsed_seconds"] == 4.0
+    assert summaries[1]["base_count"] == 3
+    assert summaries[1]["samples_per_second"] == 0.75
     assert summaries[1]["preview"] == [{"index": 0, "label": "accept"}]

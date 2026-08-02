@@ -13,7 +13,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 if __package__:
     from ._wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
@@ -89,8 +89,18 @@ def apply_translation_filter(config: TranslationFilterConfig) -> dict[str, Any]:
     )
     metrics_report = config.reports_dir / "translation_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
+    logs_dir = cast("Path | None", getattr(result, "logs_dir", None))
+    elapsed_seconds = cast("float | None", getattr(result, "elapsed_seconds", None))
+    base_count = cast("int | None", getattr(result, "base_count", None))
+    samples_per_second = cast(
+        "float | None",
+        getattr(result, "samples_per_second", None),
+    )
     return {
         "seconds": time.perf_counter() - start,
+        "elapsed_seconds": elapsed_seconds,
+        "base_count": base_count,
+        "samples_per_second": samples_per_second,
         "counts": dict(result.counts),
         "labels": list(result.labels),
         "selected_labels": list(config.selected_labels),
@@ -98,6 +108,7 @@ def apply_translation_filter(config: TranslationFilterConfig) -> dict[str, Any]:
             result.counts.get(label, 0) for label in config.selected_labels
         ),
         "cache_path": str(result.cache_path),
+        "logs_dir": None if logs_dir is None else str(logs_dir),
         "metrics_path": None if result.metrics_path is None else str(result.metrics_path),
         "metrics_jsonl": str(metrics_report),
         "preview": preview_metrics(metrics_report, limit=config.preview_metrics),
