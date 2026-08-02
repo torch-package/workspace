@@ -19,6 +19,7 @@ from typing import Any
 
 from anydataset import FilterRule
 from anydataset.filter import FilterApplyReport, FilterApplyResult, FilteredDataset
+from anydataset.filter.cache.storage import read_partitions
 
 from scripts.wmt19_tts import filter_speech as speech_filter
 from scripts.wmt19_tts import filter_translation as translation_filter
@@ -64,6 +65,8 @@ class SpeechTranslationConfig:
     speech_quality_factory: speech_filter.SpeechQualityFactory
     publish_revision: str | None
     publish_store_dir: str
+    publish_cache_path: Path | None
+    publish_labels: tuple[str, ...]
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -74,15 +77,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         config.reports_dir.mkdir(parents=True, exist_ok=True)
 
         started_at = time.perf_counter()
-        stages, final = apply_filters_with_final(config)
-        summary = {
-            "config": run_config(config),
-            "stages": stages,
-            "final": stages[-1],
-            "seconds": time.perf_counter() - started_at,
-        }
         if config.publish_revision is not None:
-            summary["selection"] = publish_selection(config, stages, final)
+            summary = {
+                "config": run_config(config),
+                "selection": publish_cached_selection(config),
+                "seconds": time.perf_counter() - started_at,
+            }
+        else:
+            stages, _final = apply_filters_with_final(config)
+            summary = {
+                "config": run_config(config),
+                "stages": stages,
+                "final": stages[-1],
+                "seconds": time.perf_counter() - started_at,
+            }
         write_json(config.reports_dir / "summary.json", summary)
         print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
@@ -137,6 +145,61 @@ def apply_filters_with_final(
     return summaries, final
 
 
+def publish_cached_selection(config: SpeechTranslationConfig) -> dict[str, Any]:
+    """Publish selected indices from an already-audited ready filter cache."""
+
+    if config.publish_revision is None:
+        raise ValueError("publish revision is unset.")
+    if config.publish_cache_path is None:
+        raise ValueError("publishing a selection requires --publish-cache-path.")
+    indices = cache_indices(config.publish_cache_path, config.publish_labels)
+    output = selection.publish(
+        config.root,
+        store_dir=config.publish_store_dir,
+        revision=config.publish_revision,
+        split=config.split,
+        indices=indices,
+        policy=selection_policy(
+            config,
+            {
+                "stage": "cache",
+                "selected_labels": list(config.publish_labels),
+                "selected_count": len(indices),
+            },
+        ),
+    )
+    return {
+        "revision": config.publish_revision,
+        "store_dir": config.publish_store_dir,
+        "split": config.split,
+        "labels": list(config.publish_labels),
+        "count": len(indices),
+        "cache_path": str(config.publish_cache_path),
+        "path": str(output),
+    }
+
+
+def cache_indices(cache_path: Path, labels: Sequence[str]) -> tuple[int, ...]:
+    """Read selected global sample indices from one ready anydataset filter cache."""
+
+    if not labels:
+        raise ValueError("publish labels must not be empty.")
+    cache_path = Path(cache_path)
+    if (cache_path / "current.json").is_file():
+        raise ValueError(
+            "publish cache path must be a concrete final filter generation from "
+            "summary.json final.cache_path, not a mutable cache root."
+        )
+    if not (cache_path / ".ready").is_file():
+        raise ValueError(f"filter cache generation is not ready: {cache_path}")
+    partitions = read_partitions(cache_path)
+    missing = tuple(label for label in labels if label not in partitions)
+    if missing:
+        raise ValueError(f"filter cache is missing selected labels: {missing!r}.")
+    selected = {int(index) for label in labels for index in partitions[label]}
+    return tuple(sorted(selected))
+
+
 def publish_selection(
     config: SpeechTranslationConfig,
     stages: Sequence[Mapping[str, Any]],
@@ -156,7 +219,14 @@ def publish_selection(
         revision=config.publish_revision,
         split=config.split,
         indices=indices,
-        policy=selection_policy(config, stages),
+        policy=selection_policy(
+            config,
+            {
+                "stage": str(stages[-1]["name"]),
+                "selected_labels": list(stages[-1]["selected_labels"]),
+                "selected_count": int(stages[-1]["selected_count"]),
+            },
+        ),
     )
     return {
         "revision": config.publish_revision,
@@ -332,6 +402,8 @@ def config_from_args(args: argparse.Namespace) -> SpeechTranslationConfig:
         ),
         publish_revision=args.publish_revision,
         publish_store_dir=args.publish_store_dir,
+        publish_cache_path=args.publish_cache_path,
+        publish_labels=tuple(args.publish_labels),
     )
 
 
@@ -392,12 +464,20 @@ def run_config(config: SpeechTranslationConfig) -> dict[str, Any]:
                 "min_bleu": config.speech_quality_factory.min_bleu,
             },
         },
+        "publish": {
+            "revision": config.publish_revision,
+            "store_dir": config.publish_store_dir,
+            "cache_path": None
+            if config.publish_cache_path is None
+            else str(config.publish_cache_path),
+            "labels": list(config.publish_labels),
+        },
     }
 
 
 def selection_policy(
     config: SpeechTranslationConfig,
-    stages: Sequence[Mapping[str, Any]],
+    final: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Return the path-neutral policy stored with a published selection."""
 
@@ -431,9 +511,9 @@ def selection_policy(
             },
         },
         "final": {
-            "stage": str(stages[-1]["name"]),
-            "selected_labels": list(stages[-1]["selected_labels"]),
-            "selected_count": int(stages[-1]["selected_count"]),
+            "stage": str(final["stage"]),
+            "selected_labels": list(final["selected_labels"]),
+            "selected_count": int(final["selected_count"]),
         },
     }
 
@@ -499,6 +579,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument("--publish-store-dir", default="base")
+    parser.add_argument(
+        "--publish-cache-path",
+        type=Path,
+        help="ready final filter cache generation to publish without rerunning filters",
+    )
+    parser.add_argument("--publish-labels", nargs="+", default=["accept"])
     return parser.parse_args(argv)
 
 

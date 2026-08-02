@@ -34,6 +34,6 @@
 
 | ID | Priority | Scope | Issue | Next action |
 |---|---|---|---|---|
-| R005 | P1 | Interface / asset publication | Fudan 默认 `moss_tts.*().load()` 绑定 `speech_translation_v1`，但远端现状只有 filter cache/reports；loader 可读的 `selections/base/speech_translation_v1/train` 仍需发布。 | 审计 filter counts/metrics 后，用 `scripts.wmt19_tts.filter speech-translation --publish-revision speech_translation_v1` 写入 immutable selection，并 smoke 默认 loader。 |
+| R005 | P1 | Interface / asset publication | Fudan 默认 `moss_tts.*().load()` 绑定 `speech_translation_v1`，但远端现状只有 legacy 1k filter cache；loader 可读的 `selections/base/speech_translation_v1/train` 仍需发布。 | 重新跑当前 filter，审计 counts/metrics 和 `final.cache_path` 后，用 `scripts.wmt19_tts.filter speech-translation --publish-revision speech_translation_v1 --publish-cache-path "$FINAL_CACHE_PATH"` 写入 immutable selection，并 smoke 默认 loader。 |
 | R006 | P1 | Interface / asset publication | `moss_tts.stable()` 默认解析 `stable-1x46656_400bps`，canonical WMT19 root 尚未发布该 quantizer-named store；已有 `stable/` 是 legacy native-FSQ 输出，不应兼容 fallback。 | 将 staging `stable-1x46656_400bps` 产物推广到 canonical root，或重新运行 stable codec view job。 |
 | R007 | P2 | Asset publication | Stable Codec BPE 文档和 tokenizer namespace 期望 `stable_codec/vocab_100k_minfreq_0_maxlen_none_codes_46656`，远端当前只确认 LongCat BPE artifacts。 | canonical Stable store 发布后训练并发布 Stable Codec BPE artifact。 |

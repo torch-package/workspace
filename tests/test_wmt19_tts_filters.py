@@ -8,6 +8,7 @@ from typing import Any, ClassVar, cast
 import pytest
 import torch
 from anydataset.filter import FilterDecision
+from anydataset.filter.cache.storage import PartitionWriter
 from anydataset.store import DatasetWriter
 from anydataset.types import AudioItem, AudioView, Modality, Role, TextItem, TextView
 
@@ -570,6 +571,137 @@ def test_speech_translation_publish_selection_uses_final_indices(
         "selected_count": 2,
     }
     assert manifest["store"]["sample_count"] == 4
+
+
+def test_speech_translation_main_publishes_from_ready_cache_without_filtering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "wmt19_tts"
+    DatasetWriter(
+        root / "base",
+        dataset_id="workspace-wmt19-filter-cache-publish",
+        split="dev",
+    ).write([_text_sample(f"sample-{index}") for index in range(4)])
+    cache = tmp_path / "final-cache"
+    cache.mkdir()
+    writer = PartitionWriter(cache, max_shard_samples=2)
+    writer.write_partitions({"accept": (0, 2), "reject": (1, 3)})
+    writer.close()
+    (cache / ".ready").write_text("ready\n", encoding="utf-8")
+
+    def store_factory(_root: Path | None, _split: str) -> object:
+        raise AssertionError("cache-only selection publishing must not run filters")
+
+    monkeypatch.setattr(speech_translation_filter, "StoreFactory", store_factory)
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.setenv("ANYTRAIN_WHISPER_ROOT", str(tmp_path / "whisper"))
+
+    speech_translation_filter.main(
+        [
+            "--root",
+            str(root),
+            "--split",
+            "dev",
+            "--publish-revision",
+            "speech_translation_v1",
+            "--publish-cache-path",
+            str(cache),
+        ]
+    )
+    manifest, indices = selection_artifact.read(
+        root,
+        store_dir="base",
+        revision="speech_translation_v1",
+        split="dev",
+    )
+    summary = json.loads(
+        (root / "reports" / "speech_translation" / "summary.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert indices == (0, 2)
+    assert manifest["policy"]["final"] == {
+        "stage": "cache",
+        "selected_labels": ["accept"],
+        "selected_count": 2,
+    }
+    assert summary["selection"]["cache_path"] == str(cache)
+    assert summary["selection"]["count"] == 2
+
+
+def test_speech_translation_publish_rejects_not_ready_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "wmt19_tts"
+    DatasetWriter(
+        root / "base",
+        dataset_id="workspace-wmt19-filter-cache-not-ready",
+        split="dev",
+    ).write([_text_sample(f"sample-{index}") for index in range(4)])
+    cache = tmp_path / "final-cache"
+    cache.mkdir()
+    writer = PartitionWriter(cache, max_shard_samples=2)
+    writer.write_partitions({"accept": (0, 2), "reject": (1, 3)})
+    writer.close()
+
+    def store_factory(_root: Path | None, _split: str) -> object:
+        raise AssertionError("cache-only selection publishing must not run filters")
+
+    monkeypatch.setattr(speech_translation_filter, "StoreFactory", store_factory)
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.setenv("ANYTRAIN_WHISPER_ROOT", str(tmp_path / "whisper"))
+
+    with pytest.raises(ValueError, match="not ready"):
+        speech_translation_filter.main(
+            [
+                "--root",
+                str(root),
+                "--split",
+                "dev",
+                "--publish-revision",
+                "speech_translation_v1",
+                "--publish-cache-path",
+                str(cache),
+            ]
+        )
+
+    assert not (
+        root / "selections" / "base" / "speech_translation_v1" / "dev"
+    ).exists()
+
+
+def test_speech_translation_publish_requires_cache_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "wmt19_tts"
+    DatasetWriter(
+        root / "base",
+        dataset_id="workspace-wmt19-filter-cache-required",
+        split="dev",
+    ).write([_text_sample("sample")])
+
+    def store_factory(_root: Path | None, _split: str) -> object:
+        raise AssertionError("publish without cache path must not run filters")
+
+    monkeypatch.setattr(speech_translation_filter, "StoreFactory", store_factory)
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.setenv("ANYTRAIN_WHISPER_ROOT", str(tmp_path / "whisper"))
+
+    with pytest.raises(ValueError, match="--publish-cache-path"):
+        speech_translation_filter.main(
+            [
+                "--root",
+                str(root),
+                "--split",
+                "dev",
+                "--publish-revision",
+                "speech_translation_v1",
+            ]
+        )
 
 
 def _text_sample(text: str) -> dict[tuple[Role, Modality], TextItem]:

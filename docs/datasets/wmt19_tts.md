@@ -328,19 +328,21 @@ jobs/wmt19_tts/filter/speech_translation.sh
 ```
 
 过滤脚本默认只写 anydataset filter cache 和报告；这还不是 loader 可默认读取的
-offline revision。审计 counts 和 metrics 后，用显式 revision 发布最终 selected indices：
+offline revision。审计 `summary.json` 里的 counts、metrics 和 `final.cache_path` 后，再从
+这个 ready cache 显式发布最终 selected indices：
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
 python -m scripts.wmt19_tts.filter speech-translation \
-  --publish-revision speech_translation_v1
+  --publish-revision speech_translation_v1 \
+  --publish-cache-path "$FINAL_CACHE_PATH"
 ```
 
 发布结果写到
 `$STATIC_HOME/datasets/wmt19_tts/selections/base/speech_translation_v1/train/`，包含
 `indices.json`、`manifest.json` 和 `.ready`。manifest 绑定 base store snapshot、filter
 policy 和最终 indices checksum；同名 revision 已存在但内容不同会直接报错，不做旧路径
-兼容或静默覆盖。
+兼容或静默覆盖。发布命令只读取指定 ready cache，不触发新的过滤计算。
 
 LongCat 训练契约和 speech-to-speech 保持一致：source 和 target 两侧 audio 都包含
 `AudioView.LONGCAT`，逻辑值统一为 `[frame, codebook]` Tensor，第 0 个 codebook 是

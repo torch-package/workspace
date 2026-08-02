@@ -32,7 +32,7 @@ loader-readable only after it is published under `selections/`.
 
 | Asset | Path | Status | Rule |
 |---|---|---|---|
-| WMT19 filter cache | `/mnt/pami202/zhuyin/datasets/wmt19_tts/filter-cache` | cache generations present | do not treat as loader-readable until published to `selections/` |
+| WMT19 filter cache | `/mnt/pami202/zhuyin/datasets/wmt19_tts/filter-cache` | legacy 1k generations for `/mnt/pami202/zhuyin/datasets/wmt19-tts-longcat/with-audio`; old rule names/labels | do not publish to canonical `selections/`; rerun/audit the current `scripts.wmt19_tts.filter speech-translation` cache first |
 | WMT19 reports | `/mnt/pami202/zhuyin/datasets/wmt19_tts/reports` | prepare summaries present | audit evidence only; not a dataset contract |
 | Qwen-TTS resume dirs | hidden `.resume` paths under Qwen dataset roots | job-local state | monitor/debug only; never expose through loader contracts |
 
@@ -40,7 +40,7 @@ loader-readable only after it is published under `selections/`.
 
 | Asset | Expected path | Why it matters | Next action |
 |---|---|---|---|
-| Published speech/translation selection | `/mnt/pami202/zhuyin/datasets/wmt19_tts/selections/base/speech_translation_v1/train` | Fudan `moss_tts.*().load()` defaults to this offline revision | run `python -m scripts.wmt19_tts.filter speech-translation --publish-revision speech_translation_v1` after auditing counts |
+| Published speech/translation selection | `/mnt/pami202/zhuyin/datasets/wmt19_tts/selections/base/speech_translation_v1/train` | Fudan `moss_tts.*().load()` defaults to this offline revision | after current filter counts/metrics are audited, publish the final ready cache with `python -m scripts.wmt19_tts.filter speech-translation --publish-revision speech_translation_v1 --publish-cache-path "$FINAL_CACHE_PATH"` |
 | Canonical Stable Codec 400bps store | `/mnt/pami202/zhuyin/datasets/wmt19_tts/stable-1x46656_400bps` | `moss_tts.stable()` resolves this directory by quantizer preset | promote the staging store or rerun `scripts.wmt19_tts.codec_view stable` into canonical root |
 | Stable Codec BPE | `/mnt/pami202/zhuyin/bpe/stable_codec/vocab_100k_minfreq_0_maxlen_none_codes_46656` | Stable Codec tokenizer loader/docs refer to this artifact namespace | train after canonical Stable Codec store is published |
 
@@ -49,8 +49,9 @@ loader-readable only after it is published under `selections/`.
 - Published assets live under the canonical logical root and match the public
   loader contract; staging roots are never searched as compatibility fallbacks.
 - Selection publication is a separate step from filtering: filter jobs write
-  cache and reports, then `--publish-revision` writes immutable
-  `indices.json`, `manifest.json`, and `.ready` under `selections/`.
+  cache and reports, then `--publish-revision --publish-cache-path ...` reads
+  one audited ready cache and writes immutable `indices.json`, `manifest.json`,
+  and `.ready` under `selections/`.
 - Existing `stable/` under the canonical WMT19 root is legacy native-FSQ output.
   Do not make `moss_tts.stable()` fall back to it; publish the quantizer-named
   `stable-1x46656_400bps/` store instead.
