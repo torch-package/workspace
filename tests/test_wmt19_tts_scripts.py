@@ -7,14 +7,12 @@ import pytest
 import torch
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample, TextItem, TextView
 
-from scripts.wmt19_tts import codec_view as prepare_wmt19_tts_codec_view
+from scripts.wmt19_tts import codec_view as codec_prepare
 from scripts.wmt19_tts import filter as filter_wmt19_tts
 from scripts.wmt19_tts import filter_speech as speech_filter
 from scripts.wmt19_tts import filter_speech_translation as speech_translation_filter
 from scripts.wmt19_tts import filter_translation as translation_filter
 from scripts.wmt19_tts import prepare as prepare_wmt19_tts
-from scripts.wmt19_tts import prepare_codec as codec_prepare
-from scripts.wmt19_tts import prepare_longcat as longcat_prepare
 from scripts.wmt19_tts import store as wmt19_store
 
 tts_prepare = prepare_wmt19_tts
@@ -39,11 +37,11 @@ def test_prepare_parser_does_not_accept_filter_options() -> None:
         prepare_wmt19_tts.parse_args(["--quality-device", "cpu"])
 
 
-def test_codec_view_entry_forwards_longcat_options() -> None:
-    args = prepare_wmt19_tts_codec_view.parse_args(["longcat", "--batch-size", "8"])
+def test_codec_view_parser_accepts_longcat_options() -> None:
+    args = codec_prepare.parse_args(["longcat", "--batch-size", "8"])
 
     assert args.codec == "longcat"
-    assert args.args == ["--batch-size", "8"]
+    assert args.batch_size == 8
 
 
 def test_filter_entry_forwards_translation_options() -> None:
@@ -154,14 +152,15 @@ def test_target_audio_store_name_tracks_reference_seconds() -> None:
     assert tts_prepare.target_audio_store_name(None) == "target-audio"
 
 
-def test_longcat_prepare_parser_uses_batch_size() -> None:
-    args = longcat_prepare.parse_args(["--batch-size", "8"])
+def test_longcat_codec_view_parser_uses_batch_size() -> None:
+    args = codec_prepare.parse_args(["longcat", "--batch-size", "8"])
 
     assert args.batch_size == 8
 
 
-def test_longcat_prepare_config_resolves_root(tmp_path: Path) -> None:
-    args = longcat_prepare.parse_args([
+def test_longcat_codec_view_config_resolves_root(tmp_path: Path) -> None:
+    args = codec_prepare.parse_args([
+        "longcat",
         "--root",
         str(tmp_path / "wmt19_tts"),
         "--split",
@@ -170,12 +169,12 @@ def test_longcat_prepare_config_resolves_root(tmp_path: Path) -> None:
         "8",
     ])
 
-    config = longcat_prepare.config_from_args(args)
+    config = codec_prepare.config_from_args(args)
 
     assert config.root == tmp_path / "wmt19_tts"
     assert config.split == "dev"
     assert config.batch_size == 8
-    assert longcat_prepare.run_config(config)["longcat_store"] == str(
+    assert codec_prepare.run_config(config)["longcat_store"] == str(
         tmp_path / "wmt19_tts" / "longcat"
     )
 
@@ -271,7 +270,7 @@ def test_unicodec_prepare_dispatches_codec_configuration(tmp_path: Path) -> None
 @pytest.mark.parametrize("option", ["--prefetch-factor", "--resume"])
 def test_longcat_prepare_parser_rejects_compat_options(option: str) -> None:
     with pytest.raises(SystemExit):
-        longcat_prepare.parse_args([option, "4"])
+        codec_prepare.parse_args(["longcat", option, "4"])
 
 
 @pytest.mark.parametrize(
@@ -280,7 +279,7 @@ def test_longcat_prepare_parser_rejects_compat_options(option: str) -> None:
 )
 def test_longcat_prepare_parser_rejects_provider_options(option: str) -> None:
     with pytest.raises(SystemExit):
-        longcat_prepare.parse_args([option, "value"])
+        codec_prepare.parse_args(["longcat", option, "value"])
 
 
 def test_filter_uses_wmt19_tts_dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
