@@ -101,15 +101,12 @@ def test_prepare_tts_config_resolves_derived_paths(
 
 
 def test_limited_wmt19_samples_uses_offset(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeWMT19:
+    class FakeAnyDataset:
         @staticmethod
-        def create(**_kwargs: Any) -> range:
+        def preset(*_args: Any, **_kwargs: Any) -> range:
             return range(10)
 
-    class FakePreset:
-        WMT19 = FakeWMT19
-
-    monkeypatch.setattr(tts_prepare, "Preset", FakePreset)
+    monkeypatch.setattr(tts_prepare, "AnyDataset", FakeAnyDataset)
 
     samples = list(
         tts_prepare.limited_wmt19_samples(

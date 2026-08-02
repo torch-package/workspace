@@ -318,11 +318,11 @@ def limited_wmt19_samples(
     offset: int,
     limit: int,
 ) -> Iterable[Sample]:
-    dataset = cast(Any, Preset.WMT19).create(
+    dataset = AnyDataset.preset(
+        Preset.WMT19,
         split=split,
         source_lang=source_lang,
         target_lang=target_lang,
-        streaming=True,
     )
     yield from islice(dataset, offset, offset + limit)
 
