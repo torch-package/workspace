@@ -6,10 +6,40 @@ from pathlib import Path
 from typing import Any, ClassVar, cast
 
 import pytest
+import torch
+from anydataset.filter import FilterDecision
+from anydataset.store import DatasetWriter
+from anydataset.types import AudioItem, AudioView, Modality, Role, TextItem, TextView
 
 from scripts import _filter_wmt19_tts_speech as speech_filter
 from scripts import _filter_wmt19_tts_speech_translation as speech_translation_filter
 from scripts import _filter_wmt19_tts_translation as translation_filter
+
+
+class FakeApplyReport:
+    def __init__(
+        self,
+        *,
+        logs_dir: Path,
+        elapsed_seconds: float,
+        sample_count: int,
+        samples_per_second: float,
+    ) -> None:
+        self.logs_dir = logs_dir
+        self.elapsed_seconds = elapsed_seconds
+        self.sample_count = sample_count
+        self.samples_per_second = samples_per_second
+
+
+class FakeApplyResult:
+    def __init__(
+        self,
+        *,
+        dataset: FakeFilteredResult,
+        report: FakeApplyReport,
+    ) -> None:
+        self.dataset = dataset
+        self.report = report
 
 
 class FakeSelection:
@@ -26,20 +56,22 @@ class FakeFilteredResult:
         cache_path: Path,
         metrics_path: Path | None,
         metrics: tuple[Mapping[str, Any], ...],
-        logs_dir: Path | None = None,
+        logs_dir: Path,
         elapsed_seconds: float = 0.0,
         base_count: int = 0,
-        samples_per_second: float | None = None,
+        samples_per_second: float = 0.0,
         selected_factory: object | None = None,
     ) -> None:
         self.counts = dict(counts)
         self.labels = labels
         self.cache_path = cache_path
         self.metrics_path = metrics_path
-        self.logs_dir = logs_dir
-        self.elapsed_seconds = elapsed_seconds
-        self.base_count = base_count
-        self.samples_per_second = samples_per_second
+        self.report = FakeApplyReport(
+            logs_dir=logs_dir,
+            elapsed_seconds=elapsed_seconds,
+            sample_count=base_count,
+            samples_per_second=samples_per_second,
+        )
         self._metrics = metrics
         self._selected_factory = selected_factory
         self.selected_calls: list[tuple[str, ...]] = []
@@ -60,7 +92,10 @@ class FakeRule:
         self.name = name
         self.quality_factory = quality_factory
 
-    def apply(self, **kwargs: Any) -> FakeFilteredResult:
+    def apply(self, **_kwargs: Any) -> FakeFilteredResult:
+        raise AssertionError("WMT19 filter scripts must collect apply reports.")
+
+    def apply_with_report(self, **kwargs: Any) -> FakeApplyResult:
         self.calls.append(
             {
                 "rule_name": self.name,
@@ -68,7 +103,8 @@ class FakeRule:
                 "kwargs": kwargs,
             }
         )
-        return self.results.pop(0)
+        result = self.results.pop(0)
+        return FakeApplyResult(dataset=result, report=result.report)
 
 
 def _jsonl(path: Path) -> list[dict[str, Any]]:
@@ -173,6 +209,80 @@ def test_translation_filter_writes_metrics_report_and_summary(
     assert summary["preview"] == [{"index": 0, "label": "accept", "ratio": 1.0}]
 
 
+def test_translation_filter_real_runtime_summary_includes_observability(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "wmt19_tts"
+    sample = {
+        (Role.SOURCE, Modality.AUDIO): AudioItem(
+            views={AudioView.WAVEFORM: (torch.zeros(1, 16), 16_000)}
+        ),
+        (Role.SOURCE, Modality.TEXT): TextItem(views={TextView.TEXT: "你好"}),
+        (Role.TARGET, Modality.TEXT): TextItem(views={TextView.TEXT: "hello"}),
+    }
+    DatasetWriter(
+        root / "base",
+        dataset_id="workspace-wmt19-filter-smoke",
+        split="dev",
+    ).write([sample, sample, sample])
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset-home"))
+
+    def predicate(_sample: Any) -> FilterDecision:
+        return FilterDecision("accept", {"has_target_text": True})
+
+    def quality_factory() -> Any:
+        return predicate
+
+    config = translation_filter.TranslationFilterConfig(
+        root=root,
+        root_explicit=True,
+        reports_dir=root / "reports",
+        split="dev",
+        source_lang="zh",
+        target_lang="en",
+        filter_rule_name="workspace_wmt19_translation_observability_smoke",
+        filter_device="cpu",
+        selected_labels=("accept",),
+        batch_size=1,
+        num_workers=0,
+        read_prefetch=None,
+        write_workers=1,
+        write_prefetch=None,
+        filter_commit_samples=2,
+        max_shard_samples=2,
+        preview_metrics=2,
+        quality_factory=cast(
+            translation_filter.TranslationQualityFactory,
+            quality_factory,
+        ),
+    )
+
+    summary = translation_filter.apply_translation_filter(config)
+
+    logs_dir = Path(cast(str, summary["logs_dir"]))
+    assert logs_dir.parent == tmp_path / "anydataset-home" / "logs"
+    assert (logs_dir / "run.json").is_file()
+    assert summary["base_count"] == 3
+    assert summary["elapsed_seconds"] >= 0.0
+    assert summary["samples_per_second"] > 0.0
+    assert summary["counts"] == {"accept": 3}
+    assert summary["selected_count"] == 3
+    assert Path(cast(str, summary["metrics_jsonl"])).is_file()
+    assert summary["preview"] == [
+        {
+            "index": 0,
+            "label": "accept",
+            "metrics": {"has_target_text": True},
+        },
+        {
+            "index": 1,
+            "label": "accept",
+            "metrics": {"has_target_text": True},
+        },
+    ]
+
+
 def test_speech_filter_writes_metrics_report_and_summary(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -190,7 +300,7 @@ def test_speech_filter_writes_metrics_report_and_summary(
         labels=("accept", "reject"),
         cache_path=tmp_path / "speech-cache",
         metrics_path=None,
-        logs_dir=None,
+        logs_dir=tmp_path / "speech-cache" / "logs",
         elapsed_seconds=2.5,
         base_count=7,
         samples_per_second=2.8,
@@ -244,7 +354,7 @@ def test_speech_filter_writes_metrics_report_and_summary(
     assert summary["counts"] == {"accept": 5, "reject": 2}
     assert summary["accepted"] == 5
     assert summary["rejected"] == 2
-    assert summary["logs_dir"] is None
+    assert summary["logs_dir"] == str(tmp_path / "speech-cache" / "logs")
     assert summary["elapsed_seconds"] == 2.5
     assert summary["base_count"] == 7
     assert summary["samples_per_second"] == 2.8

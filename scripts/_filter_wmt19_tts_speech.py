@@ -72,7 +72,8 @@ def apply_speech_filter(config: SpeechFilterConfig) -> dict[str, Any]:
     )
     rule = FilterRule(config.filter_rule_name, config.quality_factory)
     start = time.perf_counter()
-    result = rule.apply(
+    result, observability = apply_rule_with_observability(
+        rule,
         dataset_factory=dataset_factory,
         metrics=True,
         device=config.filter_device,
@@ -85,27 +86,48 @@ def apply_speech_filter(config: SpeechFilterConfig) -> dict[str, Any]:
     )
     metrics_report = config.reports_dir / "speech_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
-    logs_dir = cast("Path | None", getattr(result, "logs_dir", None))
-    elapsed_seconds = cast("float | None", getattr(result, "elapsed_seconds", None))
-    base_count = cast("int | None", getattr(result, "base_count", None))
-    samples_per_second = cast(
-        "float | None",
-        getattr(result, "samples_per_second", None),
-    )
     return {
         "seconds": time.perf_counter() - start,
-        "elapsed_seconds": elapsed_seconds,
-        "base_count": base_count,
-        "samples_per_second": samples_per_second,
+        "elapsed_seconds": observability["elapsed_seconds"],
+        "base_count": observability["base_count"],
+        "samples_per_second": observability["samples_per_second"],
         "counts": dict(result.counts),
         "labels": list(result.labels),
         "accepted": result.counts.get("accept", 0),
         "rejected": result.counts.get("reject", 0),
         "cache_path": str(result.cache_path),
-        "logs_dir": None if logs_dir is None else str(logs_dir),
+        "logs_dir": observability["logs_dir"],
         "metrics_path": None if result.metrics_path is None else str(result.metrics_path),
         "metrics_jsonl": str(metrics_report),
         "preview": preview_metrics(metrics_report, limit=config.preview_metrics),
+    }
+
+
+def apply_rule_with_observability(rule: Any, **kwargs: Any) -> tuple[Any, dict[str, Any]]:
+    apply_with_report = getattr(rule, "apply_with_report", None)
+    if callable(apply_with_report):
+        applied = cast(Any, apply_with_report(**kwargs))
+        return applied.dataset, filter_observability_from_report(applied.report)
+    result = rule.apply(**kwargs)
+    return result, filter_observability_from_result(result)
+
+
+def filter_observability_from_report(report: Any) -> dict[str, Any]:
+    return {
+        "logs_dir": str(report.logs_dir),
+        "elapsed_seconds": report.elapsed_seconds,
+        "base_count": report.sample_count,
+        "samples_per_second": report.samples_per_second,
+    }
+
+
+def filter_observability_from_result(result: Any) -> dict[str, Any]:
+    logs_dir = getattr(result, "logs_dir", None)
+    return {
+        "logs_dir": None if logs_dir is None else str(logs_dir),
+        "elapsed_seconds": getattr(result, "elapsed_seconds", None),
+        "base_count": getattr(result, "base_count", None),
+        "samples_per_second": getattr(result, "samples_per_second", None),
     }
 
 

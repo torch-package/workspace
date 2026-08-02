@@ -11,7 +11,7 @@ import argparse
 import json
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import auto
 from pathlib import Path
@@ -99,22 +99,24 @@ def apply_filters(config: SpeechTranslationConfig) -> list[dict[str, Any]]:
     for stage in config.order:
         if stage is Stage.TRANSLATION:
             started_at = time.perf_counter()
-            result = apply_translation_stage(config, factory)
+            result, observability = apply_translation_stage(config, factory)
             summaries.append(
                 translation_summary(
                     config,
                     result,
+                    observability,
                     seconds=time.perf_counter() - started_at,
                 )
             )
             factory = result.select_by(*config.translation_labels).dataset_factory
         if stage is Stage.SPEECH:
             started_at = time.perf_counter()
-            result = apply_speech_stage(config, factory)
+            result, observability = apply_speech_stage(config, factory)
             summaries.append(
                 speech_summary(
                     config,
                     result,
+                    observability,
                     seconds=time.perf_counter() - started_at,
                 )
             )
@@ -125,12 +127,13 @@ def apply_filters(config: SpeechTranslationConfig) -> list[dict[str, Any]]:
 def apply_translation_stage(
     config: SpeechTranslationConfig,
     dataset_factory: Any,
-) -> FilteredDataset:
+) -> tuple[FilteredDataset, dict[str, Any]]:
     rule = FilterRule(
         config.translation_rule_name,
         config.translation_quality_factory,
     )
-    return rule.apply(
+    return apply_rule_with_observability(
+        rule,
         dataset_factory=dataset_factory,
         metrics=True,
         device=config.translation_device,
@@ -147,12 +150,13 @@ def apply_translation_stage(
 def apply_speech_stage(
     config: SpeechTranslationConfig,
     dataset_factory: Any,
-) -> FilteredDataset:
+) -> tuple[FilteredDataset, dict[str, Any]]:
     rule = FilterRule(
         config.speech_rule_name,
         config.speech_quality_factory,
     )
-    return rule.apply(
+    return apply_rule_with_observability(
+        rule,
         dataset_factory=dataset_factory,
         metrics=True,
         device=config.speech_filter_device,
@@ -168,12 +172,12 @@ def apply_speech_stage(
 def translation_summary(
     config: SpeechTranslationConfig,
     result: FilteredDataset,
+    observability: Mapping[str, Any],
     *,
     seconds: float,
 ) -> dict[str, Any]:
     metrics_report = config.reports_dir / "translation_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
-    observability = filter_observability(result)
     return {
         "name": Stage.TRANSLATION.value,
         "rule_name": config.translation_rule_name,
@@ -198,12 +202,12 @@ def translation_summary(
 def speech_summary(
     config: SpeechTranslationConfig,
     result: FilteredDataset,
+    observability: Mapping[str, Any],
     *,
     seconds: float,
 ) -> dict[str, Any]:
     metrics_report = config.reports_dir / "speech_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
-    observability = filter_observability(result)
     return {
         "name": Stage.SPEECH.value,
         "rule_name": config.speech_rule_name,
@@ -223,16 +227,34 @@ def speech_summary(
     }
 
 
-def filter_observability(result: FilteredDataset) -> dict[str, Any]:
-    logs_dir = cast("Path | None", getattr(result, "logs_dir", None))
+def apply_rule_with_observability(
+    rule: Any,
+    **kwargs: Any,
+) -> tuple[FilteredDataset, dict[str, Any]]:
+    apply_with_report = getattr(rule, "apply_with_report", None)
+    if callable(apply_with_report):
+        applied = cast(Any, apply_with_report(**kwargs))
+        return applied.dataset, filter_observability_from_report(applied.report)
+    result = rule.apply(**kwargs)
+    return result, filter_observability_from_result(result)
+
+
+def filter_observability_from_report(report: Any) -> dict[str, Any]:
+    return {
+        "logs_dir": str(report.logs_dir),
+        "elapsed_seconds": report.elapsed_seconds,
+        "base_count": report.sample_count,
+        "samples_per_second": report.samples_per_second,
+    }
+
+
+def filter_observability_from_result(result: Any) -> dict[str, Any]:
+    logs_dir = getattr(result, "logs_dir", None)
     return {
         "logs_dir": None if logs_dir is None else str(logs_dir),
-        "elapsed_seconds": cast("float | None", getattr(result, "elapsed_seconds", None)),
-        "base_count": cast("int | None", getattr(result, "base_count", None)),
-        "samples_per_second": cast(
-            "float | None",
-            getattr(result, "samples_per_second", None),
-        ),
+        "elapsed_seconds": getattr(result, "elapsed_seconds", None),
+        "base_count": getattr(result, "base_count", None),
+        "samples_per_second": getattr(result, "samples_per_second", None),
     }
 
 

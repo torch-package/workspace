@@ -77,6 +77,23 @@ All WMT19 prepare and filter scripts use `--root` with the same meaning. The
 BPE script also uses `--root` for its input dataset and keeps output on the
 separate `--bpe-root` axis.
 
+WMT19 filter reports are the first place to check runtime health before looking
+inside cache internals:
+
+| Field | Meaning |
+| --- | --- |
+| `logs_dir` | Per-run anydataset log directory; `run.json` records the filter runtime trace. |
+| `elapsed_seconds` | Wall-clock time reported by anydataset for the apply call. |
+| `base_count` | Number of source samples scanned before label selection. |
+| `samples_per_second` | `base_count / elapsed_seconds`, useful for comparing filter predicates and worker settings. |
+| `metrics_jsonl` | Workspace copy of per-sample filter metrics for quick inspection. |
+
+The translation and speech single-stage wrappers write
+`reports/translation_filter_summary.json` and
+`reports/speech_filter_summary.json`. The chained wrapper writes
+`reports/speech_translation/summary.json`, with the same observability fields
+on each stage.
+
 The Stable Codec wrapper selects the default posthoc preset
 `1x46656_400bps`; its output is `stable-1x46656_400bps/`, never the legacy
 native-FSQ `stable/` store. A later `--posthoc-bottleneck` argument in `"$@"`
