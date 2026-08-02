@@ -22,6 +22,7 @@ from anydataset.types import Lang
 
 from scripts.wmt19_tts.io import preview_metrics, write_json, write_metrics_jsonl
 from scripts.wmt19_tts.store import StoreFactory, resolve_root
+from scripts.wmt19_tts.telemetry import gpu_monitor
 from zhuyin.env import context
 
 
@@ -44,6 +45,7 @@ class TranslationFilterConfig:
     filter_commit_samples: int
     max_shard_samples: int
     preview_metrics: int
+    gpu_sample_interval: float
     quality_factory: TranslationQualityFactory
 
 
@@ -71,28 +73,31 @@ def apply_translation_filter(config: TranslationFilterConfig) -> dict[str, Any]:
         config.split,
     )
     rule = FilterRule(config.filter_rule_name, config.quality_factory)
-    start = time.perf_counter()
-    applied = rule.apply_with_report(
-        dataset_factory=dataset_factory,
-        metrics=True,
-        device=config.filter_device,
-        batch_size=config.batch_size,
-        num_workers=config.num_workers,
-        prefetch_factor=config.read_prefetch,
-        commit_samples=config.filter_commit_samples,
-        max_shard_samples=config.max_shard_samples,
-        write_workers=config.write_workers,
-        write_prefetch=config.write_prefetch,
-    )
+    with gpu_monitor(config.reports_dir, "translation", config.gpu_sample_interval) as gpu:
+        start = time.perf_counter()
+        applied = rule.apply_with_report(
+            dataset_factory=dataset_factory,
+            metrics=True,
+            device=config.filter_device,
+            batch_size=config.batch_size,
+            num_workers=config.num_workers,
+            prefetch_factor=config.read_prefetch,
+            commit_samples=config.filter_commit_samples,
+            max_shard_samples=config.max_shard_samples,
+            write_workers=config.write_workers,
+            write_prefetch=config.write_prefetch,
+        )
+        seconds = time.perf_counter() - start
     result = applied.dataset
     metrics_report = config.reports_dir / "translation_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
     observability = filter_observability(applied.report)
     return {
-        "seconds": time.perf_counter() - start,
+        "seconds": seconds,
         "elapsed_seconds": observability["elapsed_seconds"],
         "base_count": observability["base_count"],
         "samples_per_second": observability["samples_per_second"],
+        "gpu": gpu.summary(),
         "counts": dict(result.counts),
         "labels": list(result.labels),
         "selected_labels": list(config.selected_labels),
@@ -161,6 +166,7 @@ def config_from_args(args: argparse.Namespace) -> TranslationFilterConfig:
         filter_commit_samples=args.filter_commit_samples,
         max_shard_samples=args.max_shard_samples,
         preview_metrics=args.preview_metrics,
+        gpu_sample_interval=args.gpu_sample_interval,
         quality_factory=TranslationQualityFactory(
             source_lang=Lang(args.source_lang),
             target_lang=Lang(args.target_lang),
@@ -192,6 +198,7 @@ def run_config(config: TranslationFilterConfig) -> dict[str, Any]:
         "read_prefetch": config.read_prefetch,
         "write_workers": config.write_workers,
         "write_prefetch": config.write_prefetch,
+        "gpu_sample_interval": config.gpu_sample_interval,
         "thresholds": {
             "review_min_ratio": config.quality_factory.review_min_ratio,
             "review_max_ratio": config.quality_factory.review_max_ratio,
@@ -228,6 +235,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--read-prefetch", dest="read_prefetch", type=int)
     parser.add_argument("--write-workers", type=int, default=1)
     parser.add_argument("--write-prefetch", type=int)
+    parser.add_argument(
+        "--gpu-sample-interval",
+        type=float,
+        default=5.0,
+        help="seconds between nvidia-smi GPU utilization samples; <=0 disables sampling",
+    )
     parser.add_argument("--review-min-ratio", type=float, default=0.2)
     parser.add_argument("--review-max-ratio", type=float, default=6.0)
     parser.add_argument("--reject-min-ratio", type=float, default=0.05)

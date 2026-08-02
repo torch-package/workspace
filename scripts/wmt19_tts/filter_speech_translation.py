@@ -26,6 +26,7 @@ from scripts.wmt19_tts import filter_translation as translation_filter
 from scripts.wmt19_tts import selection
 from scripts.wmt19_tts.io import preview_metrics, write_json, write_metrics_jsonl
 from scripts.wmt19_tts.store import StoreFactory, resolve_root
+from scripts.wmt19_tts.telemetry import gpu_monitor
 from zhuyin._compat import StrEnum
 from zhuyin.env import context, static_home
 
@@ -44,6 +45,7 @@ class SpeechTranslationConfig:
     order: tuple[Stage, ...]
     max_shard_samples: int
     preview_metrics: int
+    gpu_sample_interval: float
     hf_endpoint: str | None
     translation_rule_name: str
     translation_labels: tuple[str, ...]
@@ -111,30 +113,44 @@ def apply_filters_with_final(
     final: FilteredDataset | None = None
     for stage in config.order:
         if stage is Stage.TRANSLATION:
-            started_at = time.perf_counter()
-            applied = apply_translation_stage(config, factory)
+            with gpu_monitor(
+                config.reports_dir,
+                Stage.TRANSLATION.value,
+                config.gpu_sample_interval,
+            ) as gpu:
+                started_at = time.perf_counter()
+                applied = apply_translation_stage(config, factory)
+                seconds = time.perf_counter() - started_at
             result = applied.dataset
             summaries.append(
                 translation_summary(
                     config,
                     result,
                     applied.report,
-                    seconds=time.perf_counter() - started_at,
+                    seconds=seconds,
+                    gpu=gpu.summary(),
                 )
             )
             selected = result.select_by(*config.translation_labels)
             final = selected
             factory = selected.dataset_factory
         if stage is Stage.SPEECH:
-            started_at = time.perf_counter()
-            applied = apply_speech_stage(config, factory)
+            with gpu_monitor(
+                config.reports_dir,
+                Stage.SPEECH.value,
+                config.gpu_sample_interval,
+            ) as gpu:
+                started_at = time.perf_counter()
+                applied = apply_speech_stage(config, factory)
+                seconds = time.perf_counter() - started_at
             result = applied.dataset
             summaries.append(
                 speech_summary(
                     config,
                     result,
                     applied.report,
-                    seconds=time.perf_counter() - started_at,
+                    seconds=seconds,
+                    gpu=gpu.summary(),
                 )
             )
             selected = result.select_by("accept")
@@ -286,6 +302,7 @@ def translation_summary(
     report: FilterApplyReport,
     *,
     seconds: float,
+    gpu: Mapping[str, object],
 ) -> dict[str, Any]:
     metrics_report = config.reports_dir / "translation_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
@@ -297,6 +314,7 @@ def translation_summary(
         "elapsed_seconds": observability["elapsed_seconds"],
         "base_count": observability["base_count"],
         "samples_per_second": observability["samples_per_second"],
+        "gpu": dict(gpu),
         "counts": dict(result.counts),
         "labels": list(result.labels),
         "selected_labels": list(config.translation_labels),
@@ -317,6 +335,7 @@ def speech_summary(
     report: FilterApplyReport,
     *,
     seconds: float,
+    gpu: Mapping[str, object],
 ) -> dict[str, Any]:
     metrics_report = config.reports_dir / "speech_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
@@ -328,6 +347,7 @@ def speech_summary(
         "elapsed_seconds": observability["elapsed_seconds"],
         "base_count": observability["base_count"],
         "samples_per_second": observability["samples_per_second"],
+        "gpu": dict(gpu),
         "counts": dict(result.counts),
         "labels": list(result.labels),
         "selected_labels": ["accept"],
@@ -360,6 +380,7 @@ def config_from_args(args: argparse.Namespace) -> SpeechTranslationConfig:
         order=args.order,
         max_shard_samples=args.max_shard_samples,
         preview_metrics=args.preview_metrics,
+        gpu_sample_interval=args.gpu_sample_interval,
         hf_endpoint=args.hf_endpoint,
         translation_rule_name=args.translation_rule_name,
         translation_labels=tuple(args.translation_labels),
@@ -427,6 +448,7 @@ def run_config(config: SpeechTranslationConfig) -> dict[str, Any]:
         "tts_store": str(config.root / "base"),
         "split": config.split,
         "order": [stage.value for stage in config.order],
+        "gpu_sample_interval": config.gpu_sample_interval,
         "translation": {
             "rule_name": config.translation_rule_name,
             "device": config.translation_device,
@@ -527,6 +549,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--order", type=parse_order, default=parse_order("translation,speech"))
     parser.add_argument("--max-shard-samples", type=int, default=100_000)
     parser.add_argument("--preview-metrics", type=int, default=5)
+    parser.add_argument(
+        "--gpu-sample-interval",
+        type=float,
+        default=5.0,
+        help="seconds between nvidia-smi GPU utilization samples; <=0 disables sampling",
+    )
     parser.add_argument("--hf-endpoint")
 
     parser.add_argument("--source-lang", default="zh")

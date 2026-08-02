@@ -22,6 +22,7 @@ from anytrain.evaluator.speech import SpeechEvaluator, UTMOSEvaluator, WhisperAS
 
 from scripts.wmt19_tts.io import preview_metrics, write_json, write_metrics_jsonl
 from scripts.wmt19_tts.store import StoreFactory, resolve_root
+from scripts.wmt19_tts.telemetry import gpu_monitor
 from zhuyin.env import context, static_home
 
 
@@ -40,6 +41,7 @@ class SpeechFilterConfig:
     read_prefetch: int | None
     write_workers: int
     write_prefetch: int | None
+    gpu_sample_interval: float
     hf_endpoint: str | None
     quality_factory: SpeechQualityFactory
 
@@ -68,27 +70,30 @@ def apply_speech_filter(config: SpeechFilterConfig) -> dict[str, Any]:
         config.split,
     )
     rule = FilterRule(config.filter_rule_name, config.quality_factory)
-    start = time.perf_counter()
-    applied = rule.apply_with_report(
-        dataset_factory=dataset_factory,
-        metrics=True,
-        device=config.filter_device,
-        num_workers=config.num_workers,
-        prefetch_factor=config.read_prefetch,
-        commit_samples=config.filter_commit_samples,
-        max_shard_samples=config.max_shard_samples,
-        write_workers=config.write_workers,
-        write_prefetch=config.write_prefetch,
-    )
+    with gpu_monitor(config.reports_dir, "speech", config.gpu_sample_interval) as gpu:
+        start = time.perf_counter()
+        applied = rule.apply_with_report(
+            dataset_factory=dataset_factory,
+            metrics=True,
+            device=config.filter_device,
+            num_workers=config.num_workers,
+            prefetch_factor=config.read_prefetch,
+            commit_samples=config.filter_commit_samples,
+            max_shard_samples=config.max_shard_samples,
+            write_workers=config.write_workers,
+            write_prefetch=config.write_prefetch,
+        )
+        seconds = time.perf_counter() - start
     result = applied.dataset
     metrics_report = config.reports_dir / "speech_quality_metrics.jsonl"
     write_metrics_jsonl(metrics_report, result.iter_metrics())
     observability = filter_observability(applied.report)
     return {
-        "seconds": time.perf_counter() - start,
+        "seconds": seconds,
         "elapsed_seconds": observability["elapsed_seconds"],
         "base_count": observability["base_count"],
         "samples_per_second": observability["samples_per_second"],
+        "gpu": gpu.summary(),
         "counts": dict(result.counts),
         "labels": list(result.labels),
         "accepted": result.counts.get("accept", 0),
@@ -179,6 +184,7 @@ def config_from_args(args: argparse.Namespace) -> SpeechFilterConfig:
         read_prefetch=args.read_prefetch,
         write_workers=args.write_workers,
         write_prefetch=args.write_prefetch,
+        gpu_sample_interval=args.gpu_sample_interval,
         hf_endpoint=args.hf_endpoint,
         quality_factory=SpeechQualityFactory(
             whisper_model=args.whisper_model,
@@ -224,6 +230,7 @@ def run_config(config: SpeechFilterConfig) -> dict[str, Any]:
         "read_prefetch": config.read_prefetch,
         "write_workers": config.write_workers,
         "write_prefetch": config.write_prefetch,
+        "gpu_sample_interval": config.gpu_sample_interval,
         "thresholds": {
             "min_utmos": config.quality_factory.min_utmos,
             "max_wer": config.quality_factory.max_wer,
@@ -261,5 +268,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--read-prefetch", dest="read_prefetch", type=int)
     parser.add_argument("--write-workers", type=int, default=1)
     parser.add_argument("--write-prefetch", type=int)
+    parser.add_argument(
+        "--gpu-sample-interval",
+        type=float,
+        default=5.0,
+        help="seconds between nvidia-smi GPU utilization samples; <=0 disables sampling",
+    )
     parser.add_argument("--hf-endpoint")
     return parser.parse_args(argv)

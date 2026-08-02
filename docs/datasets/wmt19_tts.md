@@ -319,13 +319,21 @@ python -m scripts.wmt19_tts.filter speech-translation
 ```
 
 组合报告写到 `$STATIC_HOME/datasets/wmt19_tts/reports/speech_translation/`，其中
-`summary.json` 记录顺序、两个 rule name、各阶段 counts 和最终选择数量；两阶段
+`summary.json` 记录顺序、两个 rule name、各阶段 counts、速度字段
+`elapsed_seconds/base_count/samples_per_second`、GPU 利用率摘要和最终选择数量；两阶段
 metrics 分别写成 `translation_quality_metrics.jsonl` 和
-`speech_quality_metrics.jsonl`。可提交任务入口是：
+`speech_quality_metrics.jsonl`，GPU 采样分别写成 `gpu_translation.csv` 和
+`gpu_speech.csv`。可提交任务入口是：
 
 ```bash
 jobs/wmt19_tts/filter/speech_translation.sh
 ```
+
+GPU 采样默认每 5 秒调用一次 `nvidia-smi`，可用 `--gpu-sample-interval`
+调整；传 `<=0` 会禁用采样。远端正式审计时需要同时看吞吐
+`samples_per_second` 和 `stages[].gpu.utilization_gpu_percent.mean`、
+`stages[].gpu.power_draw_w.mean` 等利用率字段；如果 `gpu.available=false`，
+说明当前环境没有有效利用率日志，应先修运行环境或采样代码再发布 revision。
 
 过滤脚本默认只写 anydataset filter cache 和报告；这还不是 loader 可默认读取的
 offline revision。审计 `summary.json` 里的 counts、metrics 和 `final.cache_path` 后，再从

@@ -181,6 +181,8 @@ def test_translation_filter_writes_metrics_report_and_summary(
             "1",
             "--batch-size",
             "4",
+            "--gpu-sample-interval",
+            "0",
         ]
     )
     config = translation_filter.config_from_args(args)
@@ -215,6 +217,8 @@ def test_translation_filter_writes_metrics_report_and_summary(
     assert summary["elapsed_seconds"] == 1.25
     assert summary["base_count"] == 6
     assert summary["samples_per_second"] == 4.8
+    assert summary["gpu"]["available"] is False
+    assert summary["gpu"]["reason"] == "disabled"
     assert summary["metrics_path"] == str(tmp_path / "cache" / "metrics.parquet")
     assert summary["metrics_jsonl"] == str(metrics_report)
     assert summary["preview"] == [{"index": 0, "label": "accept", "ratio": 1.0}]
@@ -263,6 +267,7 @@ def test_translation_filter_real_runtime_summary_includes_observability(
         filter_commit_samples=2,
         max_shard_samples=2,
         preview_metrics=2,
+        gpu_sample_interval=0.0,
         quality_factory=cast(
             translation_filter.TranslationQualityFactory,
             quality_factory,
@@ -277,6 +282,8 @@ def test_translation_filter_real_runtime_summary_includes_observability(
     assert summary["base_count"] == 3
     assert summary["elapsed_seconds"] >= 0.0
     assert summary["samples_per_second"] > 0.0
+    assert summary["gpu"]["available"] is False
+    assert summary["gpu"]["reason"] == "disabled"
     assert summary["counts"] == {"accept": 3}
     assert summary["selected_count"] == 3
     assert Path(cast(str, summary["metrics_jsonl"])).is_file()
@@ -335,6 +342,8 @@ def test_speech_filter_writes_metrics_report_and_summary(
             "1",
             "--num-workers",
             "2",
+            "--gpu-sample-interval",
+            "0",
         ]
     )
     config = speech_filter.config_from_args(args)
@@ -369,6 +378,8 @@ def test_speech_filter_writes_metrics_report_and_summary(
     assert summary["elapsed_seconds"] == 2.5
     assert summary["base_count"] == 7
     assert summary["samples_per_second"] == 2.8
+    assert summary["gpu"]["available"] is False
+    assert summary["gpu"]["reason"] == "disabled"
     assert summary["metrics_path"] is None
     assert summary["metrics_jsonl"] == str(metrics_report)
     assert summary["preview"] == [{"index": 0, "label": "accept", "utmos": 3.2}]
@@ -438,6 +449,8 @@ def test_speech_translation_filter_chains_factories_and_writes_stage_reports(
             "--translation-labels",
             "accept",
             "review",
+            "--gpu-sample-interval",
+            "0",
         ]
     )
     config = speech_translation_filter.config_from_args(args)
@@ -475,6 +488,8 @@ def test_speech_translation_filter_chains_factories_and_writes_stage_reports(
     assert summaries[0]["elapsed_seconds"] == 3.0
     assert summaries[0]["base_count"] == 4
     assert summaries[0]["samples_per_second"] == 1.33
+    assert summaries[0]["gpu"]["available"] is False
+    assert summaries[0]["gpu"]["reason"] == "disabled"
     assert summaries[0]["preview"] == [{"index": 0, "label": "accept"}]
     assert summaries[1]["name"] == "speech"
     assert summaries[1]["selected_labels"] == ["accept"]
@@ -483,6 +498,8 @@ def test_speech_translation_filter_chains_factories_and_writes_stage_reports(
     assert summaries[1]["elapsed_seconds"] == 4.0
     assert summaries[1]["base_count"] == 3
     assert summaries[1]["samples_per_second"] == 0.75
+    assert summaries[1]["gpu"]["available"] is False
+    assert summaries[1]["gpu"]["reason"] == "disabled"
     assert summaries[1]["preview"] == [{"index": 0, "label": "accept"}]
 
 
@@ -544,6 +561,8 @@ def test_speech_translation_publish_selection_uses_final_indices(
             "dev",
             "--publish-revision",
             "speech_translation_v1",
+            "--gpu-sample-interval",
+            "0",
         ]
     )
     config = speech_translation_filter.config_from_args(args)

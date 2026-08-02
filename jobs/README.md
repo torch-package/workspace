@@ -86,13 +86,17 @@ inside cache internals:
 | `elapsed_seconds` | Wall-clock time reported by anydataset for the apply call. |
 | `base_count` | Number of source samples scanned before label selection. |
 | `samples_per_second` | `base_count / elapsed_seconds`, useful for comparing filter predicates and worker settings. |
+| `gpu` | Best-effort `nvidia-smi` telemetry summary for the stage; check `available`, `utilization_gpu_percent.mean`, memory, and power fields before publishing long-run results. |
 | `metrics_jsonl` | Workspace copy of per-sample filter metrics for quick inspection. |
 
 The translation and speech single-stage wrappers write
 `reports/translation_filter_summary.json` and
 `reports/speech_filter_summary.json`. The chained wrapper writes
 `reports/speech_translation/summary.json`, with the same observability fields
-on each stage.
+on each stage plus per-stage GPU CSV files (`gpu_translation.csv` and
+`gpu_speech.csv`). GPU sampling defaults to 5 seconds and can be changed with
+`--gpu-sample-interval`; use `<=0` only for local tests where utilization is
+not part of the audit.
 
 The Stable Codec wrapper selects the default posthoc preset
 `1x46656_400bps`; its output is `stable-1x46656_400bps/`, never the legacy

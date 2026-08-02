@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, cast
+
+from scripts.wmt19_tts.telemetry import GpuTelemetry
+
+
+def test_gpu_telemetry_disabled_records_reason(tmp_path: Path) -> None:
+    monitor = GpuTelemetry(
+        reports_dir=tmp_path,
+        name="speech",
+        sample_interval=0.0,
+    )
+
+    monitor.start()
+    monitor.stop()
+    summary = monitor.summary()
+
+    assert summary["available"] is False
+    assert summary["reason"] == "disabled"
+    assert summary["csv_path"] is None
+    assert summary["samples"] == 0
+
+
+def test_gpu_telemetry_collects_csv_and_utilization_summary(tmp_path: Path) -> None:
+    fake_nvidia_smi = tmp_path / "nvidia-smi"
+    fake_nvidia_smi.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\n' "
+        "'2026/08/02 12:00:00.000, 0, Fake GPU, 75, 32, 12000, 40960, 180.5, 250.0'\n",
+        encoding="utf-8",
+    )
+    fake_nvidia_smi.chmod(0o755)
+    reports_dir = tmp_path / "reports"
+    monitor = GpuTelemetry(
+        reports_dir=reports_dir,
+        name="translation",
+        sample_interval=60.0,
+        command=str(fake_nvidia_smi),
+    )
+
+    monitor.start()
+    monitor.stop()
+    summary = monitor.summary()
+
+    assert summary["available"] is True
+    assert summary["reason"] is None
+    assert summary["samples"] == 1
+    assert summary["gpu_count"] == 1
+    assert summary["devices"] == [{"index": "0", "name": "Fake GPU"}]
+    utilization = cast(dict[str, Any], summary["utilization_gpu_percent"])
+    memory_used = cast(dict[str, Any], summary["memory_used_mb"])
+    power_draw = cast(dict[str, Any], summary["power_draw_w"])
+    assert utilization["mean"] == 75.0
+    assert memory_used["max"] == 12000.0
+    assert power_draw["mean"] == 180.5
+    csv_path = Path(cast(str, summary["csv_path"]))
+    assert csv_path == reports_dir / "gpu_translation.csv"
+    csv_text = csv_path.read_text(encoding="utf-8")
+    assert "utilization_gpu_percent" in csv_text
+    assert "Fake GPU" in csv_text
