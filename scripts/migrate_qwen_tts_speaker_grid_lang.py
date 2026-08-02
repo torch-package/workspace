@@ -21,7 +21,7 @@ from anydataset.store.paths import samples_parquet_path
 from anydataset.store.reader import read_store_dataset
 from anydataset.types import Lang, Modality, Role, TextMeta, remap_lang
 
-from zhuyin.datasets._qwen_tts_grid import (
+from zhuyin.datasets.qwen_tts_grid import (
     load_speaker_grid_manifest,
     speaker_grid_manifest_path,
 )

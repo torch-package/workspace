@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from enum import auto
 from os import PathLike
 from pathlib import Path
-from typing import Any, Literal, NoReturn, Protocol, Union, cast
+from typing import Any, NoReturn, Protocol, Union, cast
 
 from anydataset import AnyDataset
 from anydataset.dataset import MapStyleABC
@@ -37,6 +37,13 @@ from anydataset.types import (
 
 from zhuyin._compat import StrEnum
 from zhuyin.datasets._wmt19_tts_selection import load as _load_selection
+from zhuyin.datasets._wmt19_tts_stable import (
+    DEFAULT_STABLE_QUANTIZER,
+    StableQuantizer,
+)
+from zhuyin.datasets._wmt19_tts_stable import (
+    store_dir as stable_store_dir,
+)
 from zhuyin.datasets.online import reject_replace
 from zhuyin.env import Location, datasets_home, location
 
@@ -53,7 +60,6 @@ _TEXT_VIEWS = (
 
 _FilterStep = Union[str, FilterPredicate]
 Filter = Union[_FilterStep, Sequence[_FilterStep], None]
-ViewName = Literal["waveform", "text", "codec", "stable"]
 
 
 class Codec(StrEnum):
@@ -63,36 +69,6 @@ class Codec(StrEnum):
     DAC = auto()
     STABLE = auto()
     UNICODEC = auto()
-
-
-class StableQuantizer(StrEnum):
-    """Supported Stable Codec posthoc quantizer presets."""
-
-    FSQ_1X46656_400BPS = "1x46656_400bps"
-    FSQ_2X15625_700BPS = "2x15625_700bps"
-    FSQ_4X729_1000BPS = "4x729_1000bps"
-
-    @property
-    def codebook_sizes(self) -> tuple[int, ...]:
-        """Return the codebook contract stored for this quantizer."""
-
-        return _STABLE_CODEBOOK_SIZES[self]
-
-
-_STABLE_CODEBOOK_SIZES = {
-    StableQuantizer.FSQ_1X46656_400BPS: (46_656,),
-    StableQuantizer.FSQ_2X15625_700BPS: (15_625, 15_625),
-    StableQuantizer.FSQ_4X729_1000BPS: (729, 729, 729, 729),
-}
-DEFAULT_STABLE_QUANTIZER = StableQuantizer.FSQ_1X46656_400BPS
-
-
-def stable_store_dir(
-    quantizer: StableQuantizer | str = DEFAULT_STABLE_QUANTIZER,
-) -> str:
-    """Return the standard store directory for one Stable quantizer preset."""
-
-    return f"stable-{StableQuantizer(quantizer).value}"
 
 
 @dataclass(frozen=True)
@@ -111,6 +87,16 @@ class _CodecViewConfig:
 
     store_dir: str
     transforms: Any = None
+
+
+@dataclass(frozen=True)
+class _ViewConfig:
+    """Resolved logical MOSS-TTS view independent of path and filter binding."""
+
+    loader: str
+    store_dir: str
+    transforms: Any = None
+    views: tuple[tuple[Role, Modality, TextView], ...] | None = None
 
 
 class _PhysicalSource(Protocol):
@@ -216,16 +202,14 @@ def _unicodec_codec(_quantizer: StableQuantizer | str) -> _CodecViewConfig:
 class View:
     """Deferred MOSS-TTS dataset view.
 
-    The view captures path and view identity without opening the physical store.
+    The view captures a resolved logical view without opening the physical store.
     Call filter(...) to bind a WMT19 selection rule and load() to create the
     dataset object.
     """
 
-    name: ViewName
+    _config: _ViewConfig
     root: str | PathLike[str] | None = None
     split: str = "train"
-    codec_value: Codec | None = None
-    quantizer: StableQuantizer | str = DEFAULT_STABLE_QUANTIZER
     filter_value: object = _FILTER_UNSET
 
     def filter(self, value: Filter) -> View:
@@ -236,46 +220,15 @@ class View:
     def load(self) -> MapStyleABC:
         """Open the selected MOSS-TTS view."""
 
-        if self.name == "waveform":
-            return _store_view(
-                loader="moss_tts.waveform",
-                store_dir=_TTS_STORE_DIR,
-                root=self.root,
-                split=self.split,
-                filter=self.filter_value,
-            )
-        if self.name == "text":
-            return _store_view(
-                loader="moss_tts.text",
-                store_dir=_TTS_STORE_DIR,
-                root=self.root,
-                split=self.split,
-                filter=self.filter_value,
-                views=_TEXT_VIEWS,
-            )
-        if self.name == "codec":
-            if self.codec_value is None:
-                raise ValueError("codec view requires codec_value.")
-            config = _codec_view_config(self.codec_value, self.quantizer)
-            return _store_view(
-                loader="moss_tts.codec",
-                store_dir=config.store_dir,
-                root=self.root,
-                split=self.split,
-                filter=self.filter_value,
-                transforms=config.transforms,
-            )
-        if self.name == "stable":
-            config = _codec_view_config(Codec.STABLE, self.quantizer)
-            return _store_view(
-                loader="moss_tts.stable",
-                store_dir=config.store_dir,
-                root=self.root,
-                split=self.split,
-                filter=self.filter_value,
-                transforms=config.transforms,
-            )
-        raise ValueError(f"unsupported MOSS-TTS view: {self.name!r}.")
+        return _store_view(
+            loader=self._config.loader,
+            store_dir=self._config.store_dir,
+            root=self.root,
+            split=self.split,
+            filter=self.filter_value,
+            transforms=self._config.transforms,
+            views=self._config.views,
+        )
 
 
 def waveform(
@@ -285,7 +238,11 @@ def waveform(
 ) -> View:
     """Select the MOSS-TTS waveform dataset view."""
 
-    return View(name="waveform", root=root, split=split)
+    return View(
+        _config=_ViewConfig(loader="moss_tts.waveform", store_dir=_TTS_STORE_DIR),
+        root=root,
+        split=split,
+    )
 
 
 def text(
@@ -295,7 +252,15 @@ def text(
 ) -> View:
     """Select the MOSS-TTS text-only source/target dataset view."""
 
-    return View(name="text", root=root, split=split)
+    return View(
+        _config=_ViewConfig(
+            loader="moss_tts.text",
+            store_dir=_TTS_STORE_DIR,
+            views=_TEXT_VIEWS,
+        ),
+        root=root,
+        split=split,
+    )
 
 
 def codec(
@@ -306,7 +271,16 @@ def codec(
 ) -> View:
     """Select one MOSS-TTS codec view."""
 
-    return View(name="codec", root=root, split=split, codec_value=Codec(codec))
+    config = _codec_view_config(Codec(codec), DEFAULT_STABLE_QUANTIZER)
+    return View(
+        _config=_ViewConfig(
+            loader="moss_tts.codec",
+            store_dir=config.store_dir,
+            transforms=config.transforms,
+        ),
+        root=root,
+        split=split,
+    )
 
 
 def stable(
@@ -317,7 +291,16 @@ def stable(
 ) -> View:
     """Select one posthoc-quantized Stable Codec view."""
 
-    return View(name="stable", root=root, split=split, quantizer=quantizer)
+    config = _codec_view_config(Codec.STABLE, quantizer)
+    return View(
+        _config=_ViewConfig(
+            loader="moss_tts.stable",
+            store_dir=config.store_dir,
+            transforms=config.transforms,
+        ),
+        root=root,
+        split=split,
+    )
 
 
 def dac(

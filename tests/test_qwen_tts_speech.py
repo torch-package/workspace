@@ -24,7 +24,7 @@ from anydataset.types import (
 )
 
 from scripts import _qwen_tts_speech as workflow
-from zhuyin.datasets._qwen_tts_grid import speaker_grid_manifest_path
+from zhuyin.datasets.qwen_tts_grid import speaker_grid_manifest_path
 from zhuyin.datasets.wmt19 import moss_tts
 from zhuyin.datasets.wmt19 import qwen_tts as loader
 
@@ -36,12 +36,10 @@ def test_wmt19_tts_family_modules_expose_semantic_entrances() -> None:
     assert not hasattr(loader, "speaker_grid_grid")
     assert not hasattr(loader, "SpeakerGridGrid")
     assert not hasattr(loader, "SpeakerGridGridView")
-    assert loader.speaker_grid().filter(None) == loader.speaker_grid()
-    with pytest.raises(NotImplementedError, match="source_filter"):
-        loader.speaker_grid().filter("speech_translation_v1")
+    assert not hasattr(loader.speaker_grid(), "filter")
     assert isinstance(moss_tts.waveform(), moss_tts.View)
     assert moss_tts.text().filter(None).filter_value is None
-    assert moss_tts.codec("longcat").codec_value is moss_tts.Codec.LONGCAT
+    assert isinstance(moss_tts.codec("longcat"), moss_tts.View)
     assert not hasattr(moss_tts, "dataset")
 
 

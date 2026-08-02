@@ -44,12 +44,25 @@ class FakeView:
 
 def test_stable_cli_alias_normalizes_to_codec_name() -> None:
     args = script.parse_args(["stable"])
+    canonical_args = script.parse_args(["stable_codec"])
     option_args = script.parse_args(["--codec-name", "stable"])
     config = script.config_from_args(args)
 
     assert args.codec_name == "stable_codec"
+    assert canonical_args.codec == "stable_codec"
+    assert canonical_args.codec_name == "stable_codec"
     assert option_args.codec_name == "stable_codec"
     assert config.codec_name == "stable_codec"
+
+
+def test_stable_cli_help_shows_canonical_codec(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        script.parse_args(["--help"])
+
+    help_text = capsys.readouterr().out
+
+    assert "{longcat,stable_codec}" in help_text
+    assert "--codec-name" not in help_text
 
 
 def test_stable_corpus_uses_complete_stored_frames() -> None:

@@ -41,6 +41,8 @@ META_FILE = "meta.json"
 EVAL_FILE = "eval.json"
 Codec = moss_tts.Codec
 DEFAULT_STABLE_QUANTIZER = moss_tts.DEFAULT_STABLE_QUANTIZER
+CANONICAL_CODEC_NAMES = ("longcat", "stable_codec")
+LEGACY_CODEC_ALIASES = {"stable": "stable_codec"}
 
 
 @dataclass(frozen=True)
@@ -156,11 +158,24 @@ def training_input(
 
 
 def canonical_codec_name(codec_name: str) -> str:
-    """Normalize the public Stable Codec alias used by legacy jobs."""
+    """Normalize a legacy codec alias to the canonical BPE codec name."""
 
-    if codec_name == "stable":
-        return "stable_codec"
-    return codec_name
+    if codec_name in CANONICAL_CODEC_NAMES:
+        return codec_name
+    alias = LEGACY_CODEC_ALIASES.get(codec_name)
+    if alias is not None:
+        return alias
+    raise ValueError(
+        f"Unsupported BPE codec {codec_name!r}; "
+        "expected 'longcat' or 'stable_codec'."
+    )
+
+
+def _codec_arg(value: str) -> str:
+    try:
+        return canonical_codec_name(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
 
 
 def corpus_factory(
@@ -310,14 +325,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse command line arguments."""
 
     parser = argparse.ArgumentParser(description="Train codec BPE for WMT19 TTS.")
-    parser.add_argument("codec", nargs="?", choices=("longcat", "stable", "stable_codec"))
+    parser.add_argument(
+        "codec",
+        nargs="?",
+        type=_codec_arg,
+        metavar="{longcat,stable_codec}",
+    )
     parser.add_argument("--root", type=Path)
     parser.add_argument("--split", default="train")
     parser.add_argument("--bpe-root", type=Path)
     parser.add_argument(
         "--codec-name",
-        choices=(DEFAULT_CODEC_NAME, "stable", "stable_codec"),
+        type=_codec_arg,
         default=None,
+        help=argparse.SUPPRESS,
     )
     parser.add_argument("--vocab-size", type=int, default=DEFAULT_VOCAB_SIZE)
     parser.add_argument("--min-frequency", type=int, default=DEFAULT_MIN_FREQUENCY)
@@ -332,11 +353,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--show-progress", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args(argv)
-    positional = None if args.codec is None else canonical_codec_name(args.codec)
-    option = None if args.codec_name is None else canonical_codec_name(args.codec_name)
+    positional = args.codec
+    option = args.codec_name
     if positional is not None and option is not None and positional != option:
-        parser.error("positional codec and --codec-name must select the same codec")
+        parser.error(
+            "codec and --codec-name must select the same canonical codec "
+            "(longcat or stable_codec)"
+        )
     args.codec_name = option or positional or DEFAULT_CODEC_NAME
+    args.codec = args.codec_name
     return args
 
 

@@ -10,7 +10,7 @@ from anydataset.types import AudioView, Modality, Role, TextMeta, TextView
 from anytrain.codec import SemanticAcousticCodec, SemanticAcousticCodes
 
 from scripts import prepare_qwen_tts_codec_view as script
-from zhuyin.datasets._qwen_tts_grid import (
+from zhuyin.datasets.qwen_tts_grid import (
     SPEAKER_GRID_DATASETS_HOME_ENV,
     speaker_grid_manifest_path,
 )

@@ -98,7 +98,7 @@ speech_translation_v1`，需要审计完整 raw store 时显式传 `--raw-source
 `jobs/wmt19_tts/qwen_speaker_grid/base.sh` 与 [`docs/fdu-remote.md`](../fdu-remote.md) 为准。
 
 路径、env 名、默认 variant 和 manifest 文件名由内部 contract
-`zhuyin.datasets._qwen_tts_grid` 统一持有。解析优先使用各 view 的
+`zhuyin.datasets.qwen_tts_grid` 统一持有。解析优先使用各 view 的
 `WMT19_QWEN_TTS_SPEAKER_GRID*_ROOT`；没有显式 root 时，使用
 `$WMT19_QWEN_TTS_DATASETS_HOME/wmt19_qwen_tts_speaker_grid*/train_0_10000`，再回退到
 `datasets_home()`。Fudan 的 `jobs/env.sh` 默认把 `WMT19_QWEN_TTS_DATASETS_HOME` 设为

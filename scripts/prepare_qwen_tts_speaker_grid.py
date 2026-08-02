@@ -14,7 +14,7 @@ from typing import Any
 import torch
 from anydataset.types import Modality, Role, Sample, TextItem, TextView
 
-from zhuyin.datasets._qwen_tts_grid import speaker_grid_manifest_path
+from zhuyin.datasets.qwen_tts_grid import speaker_grid_manifest_path
 from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.env import context, dynamic_home
 

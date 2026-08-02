@@ -25,7 +25,7 @@ from anydataset.types import (
 )
 
 from zhuyin._compat import StrEnum
-from zhuyin.datasets._qwen_tts_grid import (
+from zhuyin.datasets.qwen_tts_grid import (
     SPEAKER_GRID_DEFAULT_VARIANT,
     SPEAKER_GRID_ROOT_ENV,
     load_speaker_grid_manifest,
@@ -58,18 +58,6 @@ class SpeakerGridView:
     audio_ref: tuple[Role, Modality]
     source_lang: Lang
     target_lang: Lang
-
-    def filter(self, value: object) -> SpeakerGridView:
-        """Return an unfiltered grid view or reject undefined grid filters."""
-
-        if value is None:
-            return self
-        raise NotImplementedError(
-            "Qwen TTS speaker-grid filters are not defined yet. "
-            "Use source_filter in the materialization workflow for WMT19 "
-            "source selection; add a grid-level selection artifact before "
-            "filtering generated grid cells."
-        )
 
     def load(self) -> SpeakerAudioGrid:
         """Open the selected waveform or codec speaker grid."""

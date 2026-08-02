@@ -36,7 +36,7 @@ from anydataset.dataset import MapStyleABC
 from anydataset.store import ModalityMaterializer
 from anydataset.types import Lang, Modality, Role, Sample, TextItem, TextMeta, TextReq, TextView
 
-from zhuyin.datasets._qwen_tts_grid import (
+from zhuyin.datasets.qwen_tts_grid import (
     speaker_grid_manifest_path,
     speaker_grid_root,
     speaker_grid_summary_manifest_path,

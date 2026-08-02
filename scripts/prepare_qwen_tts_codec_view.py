@@ -20,7 +20,7 @@ from anydataset.types import AudioView, Modality, Role, TextMeta, TextReq, TextV
 from anytrain.codec import SemanticAcousticCodes, load_frame, load_semantic_acoustic
 from torch import Tensor, nn
 
-from zhuyin.datasets._qwen_tts_grid import (
+from zhuyin.datasets.qwen_tts_grid import (
     SPEAKER_GRID_DEFAULT_VARIANT,
     copy_speaker_grid_manifest,
     load_speaker_grid_manifest,

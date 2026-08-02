@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from zhuyin.datasets._qwen_tts_grid import (
+from zhuyin.datasets.qwen_tts_grid import (
     SPEAKER_GRID_DATASETS_HOME_ENV,
     SPEAKER_GRID_DEFAULT_VARIANT,
     SPEAKER_GRID_ROOT_ENV,
