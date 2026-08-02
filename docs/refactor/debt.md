@@ -28,7 +28,12 @@
 - `scripts/` 业务 workflow 已不再接收或修改 `argparse.Namespace`；Namespace 只保留在 `parse_args()` 与 `config_from_args()` 这类 CLI adapter 边界。
 - R003 已通过新 speaker-grid store 契约收口：materialization 写入 `TextMeta.LANG`，loader 使用 `parse_fn` 校验语言 metadata 并解码文件音频，不再手写 dataset wrapper 或调用 `_shuffle`。
 - R004 已通过 `zhuyin.datasets.qwen_tts_grid` resource contract 收口：loader、prepare / codec / migration 脚本和 jobs wrapper 共用同一组 env/root/variant/manifest 规则。
+- Fudan 资产发布边界已记录在 `docs/fdu-assets.md`；未发布的 filter cache、staging Stable store 和缺失 BPE artifact 不能作为 loader fallback。
 
 ## Debt Index
 
-当前没有未完成的设计债务条目。新增债务时按上面的 Scope / Priority 填回表格或小节；已完成事项只保留在相邻 docs 和 git 历史中。
+| ID | Priority | Scope | Issue | Next action |
+|---|---|---|---|---|
+| R005 | P1 | Interface / asset publication | Fudan 默认 `moss_tts.*().load()` 绑定 `speech_translation_v1`，但远端现状只有 filter cache/reports；loader 可读的 `selections/base/speech_translation_v1/train` 仍需发布。 | 审计 filter counts/metrics 后，用 `scripts.wmt19_tts.filter speech-translation --publish-revision speech_translation_v1` 写入 immutable selection，并 smoke 默认 loader。 |
+| R006 | P1 | Interface / asset publication | `moss_tts.stable()` 默认解析 `stable-1x46656_400bps`，canonical WMT19 root 尚未发布该 quantizer-named store；已有 `stable/` 是 legacy native-FSQ 输出，不应兼容 fallback。 | 将 staging `stable-1x46656_400bps` 产物推广到 canonical root，或重新运行 stable codec view job。 |
+| R007 | P2 | Asset publication | Stable Codec BPE 文档和 tokenizer namespace 期望 `stable_codec/vocab_100k_minfreq_0_maxlen_none_codes_46656`，远端当前只确认 LongCat BPE artifacts。 | canonical Stable store 发布后训练并发布 Stable Codec BPE artifact。 |

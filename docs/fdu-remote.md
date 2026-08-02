@@ -34,6 +34,10 @@ stash 或人工处理，不要静默覆盖。rsync 只适合非 repo 的临时�
 
 ## Storage
 
+Fudan dataset publication status lives in `docs/fdu-assets.md`. Treat that file
+as the asset registry before changing loader defaults, publishing selections, or
+promoting staging stores into canonical roots.
+
 Qwen-TTS 大 store 默认放到容量更大的 /mnt/pami201：
 
 ~~~bash

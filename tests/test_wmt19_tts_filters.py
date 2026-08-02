@@ -14,6 +14,7 @@ from anydataset.types import AudioItem, AudioView, Modality, Role, TextItem, Tex
 from scripts.wmt19_tts import filter_speech as speech_filter
 from scripts.wmt19_tts import filter_speech_translation as speech_translation_filter
 from scripts.wmt19_tts import filter_translation as translation_filter
+from zhuyin.datasets import _wmt19_tts_selection as selection_artifact
 
 
 class FakeApplyReport:
@@ -43,8 +44,12 @@ class FakeApplyResult:
 
 
 class FakeSelection:
-    def __init__(self, dataset_factory: object) -> None:
+    def __init__(self, dataset_factory: object, indices: tuple[int, ...]) -> None:
         self.dataset_factory = dataset_factory
+        self._indices = indices
+
+    def iter_indices(self) -> Iterator[int]:
+        return iter(self._indices)
 
 
 class FakeFilteredResult:
@@ -61,6 +66,7 @@ class FakeFilteredResult:
         base_count: int = 0,
         samples_per_second: float = 0.0,
         selected_factory: object | None = None,
+        indices: tuple[int, ...] = (),
     ) -> None:
         self.counts = dict(counts)
         self.labels = labels
@@ -74,14 +80,18 @@ class FakeFilteredResult:
         )
         self._metrics = metrics
         self._selected_factory = selected_factory
+        self._indices = indices
         self.selected_calls: list[tuple[str, ...]] = []
 
     def iter_metrics(self) -> Iterator[Mapping[str, Any]]:
         return iter(self._metrics)
 
+    def iter_indices(self) -> Iterator[int]:
+        return iter(self._indices)
+
     def select_by(self, *labels: str) -> FakeSelection:
         self.selected_calls.append(labels)
-        return FakeSelection(self._selected_factory)
+        return FakeSelection(self._selected_factory, self._indices)
 
 
 class FakeRule:
@@ -473,3 +483,94 @@ def test_speech_translation_filter_chains_factories_and_writes_stage_reports(
     assert summaries[1]["base_count"] == 3
     assert summaries[1]["samples_per_second"] == 0.75
     assert summaries[1]["preview"] == [{"index": 0, "label": "accept"}]
+
+
+def test_speech_translation_publish_selection_uses_final_indices(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "wmt19_tts"
+    DatasetWriter(
+        root / "base",
+        dataset_id="workspace-wmt19-filter-publish",
+        split="dev",
+    ).write([_text_sample(f"sample-{index}") for index in range(4)])
+    source_factory = object()
+    translation_selected_factory = object()
+    speech_selected_factory = object()
+
+    def store_factory(root_arg: Path | None, split: str) -> object:
+        assert root_arg == root
+        assert split == "dev"
+        return source_factory
+
+    translation_result = FakeFilteredResult(
+        counts={"accept": 3, "reject": 1},
+        labels=("accept", "reject"),
+        cache_path=tmp_path / "translation-cache",
+        metrics_path=tmp_path / "translation-cache" / "metrics.parquet",
+        logs_dir=tmp_path / "translation-cache" / "logs",
+        base_count=4,
+        metrics=(),
+        selected_factory=translation_selected_factory,
+        indices=(0, 1, 2),
+    )
+    speech_result = FakeFilteredResult(
+        counts={"accept": 2, "reject": 1},
+        labels=("accept", "reject"),
+        cache_path=tmp_path / "speech-cache",
+        metrics_path=None,
+        logs_dir=tmp_path / "speech-cache" / "logs",
+        base_count=3,
+        metrics=(),
+        selected_factory=speech_selected_factory,
+        indices=(0, 2),
+    )
+    _install_fake_rule(
+        monkeypatch,
+        speech_translation_filter,
+        [translation_result, speech_result],
+    )
+    monkeypatch.setattr(speech_translation_filter, "StoreFactory", store_factory)
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.setenv("ANYTRAIN_WHISPER_ROOT", str(tmp_path / "whisper"))
+
+    args = speech_translation_filter.parse_args(
+        [
+            "--root",
+            str(root),
+            "--split",
+            "dev",
+            "--publish-revision",
+            "speech_translation_v1",
+        ]
+    )
+    config = speech_translation_filter.config_from_args(args)
+
+    stages, final = speech_translation_filter.apply_filters_with_final(config)
+    summary = speech_translation_filter.publish_selection(config, stages, final)
+    manifest, indices = selection_artifact.read(
+        root,
+        store_dir="base",
+        revision="speech_translation_v1",
+        split="dev",
+    )
+
+    assert indices == (0, 2)
+    assert summary["revision"] == "speech_translation_v1"
+    assert summary["store_dir"] == "base"
+    assert summary["split"] == "dev"
+    assert summary["count"] == 2
+    assert Path(cast(str, summary["path"])).is_dir()
+    assert manifest["policy"]["task"] == "speech_translation"
+    assert manifest["policy"]["order"] == ["translation", "speech"]
+    assert manifest["policy"]["final"] == {
+        "stage": "speech",
+        "selected_labels": ["accept"],
+        "selected_count": 2,
+    }
+    assert manifest["store"]["sample_count"] == 4
+
+
+def _text_sample(text: str) -> dict[tuple[Role, Modality], TextItem]:
+    return {(Role.DEFAULT, Modality.TEXT): TextItem(views={TextView.TEXT: text})}

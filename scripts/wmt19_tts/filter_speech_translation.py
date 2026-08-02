@@ -11,7 +11,7 @@ import argparse
 import json
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import auto
 from pathlib import Path
@@ -22,6 +22,7 @@ from anydataset.filter import FilterApplyReport, FilterApplyResult, FilteredData
 
 from scripts.wmt19_tts import filter_speech as speech_filter
 from scripts.wmt19_tts import filter_translation as translation_filter
+from scripts.wmt19_tts import selection
 from scripts.wmt19_tts.io import preview_metrics, write_json, write_metrics_jsonl
 from scripts.wmt19_tts.store import StoreFactory, resolve_root
 from zhuyin._compat import StrEnum
@@ -61,6 +62,8 @@ class SpeechTranslationConfig:
     speech_write_workers: int
     speech_write_prefetch: int | None
     speech_quality_factory: speech_filter.SpeechQualityFactory
+    publish_revision: str | None
+    publish_store_dir: str
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -71,23 +74,33 @@ def main(argv: Sequence[str] | None = None) -> None:
         config.reports_dir.mkdir(parents=True, exist_ok=True)
 
         started_at = time.perf_counter()
-        stages = apply_filters(config)
+        stages, final = apply_filters_with_final(config)
         summary = {
             "config": run_config(config),
             "stages": stages,
             "final": stages[-1],
             "seconds": time.perf_counter() - started_at,
         }
+        if config.publish_revision is not None:
+            summary["selection"] = publish_selection(config, stages, final)
         write_json(config.reports_dir / "summary.json", summary)
         print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
 
 def apply_filters(config: SpeechTranslationConfig) -> list[dict[str, Any]]:
+    summaries, _final = apply_filters_with_final(config)
+    return summaries
+
+
+def apply_filters_with_final(
+    config: SpeechTranslationConfig,
+) -> tuple[list[dict[str, Any]], FilteredDataset]:
     factory: Any = StoreFactory(
         config.root if config.root_explicit else None,
         config.split,
     )
     summaries: list[dict[str, Any]] = []
+    final: FilteredDataset | None = None
     for stage in config.order:
         if stage is Stage.TRANSLATION:
             started_at = time.perf_counter()
@@ -101,7 +114,9 @@ def apply_filters(config: SpeechTranslationConfig) -> list[dict[str, Any]]:
                     seconds=time.perf_counter() - started_at,
                 )
             )
-            factory = result.select_by(*config.translation_labels).dataset_factory
+            selected = result.select_by(*config.translation_labels)
+            final = selected
+            factory = selected.dataset_factory
         if stage is Stage.SPEECH:
             started_at = time.perf_counter()
             applied = apply_speech_stage(config, factory)
@@ -114,8 +129,42 @@ def apply_filters(config: SpeechTranslationConfig) -> list[dict[str, Any]]:
                     seconds=time.perf_counter() - started_at,
                 )
             )
-            factory = result.select_by("accept").dataset_factory
-    return summaries
+            selected = result.select_by("accept")
+            final = selected
+            factory = selected.dataset_factory
+    if final is None:
+        raise RuntimeError("speech-translation filter did not run any stages.")
+    return summaries, final
+
+
+def publish_selection(
+    config: SpeechTranslationConfig,
+    stages: Sequence[Mapping[str, Any]],
+    dataset: FilteredDataset,
+) -> dict[str, Any]:
+    """Publish the final chained filter result as an immutable store selection."""
+
+    if config.publish_revision is None:
+        raise ValueError("publish revision is unset.")
+    indices = tuple(dataset.iter_indices())
+    selected_count = int(stages[-1]["selected_count"])
+    if len(indices) != selected_count:
+        raise ValueError("published selection index count does not match final summary.")
+    output = selection.publish(
+        config.root,
+        store_dir=config.publish_store_dir,
+        revision=config.publish_revision,
+        split=config.split,
+        indices=indices,
+        policy=selection_policy(config, stages),
+    )
+    return {
+        "revision": config.publish_revision,
+        "store_dir": config.publish_store_dir,
+        "split": config.split,
+        "count": selected_count,
+        "path": str(output),
+    }
 
 
 def apply_translation_stage(
@@ -281,6 +330,8 @@ def config_from_args(args: argparse.Namespace) -> SpeechTranslationConfig:
             min_peak_amplitude=args.min_peak_amplitude,
             min_bleu=args.min_bleu,
         ),
+        publish_revision=args.publish_revision,
+        publish_store_dir=args.publish_store_dir,
     )
 
 
@@ -344,6 +395,49 @@ def run_config(config: SpeechTranslationConfig) -> dict[str, Any]:
     }
 
 
+def selection_policy(
+    config: SpeechTranslationConfig,
+    stages: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Return the path-neutral policy stored with a published selection."""
+
+    return {
+        "task": "speech_translation",
+        "order": [stage.value for stage in config.order],
+        "translation": {
+            "rule_name": config.translation_rule_name,
+            "selected_labels": list(config.translation_labels),
+            "source_lang": config.translation_quality_factory.source_lang.value,
+            "target_lang": config.translation_quality_factory.target_lang.value,
+            "thresholds": {
+                "review_min_ratio": config.translation_quality_factory.review_min_ratio,
+                "review_max_ratio": config.translation_quality_factory.review_max_ratio,
+                "reject_min_ratio": config.translation_quality_factory.reject_min_ratio,
+                "reject_max_ratio": config.translation_quality_factory.reject_max_ratio,
+                "min_identical_script_chars": config.translation_quality_factory.min_identical_script_chars,
+            },
+        },
+        "speech": {
+            "rule_name": config.speech_rule_name,
+            "selected_labels": ["accept"],
+            "whisper_model": config.speech_quality_factory.whisper_model,
+            "thresholds": {
+                "min_utmos": config.speech_quality_factory.min_utmos,
+                "max_wer": config.speech_quality_factory.max_wer,
+                "min_chrf": config.speech_quality_factory.min_chrf,
+                "max_seconds_per_text_unit": config.speech_quality_factory.max_seconds_per_text_unit,
+                "min_peak_amplitude": config.speech_quality_factory.min_peak_amplitude,
+                "min_bleu": config.speech_quality_factory.min_bleu,
+            },
+        },
+        "final": {
+            "stage": str(stages[-1]["name"]),
+            "selected_labels": list(stages[-1]["selected_labels"]),
+            "selected_count": int(stages[-1]["selected_count"]),
+        },
+    }
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Filter WMT19 zh-en TTS by chained translation and speech quality."
@@ -397,6 +491,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--speech-read-prefetch", dest="speech_read_prefetch", type=int)
     parser.add_argument("--speech-write-workers", type=int, default=1)
     parser.add_argument("--speech-write-prefetch", type=int)
+    parser.add_argument(
+        "--publish-revision",
+        help=(
+            "publish the final selected indices under root/selections; "
+            "for example speech_translation_v1"
+        ),
+    )
+    parser.add_argument("--publish-store-dir", default="base")
     return parser.parse_args(argv)
 
 
