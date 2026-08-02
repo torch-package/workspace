@@ -124,15 +124,17 @@ workspace/notebooks/datasets/wmt19_tts.ipynb
 
 ## Store schema
 
-标准 `base/` 和 codec view 只接受 anydataset store schema v2。当前 prepare 流程通过
-`DatasetWriter` 直接生成 v2；loader 遇到 v1 会明确报错，不在读取或训练过程中自动迁移，
-也不回退到旧 schema。这样不会把长时间复制或半成品发布隐藏在数据读取副作用里。
+标准 `base/` 和 codec view 只接受 provenance-capable 的 anydataset store schema v3。
+filter cache identity 依赖 store provenance；schema v2 缺少 provenance，不能作为
+speech / translation / speech-translation filter 的输入，也不通过 `legacy_policy="allow"`
+绕过。loader 遇到 v1/v2 会明确报错，不在读取、过滤或训练过程中自动迁移，也不回退到旧
+schema。这样不会把长时间复制、半成品发布或不完整 cache identity 隐藏在数据读取副作用里。
 
-存量 v1 store 使用 anydataset 的离线迁移入口生成独立副本：
+存量 v1 store 可以使用 anydataset 的离线迁移入口生成独立 v3 副本：
 
 ```bash
 ROOT=$STATIC_HOME/datasets/wmt19_tts
-STAGING=$STATIC_HOME/datasets/wmt19_tts-schema-v2-staging
+STAGING=$STATIC_HOME/datasets/wmt19_tts-schema-v3-staging
 
 PYTHONPATH=../third_party/anydataset/src \
 python -m anydataset.store.maintenance migrate \
@@ -141,12 +143,12 @@ python -m anydataset.store.maintenance migrate \
 
 迁移期间冻结源 store 的 writer，并预留至少一份源 store 的额外空间。迁移完成后，在 staging
 root 下只读引用对应 codec view，用 `moss_tts.waveform(root=...).load()` 和 `moss_tts.codec(..., root=...).load()`
-验收 manifest、sample count 和真实 payload。验收通过后在同一文件系统内将原 `base/` 改名为
-回滚副本，再把 v2 目录改名为稳定的 `base/`；默认入口复验通过前不要删除回滚副本。
+验收 manifest、sample count、provenance 和真实 payload。验收通过后在同一文件系统内将原
+`base/` 改名为回滚副本，再把 v3 目录改名为稳定的 `base/`；默认入口和 filter smoke 复验通过前
+不要删除回滚副本。
 
-复旦 canonical `base/` 已于 2026-07-22 从 v1 迁移到 v2。1000 条 base/LongCat 样本在切换
-前后均通过真实 loader 全量反序列化，默认 speech DataModule collate 和两步 GPU smoke 通过；
-原 v1 store 暂时保留在 `base-schema-v1-backup-20260722/`。
+schema v2 不能安全补迁到 v3：缺失的 provenance 无法从 payload 反推出可信来源。遇到 v2 时
+应重新运行 prepare 物化 v3 store，而不是补兼容逻辑或静默放行 legacy 输入。
 
 ## 合成 TTS
 
