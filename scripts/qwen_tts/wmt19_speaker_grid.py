@@ -22,20 +22,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from ._qwen_tts_speech import QWEN_AUDIO_FORMATS, QwenProviderFactory
-    from ._wmt19_tts_io import Stage, is_ready_store, ready_stage, store_sample_count, write_json
-    from ._wmt19_tts_io import stage as new_stage
-    from ._wmt19_tts_store import StoreFactory, resolve_root
-else:
-    from _qwen_tts_speech import QWEN_AUDIO_FORMATS, QwenProviderFactory
-    from _wmt19_tts_io import Stage, is_ready_store, ready_stage, store_sample_count, write_json
-    from _wmt19_tts_io import stage as new_stage
-    from _wmt19_tts_store import StoreFactory, resolve_root
 from anydataset.dataset import MapStyleABC
 from anydataset.store import ModalityMaterializer
 from anydataset.types import Lang, Modality, Role, Sample, TextItem, TextMeta, TextReq, TextView
 
+from scripts.qwen_tts.speech import QWEN_AUDIO_FORMATS, QwenProviderFactory
+from scripts.wmt19_tts.io import (
+    Stage,
+    is_ready_store,
+    ready_stage,
+    store_sample_count,
+    write_json,
+)
+from scripts.wmt19_tts.io import stage as new_stage
+from scripts.wmt19_tts.store import StoreFactory, resolve_root
 from zhuyin.datasets.qwen_tts_grid import (
     speaker_grid_manifest_path,
     speaker_grid_root,

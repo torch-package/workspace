@@ -18,31 +18,6 @@ from pathlib import Path
 from typing import Any, cast
 
 import torch
-
-if __package__:
-    from ._wmt19_tts_io import (
-        Stage,
-        is_ready_store,
-        ready_stage,
-        store_sample_count,
-        write_json,
-    )
-    from ._wmt19_tts_io import (
-        stage as new_stage,
-    )
-    from ._wmt19_tts_store import resolve_root
-else:
-    from _wmt19_tts_io import (
-        Stage,
-        is_ready_store,
-        ready_stage,
-        store_sample_count,
-        write_json,
-    )
-    from _wmt19_tts_io import (
-        stage as new_stage,
-    )
-    from _wmt19_tts_store import resolve_root
 from anydataset import AnyDataset, Preset
 from anydataset.dataset import MapStyleABC
 from anydataset.provider.moss_tts import MossTTSProvider
@@ -61,6 +36,17 @@ from anydataset.types import (
 )
 from anytrain.tts import TTSOptions
 
+from scripts.wmt19_tts.io import (
+    Stage,
+    is_ready_store,
+    ready_stage,
+    store_sample_count,
+    write_json,
+)
+from scripts.wmt19_tts.io import (
+    stage as new_stage,
+)
+from scripts.wmt19_tts.store import resolve_root
 from zhuyin.datasets.wmt19.moss_tts import WMT19_TTS
 from zhuyin.env import context, static_home
 

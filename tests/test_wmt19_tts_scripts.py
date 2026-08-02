@@ -7,13 +7,15 @@ import pytest
 import torch
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample, TextItem, TextView
 
-from scripts import _filter_wmt19_tts_speech as speech_filter
-from scripts import _filter_wmt19_tts_speech_translation as speech_translation_filter
-from scripts import _filter_wmt19_tts_translation as translation_filter
-from scripts import _prepare_wmt19_tts_codec as codec_prepare
-from scripts import _prepare_wmt19_tts_longcat as longcat_prepare
-from scripts import _wmt19_tts_store as wmt19_store
-from scripts import filter_wmt19_tts, prepare_wmt19_tts, prepare_wmt19_tts_codec_view
+from scripts.wmt19_tts import codec_view as prepare_wmt19_tts_codec_view
+from scripts.wmt19_tts import filter as filter_wmt19_tts
+from scripts.wmt19_tts import filter_speech as speech_filter
+from scripts.wmt19_tts import filter_speech_translation as speech_translation_filter
+from scripts.wmt19_tts import filter_translation as translation_filter
+from scripts.wmt19_tts import prepare as prepare_wmt19_tts
+from scripts.wmt19_tts import prepare_codec as codec_prepare
+from scripts.wmt19_tts import prepare_longcat as longcat_prepare
+from scripts.wmt19_tts import store as wmt19_store
 
 tts_prepare = prepare_wmt19_tts
 

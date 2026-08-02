@@ -15,17 +15,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from ._wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
-    from ._wmt19_tts_store import StoreFactory, resolve_root
-else:
-    from _wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
-    from _wmt19_tts_store import StoreFactory, resolve_root
 from anydataset import FilterRule
 from anydataset.filter import FilterApplyReport
 from anydataset.quality.speech import SpeechQuality, SpeechQualityProfile
 from anytrain.evaluator.speech import SpeechEvaluator, UTMOSEvaluator, WhisperASREvaluator
 
+from scripts.wmt19_tts.io import preview_metrics, write_json, write_metrics_jsonl
+from scripts.wmt19_tts.store import StoreFactory, resolve_root
 from zhuyin.env import context, static_home
 
 

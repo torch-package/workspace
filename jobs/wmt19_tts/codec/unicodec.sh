@@ -6,4 +6,4 @@ source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 cd "$WORKSPACE_ROOT"
 
-"${UNICODEC_PYTHON:-$WORKSPACE_PYTHON}" scripts/prepare_wmt19_tts_codec_view.py unicodec "$@"
+"${UNICODEC_PYTHON:-$WORKSPACE_PYTHON}" -m scripts.wmt19_tts.codec_view unicodec "$@"

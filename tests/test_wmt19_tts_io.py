@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import _wmt19_tts_io as io
+from scripts.wmt19_tts import io
 
 
 @dataclass(frozen=True)

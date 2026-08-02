@@ -9,7 +9,7 @@ export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1}"
 
 cd "$WORKSPACE_ROOT"
 
-"$WORKSPACE_PYTHON" scripts/prepare_wmt19_qwen_tts_speaker_grid.py \
+"$WORKSPACE_PYTHON" -m scripts.qwen_tts.wmt19_speaker_grid \
   --offset "$QWEN_TTS_SPEAKER_GRID_OFFSET" \
   --limit "$QWEN_TTS_SPEAKER_GRID_LIMIT" \
   --speaker-id "${WMT19_QWEN_TTS_SPEAKER_A:-vivian}" \

@@ -9,7 +9,7 @@ from anydataset.store import DatasetWriter
 from anydataset.store.reader import read_store_dataset
 from anydataset.types import AudioItem, AudioMeta, AudioView, Modality, Role
 
-from scripts import migrate_store_audio_duration as migration
+from scripts.store import audio_duration as migration
 
 
 @pytest.fixture(autouse=True)

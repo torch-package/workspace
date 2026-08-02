@@ -6,4 +6,4 @@ source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 cd "$WORKSPACE_ROOT"
 
-"$WORKSPACE_PYTHON" scripts/filter_wmt19_tts.py translation "$@"
+"$WORKSPACE_PYTHON" -m scripts.wmt19_tts.filter translation "$@"

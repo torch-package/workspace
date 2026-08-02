@@ -6,4 +6,4 @@ source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 cd "$WORKSPACE_ROOT"
 
-"$WORKSPACE_PYTHON" scripts/prepare_wmt19_tts_bpe.py "$@"
+"$WORKSPACE_PYTHON" -m scripts.wmt19_tts.bpe "$@"

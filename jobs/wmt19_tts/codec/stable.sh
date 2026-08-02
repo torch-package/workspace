@@ -6,6 +6,6 @@ source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 cd "$WORKSPACE_ROOT"
 
-"${STABLE_CODEC_PYTHON:-$WORKSPACE_PYTHON}" scripts/prepare_wmt19_tts_codec_view.py stable \
+"${STABLE_CODEC_PYTHON:-$WORKSPACE_PYTHON}" -m scripts.wmt19_tts.codec_view stable \
   --posthoc-bottleneck 1x46656_400bps \
   "$@"

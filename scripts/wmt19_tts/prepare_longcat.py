@@ -9,15 +9,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-if __package__:
-    from ._wmt19_tts_codec import prepare_longcat
-    from ._wmt19_tts_io import write_json
-    from ._wmt19_tts_store import resolve_root
-else:
-    from _wmt19_tts_codec import prepare_longcat
-    from _wmt19_tts_io import write_json
-    from _wmt19_tts_store import resolve_root
-
+from scripts.wmt19_tts.codec import prepare_longcat
+from scripts.wmt19_tts.io import write_json
+from scripts.wmt19_tts.store import resolve_root
 from zhuyin.env import context
 
 

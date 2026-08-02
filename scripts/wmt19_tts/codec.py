@@ -12,24 +12,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-if __package__:
-    from ._wmt19_tts_io import (
-        Stage,
-        is_ready_store,
-        ready_stage,
-        stage,
-        store_sample_count,
-    )
-    from ._wmt19_tts_store import StoreFactory
-else:
-    from _wmt19_tts_io import (
-        Stage,
-        is_ready_store,
-        ready_stage,
-        stage,
-        store_sample_count,
-    )
-    from _wmt19_tts_store import StoreFactory
 from anydataset.provider.codec import CodecProvider
 from anydataset.store import ViewMaterializer
 from anydataset.types import (
@@ -41,6 +23,14 @@ from anydataset.types import (
     TextView,
 )
 
+from scripts.wmt19_tts.io import (
+    Stage,
+    is_ready_store,
+    ready_stage,
+    stage,
+    store_sample_count,
+)
+from scripts.wmt19_tts.store import StoreFactory
 from zhuyin.datasets.wmt19.moss_tts import (
     DEFAULT_STABLE_QUANTIZER,
     StableQuantizer,

@@ -51,7 +51,7 @@ explicit = reject_replace(
 | `None`（显式） | — | 完整 store，跳过 location 默认 | 构建 / 审计 |
 | 省略 `filter` | — | location 默认；未配置则 warning 点名 location | Fudan → `"speech_translation_v1"` |
 
-主力质量筛选仍走 `scripts/filter_wmt19_tts.py` 物化 indices（目录仍叫
+主力质量筛选仍走 `scripts.wmt19_tts.filter` 物化 indices（目录仍叫
 `selections/`）。在线过滤只读已物化 `Sample` 上的廉价 meta（例如
 `AudioMeta.DURATION`），缺 meta 直接报错，不静默解码 waveform。拒绝率显著高于约
 5% 时应做成新 offline revision，而不是加大 online buffer。
@@ -154,7 +154,7 @@ WMT19 TTS 生成脚本位于 workspace：
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
-python scripts/prepare_wmt19_tts.py
+python -m scripts.wmt19_tts.prepare
 ```
 
 默认输出到 `$STATIC_HOME/datasets/wmt19_tts`。其中 `base` 是 source/target 文本和
@@ -191,7 +191,7 @@ LongCat 编码脚本消费 `base`，写出供 `moss_tts.codec(moss_tts.Codec.LON
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
-python scripts/prepare_wmt19_tts_codec_view.py longcat
+python -m scripts.wmt19_tts.codec_view longcat
 ```
 
 可提交任务入口是：
@@ -209,7 +209,7 @@ source/target 文本及语言信息，codes 使用统一的 `[frame, codebook]` 
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
-python scripts/prepare_wmt19_tts_codec_view.py dac
+python -m scripts.wmt19_tts.codec_view dac
 ```
 
 离线使用已有 checkpoint 时传 `--local-files-only`，需要其它官方配置时传
@@ -228,14 +228,14 @@ Stable Codec 脚本消费 `base`，默认使用 posthoc FSQ preset
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
-python scripts/prepare_wmt19_tts_codec_view.py stable
+python -m scripts.wmt19_tts.codec_view stable
 ```
 
 支持的其他 posthoc preset 可通过 `--posthoc-bottleneck` 显式选择，每个 preset
 使用独立 sibling store：
 
 ```bash
-python scripts/prepare_wmt19_tts_codec_view.py stable \
+python -m scripts.wmt19_tts.codec_view stable \
   --posthoc-bottleneck 2x15625_700bps
 ```
 
@@ -267,7 +267,7 @@ UniCodec 脚本消费 `base`，写出供 `moss_tts.unicodec().load()` 读取的 
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
-python scripts/prepare_wmt19_tts_codec_view.py unicodec
+python -m scripts.wmt19_tts.codec_view unicodec
 ```
 
 可提交任务入口是：
@@ -285,7 +285,7 @@ jobs/wmt19_tts/codec/unicodec.sh
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
-python scripts/filter_wmt19_tts.py speech
+python -m scripts.wmt19_tts.filter speech
 ```
 
 输出写到 `$STATIC_HOME/datasets/wmt19_tts/reports/speech_filter_summary.json` 和
@@ -300,7 +300,7 @@ jobs/wmt19_tts/filter/speech.sh
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
-python scripts/filter_wmt19_tts.py translation
+python -m scripts.wmt19_tts.filter translation
 ```
 
 输出写到 `$STATIC_HOME/datasets/wmt19_tts/reports/translation_filter_summary.json` 和
@@ -315,7 +315,7 @@ jobs/wmt19_tts/filter/translation.sh
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
-python scripts/filter_wmt19_tts.py speech-translation
+python -m scripts.wmt19_tts.filter speech-translation
 ```
 
 组合报告写到 `$STATIC_HOME/datasets/wmt19_tts/reports/speech_translation/`，其中
@@ -339,7 +339,7 @@ semantic code，其余 codebook 是 acoustic code。标准 store 的旧物理 di
 
 ```bash
 PYTHONPATH=src:../third_party/anytrain/src:../third_party/anydataset/src \
-python scripts/prepare_wmt19_tts_bpe.py
+python -m scripts.wmt19_tts.bpe
 ```
 
 可提交任务入口是：
@@ -362,7 +362,7 @@ jobs/wmt19_tts/bpe/longcat.sh
 
 ```bash
 PYTHONPATH=src:../third_party/anytrain/src:../third_party/anydataset/src \
-python scripts/prepare_wmt19_tts_bpe.py --sample-limit 1000
+python -m scripts.wmt19_tts.bpe --sample-limit 1000
 ```
 
 Stable Codec BPE
@@ -385,22 +385,22 @@ The default artifact is
 store 直接用采样点数和采样率计算秒数：
 
 ```bash
-python scripts/migrate_store_audio_duration.py waveform \
+python -m scripts.store.audio_duration waveform \
   "$STATIC_HOME/datasets/wmt19_tts/base"
 ```
 
 codec store 使用已有 frame 数和固定 frame rate 计算秒数，迁移过程不加载 codec 模型：
 
 ```bash
-python scripts/migrate_store_audio_duration.py codec \
+python -m scripts.store.audio_duration codec \
   "$STATIC_HOME/datasets/wmt19_tts/longcat" \
   --codec longcat
 
-python scripts/migrate_store_audio_duration.py codec \
+python -m scripts.store.audio_duration codec \
   "$STATIC_HOME/datasets/wmt19_tts/stable-1x46656_400bps" \
   --codec stable
 
-python scripts/migrate_store_audio_duration.py codec \
+python -m scripts.store.audio_duration codec \
   "$STATIC_HOME/datasets/wmt19_tts/unicodec" \
   --codec unicodec
 ```

@@ -23,16 +23,22 @@ src/zhuyin/
     _codec_bpe_artifact.py       # BPE 训练默认值和 artifact 命名
     codec_bpe.py                 # tokenizer artifact 定位与加载
 scripts/
-  prepare_wmt19_tts.py           # WMT19 TTS waveform store 入口
-  prepare_wmt19_tts_codec_view.py # WMT19 codec view 统一入口：longcat/dac/stable/unicodec
-  prepare_qwen_tts_codec_view.py # Qwen speaker-grid LongCat/BiCodec 视图
-  prepare_wmt19_tts_bpe.py       # WMT19 LongCat / Stable Codec BPE 入口
-  filter_wmt19_tts.py            # WMT19 过滤任务统一入口：speech/translation/speech-translation
-  _wmt19_tts_codec.py            # LongCat / DAC / Stable Codec / UniCodec view 生成 workflow
-  _wmt19_tts_io.py               # store 状态和报告 IO
-  _wmt19_tts_store.py            # 标准 store dataset factory 和脚本 root 解析
-  _wmt19/qwen_tts.py            # 多 text-ref speaker assignment 与 Qwen TTS 物化 workflow
-  _*.py                          # 入口复用的私有 argparse、workflow 和 summary helper
+  wmt19_tts/
+    prepare.py                   # WMT19 TTS waveform store 入口
+    codec_view.py                # WMT19 codec view 统一入口：longcat/dac/stable/unicodec
+    bpe.py                       # WMT19 LongCat / Stable Codec BPE 入口
+    filter.py                    # WMT19 过滤任务统一入口：speech/translation/speech-translation
+    codec.py                     # LongCat / DAC / Stable Codec / UniCodec view 生成 workflow
+    io.py                        # store 状态和报告 IO
+    store.py                     # 标准 store dataset factory 和脚本 root 解析
+  qwen_tts/
+    speaker_grid.py              # 独立 Qwen TTS speaker-grid smoke 入口
+    wmt19_speaker_grid.py        # WMT19 text × Qwen speaker-grid 物化入口
+    codec_view.py                # Qwen speaker-grid LongCat/BiCodec 视图
+    speech.py                    # 多 text-ref speaker assignment 与 Qwen TTS 物化 workflow
+  store/
+    audio_duration.py            # store audio duration metadata 迁移
+    longcat_view.py              # 通用 prepared audio store LongCat 视图
 jobs/
   env.sh                         # 共享 runtime 环境解析：LOCATION、Python、cache、resource 默认值
   location.sh                    # 按 marker 自动推断 location，优先级 us > hz > fudan
@@ -160,7 +166,7 @@ source index 和 role，不接受调用方重复传入 speaker ids。返回的 `
 waveform 和 codec view 返回相同 grid 类型，差异只在可读取的 `AudioItem.views`。
 
 通用 speaker assignment 属于 `anydataset.dataset`；Qwen 物化组合位于
-`scripts/_wmt19/qwen_tts.py`。完整契约见
+`scripts.qwen_tts.speech`。完整契约见
 [docs/datasets/qwen_tts_speech.md](datasets/qwen_tts_speech.md)。
 
 ### Tokenizer Artifacts
@@ -185,16 +191,17 @@ artifact 名的转换属于 BPE 训练服务，不暴露给普通加载方。这
 
 ## Script Workflows
 
-WMT19 TTS 的 prepare、codec、filter 和 BPE 规则放在 `scripts/` 私有模块中。`src`
+WMT19 TTS 的 prepare、codec、filter 和 BPE 规则放在 `scripts.wmt19_tts` 模块组中。`src`
 只提供稳定 loader、路径解析和对象契约，不承接数据构建、过滤、模型推理或报告写入规则。
 
 脚本层可以依赖 `anydataset` 和 `anytrain` 的公开接口，也可以依赖 `src` 的公开入口来拿到
 具体逻辑对象。与 WMT19 资产布局、report 命名、物化顺序或筛选阈值相关的抽象优先放在
-`scripts/_*.py`，不要反向塞进 `src/zhuyin/datasets/`。
+`scripts.wmt19_tts` 的 helper 模块中，不要反向塞进 `src/zhuyin/datasets/`。
 
 公开 prepare 脚本按 TTS、codec-view 和 BPE 三件事分开；codec-view 内部再用子命令选择
 LongCat、DAC、Stable Codec 或 UniCodec。同一件事不再保留多个 location-neutral Python
-入口。私有 helper 使用 `_` 前缀，只供公开入口和测试复用。
+入口。脚本按资源族分组，job 和文档使用 `python -m scripts.<family>.<entry>` 调用，不保留
+旧根层脚本兼容入口。
 
 公开脚本入口负责：
 
@@ -202,7 +209,7 @@ LongCat、DAC、Stable Codec 或 UniCodec。同一件事不再保留多个 locat
 2. 把参数转换成 scripts 私有 workflow/helper 的严格类型参数。
 3. 调用 workflow 并打印或写出顶层 summary。
 
-重复的 store ready 检查、manifest 读取和 JSON/JSONL IO 放在 `_wmt19_tts_io.py`。业务规则
+重复的 store ready 检查、manifest 读取和 JSON/JSONL IO 放在 `scripts.wmt19_tts.io`。业务规则
 不放进 IO helper。新增结构优先使用 `TypedDict`、普通不可变值或简单 callable class；需要
 新增 dataclass 时按仓库约定先确认。
 
@@ -211,7 +218,7 @@ LongCat、DAC、Stable Codec 或 UniCodec。同一件事不再保留多个 locat
 job wrapper 按逻辑对象、处理阶段和运行变体组织，例如
 `jobs/wmt19_tts/codec/longcat.sh`。每个路径层级只表达当前位置缺失的信息，不重复父目录，
 也不镜像 `scripts/` 的完整实现名称。wrapper 从自身路径定位并 source 根
-`jobs/env.sh`，进入项目根目录，只调用一个真实 Python 脚本；命令末尾保留 `"$@"`。
+`jobs/env.sh`，进入项目根目录，只调用一个真实 Python 模块；命令末尾保留 `"$@"`。
 location profile 只定义路径 prefix 和 marker；共享 Python 环境、cache 和 workspace-owned
 资源默认值由 `jobs/env.sh` 持有。GPU 选择和训练 launcher 属于具体 job wrapper，不写进统一
 `scripts/`。

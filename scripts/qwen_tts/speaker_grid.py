@@ -14,14 +14,10 @@ from typing import Any
 import torch
 from anydataset.types import Modality, Role, Sample, TextItem, TextView
 
+from scripts.qwen_tts.speech import QWEN_AUDIO_FORMATS, materialize_qwen_tts_speaker_grid
 from zhuyin.datasets.qwen_tts_grid import speaker_grid_manifest_path
 from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.env import context, dynamic_home
-
-if __package__:
-    from ._qwen_tts_speech import QWEN_AUDIO_FORMATS, materialize_qwen_tts_speaker_grid
-else:
-    from _qwen_tts_speech import QWEN_AUDIO_FORMATS, materialize_qwen_tts_speaker_grid
 
 DEFAULT_TEXTS = (
     "你好，这是 Qwen TTS 多说话人数据集的第一个测试样本。",

@@ -10,23 +10,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
-if __package__:
-    from ._wmt19_tts_codec import (
-        prepare_dac,
-        prepare_stable_codec,
-        prepare_unicodec,
-    )
-    from ._wmt19_tts_io import Stage, write_json
-    from ._wmt19_tts_store import resolve_root
-else:
-    from _wmt19_tts_codec import (
-        prepare_dac,
-        prepare_stable_codec,
-        prepare_unicodec,
-    )
-    from _wmt19_tts_io import Stage, write_json
-    from _wmt19_tts_store import resolve_root
-
+from scripts.wmt19_tts.codec import (
+    prepare_dac,
+    prepare_stable_codec,
+    prepare_unicodec,
+)
+from scripts.wmt19_tts.io import Stage, write_json
+from scripts.wmt19_tts.store import resolve_root
 from zhuyin.datasets.wmt19.moss_tts import (
     DEFAULT_STABLE_QUANTIZER,
     StableQuantizer,

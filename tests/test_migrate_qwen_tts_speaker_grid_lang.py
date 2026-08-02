@@ -9,7 +9,7 @@ from anydataset.store import DatasetWriter
 from anydataset.store.reader import read_store_dataset
 from anydataset.types import Lang, Modality, Role, TextItem, TextMeta, TextView
 
-from scripts import migrate_qwen_tts_speaker_grid_lang as migration
+from scripts.qwen_tts import migrate_speaker_grid_lang as migration
 from zhuyin.datasets.qwen_tts_grid import speaker_grid_manifest_path
 
 

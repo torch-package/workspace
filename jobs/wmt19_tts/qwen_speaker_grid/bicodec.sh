@@ -7,7 +7,7 @@ source "${JOB_DIR}/env.sh"
 
 cd "$WORKSPACE_ROOT"
 
-"$WORKSPACE_PYTHON" scripts/prepare_qwen_tts_codec_view.py \
+"$WORKSPACE_PYTHON" -m scripts.qwen_tts.codec_view \
   --codec bicodec \
   --variant "$QWEN_TTS_SPEAKER_GRID_VARIANT" \
   --batch-size "${WMT19_QWEN_TTS_BICODEC_BATCH_SIZE:-8}" \

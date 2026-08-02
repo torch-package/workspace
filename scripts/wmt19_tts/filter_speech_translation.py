@@ -17,21 +17,13 @@ from enum import auto
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from . import _filter_wmt19_tts_speech as speech_filter
-    from . import _filter_wmt19_tts_translation as translation_filter
-else:
-    import _filter_wmt19_tts_speech as speech_filter
-    import _filter_wmt19_tts_translation as translation_filter
-if __package__:
-    from ._wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
-    from ._wmt19_tts_store import StoreFactory, resolve_root
-else:
-    from _wmt19_tts_io import preview_metrics, write_json, write_metrics_jsonl
-    from _wmt19_tts_store import StoreFactory, resolve_root
 from anydataset import FilterRule
 from anydataset.filter import FilterApplyReport, FilterApplyResult, FilteredDataset
 
+from scripts.wmt19_tts import filter_speech as speech_filter
+from scripts.wmt19_tts import filter_translation as translation_filter
+from scripts.wmt19_tts.io import preview_metrics, write_json, write_metrics_jsonl
+from scripts.wmt19_tts.store import StoreFactory, resolve_root
 from zhuyin._compat import StrEnum
 from zhuyin.env import context, static_home
 

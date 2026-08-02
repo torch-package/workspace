@@ -7,7 +7,7 @@ from typing import cast
 from anydataset.dataset import MapStyleABC
 from anydataset.types import Lang, Modality, Role, TextItem, TextMeta, TextView
 
-from scripts import prepare_wmt19_qwen_tts_speaker_grid as script
+from scripts.qwen_tts import wmt19_speaker_grid as script
 from zhuyin.datasets.qwen_tts_grid import (
     SPEAKER_GRID_DATASETS_HOME_ENV,
     speaker_grid_manifest_path,

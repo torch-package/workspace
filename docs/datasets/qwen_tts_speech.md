@@ -4,9 +4,9 @@ Qwen TTS speech 由四层独立能力组合：
 
 1. `anydataset.dataset` 给任意 map-style canonical dataset 的一个或多个 text item 增加
    `TextView.SPEAKERS`。
-2. `scripts._qwen_tts_speech` 选择参与 TTS 的 text references，并使用
+2. `scripts.qwen_tts.speech` 选择参与 TTS 的 text references，并使用
    `QwenTTSProvider` 和 `ModalityMaterializer` 生成同 role audio。
-3. `scripts/prepare_qwen_tts_codec_view.py` 从 prepared waveform store 物化完整 grid 的
+3. `scripts.qwen_tts.codec_view` 从 prepared waveform store 物化完整 grid 的
    codec audio view。
 4. `zhuyin.datasets.wmt19.qwen_tts` 用同一个 grid 接口读取 waveform 或 codec store。
 
@@ -22,7 +22,7 @@ text 指定 speaker：
 ```python
 from anydataset.dataset import SpeakerAssignment
 from anydataset.types import Modality, Role
-from scripts._qwen_tts_speech import materialize_qwen_tts_speech
+from scripts.qwen_tts.speech import materialize_qwen_tts_speech
 
 materialize_qwen_tts_speech(
     text_dataset_factory=text_dataset_factory,
@@ -49,7 +49,7 @@ text reference 不生成 audio。
 需要为每条 text 生成完整 speaker 集合时，使用 Qwen speaker-grid Cartesian workflow：
 
 ```python
-from scripts._qwen_tts_speech import materialize_qwen_tts_speaker_grid
+from scripts.qwen_tts.speech import materialize_qwen_tts_speaker_grid
 
 materialize_qwen_tts_speaker_grid(
     text_dataset_factory=text_dataset_factory,
@@ -77,7 +77,7 @@ workspace loader 只校验物理 store 中的 `TextMeta.LANG` 已存在且属于
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src \
-python scripts/migrate_qwen_tts_speaker_grid_lang.py /data/qwen_tts_speaker_grid
+python -m scripts.qwen_tts.migrate_speaker_grid_lang /data/qwen_tts_speaker_grid
 ```
 
 正式修改前可先加 `--dry-run` 查看待更新数量；默认会备份
@@ -196,7 +196,7 @@ codec 是同一逻辑 speaker grid 的另一个 audio view，不是独立 fixed-
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
-python scripts/prepare_qwen_tts_codec_view.py \
+python -m scripts.qwen_tts.codec_view \
   --codec bicodec \
   --input-root /data/wmt19_qwen_tts_speaker_grid/train_0_10000 \
   --output-root /data/wmt19_qwen_tts_speaker_grid_bicodec/train_0_10000

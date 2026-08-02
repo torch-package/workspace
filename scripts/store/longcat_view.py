@@ -10,29 +10,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from ._wmt19_tts_codec import LongCatFactory
-    from ._wmt19_tts_io import (
-        Stage,
-        is_ready_store,
-        ready_stage,
-        stage,
-        store_sample_count,
-        write_json,
-    )
-else:
-    from _wmt19_tts_codec import LongCatFactory
-    from _wmt19_tts_io import (
-        Stage,
-        is_ready_store,
-        ready_stage,
-        stage,
-        store_sample_count,
-        write_json,
-    )
 from anydataset import AnyDataset, Source, Spec
 from anydataset.store import ViewMaterializer
 from anydataset.types import Modality, Role, TextMeta, TextReq, TextView
+
+from scripts.wmt19_tts.codec import LongCatFactory
+from scripts.wmt19_tts.io import (
+    Stage,
+    is_ready_store,
+    ready_stage,
+    stage,
+    store_sample_count,
+    write_json,
+)
 
 
 @dataclass(frozen=True)

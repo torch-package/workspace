@@ -16,7 +16,7 @@ for chunk_index in $(seq 0 "$((WMT19_TTS_CHUNK_COUNT - 1))"); do
   if [[ -f "$chunk_dir/base/.ready" ]]; then
     continue
   fi
-  "$WMT19_TTS_PYTHON" scripts/prepare_wmt19_tts.py \
+  "$WMT19_TTS_PYTHON" -m scripts.wmt19_tts.prepare \
     --root "$chunk_dir" \
     --offset "$offset" \
     --limit "$WMT19_TTS_CHUNK_SIZE" \

@@ -49,10 +49,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def run_longcat(args: Sequence[str]) -> None:
-    if __package__:
-        from . import _prepare_wmt19_tts_longcat as longcat_prepare
-    else:
-        import _prepare_wmt19_tts_longcat as longcat_prepare
+    from scripts.wmt19_tts import prepare_longcat as longcat_prepare
 
     longcat_prepare.main(args)
 
@@ -70,10 +67,7 @@ def run_unicodec(args: Sequence[str]) -> None:
 
 
 def run_codec(codec: str, args: Sequence[str]) -> None:
-    if __package__:
-        from . import _prepare_wmt19_tts_codec as codec_prepare
-    else:
-        import _prepare_wmt19_tts_codec as codec_prepare
+    from scripts.wmt19_tts import prepare_codec as codec_prepare
 
     codec_prepare.main([codec, *args])
 

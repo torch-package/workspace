@@ -41,28 +41,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def run_speech(args: Sequence[str]) -> None:
-    if __package__:
-        from . import _filter_wmt19_tts_speech as speech_filter
-    else:
-        import _filter_wmt19_tts_speech as speech_filter
+    from scripts.wmt19_tts import filter_speech as speech_filter
 
     speech_filter.main(args)
 
 
 def run_translation(args: Sequence[str]) -> None:
-    if __package__:
-        from . import _filter_wmt19_tts_translation as translation_filter
-    else:
-        import _filter_wmt19_tts_translation as translation_filter
+    from scripts.wmt19_tts import filter_translation as translation_filter
 
     translation_filter.main(args)
 
 
 def run_speech_translation(args: Sequence[str]) -> None:
-    if __package__:
-        from . import _filter_wmt19_tts_speech_translation as speech_translation_filter
-    else:
-        import _filter_wmt19_tts_speech_translation as speech_translation_filter
+    from scripts.wmt19_tts import filter_speech_translation as speech_translation_filter
 
     speech_translation_filter.main(args)
 

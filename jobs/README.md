@@ -2,9 +2,9 @@
 
 `scripts/` contains the location-neutral Python entry points. WMT19 TTS prepare
 work is split into three public entries: TTS waveform materialization
-(`scripts/prepare_wmt19_tts.py`), codec-view materialization
-(`scripts/prepare_wmt19_tts_codec_view.py`), and BPE training
-(`scripts/prepare_wmt19_tts_bpe.py`). Jobs select subcommands where needed and
+(`scripts.wmt19_tts.prepare`), codec-view materialization
+(`scripts.wmt19_tts.codec_view`), and BPE training
+(`scripts.wmt19_tts.bpe`). Jobs select subcommands where needed and
 supply concrete launch defaults. `jobs/` contains location-neutral shell
 launchers grouped by logical resource, processing stage, and launch variant.
 Location profiles define path prefixes, `jobs/env.sh` resolves the actual

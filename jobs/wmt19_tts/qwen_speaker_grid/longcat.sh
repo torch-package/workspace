@@ -9,7 +9,7 @@ export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1}"
 
 cd "$WORKSPACE_ROOT"
 
-"$WORKSPACE_PYTHON" scripts/prepare_qwen_tts_codec_view.py \
+"$WORKSPACE_PYTHON" -m scripts.qwen_tts.codec_view \
   --codec longcat \
   --variant "$QWEN_TTS_SPEAKER_GRID_VARIANT" \
   --batch-size "${WMT19_QWEN_TTS_LONGCAT_BATCH_SIZE:-1}" \

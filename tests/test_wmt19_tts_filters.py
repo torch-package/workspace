@@ -11,9 +11,9 @@ from anydataset.filter import FilterDecision
 from anydataset.store import DatasetWriter
 from anydataset.types import AudioItem, AudioView, Modality, Role, TextItem, TextView
 
-from scripts import _filter_wmt19_tts_speech as speech_filter
-from scripts import _filter_wmt19_tts_speech_translation as speech_translation_filter
-from scripts import _filter_wmt19_tts_translation as translation_filter
+from scripts.wmt19_tts import filter_speech as speech_filter
+from scripts.wmt19_tts import filter_speech_translation as speech_translation_filter
+from scripts.wmt19_tts import filter_translation as translation_filter
 
 
 class FakeApplyReport:
