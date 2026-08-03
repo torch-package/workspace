@@ -214,14 +214,18 @@ TTS prepare 报告会同时写效率指标：`prepare_tts_summary.json` 的 `sta
 `stage.sample_metrics` 聚合 source synth、target synth、reference 准备和整条 paired
 sample 的耗时，逐进程明细写到 `reports/tts_sample_metrics/run-*/provider_*.jsonl`，
 provider load 事件写到同目录的 `events_*.jsonl`。GPU 采样默认每 5 秒一次，可用
-`--gpu-sample-interval` 调整。`stage.gpu.overall` 包含模型加载，
+`--gpu-sample-interval` 调整。`stage.gpu.overall` 包含模型加载和 materialization，
+但不包含随后不使用 GPU 的 snapshot 发布；`stage.sample_metrics.end_to_end_seconds`
+和 `stage.seconds` 则包含 snapshot，发布 snapshot 时另有 `snapshot_seconds`。
 `stage.gpu.generation` 只统计首条 paired sample 开始到最后一条合成结束之间的采样，
 `stage.gpu.materialization` 还包含 fragment writer 完成前的时间；效率排查至少同时看
 `sample_metrics.sample_pairs_per_materialization_second`、
 `sample_metrics.source_rtf`、`sample_metrics.target_rtf`、
 `sample_metrics.audio_seconds_per_materialization_second` 和
-`gpu.generation.utilization_gpu_percent.mean`。prepare 在 provider load、生成或写入阶段失败时，
-仍会把已经采集到的结构化指标写进 `reports/prepare_tts_failure.json` 后重新抛出异常。
+`gpu.generation.utilization_gpu_percent.mean`。`post_generation_materialization_seconds`
+表示最后一对样本合成完成后等待 writer/commit 收尾的时间，不代表与生成重叠的全部写入成本。
+prepare 在 provider load、source/target 生成、写入或 snapshot 阶段失败时，仍会把失败 phase、
+已完成的阶段耗时和 GPU 时间窗写进 `reports/prepare_tts_failure.json`，然后重新抛出原异常。
 
 ## 准备 LongCat
 

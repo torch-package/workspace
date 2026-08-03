@@ -123,7 +123,9 @@ class TTSPrepareConfig:
 
 
 def write_tts_store(config: TTSPrepareConfig) -> Stage:
-    if config.cleanup_work and (config.max_new_samples is not None or config.snapshot_only):
+    if config.cleanup_work and (
+        config.max_new_samples is not None or config.snapshot_only
+    ):
         raise ValueError("--cleanup-work requires a finalized TTS store.")
     if config.snapshot_only and config.max_new_samples is not None:
         raise ValueError("--snapshot-only does not generate new samples.")
@@ -161,7 +163,8 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
     if config.snapshot_only:
         if not is_ready_store(text_store):
             raise ValueError(
-                f"--snapshot-only requires an existing ready text store: {text_store}."
+                "--snapshot-only requires an existing ready text store: "
+                f"{text_store}."
             )
         validate_text_store(text_store, config)
         snapshot = materializer.snapshot(
@@ -199,6 +202,7 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
     previous_metrics_dir = os.environ.get(TTS_METRICS_DIR_ENV)
     os.environ[TTS_METRICS_DIR_ENV] = str(metrics_dir)
     gpu: GpuTelemetry | None = None
+    snapshot_seconds: float | None = None
     try:
         try:
             with gpu_monitor(
@@ -215,7 +219,7 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
                         finalize=config.max_new_samples is None,
                     )
                 except Exception as error:
-                    write_tts_event(
+                    write_tts_event_best_effort(
                         "materialization_failed",
                         {"error_type": type(error).__name__},
                     )
@@ -227,47 +231,61 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
             else:
                 os.environ[TTS_METRICS_DIR_ENV] = previous_metrics_dir
 
-        elapsed = time.perf_counter() - start
-        stage: Stage
+        stage_name: str
+        stage_path: Path
+        stage_sample_count: int
         if isinstance(result, MaterializationStatus):
             if config.snapshot_store is not None:
-                snapshot = materializer.snapshot(
-                    config.snapshot_store,
-                    dataset_factory=dataset_factory,
-                    provider_factory=provider_factory,
-                )
-                stage = new_stage(
-                    "tts-snapshot",
-                    snapshot,
-                    seconds=elapsed,
-                    sample_count=store_sample_count(snapshot),
-                )
+                snapshot_started_at = time.perf_counter()
+                try:
+                    snapshot = materializer.snapshot(
+                        config.snapshot_store,
+                        dataset_factory=dataset_factory,
+                        provider_factory=provider_factory,
+                    )
+                finally:
+                    snapshot_seconds = time.perf_counter() - snapshot_started_at
+                stage_name = "tts-snapshot"
+                stage_path = snapshot
+                stage_sample_count = store_sample_count(snapshot)
             else:
-                stage = {
-                    "name": "tts-progress",
-                    "path": str(result.output_dir),
-                    "reused": False,
-                    "seconds": elapsed,
-                    "sample_count": result.completed,
-                }
+                stage_name = "tts-progress"
+                stage_path = result.output_dir
+                stage_sample_count = result.completed
         else:
-            stage = new_stage(
-                "tts",
-                result,
-                seconds=elapsed,
-                sample_count=store_sample_count(result),
-            )
+            stage_name = "tts"
+            stage_path = result
+            stage_sample_count = store_sample_count(result)
+        if config.cleanup_work:
+            shutil.rmtree(work)
+        elapsed = time.perf_counter() - start
+        stage = new_stage(
+            stage_name,
+            stage_path,
+            seconds=elapsed,
+            sample_count=stage_sample_count,
+        )
         if gpu is None:
             raise RuntimeError("WMT19 TTS GPU telemetry did not initialize.")
         gpu_summary, sample_metrics = tts_efficiency_summary(gpu, metrics_dir)
+        sample_metrics = with_lifecycle_metrics(
+            sample_metrics,
+            end_to_end_seconds=elapsed,
+            snapshot_seconds=snapshot_seconds,
+        )
         stage = with_efficiency(stage, gpu_summary, sample_metrics)
-        if config.cleanup_work:
-            shutil.rmtree(work)
         return stage
     except Exception as error:
         if gpu is not None:
             try:
-                write_tts_failure_report(config, gpu, metrics_dir, error)
+                write_tts_failure_report(
+                    config,
+                    gpu,
+                    metrics_dir,
+                    error,
+                    end_to_end_seconds=time.perf_counter() - start,
+                    snapshot_seconds=snapshot_seconds,
+                )
             except Exception as report_error:
                 print(
                     f"failed to write WMT19 TTS failure telemetry: {report_error}",
@@ -323,17 +341,38 @@ class MossTTSSampleProvider:
         started_at = time.perf_counter()
         source_text = cast(TextItem, sample[Role.SOURCE, Modality.TEXT])
         target_text = cast(TextItem, sample[Role.TARGET, Modality.TEXT])
-        source_audio, source_seconds = self._timed_synthesize(
-            source_text.views[TextView.TEXT],
-            reference=None,
-        )
-        reference_start = time.perf_counter()
-        reference = reference_audio(source_audio, self.reference_seconds)
-        reference_prepare_seconds = time.perf_counter() - reference_start
-        target_audio, target_seconds = self._timed_synthesize(
-            target_text.views[TextView.TEXT],
-            reference=reference,
-        )
+        phase = "source"
+        source_seconds: float | None = None
+        reference_prepare_seconds: float | None = None
+        try:
+            source_audio, source_seconds = self._timed_synthesize(
+                source_text.views[TextView.TEXT],
+                reference=None,
+            )
+            phase = "reference"
+            reference_start = time.perf_counter()
+            reference = reference_audio(source_audio, self.reference_seconds)
+            reference_prepare_seconds = time.perf_counter() - reference_start
+            phase = "target"
+            target_audio, target_seconds = self._timed_synthesize(
+                target_text.views[TextView.TEXT],
+                reference=reference,
+            )
+        except Exception as error:
+            failure: dict[str, object] = {
+                "device": self.device,
+                "phase": phase,
+                "started_at_unix": started_at_unix,
+                "ended_at_unix": time.time(),
+                "seconds": time.perf_counter() - started_at,
+                "error_type": type(error).__name__,
+            }
+            if source_seconds is not None:
+                failure["source_seconds"] = source_seconds
+            if reference_prepare_seconds is not None:
+                failure["reference_prepare_seconds"] = reference_prepare_seconds
+            write_tts_event_best_effort("sample_failed", failure)
+            raise
         total_seconds = time.perf_counter() - started_at
         output: Sample = {
             (Role.SOURCE, Modality.TEXT): source_text,
@@ -384,7 +423,9 @@ class MossTTSSampleProvider:
             return
         path = Path(metrics_dir)
         path.mkdir(parents=True, exist_ok=True)
-        metric_path = path / (f"provider_{safe_segment(self.device)}_{os.getpid()}.jsonl")
+        metric_path = path / (
+            f"provider_{safe_segment(self.device)}_{os.getpid()}.jsonl"
+        )
         rows = [
             {
                 "process_id": os.getpid(),
@@ -427,7 +468,7 @@ class MossTTSFactory:
                 runtime_kwargs=tts_runtime_kwargs(self.config),
             )
         except Exception as error:
-            write_tts_event(
+            write_tts_event_best_effort(
                 "provider_load_failed",
                 {
                     "device": device,
@@ -487,7 +528,9 @@ def store_dataset(path: Path, split: str) -> AnyDataset:
 
 
 def tts_metrics_dir(config: TTSPrepareConfig) -> Path:
-    return config.reports_dir / "tts_sample_metrics" / (f"run-{int(time.time())}-{os.getpid()}")
+    return config.reports_dir / "tts_sample_metrics" / (
+        f"run-{int(time.time())}-{os.getpid()}"
+    )
 
 
 def with_efficiency(
@@ -540,8 +583,16 @@ def write_tts_failure_report(
     gpu: GpuTelemetry,
     metrics_dir: Path,
     error: Exception,
+    *,
+    end_to_end_seconds: float,
+    snapshot_seconds: float | None,
 ) -> None:
     gpu_summary, sample_metrics = tts_efficiency_summary(gpu, metrics_dir)
+    sample_metrics = with_lifecycle_metrics(
+        sample_metrics,
+        end_to_end_seconds=end_to_end_seconds,
+        snapshot_seconds=snapshot_seconds,
+    )
     write_json(
         config.reports_dir / "prepare_tts_failure.json",
         {
@@ -553,6 +604,31 @@ def write_tts_failure_report(
             "sample_metrics": sample_metrics,
         },
     )
+
+
+def with_lifecycle_metrics(
+    sample_metrics: dict[str, object],
+    *,
+    end_to_end_seconds: float,
+    snapshot_seconds: float | None,
+) -> dict[str, object]:
+    result = {
+        **sample_metrics,
+        "end_to_end_seconds": end_to_end_seconds,
+    }
+    if snapshot_seconds is not None:
+        result["snapshot_seconds"] = snapshot_seconds
+    sample_count = result.get("sample_count")
+    if (
+        isinstance(sample_count, int)
+        and not isinstance(sample_count, bool)
+        and sample_count > 0
+        and end_to_end_seconds > 0
+    ):
+        result["sample_pairs_per_end_to_end_second"] = (
+            sample_count / end_to_end_seconds
+        )
+    return result
 
 
 def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
@@ -589,6 +665,12 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
     provider_load_started = 0
     provider_load_completed = 0
     provider_load_failed = 0
+    failed_sample_started_timestamps: list[float] = []
+    failed_sample_ended_timestamps: list[float] = []
+    failed_sample_seconds: list[float] = []
+    failed_source_seconds: list[float] = []
+    failed_reference_prepare_seconds: list[float] = []
+    failed_sample_phases: dict[str, int] = {}
     materialization_ended_timestamps: list[float] = []
     sample_count = 0
     for file in sample_files:
@@ -668,6 +750,29 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
                         provider_devices.add(device)
                     provider_load_failed += 1
                     _append_number(provider_load_seconds, row.get("seconds"))
+                elif event == "sample_failed":
+                    _append_number(
+                        failed_sample_started_timestamps,
+                        row.get("started_at_unix"),
+                    )
+                    _append_number(
+                        failed_sample_ended_timestamps,
+                        row.get("ended_at_unix"),
+                    )
+                    _append_number(failed_sample_seconds, row.get("seconds"))
+                    _append_number(
+                        failed_source_seconds,
+                        row.get("source_seconds"),
+                    )
+                    _append_number(
+                        failed_reference_prepare_seconds,
+                        row.get("reference_prepare_seconds"),
+                    )
+                    phase = row.get("phase")
+                    if isinstance(phase, str):
+                        failed_sample_phases[phase] = (
+                            failed_sample_phases.get(phase, 0) + 1
+                        )
                 elif event in {"materialization_completed", "materialization_failed"}:
                     _append_number(
                         materialization_ended_timestamps,
@@ -687,6 +792,15 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
             "failed_count": provider_load_failed,
             "devices": sorted(provider_devices),
             "seconds": numeric_stats(provider_load_seconds),
+        },
+        "failed_sample_attempts": {
+            "count": len(failed_sample_ended_timestamps),
+            "phases": dict(sorted(failed_sample_phases.items())),
+            "seconds": numeric_stats(failed_sample_seconds),
+            "completed_source_seconds": numeric_stats(failed_source_seconds),
+            "completed_reference_prepare_seconds": numeric_stats(
+                failed_reference_prepare_seconds
+            ),
         },
     }
     for name, values in accumulators.items():
@@ -724,12 +838,18 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
         if output_audio_seconds > 0:
             summary["synthesis_rtf"] = (source_seconds + target_seconds) / output_audio_seconds
 
-    generation_started_at = None
-    if sample_started_timestamps:
-        generation_started_at = min(sample_started_timestamps)
-    generation_ended_at = None
-    if sample_ended_timestamps:
-        generation_ended_at = max(sample_ended_timestamps)
+    generation_started_timestamps = (
+        sample_started_timestamps + failed_sample_started_timestamps
+    )
+    generation_started_at = (
+        min(generation_started_timestamps) if generation_started_timestamps else None
+    )
+    generation_ended_timestamps = (
+        sample_ended_timestamps + failed_sample_ended_timestamps
+    )
+    generation_ended_at = (
+        max(generation_ended_timestamps) if generation_ended_timestamps else None
+    )
     generation_window = time_window(generation_started_at, generation_ended_at)
     if generation_window is not None:
         summary["generation_window"] = generation_window
@@ -764,6 +884,18 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
                     output_audio_seconds / materialization_seconds
                 )
                 summary["materialization_wall_rtf"] = materialization_seconds / output_audio_seconds
+            generation_seconds = (
+                generation_window.get("wall_seconds")
+                if generation_window is not None
+                else None
+            )
+            if (
+                isinstance(generation_seconds, float)
+                and materialization_seconds >= generation_seconds
+            ):
+                summary["post_generation_materialization_seconds"] = (
+                    materialization_seconds - generation_seconds
+                )
     return summary
 
 
@@ -801,6 +933,19 @@ def write_tts_event(event: str, payload: dict[str, object]) -> None:
         handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
 
 
+def write_tts_event_best_effort(
+    event: str,
+    payload: dict[str, object],
+) -> None:
+    try:
+        write_tts_event(event, payload)
+    except Exception as error:
+        print(
+            f"failed to write WMT19 TTS {event} telemetry: {error}",
+            file=sys.stderr,
+        )
+
+
 def _append_number(values: list[float], value: object) -> None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return
@@ -836,7 +981,10 @@ def time_window(
 
 
 def safe_segment(value: str) -> str:
-    safe = "".join(char if char.isalnum() or char in {"-", "_"} else "_" for char in value)
+    safe = "".join(
+        char if char.isalnum() or char in {"-", "_"} else "_"
+        for char in value
+    )
     return safe or "device"
 
 
@@ -853,7 +1001,8 @@ def validate_text_store(path: Path, config: TTSPrepareConfig) -> None:
     actual = read_store_manifest(path).provenance.get(INPUT_PROVENANCE_KEY)
     if actual != expected:
         raise ValueError(
-            f"WMT19 TTS text store input mismatch at {path}: expected {expected!r}, got {actual!r}."
+            f"WMT19 TTS text store input mismatch at {path}: "
+            f"expected {expected!r}, got {actual!r}."
         )
 
 
@@ -1003,7 +1152,9 @@ def run_config(config: TTSPrepareConfig) -> dict[str, Any]:
         "tts_commit_samples": config.tts_commit_samples,
         "tts_write_workers": config.tts_write_workers,
         "max_new_samples": config.max_new_samples,
-        "snapshot_store": str(config.snapshot_store) if config.snapshot_store is not None else None,
+        "snapshot_store": str(config.snapshot_store)
+        if config.snapshot_store is not None
+        else None,
         "snapshot_only": config.snapshot_only,
         "tts_reference_seconds": config.tts_reference_seconds,
         "gpu_sample_interval": config.gpu_sample_interval,
@@ -1016,7 +1167,9 @@ def run_config(config: TTSPrepareConfig) -> dict[str, Any]:
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Prepare the workspace WMT19 zh-en TTS dataset.")
+    parser = argparse.ArgumentParser(
+        description="Prepare the workspace WMT19 zh-en TTS dataset."
+    )
     parser.add_argument("--root", type=Path)
     parser.add_argument("--split", default="train")
     parser.add_argument("--source-lang", default="zh")
