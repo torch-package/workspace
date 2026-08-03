@@ -14,7 +14,7 @@ import os
 import shutil
 import time
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
 from typing import Any, cast
@@ -49,6 +49,7 @@ from scripts.wmt19_tts.io import (
     stage as new_stage,
 )
 from scripts.wmt19_tts.store import resolve_root
+from scripts.wmt19_tts.telemetry import gpu_monitor
 from zhuyin.datasets.wmt19.moss_tts import WMT19_TTS
 from zhuyin.env import context, static_home
 
@@ -56,6 +57,7 @@ TTS_STORE_DIR = "base"
 DEFAULT_TTS_REFERENCE_SECONDS = 8.0
 DEFAULT_TTS_COMMIT_SAMPLES = 32
 INPUT_PROVENANCE_KEY = "input_id"
+TTS_METRICS_DIR_ENV = "WMT19_TTS_METRICS_DIR"
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -114,6 +116,7 @@ class TTSPrepareConfig:
     snapshot_store: Path | None
     snapshot_only: bool
     tts_reference_seconds: float | None
+    gpu_sample_interval: float
     hf_endpoint: str | None
     moss: MossTTSConfig
 
@@ -194,13 +197,27 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
     else:
         validate_text_store(text_store, config)
 
-    result = materializer.write(
-        dataset_factory=dataset_factory,
-        provider_factory=provider_factory,
-        devices=config.devices,
-        max_new_samples=config.max_new_samples,
-        finalize=config.max_new_samples is None,
-    )
+    metrics_dir = tts_metrics_dir(config)
+    previous_metrics_dir = os.environ.get(TTS_METRICS_DIR_ENV)
+    os.environ[TTS_METRICS_DIR_ENV] = str(metrics_dir)
+    try:
+        with gpu_monitor(
+            config.reports_dir,
+            "tts",
+            config.gpu_sample_interval,
+        ) as gpu:
+            result = materializer.write(
+                dataset_factory=dataset_factory,
+                provider_factory=provider_factory,
+                devices=config.devices,
+                max_new_samples=config.max_new_samples,
+                finalize=config.max_new_samples is None,
+            )
+    finally:
+        if previous_metrics_dir is None:
+            os.environ.pop(TTS_METRICS_DIR_ENV, None)
+        else:
+            os.environ[TTS_METRICS_DIR_ENV] = previous_metrics_dir
 
     elapsed = time.perf_counter() - start
     if isinstance(result, MaterializationStatus):
@@ -231,6 +248,7 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
             seconds=elapsed,
             sample_count=store_sample_count(result),
         )
+    stage = with_efficiency(stage, gpu.summary(), tts_sample_metrics_summary(metrics_dir))
     if config.cleanup_work:
         shutil.rmtree(work)
     return stage
@@ -254,6 +272,7 @@ class MossTTSSampleFactory:
         return MossTTSSampleProvider(
             provider=MossTTSFactory(self.config, reference_role=None)(device),
             reference_seconds=self.reference_seconds,
+            device=device,
         )
 
 
@@ -261,17 +280,33 @@ class MossTTSSampleFactory:
 class MossTTSSampleProvider:
     provider: MossTTSProvider
     reference_seconds: float | None
+    device: str
+    sample_index: int = field(default=0, init=False)
 
     def __call__(self, sample: Sample) -> Sample:
+        started_at = time.perf_counter()
         source_text = cast(TextItem, sample[Role.SOURCE, Modality.TEXT])
         target_text = cast(TextItem, sample[Role.TARGET, Modality.TEXT])
-        source_audio = self._synthesize(
+        source_audio, source_seconds = self._timed_synthesize(
             source_text.views[TextView.TEXT],
             reference=None,
         )
-        target_audio = self._synthesize(
+        reference_start = time.perf_counter()
+        reference = reference_audio(source_audio, self.reference_seconds)
+        reference_prepare_seconds = time.perf_counter() - reference_start
+        target_audio, target_seconds = self._timed_synthesize(
             target_text.views[TextView.TEXT],
-            reference=reference_audio(source_audio, self.reference_seconds),
+            reference=reference,
+        )
+        self._write_metric(
+            source_text=source_text.views[TextView.TEXT],
+            target_text=target_text.views[TextView.TEXT],
+            source_audio=source_audio,
+            target_audio=target_audio,
+            source_seconds=source_seconds,
+            target_seconds=target_seconds,
+            reference_prepare_seconds=reference_prepare_seconds,
+            total_seconds=time.perf_counter() - started_at,
         )
         return {
             (Role.SOURCE, Modality.TEXT): source_text,
@@ -282,6 +317,16 @@ class MossTTSSampleProvider:
 
     def call_batch(self, samples: Sequence[Sample]) -> list[Sample]:
         return [self(sample) for sample in samples]
+
+    def _timed_synthesize(
+        self,
+        text: str,
+        *,
+        reference: AudioItem | None,
+    ) -> tuple[AudioItem, float]:
+        started_at = time.perf_counter()
+        audio = self._synthesize(text, reference=reference)
+        return audio, time.perf_counter() - started_at
 
     def _synthesize(self, text: str, *, reference: AudioItem | None) -> AudioItem:
         views: dict[Any, Any] = {TextView.TEXT: text}
@@ -296,6 +341,43 @@ class MossTTSSampleProvider:
         finally:
             self.provider.reference_role = previous_role
 
+    def _write_metric(
+        self,
+        *,
+        source_text: str,
+        target_text: str,
+        source_audio: AudioItem,
+        target_audio: AudioItem,
+        source_seconds: float,
+        target_seconds: float,
+        reference_prepare_seconds: float,
+        total_seconds: float,
+    ) -> None:
+        metrics_dir = os.environ.get(TTS_METRICS_DIR_ENV)
+        if metrics_dir is None:
+            return
+        path = Path(metrics_dir)
+        path.mkdir(parents=True, exist_ok=True)
+        metric = {
+            "process_id": os.getpid(),
+            "device": self.device,
+            "sample_index": self.sample_index,
+            "source_text_chars": len(source_text),
+            "target_text_chars": len(target_text),
+            "source_seconds": source_seconds,
+            "target_seconds": target_seconds,
+            "reference_prepare_seconds": reference_prepare_seconds,
+            "total_seconds": total_seconds,
+            "source_audio": audio_metric(source_audio),
+            "target_audio": audio_metric(target_audio),
+        }
+        self.sample_index += 1
+        metric_path = path / (
+            f"provider_{safe_segment(self.device)}_{os.getpid()}.jsonl"
+        )
+        with metric_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(metric, ensure_ascii=False, sort_keys=True) + "\n")
+
 
 @dataclass(frozen=True)
 class MossTTSFactory:
@@ -303,7 +385,8 @@ class MossTTSFactory:
     reference_role: Role | None
 
     def __call__(self, device: str) -> MossTTSProvider:
-        return MossTTSProvider(
+        started_at = time.perf_counter()
+        provider = MossTTSProvider(
             resolve_pretrained_source(self.config.model, self.config),
             options=tts_options(self.config),
             reference_role=self.reference_role,
@@ -319,6 +402,16 @@ class MossTTSFactory:
             attn_implementation=self.config.attn_implementation,
             runtime_kwargs=tts_runtime_kwargs(self.config),
         )
+        write_tts_event(
+            "provider_loaded",
+            {
+                "device": device,
+                "seconds": time.perf_counter() - started_at,
+                "model": self.config.model,
+                "codec_model": self.config.codec_model,
+            },
+        )
+        return provider
 
 
 def limited_wmt19_samples(
@@ -357,6 +450,163 @@ def reference_audio(item: AudioItem, seconds: float | None) -> AudioItem:
 
 def store_dataset(path: Path, split: str) -> AnyDataset:
     return AnyDataset(Spec(source=Source.STORE, path=str(path), split=split))
+
+
+def tts_metrics_dir(config: TTSPrepareConfig) -> Path:
+    return config.reports_dir / "tts_sample_metrics" / (
+        f"run-{int(time.time())}-{os.getpid()}"
+    )
+
+
+def with_efficiency(
+    stage: Stage,
+    gpu: dict[str, object],
+    sample_metrics: dict[str, object],
+) -> Stage:
+    return cast(
+        Stage,
+        {
+            **stage,
+            "gpu": gpu,
+            "sample_metrics": sample_metrics,
+        },
+    )
+
+
+def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
+    files = sorted(metrics_dir.glob("*.jsonl")) if metrics_dir.exists() else []
+    if not files:
+        return {
+            "available": False,
+            "metrics_dir": str(metrics_dir),
+            "files": 0,
+            "samples": 0,
+        }
+
+    accumulators: dict[str, list[float]] = {
+        "source_seconds": [],
+        "target_seconds": [],
+        "reference_prepare_seconds": [],
+        "total_seconds": [],
+        "source_audio_duration_seconds": [],
+        "target_audio_duration_seconds": [],
+        "source_text_chars": [],
+        "target_text_chars": [],
+    }
+    devices: set[str] = set()
+    samples = 0
+    for file in files:
+        with file.open(encoding="utf-8") as handle:
+            for line in handle:
+                if not line.strip():
+                    continue
+                samples += 1
+                row = json.loads(line)
+                device = row.get("device")
+                if isinstance(device, str):
+                    devices.add(device)
+                _append_number(accumulators["source_seconds"], row.get("source_seconds"))
+                _append_number(accumulators["target_seconds"], row.get("target_seconds"))
+                _append_number(
+                    accumulators["reference_prepare_seconds"],
+                    row.get("reference_prepare_seconds"),
+                )
+                _append_number(accumulators["total_seconds"], row.get("total_seconds"))
+                _append_number(
+                    accumulators["source_text_chars"],
+                    row.get("source_text_chars"),
+                )
+                _append_number(
+                    accumulators["target_text_chars"],
+                    row.get("target_text_chars"),
+                )
+                source_audio = row.get("source_audio")
+                if isinstance(source_audio, dict):
+                    _append_number(
+                        accumulators["source_audio_duration_seconds"],
+                        source_audio.get("duration_seconds"),
+                    )
+                target_audio = row.get("target_audio")
+                if isinstance(target_audio, dict):
+                    _append_number(
+                        accumulators["target_audio_duration_seconds"],
+                        target_audio.get("duration_seconds"),
+                    )
+    summary: dict[str, object] = {
+        "available": True,
+        "metrics_dir": str(metrics_dir),
+        "files": len(files),
+        "samples": samples,
+        "devices": sorted(devices),
+    }
+    for name, values in accumulators.items():
+        summary[name] = numeric_stats(values)
+    total_seconds = summary["total_seconds"]
+    if isinstance(total_seconds, dict):
+        total_sum = total_seconds.get("sum")
+        if isinstance(total_sum, (int, float)) and total_sum > 0:
+            summary["samples_per_second"] = samples / total_sum
+    return summary
+
+
+def audio_metric(item: AudioItem) -> dict[str, object]:
+    value = item.views.get(AudioView.WAVEFORM)
+    if not isinstance(value, tuple) or len(value) != 2:
+        return {"has_waveform": False}
+    waveform, sample_rate = value
+    tensor = torch.as_tensor(waveform)
+    sample_rate_int = int(sample_rate)
+    sample_count = int(tensor.shape[-1])
+    return {
+        "has_waveform": True,
+        "shape": list(tensor.shape),
+        "sample_rate": sample_rate_int,
+        "sample_count": sample_count,
+        "duration_seconds": sample_count / float(sample_rate_int),
+    }
+
+
+def write_tts_event(event: str, payload: dict[str, object]) -> None:
+    metrics_dir = os.environ.get(TTS_METRICS_DIR_ENV)
+    if metrics_dir is None:
+        return
+    path = Path(metrics_dir)
+    path.mkdir(parents=True, exist_ok=True)
+    event_path = path / f"events_{os.getpid()}.jsonl"
+    row = {
+        "event": event,
+        "process_id": os.getpid(),
+        "timestamp_unix": time.time(),
+        **payload,
+    }
+    with event_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def _append_number(values: list[float], value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return
+    values.append(float(value))
+
+
+def numeric_stats(values: Sequence[float]) -> dict[str, float] | None:
+    if not values:
+        return None
+    return {
+        "count": float(len(values)),
+        "sum": sum(values),
+        "min": min(values),
+        "max": max(values),
+        "mean": sum(values) / len(values),
+    }
+
+
+def safe_segment(value: str) -> str:
+    safe = "".join(
+        char if char.isalnum() or char in {"-", "_"} else "_"
+        for char in value
+    )
+    return safe or "device"
 
 
 def tts_input_id(config: TTSPrepareConfig) -> str:
@@ -465,6 +715,7 @@ def config_from_args(args: argparse.Namespace) -> TTSPrepareConfig:
         snapshot_store=args.snapshot_store,
         snapshot_only=args.snapshot_only,
         tts_reference_seconds=tts_reference_seconds,
+        gpu_sample_interval=args.gpu_sample_interval,
         hf_endpoint=args.hf_endpoint,
         moss=MossTTSConfig(
             model=args.moss_model,
@@ -527,6 +778,7 @@ def run_config(config: TTSPrepareConfig) -> dict[str, Any]:
         else None,
         "snapshot_only": config.snapshot_only,
         "tts_reference_seconds": config.tts_reference_seconds,
+        "gpu_sample_interval": config.gpu_sample_interval,
         "moss_model": config.moss.model,
         "moss_codec_model": config.moss.codec_model,
         "first_sample": inspect_sample(config.tts_store, config.split)
@@ -563,6 +815,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-new-samples", type=int, default=None)
     parser.add_argument("--snapshot-store", type=Path, default=None)
     parser.add_argument("--snapshot-only", action="store_true")
+    parser.add_argument(
+        "--gpu-sample-interval",
+        type=float,
+        default=5.0,
+        help="seconds between nvidia-smi GPU utilization samples; <=0 disables sampling",
+    )
     parser.add_argument(
         "--tts-reference-seconds",
         type=float,

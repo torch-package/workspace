@@ -74,6 +74,8 @@ def test_prepare_tts_parser_accepts_chunk_options() -> None:
             "16",
             "--tts-write-workers",
             "2",
+            "--gpu-sample-interval",
+            "2.5",
         ]
     )
 
@@ -84,6 +86,7 @@ def test_prepare_tts_parser_accepts_chunk_options() -> None:
     assert args.snapshot_store == Path("snapshot/base")
     assert args.tts_commit_samples == 16
     assert args.tts_write_workers == 2
+    assert args.gpu_sample_interval == 2.5
 
 
 def test_prepare_tts_config_resolves_derived_paths(
@@ -115,6 +118,7 @@ def test_prepare_tts_config_resolves_derived_paths(
     assert config.tts_batch_size == 4
     assert config.tts_commit_samples == tts_prepare.DEFAULT_TTS_COMMIT_SAMPLES
     assert config.tts_write_workers == 1
+    assert config.gpu_sample_interval == 5.0
     assert config.hf_endpoint == "https://hf.example.test"
     assert config.moss.hf_home == tmp_path / "hf"
     run_config = tts_prepare.run_config(config)
@@ -399,6 +403,7 @@ def test_moss_tts_sample_provider_generates_paired_sample() -> None:
     provider = tts_prepare.MossTTSSampleProvider(
         provider=cast(Any, fake),
         reference_seconds=0.5,
+        device="cuda:0",
     )
     sample: Sample = {
         (Role.SOURCE, Modality.TEXT): TextItem(views={TextView.TEXT: "source"}),
@@ -440,6 +445,7 @@ def test_moss_tts_sample_provider_keeps_batch_pairs_local() -> None:
     provider = tts_prepare.MossTTSSampleProvider(
         provider=cast(Any, fake),
         reference_seconds=None,
+        device="cuda:0",
     )
     samples: list[Sample] = [
         {
@@ -464,6 +470,49 @@ def test_moss_tts_sample_provider_keeps_batch_pairs_local() -> None:
 
     assert len(outputs) == 2
     assert fake.target_references == [1, 2]
+
+
+def test_moss_tts_sample_provider_writes_efficiency_metrics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeProvider:
+        def __init__(self) -> None:
+            self.reference_role: Role | None = None
+
+        def __call__(self, views: dict[Any, Any]) -> AudioItem:
+            text = cast(str, views[TextView.TEXT])
+            value = 1 if text == "source" else 2
+            waveform = torch.full((1, 5), value)
+            return AudioItem(views={AudioView.WAVEFORM: (waveform, 10)})
+
+    metrics_dir = tmp_path / "metrics"
+    monkeypatch.setenv(tts_prepare.TTS_METRICS_DIR_ENV, str(metrics_dir))
+    provider = tts_prepare.MossTTSSampleProvider(
+        provider=cast(Any, FakeProvider()),
+        reference_seconds=0.2,
+        device="cuda:0",
+    )
+    sample: Sample = {
+        (Role.SOURCE, Modality.TEXT): TextItem(views={TextView.TEXT: "source"}),
+        (Role.TARGET, Modality.TEXT): TextItem(views={TextView.TEXT: "target"}),
+    }
+
+    provider(sample)
+    summary = tts_prepare.tts_sample_metrics_summary(metrics_dir)
+
+    assert summary["available"] is True
+    assert summary["samples"] == 1
+    assert summary["devices"] == ["cuda:0"]
+    assert cast(dict[str, float], summary["source_seconds"])["count"] == 1.0
+    assert cast(dict[str, float], summary["target_seconds"])["count"] == 1.0
+    assert cast(dict[str, float], summary["source_audio_duration_seconds"])[
+        "mean"
+    ] == 0.5
+    assert cast(dict[str, float], summary["target_audio_duration_seconds"])[
+        "mean"
+    ] == 0.5
+    assert list(metrics_dir.glob("provider_cuda_0_*.jsonl"))
 
 
 def test_longcat_codec_view_parser_uses_batch_size() -> None:
