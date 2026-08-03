@@ -218,7 +218,8 @@ provider load 事件写到同目录的 `events_*.jsonl`。GPU 采样默认每 5 
 但不包含随后不使用 GPU 的 snapshot 发布；`stage.sample_metrics.end_to_end_seconds`
 和 `stage.seconds` 则包含 snapshot，发布 snapshot 时另有 `snapshot_seconds`。
 `stage.gpu.generation` 只统计首条 paired sample 开始到最后一条合成结束之间的采样，
-`stage.gpu.materialization` 还包含 fragment writer 完成前的时间；效率排查至少同时看
+并包含 batch 失败后 fallback 重试的实际墙钟成本；`stage.gpu.materialization` 还包含
+fragment writer 完成前的时间。效率排查至少同时看
 `sample_metrics.sample_pairs_per_materialization_second`、
 `sample_metrics.source_rtf`、`sample_metrics.target_rtf`、
 `sample_metrics.audio_seconds_per_materialization_second` 和

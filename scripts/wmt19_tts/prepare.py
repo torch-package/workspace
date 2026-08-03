@@ -329,7 +329,24 @@ class MossTTSSampleProvider:
         return output
 
     def call_batch(self, samples: Sequence[Sample]) -> list[Sample]:
-        materialized = [self._sample_with_metric(sample) for sample in samples]
+        started_at_unix = time.time()
+        materialized: list[tuple[Sample, dict[str, object]]] = []
+        try:
+            for sample in samples:
+                materialized.append(self._sample_with_metric(sample))
+        except Exception as error:
+            write_tts_event_best_effort(
+                "batch_failed",
+                {
+                    "device": self.device,
+                    "started_at_unix": started_at_unix,
+                    "ended_at_unix": time.time(),
+                    "batch_size": len(samples),
+                    "completed_sample_count": len(materialized),
+                    "error_type": type(error).__name__,
+                },
+            )
+            raise
         self._write_metrics([metric for _, metric in materialized])
         return [output for output, _ in materialized]
 
@@ -671,6 +688,10 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
     failed_source_seconds: list[float] = []
     failed_reference_prepare_seconds: list[float] = []
     failed_sample_phases: dict[str, int] = {}
+    failed_batch_started_timestamps: list[float] = []
+    failed_batch_ended_timestamps: list[float] = []
+    failed_batch_sizes: list[float] = []
+    failed_batch_completed_samples: list[float] = []
     materialization_ended_timestamps: list[float] = []
     sample_count = 0
     for file in sample_files:
@@ -773,6 +794,20 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
                         failed_sample_phases[phase] = (
                             failed_sample_phases.get(phase, 0) + 1
                         )
+                elif event == "batch_failed":
+                    _append_number(
+                        failed_batch_started_timestamps,
+                        row.get("started_at_unix"),
+                    )
+                    _append_number(
+                        failed_batch_ended_timestamps,
+                        row.get("ended_at_unix"),
+                    )
+                    _append_number(failed_batch_sizes, row.get("batch_size"))
+                    _append_number(
+                        failed_batch_completed_samples,
+                        row.get("completed_sample_count"),
+                    )
                 elif event in {"materialization_completed", "materialization_failed"}:
                     _append_number(
                         materialization_ended_timestamps,
@@ -800,6 +835,13 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
             "completed_source_seconds": numeric_stats(failed_source_seconds),
             "completed_reference_prepare_seconds": numeric_stats(
                 failed_reference_prepare_seconds
+            ),
+        },
+        "failed_batch_attempts": {
+            "count": len(failed_batch_ended_timestamps),
+            "batch_size": numeric_stats(failed_batch_sizes),
+            "discarded_completed_samples": numeric_stats(
+                failed_batch_completed_samples
             ),
         },
     }
@@ -839,13 +881,17 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
             summary["synthesis_rtf"] = (source_seconds + target_seconds) / output_audio_seconds
 
     generation_started_timestamps = (
-        sample_started_timestamps + failed_sample_started_timestamps
+        sample_started_timestamps
+        + failed_sample_started_timestamps
+        + failed_batch_started_timestamps
     )
     generation_started_at = (
         min(generation_started_timestamps) if generation_started_timestamps else None
     )
     generation_ended_timestamps = (
-        sample_ended_timestamps + failed_sample_ended_timestamps
+        sample_ended_timestamps
+        + failed_sample_ended_timestamps
+        + failed_batch_ended_timestamps
     )
     generation_ended_at = (
         max(generation_ended_timestamps) if generation_ended_timestamps else None

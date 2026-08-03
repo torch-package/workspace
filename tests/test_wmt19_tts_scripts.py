@@ -659,6 +659,12 @@ def test_moss_tts_batch_metrics_are_committed_only_after_batch_success(
     failed_attempts = cast(dict[str, Any], summary["failed_sample_attempts"])
     assert failed_attempts["count"] == 1
     assert failed_attempts["phases"] == {"source": 1}
+    failed_batches = cast(dict[str, Any], summary["failed_batch_attempts"])
+    assert failed_batches["count"] == 1
+    assert cast(dict[str, float], failed_batches["batch_size"])["mean"] == 2.0
+    assert cast(dict[str, float], failed_batches["discarded_completed_samples"])[
+        "mean"
+    ] == 1.0
 
 
 def test_moss_tts_target_failure_records_partial_generation_metrics(
