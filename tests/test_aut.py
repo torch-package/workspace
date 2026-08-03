@@ -16,6 +16,7 @@ from zhuyin.datasets.aut import (
     SAMPLE_RATE,
     TRANSFORMERS_VERSION,
     prepared_aut,
+    store_path,
 )
 
 _MODEL_DIR = "qwen2_5-omni-7b"
@@ -156,6 +157,17 @@ def test_prepared_aut_default_root_uses_static_home(
     dataset = prepared_aut(split="dev")
 
     assert dataset[0]["sample_id"] == "sample-0"
+
+
+def test_prepared_aut_store_path_resolves_exact_split(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path))
+
+    assert store_path(split="dev") == (
+        tmp_path / "datasets/prepared_aut/wmt19_tts" / _MODEL_DIR / DEFAULT_REVISION / "dev"
+    )
 
 
 def test_prepared_aut_uses_weights_only_load(

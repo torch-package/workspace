@@ -15,10 +15,12 @@ from zhuyin.datasets.aut import (
     TRANSFORMERS_VERSION,
     Sample,
     prepared_aut,
+    store_path,
 )
 
 dataset = prepared_aut(split="train")
 sample = dataset[0]
+path = store_path(split="train")
 ```
 
 固定契约为：
@@ -48,6 +50,10 @@ dataset = prepared_aut(
     split="dev",
 )
 ```
+
+`store_path(root=..., revision=..., split=...)` 只解析并返回同一入口将读取的准确 split store
+路径，不打开 manifest、index 或 payload；资产观察和运维脚本应复用它，不复制内部 model
+目录布局。
 
 ## Sample Contract
 

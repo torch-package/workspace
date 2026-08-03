@@ -19,18 +19,16 @@ from zhuyin.datasets.aut import (
     SAMPLE_RATE,
     TRANSFORMERS_VERSION,
     Sample,
+    store_path,
 )
-from zhuyin.env import datasets_home
 
 _SCHEMA_VERSION = 1
 _DATASET = "wmt19_tts"
-_MODEL_DIR = "qwen2_5-omni-7b"
 _FAMILY = "qwen2_5_omni"
 _FEATURE_NAME = "audio_tower_final_projected"
 _TIMING_NAME = "qwen2_5_conv2_pool2_v1"
 _MEL_RATE = 100
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_REVISION = re.compile(r"[0-9a-f]{40}")
 _MANIFEST_KEYS = {
     "schema_version",
     "sample_count",
@@ -96,14 +94,7 @@ class PreparedAuTStore(Dataset[Sample]):
         split: str,
         revision: str,
     ) -> None:
-        _component(split, "split")
-        _component(revision, "revision")
-        dataset_root = (
-            Path(root).expanduser()
-            if root is not None
-            else datasets_home() / "prepared_aut" / _DATASET
-        )
-        self.root = dataset_root / _MODEL_DIR / revision / split
+        self.root = store_path(root=root, split=split, revision=revision)
         self.split = split
         self.revision = revision
         _require_file(self.root / ".ready", "prepared AuT ready marker")
@@ -392,15 +383,6 @@ def _scalar_int64(value: object, label: str) -> torch.Tensor:
     if tensor.dtype is not torch.int64 or tensor.dim() != 0:
         raise TypeError(f"{label} must be a scalar torch.int64 Tensor")
     return tensor
-
-
-def _component(value: str, label: str) -> None:
-    if type(value) is not str:
-        raise TypeError(f"{label} must be a string")
-    if not value or value in {".", ".."} or "/" in value or "\\" in value:
-        raise ValueError(f"{label} must be one non-empty path component")
-    if label == "revision" and _REVISION.fullmatch(value) is None:
-        raise ValueError("revision must be a 40-character lowercase hexadecimal commit hash")
 
 
 def _require_file(path: Path, label: str) -> None:

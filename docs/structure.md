@@ -23,6 +23,8 @@ src/zhuyin/
     _codec_bpe_artifact.py       # BPE 训练默认值和 artifact 命名
     codec_bpe.py                 # tokenizer artifact 定位与加载
 scripts/
+  assets/
+    observe.py                   # 逐项访问所有公开资产 loader 并输出结构化状态
   wmt19_tts/
     prepare.py                   # WMT19 TTS waveform store 入口
     codec_view.py                # WMT19 codec view 统一入口：longcat/dac/stable/unicodec
@@ -114,6 +116,7 @@ Prepared AuT 是独立的 map-style tensor store，不走 `anydataset`：
 
 ```python
 prepared_aut(*, root=None, split="train", revision=DEFAULT_REVISION)
+store_path(*, root=None, split="train", revision=DEFAULT_REVISION)
 ```
 
 默认读取
@@ -190,6 +193,25 @@ artifact 名的转换属于 BPE 训练服务，不暴露给普通加载方。这
 两套重叠参数入口。
 
 ## Script Workflows
+
+### Asset Observer
+
+跨资源资产检查使用一个显式 registry，通过真实 `src` loader 逐项解析、打开或取样，不扫描
+函数名，也不进入 `zhuyin.env.context()` 修改当前环境：
+
+```bash
+python -m scripts.assets.observe
+python -m scripts.assets.observe --level sample --only wmt19.qwen_tts.longcat
+python -m scripts.assets.observe --strict
+```
+
+默认 `--level open` 会解析路径、调用 loader，并读取 dataset length、speaker-grid shape 或
+tokenizer metadata；`resolve` 只检查入口、路径解析及路径存在性，`sample` 额外读取一个有界
+样本并只输出结构信息（字段、view、type、length，以及 tensor dtype、shape、device），不展开
+文本、音频或 tensor 内容。每个资产单独捕获并报告 `empty`、`missing`、`unsupported` 或
+`error`，所以一个入口失败不会阻断后续入口。
+MOSS-TTS 检查沿用 location 默认 filter，不通过 `.filter(None)` 把未发布 selection 隐藏成
+成功。`--strict` 会在完整 JSON 输出后，因任意资产未 ready 而返回非零状态。
 
 WMT19 TTS 的 prepare、codec、filter 和 BPE 规则放在 `scripts.wmt19_tts` 模块组中。`src`
 只提供稳定 loader、路径解析和对象契约，不承接数据构建、过滤、模型推理或报告写入规则。
