@@ -196,12 +196,15 @@ artifact 名的转换属于 BPE 训练服务，不暴露给普通加载方。这
 
 ### Asset Observer
 
-跨资源资产检查使用一个显式 registry，通过真实 `src` loader 逐项解析、打开或取样，不扫描
-函数名，也不进入 `zhuyin.env.context()` 修改当前环境：
+跨资源资产检查使用 `AssetRegistry` 维护逻辑资产树：分支只表达 namespace，叶子才注册真实
+loader probe。观察入口只遍历树，不扫描函数名，也不进入 `zhuyin.env.context()` 修改当前环境。
+MOSS codec、Stable quantizer 和 Qwen codec 叶子直接从对应 loader 的枚举展开，因此新增枚举
+成员会自动进入对应分支：
 
 ```bash
 python -m scripts.assets.observe
-python -m scripts.assets.observe --level sample --only wmt19.qwen_tts.longcat
+python -m scripts.assets.observe --level sample --only datasets/wmt19/qwen_tts/codec/longcat
+python -m scripts.assets.observe --level resolve --only datasets/wmt19/moss_tts/codec
 python -m scripts.assets.observe --strict
 ```
 

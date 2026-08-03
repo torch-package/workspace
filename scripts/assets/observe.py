@@ -1,9 +1,8 @@
 """Observe every public workspace asset through its real loading entrance.
 
-The observer keeps a deliberate registry of logical assets instead of
-reflecting over public functions.  Path and environment helpers contribute
-metadata, while dataset and tokenizer entrances are opened independently so
-one unavailable asset does not hide the state of the others.
+The registry stores assets in a namespace tree.  Every leaf owns one
+:class:`AssetProbe`; dataset and tokenizer entrances are opened independently
+so one unavailable asset does not hide the state of the others.
 """
 
 from __future__ import annotations
@@ -13,7 +12,7 @@ import json
 import sys
 import time
 import warnings
-from collections.abc import Callable, Mapping, Sequence, Set, Sized
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set, Sized
 from dataclasses import fields, is_dataclass
 from enum import Enum
 from functools import partial
@@ -22,11 +21,6 @@ from typing import NamedTuple, Protocol, cast
 
 _LEVELS = ("resolve", "open", "sample")
 _MAX_SUMMARY_ITEMS = 12
-_STABLE_QUANTIZERS = (
-    "1x46656_400bps",
-    "2x15625_700bps",
-    "4x729_1000bps",
-)
 
 Resolver = Callable[[str], dict[str, object]]
 Loader = Callable[[str], object]
@@ -35,14 +29,156 @@ Sampler = Callable[[object, int], object]
 
 
 class AssetProbe(NamedTuple):
-    """One logical asset and the operations needed to observe it."""
+    """Operations needed to observe one logical asset."""
 
-    name: str
     entry: str
     resolve: Resolver
     load: Loader
     inspect: Inspector
     sample: Sampler | None
+
+
+class RegisteredAsset(NamedTuple):
+    """One registry leaf, identified only by its canonical namespace path."""
+
+    path: tuple[str, ...]
+    probe: AssetProbe
+
+    @property
+    def name(self) -> str:
+        """Return the slash-delimited asset ID used by the CLI and reports."""
+
+        return _render_path(self.path)
+
+
+class AssetNode:
+    """One namespace node; only leaves may carry a probe."""
+
+    def __init__(self, path: tuple[str, ...] = ()) -> None:
+        self.path = path
+        self.children: dict[str, AssetNode] = {}
+        self.probe: AssetProbe | None = None
+
+    def group(self, segment: str) -> AssetNode:
+        """Return or create a namespace child."""
+
+        segment = _asset_segment(segment)
+        if self.probe is not None:
+            raise ValueError(f"namespace {_render_path(self.path)!r} is already an asset leaf.")
+        child = self.children.get(segment)
+        if child is None:
+            child = AssetNode((*self.path, segment))
+            self.children[segment] = child
+        elif child.probe is not None:
+            raise ValueError(
+                f"namespace {_render_path(child.path)!r} conflicts with an asset leaf."
+            )
+        return child
+
+    def asset(self, segment: str, probe: AssetProbe) -> AssetProbe:
+        """Register one executable leaf below this namespace node."""
+
+        segment = _asset_segment(segment)
+        if not isinstance(probe, AssetProbe):
+            raise TypeError(f"asset leaf must use AssetProbe, got {type(probe).__name__}.")
+        if self.probe is not None:
+            raise ValueError(f"namespace {_render_path(self.path)!r} is already an asset leaf.")
+        path = (*self.path, segment)
+        child = self.children.get(segment)
+        if child is not None:
+            if child.probe is not None:
+                raise ValueError(f"duplicate asset leaf path {_render_path(path)!r}.")
+            raise ValueError(
+                f"asset path {_render_path(path)!r} conflicts with existing namespace."
+            )
+        child = AssetNode(path)
+        child.probe = probe
+        self.children[segment] = child
+        return probe
+
+    def leaves(self) -> Iterable[RegisteredAsset]:
+        """Yield executable leaves in stable depth-first insertion order."""
+
+        if self.probe is not None:
+            yield RegisteredAsset(self.path, self.probe)
+        for child in self.children.values():
+            yield from child.leaves()
+
+
+class AssetRegistry:
+    """Register probes in a namespace tree and flatten them in DFS order."""
+
+    def __init__(self) -> None:
+        self._root = AssetNode()
+
+    def group(self, *segments: str) -> AssetNode:
+        """Return or create a namespace path for hierarchical registration."""
+
+        if not segments:
+            raise ValueError("asset namespace must contain at least one segment.")
+        node = self._root
+        for segment in segments:
+            node = node.group(segment)
+        return node
+
+    def leaves(self) -> tuple[RegisteredAsset, ...]:
+        """Return all leaves in stable depth-first insertion order."""
+
+        return tuple(self._root.leaves())
+
+    def select(self, paths: str | Sequence[str] | None = None) -> tuple[RegisteredAsset, ...]:
+        """Select leaf or namespace paths, preserving global DFS order.
+
+        Selecting a namespace includes every descendant leaf.  Overlapping
+        selectors are deduplicated because each registry leaf is visited once.
+        """
+
+        if paths is None:
+            return self.leaves()
+        values = (paths,) if isinstance(paths, str) else tuple(paths)
+        selected = tuple(dict.fromkeys(_asset_path(value) for value in values))
+        for path in selected:
+            if self._find(path) is None:
+                raise ValueError(f"unknown asset path {_render_path(path)!r}.")
+        return tuple(
+            leaf
+            for leaf in self.leaves()
+            if any(leaf.path[: len(path)] == path for path in selected)
+        )
+
+    def _find(self, path: Sequence[str]) -> AssetNode | None:
+        node = self._root
+        for segment in path:
+            node = node.children.get(segment)
+            if node is None:
+                return None
+        return node
+
+
+def _asset_segment(segment: str) -> str:
+    if (
+        not isinstance(segment, str)
+        or not segment
+        or segment.strip() != segment
+        or "/" in segment
+        or "." in segment
+    ):
+        raise ValueError(f"invalid asset namespace segment: {segment!r}.")
+    return segment
+
+
+def _asset_path(path: str | Sequence[str]) -> tuple[str, ...]:
+    segments = tuple(path.split("/")) if isinstance(path, str) else tuple(path)
+    if not segments:
+        raise ValueError("asset path must contain at least one namespace segment.")
+    return tuple(_asset_segment(segment) for segment in segments)
+
+
+def _render_path(path: Sequence[str]) -> str:
+    return "/".join(path)
+
+
+_ASSETS = AssetRegistry()
 
 
 class _MapAsset(Protocol):
@@ -90,54 +226,15 @@ class _CodecBPEAsset(Protocol):
     codebook_sizes: Sequence[int]
 
 
-def asset_probes() -> tuple[AssetProbe, ...]:
-    """Return the complete, stable logical asset registry."""
+def registered_assets(selectors: Sequence[str] | None = None) -> tuple[RegisteredAsset, ...]:
+    """Return all leaves or selected branches from the asset registry."""
 
-    probes = [
-        AssetProbe(
-            "common_voice",
-            "zhuyin.datasets.common_voice.common_voice",
-            _resolve_common_voice,
-            _load_common_voice,
-            _inspect_common_voice,
-            _sample_dataset,
-        ),
-        AssetProbe(
-            "prepared_aut",
-            "zhuyin.datasets.aut.prepared_aut",
-            _resolve_prepared_aut,
-            _load_prepared_aut,
-            _inspect_dataset,
-            _sample_dataset,
-        ),
-        _moss_probe("waveform"),
-        _moss_probe("text"),
-        _moss_probe("longcat"),
-        _moss_probe("dac"),
-    ]
-    probes.extend(_moss_probe("stable", quantizer=value) for value in _STABLE_QUANTIZERS)
-    probes.append(_moss_probe("unicodec"))
-    probes.extend(
-        (
-            _qwen_probe(None),
-            _qwen_probe("bicodec"),
-            _qwen_probe("longcat"),
-            AssetProbe(
-                "codec_bpe.longcat",
-                "zhuyin.tokenizers.codec_bpe.codec_bpe",
-                _resolve_codec_bpe,
-                _load_codec_bpe,
-                _inspect_codec_bpe,
-                None,
-            ),
-        )
-    )
-    return tuple(probes)
+    return _ASSETS.select(selectors)
 
 
 def observe(
     *,
-    names: Sequence[str] | None = None,
+    selectors: Sequence[str] | None = None,
     level: str = "open",
     split: str = "train",
     sample_index: int = 0,
@@ -158,18 +255,18 @@ def observe(
     if not isinstance(split, str) or not split:
         raise ValueError("split must be a non-empty string.")
 
-    probes = _selected_probes(asset_probes(), names)
+    assets_to_observe = registered_assets(selectors)
     assets: list[dict[str, object]] = []
-    for position, probe in enumerate(probes, start=1):
+    for position, registered in enumerate(assets_to_observe, start=1):
         if progress:
             print(
-                f"[{position}/{len(probes)}] observing {probe.name}",
+                f"[{position}/{len(assets_to_observe)}] observing {registered.name}",
                 file=sys.stderr,
                 flush=True,
             )
         assets.append(
             _observe_asset(
-                probe,
+                registered,
                 level=level,
                 split=split,
                 sample_index=sample_index,
@@ -194,7 +291,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     args = parse_args(argv)
     report = observe(
-        names=args.only,
+        selectors=args.only,
         level=args.level,
         split=args.split,
         sample_index=args.sample_index,
@@ -213,7 +310,6 @@ def main(argv: Sequence[str] | None = None) -> None:
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse asset observer arguments."""
 
-    names = tuple(probe.name for probe in asset_probes())
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--level", choices=_LEVELS, default="open")
     parser.add_argument("--split", default="train")
@@ -221,8 +317,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--only",
         action="append",
-        choices=names,
-        help="observe only this asset; repeat to select more than one",
+        metavar="PATH",
+        type=_asset_selector,
+        help="observe only this asset or namespace branch; repeat to select more than one",
     )
     parser.add_argument(
         "--strict",
@@ -233,32 +330,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _selected_probes(
-    probes: tuple[AssetProbe, ...],
-    names: Sequence[str] | None,
-) -> tuple[AssetProbe, ...]:
-    if names is None:
-        return probes
-    requested = set(names)
-    available = {probe.name for probe in probes}
-    unknown = requested - available
-    if unknown:
-        expected = ", ".join(sorted(available))
-        actual = ", ".join(sorted(unknown))
-        raise ValueError(f"unknown assets: {actual}; expected one or more of: {expected}.")
-    return tuple(probe for probe in probes if probe.name in requested)
-
-
 def _observe_asset(
-    probe: AssetProbe,
+    registered: RegisteredAsset,
     *,
     level: str,
     split: str,
     sample_index: int,
 ) -> dict[str, object]:
+    probe = registered.probe
     started = time.perf_counter()
     result: dict[str, object] = {
-        "name": probe.name,
+        "name": registered.name,
         "entry": probe.entry,
         "status": "ready",
         "phase": "resolve",
@@ -363,7 +445,6 @@ def _environment() -> dict[str, object]:
 
 
 def _moss_probe(view: str, *, quantizer: str | None = None) -> AssetProbe:
-    suffix = f"stable.{quantizer}" if view == "stable" else view
     if view == "longcat":
         entry = "zhuyin.datasets.wmt19.moss_tts.codec(Codec.LONGCAT)"
     elif view == "stable":
@@ -371,7 +452,6 @@ def _moss_probe(view: str, *, quantizer: str | None = None) -> AssetProbe:
     else:
         entry = f"zhuyin.datasets.wmt19.moss_tts.{view}"
     return AssetProbe(
-        f"wmt19.moss_tts.{suffix}",
         entry,
         partial(_resolve_moss, view=view, quantizer=quantizer),
         partial(_load_moss, view=view, quantizer=quantizer),
@@ -381,12 +461,10 @@ def _moss_probe(view: str, *, quantizer: str | None = None) -> AssetProbe:
 
 
 def _qwen_probe(codec: str | None) -> AssetProbe:
-    view = "waveform" if codec is None else codec
     entry = "zhuyin.datasets.wmt19.qwen_tts.speaker_grid"
     if codec is not None:
         entry = f"{entry}(codec={codec!r})"
     return AssetProbe(
-        f"wmt19.qwen_tts.{view}",
         entry,
         partial(_resolve_qwen, codec=codec),
         partial(_load_qwen, codec=codec),
@@ -782,6 +860,80 @@ def _non_negative_int(value: str) -> int:
     if result < 0:
         raise argparse.ArgumentTypeError("value must be non-negative.")
     return result
+
+
+def _asset_selector(value: str) -> str:
+    try:
+        _ASSETS.select(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    return value
+
+
+def _register_assets() -> None:
+    """Populate the namespace tree from public asset loader definitions."""
+
+    datasets = _ASSETS.group("datasets")
+    datasets.asset(
+        "common_voice",
+        AssetProbe(
+            "zhuyin.datasets.common_voice.common_voice",
+            _resolve_common_voice,
+            _load_common_voice,
+            _inspect_common_voice,
+            _sample_dataset,
+        ),
+    )
+    datasets.group("aut").asset(
+        "prepared",
+        AssetProbe(
+            "zhuyin.datasets.aut.prepared_aut",
+            _resolve_prepared_aut,
+            _load_prepared_aut,
+            _inspect_dataset,
+            _sample_dataset,
+        ),
+    )
+
+    wmt19 = datasets.group("wmt19")
+    moss = wmt19.group("moss_tts")
+    moss.asset("waveform", _moss_probe("waveform"))
+    moss.asset("text", _moss_probe("text"))
+    codecs = moss.group("codec")
+    from zhuyin.datasets.wmt19 import moss_tts
+
+    for codec in moss_tts.Codec:
+        if codec is moss_tts.Codec.STABLE:
+            stable = codecs.group("stable")
+            for quantizer in moss_tts.StableQuantizer:
+                stable.asset(
+                    quantizer.value,
+                    _moss_probe("stable", quantizer=quantizer.value),
+                )
+        else:
+            codecs.asset(codec.value, _moss_probe(codec.value))
+
+    qwen = wmt19.group("qwen_tts")
+    qwen.asset("waveform", _qwen_probe(None))
+    qwen_codecs = qwen.group("codec")
+    from zhuyin.datasets.wmt19 import qwen_tts
+
+    for codec in qwen_tts.Codec:
+        qwen_codecs.asset(codec.value, _qwen_probe(codec.value))
+
+    _ASSETS.group("tokenizers").group("codec_bpe").asset(
+        "longcat",
+        AssetProbe(
+            "zhuyin.tokenizers.codec_bpe.codec_bpe",
+            _resolve_codec_bpe,
+            _load_codec_bpe,
+            _inspect_codec_bpe,
+            None,
+        ),
+    )
+
+
+_register_assets()
 
 
 if __name__ == "__main__":

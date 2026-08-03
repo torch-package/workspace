@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -16,46 +17,124 @@ def _assets(report: dict[str, object]) -> list[dict[str, Any]]:
     return cast(list[dict[str, Any]], report["assets"])
 
 
+def _probe(entry: str = "asset") -> observer.AssetProbe:
+    return observer.AssetProbe(
+        f"tests.{entry}",
+        lambda _split: {},
+        lambda _split: object(),
+        lambda _asset: {},
+        None,
+    )
+
+
 def test_asset_registry_is_complete_and_stable() -> None:
     from zhuyin.datasets.wmt19 import moss_tts, qwen_tts
 
-    probes = observer.asset_probes()
-    names = tuple(probe.name for probe in probes)
+    leaves = observer._ASSETS.leaves()
+    names = tuple(asset.name for asset in leaves)
+    moss_codecs: list[str] = []
+    for codec in moss_tts.Codec:
+        if codec is moss_tts.Codec.STABLE:
+            moss_codecs.extend(
+                f"datasets/wmt19/moss_tts/codec/stable/{quantizer.value}"
+                for quantizer in moss_tts.StableQuantizer
+            )
+        else:
+            moss_codecs.append(f"datasets/wmt19/moss_tts/codec/{codec.value}")
+    qwen_codecs = tuple(f"datasets/wmt19/qwen_tts/codec/{codec.value}" for codec in qwen_tts.Codec)
 
     assert names == (
-        "common_voice",
-        "prepared_aut",
-        "wmt19.moss_tts.waveform",
-        "wmt19.moss_tts.text",
-        "wmt19.moss_tts.longcat",
-        "wmt19.moss_tts.dac",
-        "wmt19.moss_tts.stable.1x46656_400bps",
-        "wmt19.moss_tts.stable.2x15625_700bps",
-        "wmt19.moss_tts.stable.4x729_1000bps",
-        "wmt19.moss_tts.unicodec",
-        "wmt19.qwen_tts.waveform",
-        "wmt19.qwen_tts.bicodec",
-        "wmt19.qwen_tts.longcat",
-        "codec_bpe.longcat",
+        "datasets/common_voice",
+        "datasets/aut/prepared",
+        "datasets/wmt19/moss_tts/waveform",
+        "datasets/wmt19/moss_tts/text",
+        *moss_codecs,
+        "datasets/wmt19/qwen_tts/waveform",
+        *qwen_codecs,
+        "tokenizers/codec_bpe/longcat",
     )
     assert len(names) == len(set(names))
-    assert {
-        name.removeprefix("wmt19.moss_tts.stable.")
-        for name in names
-        if name.startswith("wmt19.moss_tts.stable.")
-    } == {quantizer.value for quantizer in moss_tts.StableQuantizer}
-    assert {
-        name.removeprefix("wmt19.moss_tts.")
-        for name in names
-        if name.startswith("wmt19.moss_tts.")
-        and ".stable." not in name
-        and not name.endswith(("waveform", "text"))
-    } == {codec.value for codec in moss_tts.Codec if codec is not moss_tts.Codec.STABLE}
-    assert {
-        name.removeprefix("wmt19.qwen_tts.")
-        for name in names
-        if name.startswith("wmt19.qwen_tts.") and not name.endswith("waveform")
-    } == {codec.value for codec in qwen_tts.Codec}
+    assert len(observer._ASSETS.select("datasets")) == 13
+    assert tuple(
+        asset.name for asset in observer._ASSETS.select("datasets/wmt19/moss_tts/codec/stable")
+    ) == tuple(
+        f"datasets/wmt19/moss_tts/codec/stable/{quantizer.value}"
+        for quantizer in moss_tts.StableQuantizer
+    )
+    assert tuple(asset.name for asset in observer._ASSETS.select("tokenizers")) == (
+        "tokenizers/codec_bpe/longcat",
+    )
+
+
+def test_asset_registry_walks_namespaces_in_stable_dfs_order() -> None:
+    registry = observer.AssetRegistry()
+    datasets = registry.group("datasets")
+    branch = datasets.group("a")
+    branch.asset("second", _probe("second"))
+    registry.group("tokenizers").asset("b", _probe("third"))
+    branch.asset("first", _probe("first"))
+
+    assert tuple(item.name for item in registry.leaves()) == (
+        "datasets/a/second",
+        "datasets/a/first",
+        "tokenizers/b",
+    )
+
+
+def test_asset_registry_rejects_duplicate_and_conflicting_leaf_paths() -> None:
+    registry = observer.AssetRegistry()
+    datasets = registry.group("datasets")
+    datasets.asset("a", _probe("first"))
+
+    with pytest.raises(ValueError, match="duplicate asset leaf"):
+        datasets.asset("a", _probe("duplicate"))
+    with pytest.raises(ValueError, match="asset leaf"):
+        datasets.group("a")
+
+    reverse = observer.AssetRegistry()
+    reverse_datasets = reverse.group("datasets")
+    reverse_datasets.group("a").asset("child", _probe("child"))
+    with pytest.raises(ValueError, match="existing namespace"):
+        reverse_datasets.asset("a", _probe("parent"))
+
+
+def test_asset_registry_selects_branches_and_deduplicates_overlaps() -> None:
+    registry = observer.AssetRegistry()
+    branch = registry.group("datasets").group("a")
+    branch.asset("first", _probe("first"))
+    branch.asset("second", _probe("second"))
+    registry.group("tokenizers").asset("b", _probe("third"))
+
+    assert tuple(asset.name for asset in registry.select("datasets/a")) == (
+        "datasets/a/first",
+        "datasets/a/second",
+    )
+    assert registry.select(("datasets/a", "datasets/a/first")) == registry.select("datasets/a")
+    with pytest.raises(ValueError, match="unknown asset path"):
+        registry.select("datasets/missing")
+
+
+@pytest.mark.parametrize("path", ("", "/a", "a/", "a//b", "a.b", ".", ".."))
+def test_asset_registry_rejects_invalid_paths(path: str) -> None:
+    with pytest.raises(ValueError, match="asset"):
+        observer.AssetRegistry().group(path)
+
+
+def test_registered_assets_delegates_to_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected = (observer.RegisteredAsset(("registered",), _probe("registered")),)
+
+    class Registry:
+        def select(
+            self, selectors: Sequence[str] | None = None
+        ) -> tuple[observer.RegisteredAsset, ...]:
+            del selectors
+            return expected
+
+    monkeypatch.setattr(observer, "_ASSETS", Registry())
+
+    assert observer.registered_assets() is expected
 
 
 def test_observe_isolates_failures_and_keeps_resolved_metadata(
@@ -85,7 +164,6 @@ def test_observe_isolates_failures_and_keeps_resolved_metadata(
 
     probes = (
         observer.AssetProbe(
-            "missing",
             "tests.missing",
             failed_resolve,
             failed_load,
@@ -93,7 +171,6 @@ def test_observe_isolates_failures_and_keeps_resolved_metadata(
             observer._sample_dataset,
         ),
         observer.AssetProbe(
-            "ready",
             "tests.ready",
             lambda split: {"path": f"/assets/{split}/ready"},
             ready_load,
@@ -101,7 +178,11 @@ def test_observe_isolates_failures_and_keeps_resolved_metadata(
             observer._sample_dataset,
         ),
     )
-    monkeypatch.setattr(observer, "asset_probes", lambda: probes)
+    registered = tuple(
+        observer.RegisteredAsset((name,), probe)
+        for name, probe in zip(("missing", "ready"), probes)
+    )
+    monkeypatch.setattr(observer, "registered_assets", lambda _selectors=None: registered)
     monkeypatch.setattr(observer, "_environment", lambda: {"status": "ready"})
 
     report = observer.observe(level="sample", split="dev", sample_index=1)
@@ -145,14 +226,17 @@ def test_resolve_level_does_not_open_asset(
         raise AssertionError("resolve level must not call the loader")
 
     probe = observer.AssetProbe(
-        "path-only",
         "tests.path_only",
         lambda _split: observer._path_info(tmp_path),
         blocked,
         observer._inspect_dataset,
         observer._sample_dataset,
     )
-    monkeypatch.setattr(observer, "asset_probes", lambda: (probe,))
+    monkeypatch.setattr(
+        observer,
+        "registered_assets",
+        lambda _selectors=None: (observer.RegisteredAsset(("path-only",), probe),),
+    )
     monkeypatch.setattr(observer, "_environment", lambda: {"status": "ready"})
 
     report = observer.observe(level="resolve")
@@ -171,14 +255,17 @@ def test_sample_level_skips_empty_dataset(monkeypatch: pytest.MonkeyPatch) -> No
             raise AssertionError(f"empty dataset must not read sample {index}")
 
     probe = observer.AssetProbe(
-        "empty",
         "tests.empty",
         lambda _split: {},
         lambda _split: Empty(),
         observer._inspect_dataset,
         observer._sample_dataset,
     )
-    monkeypatch.setattr(observer, "asset_probes", lambda: (probe,))
+    monkeypatch.setattr(
+        observer,
+        "registered_assets",
+        lambda _selectors=None: (observer.RegisteredAsset(("empty",), probe),),
+    )
     monkeypatch.setattr(observer, "_environment", lambda: {"status": "ready"})
 
     report = observer.observe(level="sample")
@@ -194,14 +281,17 @@ def test_observer_does_not_catch_keyboard_interrupt(monkeypatch: pytest.MonkeyPa
         raise KeyboardInterrupt
 
     probe = observer.AssetProbe(
-        "interrupted",
         "tests.interrupted",
         interrupted,
         lambda _split: object(),
         lambda _asset: {},
         None,
     )
-    monkeypatch.setattr(observer, "asset_probes", lambda: (probe,))
+    monkeypatch.setattr(
+        observer,
+        "registered_assets",
+        lambda _selectors=None: (observer.RegisteredAsset(("interrupted",), probe),),
+    )
 
     with pytest.raises(KeyboardInterrupt):
         observer.observe(level="resolve")
@@ -252,14 +342,17 @@ def test_resolve_rejects_non_directory_asset_path(
     path = tmp_path / "asset"
     path.write_text("not a directory", encoding="utf-8")
     probe = observer.AssetProbe(
-        "wrong-kind",
         "tests.wrong_kind",
         lambda _split: observer._path_info(path),
         lambda _split: object(),
         lambda _asset: {},
         None,
     )
-    monkeypatch.setattr(observer, "asset_probes", lambda: (probe,))
+    monkeypatch.setattr(
+        observer,
+        "registered_assets",
+        lambda _selectors=None: (observer.RegisteredAsset(("wrong-kind",), probe),),
+    )
     monkeypatch.setattr(observer, "_environment", lambda: {"status": "ready"})
 
     asset = _assets(observer.observe(level="resolve"))[0]
@@ -305,18 +398,19 @@ def test_cli_prints_complete_json_before_strict_exit(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     probe = observer.AssetProbe(
-        "missing",
         "tests.missing",
         lambda _split: {"path": "/missing"},
         lambda _split: (_ for _ in ()).throw(FileNotFoundError("not found")),
         lambda _asset: {},
         None,
     )
-    monkeypatch.setattr(observer, "asset_probes", lambda: (probe,))
+    registry = observer.AssetRegistry()
+    registry.group("tests").asset("missing", probe)
+    monkeypatch.setattr(observer, "_ASSETS", registry)
     monkeypatch.setattr(observer, "_environment", lambda: {"status": "ready"})
 
     with pytest.raises(SystemExit, match="1"):
-        observer.main(["--only", "missing", "--strict", "--quiet"])
+        observer.main(["--only", "tests/missing", "--strict", "--quiet"])
 
     output = json.loads(capsys.readouterr().out)
     assert output["summary"]["missing"] == 1
@@ -329,28 +423,28 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
     monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
 
     report = observer.observe(
-        names=(
-            "prepared_aut",
-            "wmt19.moss_tts.stable.2x15625_700bps",
-            "wmt19.qwen_tts.longcat",
-            "codec_bpe.longcat",
+        selectors=(
+            "datasets/aut/prepared",
+            "datasets/wmt19/moss_tts/codec/stable/2x15625_700bps",
+            "datasets/wmt19/qwen_tts/codec/longcat",
+            "tokenizers/codec_bpe/longcat",
         ),
         level="resolve",
     )
 
     assets = {asset["name"]: asset for asset in _assets(report)}
     assert all(asset["status"] == "missing" for asset in assets.values())
-    assert assets["prepared_aut"]["path"] == str(
+    assert assets["datasets/aut/prepared"]["path"] == str(
         tmp_path
         / "static/datasets/prepared_aut/wmt19_tts/qwen2_5-omni-7b"
         / "ae9e1690543ffd5c0221dc27f79834d0294cba00/train"
     )
-    assert assets["wmt19.moss_tts.stable.2x15625_700bps"]["path"] == str(
+    assert assets["datasets/wmt19/moss_tts/codec/stable/2x15625_700bps"]["path"] == str(
         tmp_path / "static/datasets/wmt19_tts/stable-2x15625_700bps"
     )
-    assert assets["wmt19.qwen_tts.longcat"]["path"] == str(
+    assert assets["datasets/wmt19/qwen_tts/codec/longcat"]["path"] == str(
         tmp_path / "static/datasets/wmt19_qwen_tts_speaker_grid_longcat/train_0_10000"
     )
-    assert assets["codec_bpe.longcat"]["path"] == str(
+    assert assets["tokenizers/codec_bpe/longcat"]["path"] == str(
         tmp_path / "static/bpe/longcat/vocab_100k_minfreq_0_maxlen_none_codes_8192"
     )
