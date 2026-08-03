@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Iterable
 from pathlib import Path
 from types import SimpleNamespace
@@ -153,12 +155,14 @@ def test_write_tts_store_snapshots_incremental_samples(
     class FakeWriter:
         def __init__(self, path: Path, **kwargs: Any) -> None:
             self.path = path
-            events.append((
-                "writer",
-                path,
-                kwargs["dataset_id"],
-                kwargs["provenance"],
-            ))
+            events.append(
+                (
+                    "writer",
+                    path,
+                    kwargs["dataset_id"],
+                    kwargs["provenance"],
+                )
+            )
 
         def write(self, samples: object) -> Path:
             events.append(("text", list(cast(Iterable[Any], samples))))
@@ -238,6 +242,134 @@ def test_write_tts_store_snapshots_incremental_samples(
         ("materialize", text_store, "MossTTSSampleFactory", 2, False),
         ("snapshot", snapshot, text_store),
     ]
+
+
+def test_write_tts_store_preserves_efficiency_report_on_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.delenv(tts_prepare.TTS_METRICS_DIR_ENV, raising=False)
+    root = tmp_path / "wmt19_tts"
+    config = tts_prepare.config_from_args(
+        tts_prepare.parse_args(
+            [
+                "--root",
+                str(root),
+                "--limit",
+                "1",
+                "--gpu-sample-interval",
+                "0",
+            ]
+        )
+    )
+
+    class FakeWriter:
+        def __init__(self, path: Path, **_kwargs: Any) -> None:
+            self.path = path
+
+        def write(self, _samples: object) -> Path:
+            return self.path
+
+    class FailingMaterializer:
+        def __init__(self, output_dir: Path, **_kwargs: Any) -> None:
+            self.output_dir = output_dir
+
+        def write(self, **_kwargs: Any) -> object:
+            raise RuntimeError("synthetic failure")
+
+    monkeypatch.setattr(tts_prepare, "DatasetWriter", FakeWriter)
+    monkeypatch.setattr(tts_prepare, "SampleMaterializer", FailingMaterializer)
+    monkeypatch.setattr(tts_prepare, "is_ready_store", lambda _path: False)
+    monkeypatch.setattr(tts_prepare, "limited_wmt19_samples", lambda **_kwargs: ())
+
+    with pytest.raises(RuntimeError, match="synthetic failure"):
+        tts_prepare.write_tts_store(config)
+
+    report = json.loads(
+        (root / "reports" / "prepare_tts_failure.json").read_text(
+            encoding="utf-8",
+        )
+    )
+    assert report["error"] == {
+        "type": "RuntimeError",
+        "message": "synthetic failure",
+    }
+    assert report["gpu"]["overall"]["reason"] == "disabled"
+    assert report["sample_metrics"]["sample_count"] == 0
+    assert report["sample_metrics"]["event_files"] == 1
+    assert tts_prepare.TTS_METRICS_DIR_ENV not in os.environ
+
+
+def test_write_tts_store_preserves_efficiency_report_when_snapshot_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    root = tmp_path / "wmt19_tts"
+    snapshot = root / "snapshot" / "base"
+    config = tts_prepare.config_from_args(
+        tts_prepare.parse_args(
+            [
+                "--root",
+                str(root),
+                "--limit",
+                "1",
+                "--max-new-samples",
+                "1",
+                "--snapshot-store",
+                str(snapshot),
+                "--gpu-sample-interval",
+                "0",
+            ]
+        )
+    )
+
+    class FakeWriter:
+        def __init__(self, path: Path, **_kwargs: Any) -> None:
+            self.path = path
+
+        def write(self, _samples: object) -> Path:
+            return self.path
+
+    class SnapshotFailingMaterializer:
+        def __init__(self, output_dir: Path, **_kwargs: Any) -> None:
+            self.output_dir = output_dir
+
+        def write(self, **_kwargs: Any) -> object:
+            return tts_prepare.MaterializationStatus(
+                self.output_dir,
+                expected=1,
+                completed=1,
+            )
+
+        def snapshot(self, *_args: Any, **_kwargs: Any) -> Path:
+            raise RuntimeError("snapshot failed")
+
+    monkeypatch.setattr(tts_prepare, "DatasetWriter", FakeWriter)
+    monkeypatch.setattr(
+        tts_prepare,
+        "SampleMaterializer",
+        SnapshotFailingMaterializer,
+    )
+    monkeypatch.setattr(tts_prepare, "is_ready_store", lambda _path: False)
+    monkeypatch.setattr(tts_prepare, "limited_wmt19_samples", lambda **_kwargs: ())
+
+    with pytest.raises(RuntimeError, match="snapshot failed"):
+        tts_prepare.write_tts_store(config)
+
+    report = json.loads(
+        (root / "reports" / "prepare_tts_failure.json").read_text(
+            encoding="utf-8",
+        )
+    )
+    assert report["error"] == {
+        "type": "RuntimeError",
+        "message": "snapshot failed",
+    }
+    assert report["sample_metrics"]["event_files"] == 1
 
 
 def test_write_tts_store_snapshot_only_uses_existing_fragments(
@@ -436,9 +568,7 @@ def test_moss_tts_sample_provider_keeps_batch_pairs_local() -> None:
                 waveform = torch.full((1, 4), value)
                 return AudioItem(views={AudioView.WAVEFORM: (waveform, 10)})
             reference_waveform, _sample_rate = views[AudioView.WAVEFORM]
-            self.target_references.append(
-                int(torch.as_tensor(reference_waveform)[0, 0].item())
-            )
+            self.target_references.append(int(torch.as_tensor(reference_waveform)[0, 0].item()))
             return AudioItem(views={AudioView.WAVEFORM: (torch.zeros((1, 4)), 10)})
 
     fake = FakeProvider()
@@ -472,6 +602,48 @@ def test_moss_tts_sample_provider_keeps_batch_pairs_local() -> None:
     assert fake.target_references == [1, 2]
 
 
+def test_moss_tts_batch_metrics_are_committed_only_after_batch_success(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FailingProvider:
+        def __init__(self) -> None:
+            self.reference_role: Role | None = None
+
+        def __call__(self, views: dict[Any, Any]) -> AudioItem:
+            text = cast(str, views[TextView.TEXT])
+            if text == "source-2":
+                raise RuntimeError("synthetic OOM")
+            return AudioItem(
+                views={AudioView.WAVEFORM: (torch.zeros((1, 4)), 10)},
+            )
+
+    metrics_dir = tmp_path / "metrics"
+    monkeypatch.setenv(tts_prepare.TTS_METRICS_DIR_ENV, str(metrics_dir))
+    provider = tts_prepare.MossTTSSampleProvider(
+        provider=cast(Any, FailingProvider()),
+        reference_seconds=None,
+        device="cuda:0",
+    )
+    samples: list[Sample] = [
+        {
+            (Role.SOURCE, Modality.TEXT): TextItem(
+                views={TextView.TEXT: f"source-{index}"},
+            ),
+            (Role.TARGET, Modality.TEXT): TextItem(
+                views={TextView.TEXT: f"target-{index}"},
+            ),
+        }
+        for index in (1, 2)
+    ]
+
+    with pytest.raises(RuntimeError, match="synthetic OOM"):
+        provider.call_batch(samples)
+
+    assert not list(metrics_dir.glob("provider_*.jsonl"))
+    assert provider.sample_index == 0
+
+
 def test_moss_tts_sample_provider_writes_efficiency_metrics(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -488,6 +660,11 @@ def test_moss_tts_sample_provider_writes_efficiency_metrics(
 
     metrics_dir = tmp_path / "metrics"
     monkeypatch.setenv(tts_prepare.TTS_METRICS_DIR_ENV, str(metrics_dir))
+    tts_prepare.write_tts_event("provider_load_started", {"device": "cuda:0"})
+    tts_prepare.write_tts_event(
+        "provider_loaded",
+        {"device": "cuda:0", "seconds": 2.5},
+    )
     provider = tts_prepare.MossTTSSampleProvider(
         provider=cast(Any, FakeProvider()),
         reference_seconds=0.2,
@@ -499,20 +676,191 @@ def test_moss_tts_sample_provider_writes_efficiency_metrics(
     }
 
     provider(sample)
+    tts_prepare.write_tts_event("materialization_completed", {})
     summary = tts_prepare.tts_sample_metrics_summary(metrics_dir)
 
     assert summary["available"] is True
-    assert summary["samples"] == 1
-    assert summary["devices"] == ["cuda:0"]
+    assert summary["sample_count"] == 1
+    assert summary["sample_files"] == 1
+    assert summary["event_files"] == 1
+    assert summary["sample_devices"] == ["cuda:0"]
+    provider_load = cast(dict[str, Any], summary["provider_load"])
+    assert provider_load["started_count"] == 1
+    assert provider_load["completed_count"] == 1
+    assert provider_load["failed_count"] == 0
+    assert cast(dict[str, float], provider_load["seconds"])["mean"] == 2.5
     assert cast(dict[str, float], summary["source_seconds"])["count"] == 1.0
     assert cast(dict[str, float], summary["target_seconds"])["count"] == 1.0
-    assert cast(dict[str, float], summary["source_audio_duration_seconds"])[
-        "mean"
-    ] == 0.5
-    assert cast(dict[str, float], summary["target_audio_duration_seconds"])[
-        "mean"
-    ] == 0.5
+    assert cast(dict[str, float], summary["source_audio_duration_seconds"])["mean"] == 0.5
+    assert cast(dict[str, float], summary["target_audio_duration_seconds"])["mean"] == 0.5
+    assert summary["output_audio_seconds"] == 1.0
+    assert cast(float, summary["synthesis_rtf"]) > 0
+    assert cast(float, summary["sample_pairs_per_generation_second"]) > 0
+    assert cast(float, summary["sample_pairs_per_materialization_second"]) > 0
+    generation_window = cast(dict[str, float], summary["generation_window"])
+    assert generation_window["wall_seconds"] > 0
+    materialization_window = cast(
+        dict[str, float],
+        summary["materialization_window"],
+    )
+    assert materialization_window["wall_seconds"] >= generation_window["wall_seconds"]
     assert list(metrics_dir.glob("provider_cuda_0_*.jsonl"))
+
+
+def test_tts_sample_metrics_does_not_count_provider_event_as_sample(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    metrics_dir = tmp_path / "metrics"
+    monkeypatch.setenv(tts_prepare.TTS_METRICS_DIR_ENV, str(metrics_dir))
+    tts_prepare.write_tts_event("provider_load_started", {"device": "cuda:0"})
+    tts_prepare.write_tts_event(
+        "provider_loaded",
+        {"device": "cuda:0", "seconds": 3.0},
+    )
+
+    summary = tts_prepare.tts_sample_metrics_summary(metrics_dir)
+
+    assert summary["available"] is True
+    assert summary["sample_count"] == 0
+    assert summary["sample_files"] == 0
+    assert summary["event_files"] == 1
+    provider_load = cast(dict[str, Any], summary["provider_load"])
+    assert provider_load["started_count"] == 1
+    assert provider_load["completed_count"] == 1
+    assert provider_load["failed_count"] == 0
+    assert summary["derived_metrics_available"] is False
+    assert "sample_pairs_per_generation_second" not in summary
+
+
+def test_moss_tts_factory_records_provider_load_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FailingProvider:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("load failed")
+
+    model = tmp_path / "model"
+    codec_model = tmp_path / "codec"
+    model.mkdir()
+    codec_model.mkdir()
+    metrics_dir = tmp_path / "metrics"
+    monkeypatch.setenv(tts_prepare.TTS_METRICS_DIR_ENV, str(metrics_dir))
+    monkeypatch.setattr(tts_prepare, "MossTTSProvider", FailingProvider)
+    config = tts_prepare.MossTTSConfig(
+        model=str(model),
+        codec_model=str(codec_model),
+        hf_home=tmp_path / "hf",
+        local_files_only=True,
+        trust_remote_code=True,
+        dtype="auto",
+        attn_implementation="sdpa",
+        sample_rate=None,
+        max_new_tokens=None,
+        temperature=None,
+        top_p=None,
+        seed=None,
+        do_sample=None,
+    )
+
+    with pytest.raises(RuntimeError, match="load failed"):
+        tts_prepare.MossTTSFactory(config, reference_role=None)("cuda:0")
+
+    summary = tts_prepare.tts_sample_metrics_summary(metrics_dir)
+    provider_load = cast(dict[str, Any], summary["provider_load"])
+    assert provider_load["started_count"] == 1
+    assert provider_load["completed_count"] == 0
+    assert provider_load["failed_count"] == 1
+    assert cast(dict[str, float], provider_load["seconds"])["count"] == 1.0
+    assert summary["sample_count"] == 0
+
+
+def test_tts_sample_metrics_omit_rtf_when_audio_metrics_are_incomplete(
+    tmp_path: Path,
+) -> None:
+    metrics_dir = tmp_path / "metrics"
+    metrics_dir.mkdir()
+    (metrics_dir / "provider_cuda_0.jsonl").write_text(
+        json.dumps(
+            {
+                "device": "cuda:0",
+                "started_at_unix": 10.0,
+                "ended_at_unix": 20.0,
+                "source_seconds": 4.0,
+                "target_seconds": 6.0,
+                "total_seconds": 10.0,
+                "source_audio": {"duration_seconds": 5.0},
+                "target_audio": {"has_waveform": False},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    summary = tts_prepare.tts_sample_metrics_summary(metrics_dir)
+
+    assert summary["sample_count"] == 1
+    assert summary["derived_metrics_available"] is False
+    assert summary["derived_metrics_reason"] == "incomplete timing or waveform metrics"
+    counts = cast(dict[str, int], summary["derived_metric_counts"])
+    assert counts["target_audio_duration_seconds"] == 0
+    assert "synthesis_rtf" not in summary
+
+
+def test_tts_sample_metrics_uses_wall_window_for_parallel_samples(
+    tmp_path: Path,
+) -> None:
+    metrics_dir = tmp_path / "metrics"
+    metrics_dir.mkdir()
+    rows = [
+        {
+            "device": "cuda:0",
+            "started_at_unix": 10.0,
+            "ended_at_unix": 20.0,
+            "source_seconds": 4.0,
+            "target_seconds": 6.0,
+            "total_seconds": 10.0,
+            "source_audio": {"duration_seconds": 5.0},
+            "target_audio": {"duration_seconds": 5.0},
+        },
+        {
+            "device": "cuda:1",
+            "started_at_unix": 12.0,
+            "ended_at_unix": 22.0,
+            "source_seconds": 4.0,
+            "target_seconds": 6.0,
+            "total_seconds": 10.0,
+            "source_audio": {"duration_seconds": 5.0},
+            "target_audio": {"duration_seconds": 5.0},
+        },
+    ]
+    for index, row in enumerate(rows):
+        (metrics_dir / f"provider_cuda_{index}.jsonl").write_text(
+            json.dumps(row) + "\n",
+            encoding="utf-8",
+        )
+    (metrics_dir / "events_1.jsonl").write_text(
+        json.dumps(
+            {
+                "event": "materialization_completed",
+                "timestamp_unix": 22.0,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    summary = tts_prepare.tts_sample_metrics_summary(metrics_dir)
+
+    assert summary["sample_count"] == 2
+    generation_window = cast(dict[str, float], summary["generation_window"])
+    assert generation_window["wall_seconds"] == 12.0
+    assert summary["sample_pairs_per_generation_second"] == pytest.approx(2.0 / 12.0)
+    assert summary["sample_pairs_per_materialization_second"] == pytest.approx(2.0 / 12.0)
+    assert summary["audio_seconds_per_generation_second"] == pytest.approx(20.0 / 12.0)
+    assert summary["synthesis_rtf"] == 1.0
+    assert summary["generation_wall_rtf"] == 0.6
 
 
 def test_longcat_codec_view_parser_uses_batch_size() -> None:
@@ -522,15 +870,17 @@ def test_longcat_codec_view_parser_uses_batch_size() -> None:
 
 
 def test_longcat_codec_view_config_resolves_root(tmp_path: Path) -> None:
-    args = codec_prepare.parse_args([
-        "longcat",
-        "--root",
-        str(tmp_path / "wmt19_tts"),
-        "--split",
-        "dev",
-        "--batch-size",
-        "8",
-    ])
+    args = codec_prepare.parse_args(
+        [
+            "longcat",
+            "--root",
+            str(tmp_path / "wmt19_tts"),
+            "--split",
+            "dev",
+            "--batch-size",
+            "8",
+        ]
+    )
 
     config = codec_prepare.config_from_args(args)
 
@@ -581,27 +931,19 @@ def test_stable_prepare_parser_uses_constrained_default() -> None:
     config = codec_prepare.config_from_args(args)
 
     assert args.posthoc_bottleneck.value == "1x46656_400bps"
-    assert codec_prepare.prepare_config(config)["posthoc_bottleneck"] is (
-        args.posthoc_bottleneck
-    )
-    assert codec_prepare.run_config(config)["posthoc_bottleneck"] == (
-        "1x46656_400bps"
-    )
+    assert codec_prepare.prepare_config(config)["posthoc_bottleneck"] is (args.posthoc_bottleneck)
+    assert codec_prepare.run_config(config)["posthoc_bottleneck"] == ("1x46656_400bps")
 
 
 def test_stable_prepare_parser_accepts_supported_posthoc_preset() -> None:
-    args = codec_prepare.parse_args(
-        ["stable", "--posthoc-bottleneck", "4x729_1000bps"]
-    )
+    args = codec_prepare.parse_args(["stable", "--posthoc-bottleneck", "4x729_1000bps"])
 
     assert args.posthoc_bottleneck.value == "4x729_1000bps"
 
 
 def test_stable_prepare_parser_rejects_native_codes() -> None:
     with pytest.raises(SystemExit):
-        codec_prepare.parse_args(
-            ["stable", "--posthoc-bottleneck", "native"]
-        )
+        codec_prepare.parse_args(["stable", "--posthoc-bottleneck", "native"])
 
 
 def test_codec_prepare_parser_requires_codec() -> None:

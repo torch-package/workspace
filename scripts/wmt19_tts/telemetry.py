@@ -157,17 +157,7 @@ class GpuTelemetry:
             return summary
 
         summary["gpu_count"] = len({sample.index for sample in samples})
-        summary["devices"] = _devices(samples)
-        summary["utilization_gpu_percent"] = _stats(
-            sample.utilization_gpu_percent for sample in samples
-        )
-        summary["utilization_memory_percent"] = _stats(
-            sample.utilization_memory_percent for sample in samples
-        )
-        summary["memory_used_mb"] = _stats(sample.memory_used_mb for sample in samples)
-        summary["memory_total_mb"] = _stats(sample.memory_total_mb for sample in samples)
-        summary["power_draw_w"] = _stats(sample.power_draw_w for sample in samples)
-        summary["power_limit_w"] = _stats(sample.power_limit_w for sample in samples)
+        summary.update(_sample_stats(samples))
         return summary
 
     def _poll_loop(self) -> None:
@@ -248,6 +238,74 @@ def gpu_monitor(
         monitor.stop()
 
 
+def summarize_gpu_csv(
+    path: Path,
+    *,
+    started_at_unix: float | None = None,
+    ended_at_unix: float | None = None,
+) -> dict[str, object]:
+    """Summarize a time window from a GPU telemetry CSV report."""
+    if not path.is_file():
+        return {
+            "available": False,
+            "reason": f"GPU telemetry CSV not found: {path}",
+            "csv_path": str(path),
+            "samples": 0,
+        }
+
+    samples: list[_Sample] = []
+    observed_times: list[float] = []
+    with path.open(encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            sample_time = _float(row.get("sample_time_unix", ""))
+            if sample_time is None:
+                continue
+            if started_at_unix is not None and sample_time < started_at_unix:
+                continue
+            if ended_at_unix is not None and sample_time > ended_at_unix:
+                continue
+            observed_times.append(sample_time)
+            samples.append(
+                _Sample(
+                    timestamp=row.get("timestamp", "").strip(),
+                    index=row.get("index", "").strip(),
+                    name=row.get("name", "").strip(),
+                    utilization_gpu_percent=_float(
+                        row.get("utilization_gpu_percent", ""),
+                    ),
+                    utilization_memory_percent=_float(
+                        row.get("utilization_memory_percent", ""),
+                    ),
+                    memory_used_mb=_float(row.get("memory_used_mb", "")),
+                    memory_total_mb=_float(row.get("memory_total_mb", "")),
+                    power_draw_w=_float(row.get("power_draw_w", "")),
+                    power_limit_w=_float(row.get("power_limit_w", "")),
+                )
+            )
+
+    effective_start = started_at_unix
+    if effective_start is None and observed_times:
+        effective_start = min(observed_times)
+    effective_end = ended_at_unix
+    if effective_end is None and observed_times:
+        effective_end = max(observed_times)
+    summary: dict[str, object] = {
+        "available": bool(samples),
+        "reason": None if samples else "no GPU telemetry samples in the requested window",
+        "csv_path": str(path),
+        "samples": len(samples),
+        "started_at": _timestamp(effective_start),
+        "ended_at": _timestamp(effective_end),
+        "duration_seconds": None
+        if effective_start is None or effective_end is None
+        else max(0.0, effective_end - effective_start),
+    }
+    if samples:
+        summary["gpu_count"] = len({sample.index for sample in samples})
+        summary.update(_sample_stats(samples))
+    return summary
+
+
 def _parse_rows(output: str) -> list[_Sample]:
     rows: list[_Sample] = []
     for raw in csv.reader(output.splitlines()):
@@ -306,13 +364,26 @@ def _stats(values: Iterator[float | None]) -> dict[str, float] | None:
     }
 
 
+def _sample_stats(samples: list[_Sample]) -> dict[str, object]:
+    return {
+        "devices": _devices(samples),
+        "utilization_gpu_percent": _stats(sample.utilization_gpu_percent for sample in samples),
+        "utilization_memory_percent": _stats(
+            sample.utilization_memory_percent for sample in samples
+        ),
+        "memory_used_mb": _stats(sample.memory_used_mb for sample in samples),
+        "memory_total_mb": _stats(sample.memory_total_mb for sample in samples),
+        "power_draw_w": _stats(sample.power_draw_w for sample in samples),
+        "power_limit_w": _stats(sample.power_limit_w for sample in samples),
+    }
+
+
 def _devices(samples: list[_Sample]) -> list[dict[str, str]]:
     devices: dict[str, str] = {}
     for sample in samples:
         devices[sample.index] = sample.name
     return [
-        {"index": index, "name": devices[index]}
-        for index in sorted(devices, key=_device_sort_key)
+        {"index": index, "name": devices[index]} for index in sorted(devices, key=_device_sort_key)
     ]
 
 
@@ -358,4 +429,4 @@ def _timestamp(value: float | None) -> str | None:
     return datetime.fromtimestamp(value, timezone.utc).isoformat()
 
 
-__all__ = ["GpuTelemetry", "gpu_monitor"]
+__all__ = ["GpuTelemetry", "gpu_monitor", "summarize_gpu_csv"]

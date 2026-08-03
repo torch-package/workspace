@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, cast
 
-from scripts.wmt19_tts.telemetry import GpuTelemetry
+from scripts.wmt19_tts.telemetry import GpuTelemetry, summarize_gpu_csv
 
 
 def test_gpu_telemetry_disabled_records_reason(tmp_path: Path) -> None:
@@ -92,3 +92,46 @@ def test_gpu_telemetry_filters_cuda_visible_devices(
     assert summary["devices"] == [{"index": "2", "name": "Busy GPU"}]
     utilization = cast(dict[str, Any], summary["utilization_gpu_percent"])
     assert utilization["mean"] == 80.0
+
+
+def test_summarize_gpu_csv_filters_generation_window(tmp_path: Path) -> None:
+    path = tmp_path / "gpu_tts.csv"
+    path.write_text(
+        "sample_time_unix,sample_time_utc,timestamp,index,name,"
+        "utilization_gpu_percent,utilization_memory_percent,memory_used_mb,"
+        "memory_total_mb,power_draw_w,power_limit_w\n"
+        "10,1970-01-01T00:00:10+00:00,t0,2,Fake GPU,5,1,100,40000,40,250\n"
+        "20,1970-01-01T00:00:20+00:00,t1,2,Fake GPU,75,30,24000,40000,180,250\n",
+        encoding="utf-8",
+    )
+
+    summary = summarize_gpu_csv(
+        path,
+        started_at_unix=15.0,
+        ended_at_unix=25.0,
+    )
+
+    assert summary["available"] is True
+    assert summary["samples"] == 1
+    assert summary["duration_seconds"] == 10.0
+    utilization = cast(dict[str, float], summary["utilization_gpu_percent"])
+    memory_used = cast(dict[str, float], summary["memory_used_mb"])
+    assert utilization["mean"] == 75.0
+    assert memory_used["max"] == 24000.0
+
+
+def test_summarize_gpu_csv_reports_empty_window(tmp_path: Path) -> None:
+    path = tmp_path / "gpu_tts.csv"
+    path.write_text(
+        "sample_time_unix,sample_time_utc,timestamp,index,name,"
+        "utilization_gpu_percent,utilization_memory_percent,memory_used_mb,"
+        "memory_total_mb,power_draw_w,power_limit_w\n"
+        "10,1970-01-01T00:00:10+00:00,t0,2,Fake GPU,5,1,100,40000,40,250\n",
+        encoding="utf-8",
+    )
+
+    summary = summarize_gpu_csv(path, started_at_unix=20.0)
+
+    assert summary["available"] is False
+    assert summary["samples"] == 0
+    assert summary["reason"] == "no GPU telemetry samples in the requested window"
