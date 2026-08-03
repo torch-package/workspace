@@ -209,6 +209,15 @@ jobs/wmt19_tts/base.sh \
 snapshot store 是可消费的临时 ready store。TTS materializer 默认每 32 条完整样本提交
 一次 fragment，可用 `--tts-commit-samples` 调整落盘粒度。
 
+TTS prepare 报告会同时写效率指标：`prepare_tts_summary.json` 的 `stage.gpu`
+记录本次 `nvidia-smi` 采样摘要，原始采样写到 `reports/gpu_tts.csv`；
+`stage.sample_metrics` 聚合 source synth、target synth、reference 准备和整条 paired
+sample 的耗时，逐进程明细写到 `reports/tts_sample_metrics/run-*/provider_*.jsonl`，
+provider load 事件写到同目录的 `events_*.jsonl`。GPU 采样默认每 5 秒一次，可用
+`--gpu-sample-interval` 调整；效率排查至少同时看 `sample_metrics.samples_per_second`、
+`sample_metrics.source_seconds.mean`、`sample_metrics.target_seconds.mean` 和
+`gpu.utilization_gpu_percent.mean`。
+
 ## 准备 LongCat
 
 LongCat 编码脚本消费 `base`，写出供 `moss_tts.codec(moss_tts.Codec.LONGCAT).load()` 读取的
