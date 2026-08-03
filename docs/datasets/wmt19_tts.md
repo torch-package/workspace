@@ -160,19 +160,19 @@ python -m scripts.wmt19_tts.prepare
 ```
 
 默认输出到 `$STATIC_HOME/datasets/wmt19_tts`。其中 `base` 是 source/target 文本和
-waveform 的 TTS store；报告放在 `reports/` 下。生成 target audio
-时，脚本会先生成 source audio，再用 source audio 作为 target 的 MOSS reference。
-target 阶段默认只取 source audio 前 8 秒作为 reference，避免 MOSS tokenizer 对长
-reference 做二次编码时 OOM；中间 store 名会带 `target-audio-ref8s`。
+waveform 的 TTS store；报告放在 `reports/` 下。生成时以完整 sample 为发布单元：
+脚本会先生成同一条样本的 source audio，再立刻把它作为 target 的 MOSS reference
+生成 target audio，最后写出包含 source/target 文本与音频的 paired sample。target
+阶段默认只取 source audio 前 8 秒作为 reference，避免 MOSS tokenizer 对长 reference
+做二次编码时 OOM；不再物化单独的 `source-audio` 或 `target-audio-*` 中间 store。
 可提交任务入口是：
 
 ```bash
 jobs/wmt19_tts/base.sh
 ```
 
-大规模合成不要一次性写到单个 `base` store；最终目录和中间
-`work/base/{source-audio,target-audio-*}` 会同时占空间。长跑时按 chunk 写到独立目录，
-并在成功后清理中间 waveform：
+大规模合成不要一次性写到单个 `base` store。长跑时按 chunk 写到独立目录，并在成功后
+清理文本中间 store：
 
 ```bash
 jobs/wmt19_tts/base.sh \
@@ -184,6 +184,30 @@ jobs/wmt19_tts/base.sh \
 
 50w 样本建议拆成 50 个 1w chunk。每个 chunk 可独立 resume；如果某个 chunk 失败，
 重跑同一个 `--root` 即可继续未完成的 fragment。
+
+如果希望“生成多少先用多少”，用 `--max-new-samples` 限制本次新增完整 paired samples，
+并用 `--snapshot-store` 发布当前 dense prefix ready store：
+
+```bash
+jobs/wmt19_tts/base.sh \
+  --root $STATIC_HOME/datasets/wmt19_tts_chunks/chunk-000000 \
+  --max-new-samples 100 \
+  --snapshot-store $STATIC_HOME/datasets/wmt19_tts_snapshots/chunk-000000/base
+```
+
+如果已有 materializer fragments，只想发布已完成前缀而不再加载 MOSS/GPU，使用
+`--snapshot-only`：
+
+```bash
+jobs/wmt19_tts/base.sh \
+  --root $STATIC_HOME/datasets/wmt19_tts_chunks/chunk-000000 \
+  --snapshot-only \
+  --snapshot-store $STATIC_HOME/datasets/wmt19_tts_snapshots/chunk-000000/base
+```
+
+`base` 最终 store 只在不传 `--max-new-samples` 的完整 finalize run 后变成 ready；
+snapshot store 是可消费的临时 ready store。TTS materializer 默认每 32 条完整样本提交
+一次 fragment，可用 `--tts-commit-samples` 调整落盘粒度。
 
 ## 准备 LongCat
 

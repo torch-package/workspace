@@ -1,7 +1,9 @@
-"""Build the prepared WMT19 TTS stores used by workspace dataset loaders.
+"""Build the prepared WMT19 TTS store used by workspace dataset loaders.
 
-The script turns WMT19 text samples into source/target TTS audio stores. LongCat
-codec materialization and speech-quality filtering are separate jobs.
+The script turns each WMT19 text sample into one paired source/target audio
+sample. Source audio is generated first and immediately used as the target TTS
+reference for the same sample, so partial materialization can publish a dense
+prefix without relying on separate source/target intermediate stores.
 """
 
 from __future__ import annotations
@@ -19,9 +21,9 @@ from typing import Any, cast
 
 import torch
 from anydataset import AnyDataset, Preset
-from anydataset.dataset import MapStyleABC
 from anydataset.provider.moss_tts import MossTTSProvider
-from anydataset.store import DatasetWriter, ModalityMaterializer
+from anydataset.store import DatasetWriter, MaterializationStatus, SampleMaterializer
+from anydataset.store.reader import read_store_manifest
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -52,6 +54,8 @@ from zhuyin.env import context, static_home
 
 TTS_STORE_DIR = "base"
 DEFAULT_TTS_REFERENCE_SECONDS = 8.0
+DEFAULT_TTS_COMMIT_SAMPLES = 32
+INPUT_PROVENANCE_KEY = "input_id"
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -104,20 +108,72 @@ class TTSPrepareConfig:
     devices: str
     max_shard_samples: int
     tts_batch_size: int
+    tts_commit_samples: int
+    tts_write_workers: int
+    max_new_samples: int | None
+    snapshot_store: Path | None
+    snapshot_only: bool
     tts_reference_seconds: float | None
     hf_endpoint: str | None
     moss: MossTTSConfig
 
 
 def write_tts_store(config: TTSPrepareConfig) -> Stage:
-    if is_ready_store(config.tts_store):
+    if config.cleanup_work and (
+        config.max_new_samples is not None or config.snapshot_only
+    ):
+        raise ValueError("--cleanup-work requires a finalized TTS store.")
+    if config.snapshot_only and config.max_new_samples is not None:
+        raise ValueError("--snapshot-only does not generate new samples.")
+    if config.snapshot_only and config.snapshot_store is None:
+        raise ValueError("--snapshot-only requires --snapshot-store.")
+    if (
+        config.snapshot_store is not None
+        and config.max_new_samples is None
+        and not config.snapshot_only
+    ):
+        raise ValueError("--snapshot-store requires --max-new-samples.")
+    if is_ready_store(config.tts_store) and not config.snapshot_only:
         return ready_stage("tts", config.tts_store)
 
     start = time.perf_counter()
     work = config.root / "work" / "base"
     text_store = work / "text"
-    source_audio_store = work / "source-audio"
-    target_audio_store = work / target_audio_store_name(config.tts_reference_seconds)
+    input_id = tts_input_id(config)
+    dataset_factory = TextStoreFactory(text_store, config.split)
+    provider_factory = MossTTSSampleFactory(
+        config.moss,
+        config.tts_reference_seconds,
+    )
+    materializer = SampleMaterializer(
+        config.tts_store,
+        split=config.split,
+        max_shard_samples=config.max_shard_samples,
+        batch_size=config.tts_batch_size,
+        commit_samples=config.tts_commit_samples,
+        write_workers=config.tts_write_workers,
+        input_id=input_id,
+        provider_id=moss_tts_provider_id(config.moss, config.tts_reference_seconds),
+    )
+
+    if config.snapshot_only:
+        if not is_ready_store(text_store):
+            raise ValueError(
+                "--snapshot-only requires an existing ready text store: "
+                f"{text_store}."
+            )
+        validate_text_store(text_store, config)
+        snapshot = materializer.snapshot(
+            cast(Path, config.snapshot_store),
+            dataset_factory=dataset_factory,
+            provider_factory=provider_factory,
+        )
+        return new_stage(
+            "tts-snapshot",
+            snapshot,
+            seconds=time.perf_counter() - start,
+            sample_count=store_sample_count(snapshot),
+        )
 
     if not is_ready_store(text_store):
         DatasetWriter(
@@ -125,6 +181,7 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
             dataset_id=config.dataset_id,
             split=config.split,
             max_shard_samples=config.max_shard_samples,
+            provenance={INPUT_PROVENANCE_KEY: input_id},
         ).write(
             limited_wmt19_samples(
                 split=config.split,
@@ -134,156 +191,110 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
                 limit=config.limit,
             )
         )
+    else:
+        validate_text_store(text_store, config)
 
-    if not is_ready_store(source_audio_store):
-        ModalityMaterializer(
-            source_audio_store,
-            split=config.split,
-            max_shard_samples=config.max_shard_samples,
-            batch_size=config.tts_batch_size,
-        ).write(
-            dataset_factory=RoleTextStoreFactory(text_store, config.split, Role.SOURCE),
-            provider_factory=MossTTSFactory(config.moss, reference_role=None),
-            devices=config.devices,
-        )
-
-    if not is_ready_store(target_audio_store):
-        ModalityMaterializer(
-            target_audio_store,
-            split=config.split,
-            max_shard_samples=config.max_shard_samples,
-            batch_size=config.tts_batch_size,
-        ).write(
-            dataset_factory=TargetTextWithSourceAudioFactory(
-                text_store,
-                source_audio_store,
-                config.split,
-                config.tts_reference_seconds,
-            ),
-            provider_factory=MossTTSFactory(config.moss, reference_role=Role.SOURCE),
-            devices=config.devices,
-        )
-
-    DatasetWriter(
-        config.tts_store,
-        dataset_id=config.dataset_id,
-        split=config.split,
-        max_shard_samples=config.max_shard_samples,
-    ).write(
-        PreparedTTSDataset(
-            text=store_dataset(text_store, config.split),
-            source_audio=store_dataset(source_audio_store, config.split),
-            target_audio=store_dataset(target_audio_store, config.split),
-        )
+    result = materializer.write(
+        dataset_factory=dataset_factory,
+        provider_factory=provider_factory,
+        devices=config.devices,
+        max_new_samples=config.max_new_samples,
+        finalize=config.max_new_samples is None,
     )
-    stage = new_stage(
-        "tts",
-        config.tts_store,
-        seconds=time.perf_counter() - start,
-        sample_count=store_sample_count(config.tts_store),
-    )
+
+    elapsed = time.perf_counter() - start
+    if isinstance(result, MaterializationStatus):
+        if config.snapshot_store is not None:
+            snapshot = materializer.snapshot(
+                config.snapshot_store,
+                dataset_factory=dataset_factory,
+                provider_factory=provider_factory,
+            )
+            stage = new_stage(
+                "tts-snapshot",
+                snapshot,
+                seconds=elapsed,
+                sample_count=store_sample_count(snapshot),
+            )
+        else:
+            stage = {
+                "name": "tts-progress",
+                "path": str(result.output_dir),
+                "reused": False,
+                "seconds": elapsed,
+                "sample_count": result.completed,
+            }
+    else:
+        stage = new_stage(
+            "tts",
+            result,
+            seconds=elapsed,
+            sample_count=store_sample_count(result),
+        )
     if config.cleanup_work:
         shutil.rmtree(work)
     return stage
 
 
 @dataclass(frozen=True)
-class RoleTextStoreFactory:
+class TextStoreFactory:
     path: Path
     split: str
-    role: Role
 
-    def __call__(self) -> RoleTextDataset:
-        return RoleTextDataset(store_dataset(self.path, self.split), self.role)
+    def __call__(self) -> AnyDataset:
+        return store_dataset(self.path, self.split)
 
 
 @dataclass(frozen=True)
-class TargetTextWithSourceAudioFactory:
-    text: Path
-    audio: Path
-    split: str
+class MossTTSSampleFactory:
+    config: MossTTSConfig
     reference_seconds: float | None
 
-    def __call__(self) -> RoleTextDataset:
-        dataset = TargetTextWithSourceAudioDataset(
-            text=store_dataset(self.text, self.split),
-            source_audio=store_dataset(self.audio, self.split),
-        )
-        return RoleTextDataset(dataset, Role.TARGET, self.reference_seconds)
-
-
-@dataclass(frozen=True)
-class TargetTextWithSourceAudioDataset(MapStyleABC):
-    text: MapStyleABC
-    source_audio: MapStyleABC
-
-    def __post_init__(self) -> None:
-        _require_same_sample_count(
-            self.text,
-            self.source_audio,
-            context="target TTS reference source",
-        )
-
-    def __len__(self) -> int:
-        return len(self.text)
-
-    def __getitem__(self, index: int) -> Sample:
-        text = self.text[index]
-        audio = self.source_audio[index]
-        return {
-            (Role.TARGET, Modality.TEXT): text[Role.TARGET, Modality.TEXT],
-            (Role.SOURCE, Modality.AUDIO): audio[Role.SOURCE, Modality.AUDIO],
-        }
-
-
-@dataclass(frozen=True)
-class PreparedTTSDataset(MapStyleABC):
-    text: MapStyleABC
-    source_audio: MapStyleABC
-    target_audio: MapStyleABC
-
-    def __post_init__(self) -> None:
-        _require_same_sample_count(
-            self.text,
-            self.source_audio,
-            self.target_audio,
-            context="prepared TTS store assembly",
-        )
-
-    def __len__(self) -> int:
-        return len(self.text)
-
-    def __getitem__(self, index: int) -> Sample:
-        text = self.text[index]
-        source_audio = self.source_audio[index]
-        target_audio = self.target_audio[index]
-        return {
-            (Role.SOURCE, Modality.TEXT): text[Role.SOURCE, Modality.TEXT],
-            (Role.TARGET, Modality.TEXT): text[Role.TARGET, Modality.TEXT],
-            (Role.SOURCE, Modality.AUDIO): source_audio[Role.SOURCE, Modality.AUDIO],
-            (Role.TARGET, Modality.AUDIO): target_audio[Role.TARGET, Modality.AUDIO],
-        }
-
-
-@dataclass(frozen=True)
-class RoleTextDataset:
-    dataset: MapStyleABC
-    role: Role
-    reference_seconds: float | None = None
-
-    def __len__(self) -> int:
-        return len(self.dataset)
-
-    def __getitem__(self, index: int) -> Sample:
-        return role_text_sample(
-            self.dataset[index],
-            self.role,
+    def __call__(self, device: str) -> MossTTSSampleProvider:
+        return MossTTSSampleProvider(
+            provider=MossTTSFactory(self.config, reference_role=None)(device),
             reference_seconds=self.reference_seconds,
         )
 
-    def __iter__(self) -> Iterable[Sample]:
-        for index in range(len(self)):
-            yield self[index]
+
+@dataclass
+class MossTTSSampleProvider:
+    provider: MossTTSProvider
+    reference_seconds: float | None
+
+    def __call__(self, sample: Sample) -> Sample:
+        source_text = cast(TextItem, sample[Role.SOURCE, Modality.TEXT])
+        target_text = cast(TextItem, sample[Role.TARGET, Modality.TEXT])
+        source_audio = self._synthesize(
+            source_text.views[TextView.TEXT],
+            reference=None,
+        )
+        target_audio = self._synthesize(
+            target_text.views[TextView.TEXT],
+            reference=reference_audio(source_audio, self.reference_seconds),
+        )
+        return {
+            (Role.SOURCE, Modality.TEXT): source_text,
+            (Role.TARGET, Modality.TEXT): target_text,
+            (Role.SOURCE, Modality.AUDIO): source_audio,
+            (Role.TARGET, Modality.AUDIO): target_audio,
+        }
+
+    def call_batch(self, samples: Sequence[Sample]) -> list[Sample]:
+        return [self(sample) for sample in samples]
+
+    def _synthesize(self, text: str, *, reference: AudioItem | None) -> AudioItem:
+        views: dict[Any, Any] = {TextView.TEXT: text}
+        reference_role = None
+        if reference is not None:
+            views.update(reference.views)
+            reference_role = Role.SOURCE
+        previous_role = self.provider.reference_role
+        self.provider.reference_role = reference_role
+        try:
+            return self.provider(views)
+        finally:
+            self.provider.reference_role = previous_role
 
 
 @dataclass(frozen=True)
@@ -327,34 +338,6 @@ def limited_wmt19_samples(
     yield from islice(dataset, offset, offset + limit)
 
 
-def role_text_dataset(
-    dataset: Iterable[Sample],
-    role: Role,
-    *,
-    reference_seconds: float | None = None,
-) -> Iterable[Sample]:
-    for sample in dataset:
-        yield role_text_sample(sample, role, reference_seconds=reference_seconds)
-
-
-def role_text_sample(
-    sample: Sample,
-    role: Role,
-    *,
-    reference_seconds: float | None = None,
-) -> Sample:
-    output: dict[tuple[Role, Modality], Any] = {
-        (role, Modality.TEXT): sample[role, Modality.TEXT],
-    }
-    if role is Role.TARGET:
-        source_audio = cast(AudioItem, sample[Role.SOURCE, Modality.AUDIO])
-        output[Role.SOURCE, Modality.AUDIO] = reference_audio(
-            source_audio,
-            reference_seconds,
-        )
-    return cast(Sample, output)
-
-
 def reference_audio(item: AudioItem, seconds: float | None) -> AudioItem:
     if seconds is None:
         return item
@@ -372,28 +355,39 @@ def reference_audio(item: AudioItem, seconds: float | None) -> AudioItem:
     )
 
 
-def target_audio_store_name(reference_seconds: float | None) -> str:
-    if reference_seconds is None:
-        return "target-audio"
-    return f"target-audio-ref{reference_seconds:g}s"
-
-
 def store_dataset(path: Path, split: str) -> AnyDataset:
     return AnyDataset(Spec(source=Source.STORE, path=str(path), split=split))
 
 
-def _require_same_sample_count(
-    first: MapStyleABC,
-    *rest: MapStyleABC,
-    context: str,
-) -> None:
-    expected = len(first)
-    for dataset in rest:
-        actual = len(dataset)
-        if actual != expected:
-            raise ValueError(
-                f"{context} requires equal sample counts; got {expected} and {actual}."
-            )
+def tts_input_id(config: TTSPrepareConfig) -> str:
+    return (
+        f"{config.dataset_id}:split={config.split}:"
+        f"source={config.source_lang}:target={config.target_lang}:"
+        f"offset={config.offset}:limit={config.limit}"
+    )
+
+
+def validate_text_store(path: Path, config: TTSPrepareConfig) -> None:
+    expected = tts_input_id(config)
+    actual = read_store_manifest(path).provenance.get(INPUT_PROVENANCE_KEY)
+    if actual != expected:
+        raise ValueError(
+            f"WMT19 TTS text store input mismatch at {path}: "
+            f"expected {expected!r}, got {actual!r}."
+        )
+
+
+def moss_tts_provider_id(
+    config: MossTTSConfig,
+    reference_seconds: float | None,
+) -> str:
+    reference = "full" if reference_seconds is None else f"{reference_seconds:g}s"
+    return (
+        f"moss-tts:model={config.model}:codec={config.codec_model}:"
+        f"reference={reference}:sample_rate={config.sample_rate}:"
+        f"max_new_tokens={config.max_new_tokens}:temperature={config.temperature}:"
+        f"top_p={config.top_p}:seed={config.seed}:do_sample={config.do_sample}"
+    )
 
 
 def tts_options(config: MossTTSConfig) -> TTSOptions:
@@ -447,6 +441,10 @@ def inspect_sample(path: Path, split: str) -> dict[str, Any]:
 
 def config_from_args(args: argparse.Namespace) -> TTSPrepareConfig:
     root = resolve_root(args.root)
+    tts_reference_seconds = _positive_optional_float(
+        "--tts-reference-seconds",
+        args.tts_reference_seconds,
+    )
     return TTSPrepareConfig(
         root=root,
         tts_store=root / TTS_STORE_DIR,
@@ -461,7 +459,12 @@ def config_from_args(args: argparse.Namespace) -> TTSPrepareConfig:
         devices=args.devices,
         max_shard_samples=args.max_shard_samples,
         tts_batch_size=args.tts_batch_size,
-        tts_reference_seconds=args.tts_reference_seconds,
+        tts_commit_samples=args.tts_commit_samples,
+        tts_write_workers=args.tts_write_workers,
+        max_new_samples=args.max_new_samples,
+        snapshot_store=args.snapshot_store,
+        snapshot_only=args.snapshot_only,
+        tts_reference_seconds=tts_reference_seconds,
         hf_endpoint=args.hf_endpoint,
         moss=MossTTSConfig(
             model=args.moss_model,
@@ -496,6 +499,14 @@ def _env_path(name: str, default: Path) -> Path:
     return Path(value).expanduser()
 
 
+def _positive_optional_float(name: str, value: float | None) -> float | None:
+    if value is None:
+        return None
+    if value <= 0:
+        raise ValueError(f"{name} must be positive.")
+    return value
+
+
 def run_config(config: TTSPrepareConfig) -> dict[str, Any]:
     return {
         "root": str(config.root),
@@ -508,6 +519,13 @@ def run_config(config: TTSPrepareConfig) -> dict[str, Any]:
         "cleanup_work": config.cleanup_work,
         "devices": config.devices,
         "tts_batch_size": config.tts_batch_size,
+        "tts_commit_samples": config.tts_commit_samples,
+        "tts_write_workers": config.tts_write_workers,
+        "max_new_samples": config.max_new_samples,
+        "snapshot_store": str(config.snapshot_store)
+        if config.snapshot_store is not None
+        else None,
+        "snapshot_only": config.snapshot_only,
         "tts_reference_seconds": config.tts_reference_seconds,
         "moss_model": config.moss.model,
         "moss_codec_model": config.moss.codec_model,
@@ -536,6 +554,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--devices", default="auto")
     parser.add_argument("--max-shard-samples", type=int, default=100_000)
     parser.add_argument("--tts-batch-size", type=int, default=1)
+    parser.add_argument(
+        "--tts-commit-samples",
+        type=int,
+        default=DEFAULT_TTS_COMMIT_SAMPLES,
+    )
+    parser.add_argument("--tts-write-workers", type=int, default=1)
+    parser.add_argument("--max-new-samples", type=int, default=None)
+    parser.add_argument("--snapshot-store", type=Path, default=None)
+    parser.add_argument("--snapshot-only", action="store_true")
     parser.add_argument(
         "--tts-reference-seconds",
         type=float,

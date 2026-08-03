@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -58,12 +60,30 @@ def test_prepare_tts_parser_does_not_accept_longcat_options() -> None:
 
 def test_prepare_tts_parser_accepts_chunk_options() -> None:
     args = tts_prepare.parse_args(
-        ["--offset", "10000", "--limit", "2000", "--cleanup-work"]
+        [
+            "--offset",
+            "10000",
+            "--limit",
+            "2000",
+            "--cleanup-work",
+            "--max-new-samples",
+            "128",
+            "--snapshot-store",
+            "snapshot/base",
+            "--tts-commit-samples",
+            "16",
+            "--tts-write-workers",
+            "2",
+        ]
     )
 
     assert args.offset == 10000
     assert args.limit == 2000
     assert args.cleanup_work is True
+    assert args.max_new_samples == 128
+    assert args.snapshot_store == Path("snapshot/base")
+    assert args.tts_commit_samples == 16
+    assert args.tts_write_workers == 2
 
 
 def test_prepare_tts_config_resolves_derived_paths(
@@ -93,11 +113,227 @@ def test_prepare_tts_config_resolves_derived_paths(
     assert config.reports_dir == root / "reports"
     assert config.split == "dev"
     assert config.tts_batch_size == 4
+    assert config.tts_commit_samples == tts_prepare.DEFAULT_TTS_COMMIT_SAMPLES
+    assert config.tts_write_workers == 1
     assert config.hf_endpoint == "https://hf.example.test"
     assert config.moss.hf_home == tmp_path / "hf"
     run_config = tts_prepare.run_config(config)
     assert run_config["root"] == str(root)
     assert run_config["tts_store"] == str(root / "base")
+
+
+def test_write_tts_store_snapshots_incremental_samples(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    root = tmp_path / "wmt19_tts"
+    snapshot = root / "snapshot" / "base"
+    config = tts_prepare.config_from_args(
+        tts_prepare.parse_args(
+            [
+                "--root",
+                str(root),
+                "--limit",
+                "3",
+                "--max-new-samples",
+                "2",
+                "--snapshot-store",
+                str(snapshot),
+            ]
+        )
+    )
+    events: list[tuple[Any, ...]] = []
+
+    class FakeWriter:
+        def __init__(self, path: Path, **kwargs: Any) -> None:
+            self.path = path
+            events.append((
+                "writer",
+                path,
+                kwargs["dataset_id"],
+                kwargs["provenance"],
+            ))
+
+        def write(self, samples: object) -> Path:
+            events.append(("text", list(cast(Iterable[Any], samples))))
+            return self.path
+
+    class FakeMaterializer:
+        def __init__(self, output_dir: Path, **kwargs: Any) -> None:
+            self.output_dir = output_dir
+            events.append(("materializer", output_dir, kwargs["batch_size"]))
+            events.append(
+                (
+                    "writer_config",
+                    kwargs["commit_samples"],
+                    kwargs["write_workers"],
+                    kwargs["input_id"],
+                    kwargs["provider_id"],
+                )
+            )
+
+        def write(self, **kwargs: Any) -> object:
+            dataset_factory = cast(tts_prepare.TextStoreFactory, kwargs["dataset_factory"])
+            events.append(
+                (
+                    "materialize",
+                    dataset_factory.path,
+                    type(kwargs["provider_factory"]).__name__,
+                    kwargs["max_new_samples"],
+                    kwargs["finalize"],
+                )
+            )
+            return tts_prepare.MaterializationStatus(
+                self.output_dir,
+                expected=3,
+                completed=2,
+            )
+
+        def snapshot(self, output_dir: Path, **kwargs: Any) -> Path:
+            dataset_factory = cast(tts_prepare.TextStoreFactory, kwargs["dataset_factory"])
+            events.append(("snapshot", output_dir, dataset_factory.path))
+            return output_dir
+
+    monkeypatch.setattr(tts_prepare, "DatasetWriter", FakeWriter)
+    monkeypatch.setattr(tts_prepare, "SampleMaterializer", FakeMaterializer)
+    monkeypatch.setattr(tts_prepare, "is_ready_store", lambda _path: False)
+    monkeypatch.setattr(tts_prepare, "store_sample_count", lambda _path: 2)
+    monkeypatch.setattr(
+        tts_prepare,
+        "limited_wmt19_samples",
+        lambda **_kwargs: ("s0", "s1", "s2"),
+    )
+
+    stage = tts_prepare.write_tts_store(config)
+
+    text_store = root / "work" / "base" / "text"
+    assert stage["name"] == "tts-snapshot"
+    assert stage["path"] == str(snapshot)
+    assert stage["sample_count"] == 2
+    assert events == [
+        ("materializer", root / "base", 1),
+        (
+            "writer_config",
+            tts_prepare.DEFAULT_TTS_COMMIT_SAMPLES,
+            1,
+            tts_prepare.tts_input_id(config),
+            tts_prepare.moss_tts_provider_id(
+                config.moss,
+                config.tts_reference_seconds,
+            ),
+        ),
+        (
+            "writer",
+            text_store,
+            tts_prepare.WMT19_TTS,
+            {tts_prepare.INPUT_PROVENANCE_KEY: tts_prepare.tts_input_id(config)},
+        ),
+        ("text", ["s0", "s1", "s2"]),
+        ("materialize", text_store, "MossTTSSampleFactory", 2, False),
+        ("snapshot", snapshot, text_store),
+    ]
+
+
+def test_write_tts_store_snapshot_only_uses_existing_fragments(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    root = tmp_path / "wmt19_tts"
+    snapshot = root / "snapshot" / "base"
+    text_store = root / "work" / "base" / "text"
+    config = tts_prepare.config_from_args(
+        tts_prepare.parse_args(
+            [
+                "--root",
+                str(root),
+                "--snapshot-only",
+                "--snapshot-store",
+                str(snapshot),
+            ]
+        )
+    )
+    events: list[tuple[Any, ...]] = []
+
+    class FakeWriter:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            raise AssertionError("snapshot-only must not rewrite text samples")
+
+    class FakeMaterializer:
+        def __init__(self, output_dir: Path, **_kwargs: Any) -> None:
+            self.output_dir = output_dir
+
+        def write(self, **_kwargs: Any) -> object:
+            raise AssertionError("snapshot-only must not run the provider")
+
+        def snapshot(self, output_dir: Path, **kwargs: Any) -> Path:
+            dataset_factory = cast(tts_prepare.TextStoreFactory, kwargs["dataset_factory"])
+            events.append(("snapshot", output_dir, dataset_factory.path))
+            return output_dir
+
+    monkeypatch.setattr(tts_prepare, "DatasetWriter", FakeWriter)
+    monkeypatch.setattr(tts_prepare, "SampleMaterializer", FakeMaterializer)
+    monkeypatch.setattr(tts_prepare, "store_sample_count", lambda _path: 7)
+    monkeypatch.setattr(
+        tts_prepare,
+        "validate_text_store",
+        lambda path, _config: events.append(("validate", path)),
+    )
+    monkeypatch.setattr(
+        tts_prepare,
+        "is_ready_store",
+        lambda path: Path(path) == text_store,
+    )
+
+    stage = tts_prepare.write_tts_store(config)
+
+    assert stage["name"] == "tts-snapshot"
+    assert stage["path"] == str(snapshot)
+    assert stage["sample_count"] == 7
+    assert events == [("validate", text_store), ("snapshot", snapshot, text_store)]
+
+
+def test_validate_text_store_rejects_mismatched_input_provenance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    config = tts_prepare.config_from_args(
+        tts_prepare.parse_args(["--root", str(tmp_path / "wmt19_tts")])
+    )
+    monkeypatch.setattr(
+        tts_prepare,
+        "read_store_manifest",
+        lambda _path: SimpleNamespace(
+            provenance={tts_prepare.INPUT_PROVENANCE_KEY: "other-input"},
+        ),
+    )
+
+    with pytest.raises(ValueError, match="text store input mismatch"):
+        tts_prepare.validate_text_store(tmp_path / "text", config)
+
+
+def test_prepare_tts_config_rejects_non_positive_reference_seconds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    args = tts_prepare.parse_args(
+        [
+            "--root",
+            str(tmp_path / "wmt19_tts"),
+            "--tts-reference-seconds",
+            "0",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="must be positive"):
+        tts_prepare.config_from_args(args)
 
 
 def test_limited_wmt19_samples_uses_offset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,32 +357,113 @@ def test_limited_wmt19_samples_uses_offset(monkeypatch: pytest.MonkeyPatch) -> N
     assert samples == [3, 4, 5, 6]
 
 
-def test_target_role_text_sample_trims_source_reference() -> None:
+def test_reference_audio_trims_source_reference() -> None:
     waveform = torch.arange(20).reshape(1, 20)
+    item = AudioItem(views={AudioView.WAVEFORM: (waveform, 10)})
+
+    reference = tts_prepare.reference_audio(item, 0.5)
+
+    clipped, sample_rate = reference.views[AudioView.WAVEFORM]
+    assert sample_rate == 10
+    assert torch.equal(clipped, waveform[:, :5])
+    assert reference.meta[tts_prepare.AudioMeta.DURATION] == 0.5
+
+
+def test_moss_tts_sample_provider_generates_paired_sample() -> None:
+    class FakeProvider:
+        def __init__(self) -> None:
+            self.reference_role: Role | None = Role.TARGET
+            self.calls: list[dict[str, Any]] = []
+
+        def __call__(self, views: dict[Any, Any]) -> AudioItem:
+            reference = views.get(AudioView.WAVEFORM)
+            reference_samples = None
+            if reference is not None:
+                waveform, _sample_rate = reference
+                reference_samples = int(torch.as_tensor(waveform).shape[-1])
+            text = cast(str, views[TextView.TEXT])
+            self.calls.append(
+                {
+                    "text": text,
+                    "reference_role": self.reference_role,
+                    "reference_samples": reference_samples,
+                }
+            )
+            if text == "source":
+                waveform = torch.arange(20).reshape(1, 20)
+            else:
+                waveform = torch.arange(10).reshape(1, 10)
+            return AudioItem(views={AudioView.WAVEFORM: (waveform, 10)})
+
+    fake = FakeProvider()
+    provider = tts_prepare.MossTTSSampleProvider(
+        provider=cast(Any, fake),
+        reference_seconds=0.5,
+    )
     sample: Sample = {
-        (Role.SOURCE, Modality.AUDIO): AudioItem(
-            views={AudioView.WAVEFORM: (waveform, 10)}
-        ),
         (Role.SOURCE, Modality.TEXT): TextItem(views={TextView.TEXT: "source"}),
         (Role.TARGET, Modality.TEXT): TextItem(views={TextView.TEXT: "target"}),
     }
 
-    output = tts_prepare.role_text_sample(
-        sample,
-        Role.TARGET,
-        reference_seconds=0.5,
-    )
+    output = provider(sample)
 
-    reference = cast(AudioItem, output[Role.SOURCE, Modality.AUDIO])
-    clipped, sample_rate = reference.views[AudioView.WAVEFORM]
-    assert sample_rate == 10
-    assert torch.equal(clipped, waveform[:, :5])
+    assert output[Role.SOURCE, Modality.TEXT] == sample[Role.SOURCE, Modality.TEXT]
     assert output[Role.TARGET, Modality.TEXT] == sample[Role.TARGET, Modality.TEXT]
+    assert (Role.SOURCE, Modality.AUDIO) in output
+    assert (Role.TARGET, Modality.AUDIO) in output
+    assert fake.reference_role is Role.TARGET
+    assert fake.calls == [
+        {"text": "source", "reference_role": None, "reference_samples": None},
+        {"text": "target", "reference_role": Role.SOURCE, "reference_samples": 5},
+    ]
 
 
-def test_target_audio_store_name_tracks_reference_seconds() -> None:
-    assert tts_prepare.target_audio_store_name(8.0) == "target-audio-ref8s"
-    assert tts_prepare.target_audio_store_name(None) == "target-audio"
+def test_moss_tts_sample_provider_keeps_batch_pairs_local() -> None:
+    class FakeProvider:
+        def __init__(self) -> None:
+            self.reference_role: Role | None = None
+            self.target_references: list[int] = []
+
+        def __call__(self, views: dict[Any, Any]) -> AudioItem:
+            text = cast(str, views[TextView.TEXT])
+            if text.startswith("source-"):
+                value = int(text.removeprefix("source-"))
+                waveform = torch.full((1, 4), value)
+                return AudioItem(views={AudioView.WAVEFORM: (waveform, 10)})
+            reference_waveform, _sample_rate = views[AudioView.WAVEFORM]
+            self.target_references.append(
+                int(torch.as_tensor(reference_waveform)[0, 0].item())
+            )
+            return AudioItem(views={AudioView.WAVEFORM: (torch.zeros((1, 4)), 10)})
+
+    fake = FakeProvider()
+    provider = tts_prepare.MossTTSSampleProvider(
+        provider=cast(Any, fake),
+        reference_seconds=None,
+    )
+    samples: list[Sample] = [
+        {
+            (Role.SOURCE, Modality.TEXT): TextItem(
+                views={TextView.TEXT: "source-1"},
+            ),
+            (Role.TARGET, Modality.TEXT): TextItem(
+                views={TextView.TEXT: "target-1"},
+            ),
+        },
+        {
+            (Role.SOURCE, Modality.TEXT): TextItem(
+                views={TextView.TEXT: "source-2"},
+            ),
+            (Role.TARGET, Modality.TEXT): TextItem(
+                views={TextView.TEXT: "target-2"},
+            ),
+        },
+    ]
+
+    outputs = provider.call_batch(samples)
+
+    assert len(outputs) == 2
+    assert fake.target_references == [1, 2]
 
 
 def test_longcat_codec_view_parser_uses_batch_size() -> None:
