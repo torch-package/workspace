@@ -167,17 +167,50 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
                 f"{text_store}."
             )
         validate_text_store(text_store, config)
-        snapshot = materializer.snapshot(
-            cast(Path, config.snapshot_store),
-            dataset_factory=dataset_factory,
-            provider_factory=provider_factory,
-        )
-        return new_stage(
-            "tts-snapshot",
-            snapshot,
-            seconds=time.perf_counter() - start,
-            sample_count=store_sample_count(snapshot),
-        )
+        metrics_dir = tts_metrics_dir(config)
+        snapshot_gpu: GpuTelemetry | None = None
+        snapshot_publish_seconds: float | None = None
+        try:
+            with gpu_monitor(config.reports_dir, "tts", 0.0) as snapshot_gpu:
+                snapshot_started_at = time.perf_counter()
+                try:
+                    snapshot = materializer.snapshot(
+                        cast(Path, config.snapshot_store),
+                        dataset_factory=dataset_factory,
+                        provider_factory=provider_factory,
+                    )
+                finally:
+                    snapshot_publish_seconds = (
+                        time.perf_counter() - snapshot_started_at
+                    )
+            elapsed = time.perf_counter() - start
+            stage = new_stage(
+                "tts-snapshot",
+                snapshot,
+                seconds=elapsed,
+                sample_count=store_sample_count(snapshot),
+            )
+            gpu_summary, sample_metrics = tts_efficiency_summary(
+                snapshot_gpu,
+                metrics_dir,
+            )
+            sample_metrics = with_lifecycle_metrics(
+                sample_metrics,
+                end_to_end_seconds=elapsed,
+                snapshot_seconds=snapshot_publish_seconds,
+            )
+            return with_efficiency(stage, gpu_summary, sample_metrics)
+        except Exception as error:
+            if snapshot_gpu is not None:
+                write_tts_failure_report_best_effort(
+                    config,
+                    snapshot_gpu,
+                    metrics_dir,
+                    error,
+                    end_to_end_seconds=time.perf_counter() - start,
+                    snapshot_seconds=snapshot_publish_seconds,
+                )
+            raise
 
     if not is_ready_store(text_store):
         DatasetWriter(
@@ -277,20 +310,14 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
         return stage
     except Exception as error:
         if gpu is not None:
-            try:
-                write_tts_failure_report(
-                    config,
-                    gpu,
-                    metrics_dir,
-                    error,
-                    end_to_end_seconds=time.perf_counter() - start,
-                    snapshot_seconds=snapshot_seconds,
-                )
-            except Exception as report_error:
-                print(
-                    f"failed to write WMT19 TTS failure telemetry: {report_error}",
-                    file=sys.stderr,
-                )
+            write_tts_failure_report_best_effort(
+                config,
+                gpu,
+                metrics_dir,
+                error,
+                end_to_end_seconds=time.perf_counter() - start,
+                snapshot_seconds=snapshot_seconds,
+            )
         raise
 
 
@@ -621,6 +648,31 @@ def write_tts_failure_report(
             "sample_metrics": sample_metrics,
         },
     )
+
+
+def write_tts_failure_report_best_effort(
+    config: TTSPrepareConfig,
+    gpu: GpuTelemetry,
+    metrics_dir: Path,
+    error: Exception,
+    *,
+    end_to_end_seconds: float,
+    snapshot_seconds: float | None,
+) -> None:
+    try:
+        write_tts_failure_report(
+            config,
+            gpu,
+            metrics_dir,
+            error,
+            end_to_end_seconds=end_to_end_seconds,
+            snapshot_seconds=snapshot_seconds,
+        )
+    except Exception as report_error:
+        print(
+            f"failed to write WMT19 TTS failure telemetry: {report_error}",
+            file=sys.stderr,
+        )
 
 
 def with_lifecycle_metrics(

@@ -440,7 +440,74 @@ def test_write_tts_store_snapshot_only_uses_existing_fragments(
     assert stage["name"] == "tts-snapshot"
     assert stage["path"] == str(snapshot)
     assert stage["sample_count"] == 7
+    gpu = cast(dict[str, Any], stage["gpu"])
+    assert cast(dict[str, Any], gpu["overall"])["reason"] == "disabled"
+    sample_metrics = cast(dict[str, Any], stage["sample_metrics"])
+    assert cast(float, sample_metrics["snapshot_seconds"]) >= 0
+    assert cast(float, sample_metrics["end_to_end_seconds"]) >= cast(
+        float,
+        sample_metrics["snapshot_seconds"],
+    )
     assert events == [("validate", text_store), ("snapshot", snapshot, text_store)]
+
+
+def test_write_tts_store_snapshot_only_preserves_failure_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    root = tmp_path / "wmt19_tts"
+    snapshot = root / "snapshot" / "base"
+    text_store = root / "work" / "base" / "text"
+    config = tts_prepare.config_from_args(
+        tts_prepare.parse_args(
+            [
+                "--root",
+                str(root),
+                "--snapshot-only",
+                "--snapshot-store",
+                str(snapshot),
+            ]
+        )
+    )
+
+    class SnapshotFailingMaterializer:
+        def __init__(self, output_dir: Path, **_kwargs: Any) -> None:
+            self.output_dir = output_dir
+
+        def snapshot(self, *_args: Any, **_kwargs: Any) -> Path:
+            raise RuntimeError("snapshot-only failed")
+
+    monkeypatch.setattr(
+        tts_prepare,
+        "SampleMaterializer",
+        SnapshotFailingMaterializer,
+    )
+    monkeypatch.setattr(tts_prepare, "validate_text_store", lambda *_args: None)
+    monkeypatch.setattr(
+        tts_prepare,
+        "is_ready_store",
+        lambda path: Path(path) == text_store,
+    )
+
+    with pytest.raises(RuntimeError, match="snapshot-only failed"):
+        tts_prepare.write_tts_store(config)
+
+    report = json.loads(
+        (root / "reports" / "prepare_tts_failure.json").read_text(
+            encoding="utf-8",
+        )
+    )
+    assert report["error"] == {
+        "type": "RuntimeError",
+        "message": "snapshot-only failed",
+    }
+    assert report["gpu"]["overall"]["reason"] == "disabled"
+    assert report["sample_metrics"]["snapshot_seconds"] >= 0
+    assert report["sample_metrics"]["end_to_end_seconds"] >= report[
+        "sample_metrics"
+    ]["snapshot_seconds"]
 
 
 def test_validate_text_store_rejects_mismatched_input_provenance(
