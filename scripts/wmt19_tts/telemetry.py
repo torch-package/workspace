@@ -8,6 +8,7 @@ so the reports stay usable on CPU-only development machines.
 from __future__ import annotations
 
 import csv
+import os
 import shutil
 import subprocess
 import threading
@@ -82,6 +83,9 @@ class GpuTelemetry:
         self._lock = threading.Lock()
         self._samples: list[_Sample] = []
         self._errors: list[str] = []
+        self._visible_indices = _visible_gpu_indices(
+            os.environ.get("CUDA_VISIBLE_DEVICES"),
+        )
         self._available = False
         self._reason: str | None = None
         self._started_at: float | None = None
@@ -137,6 +141,9 @@ class GpuTelemetry:
             "reason": self._reason,
             "sample_interval_seconds": self._sample_interval,
             "csv_path": None if self._csv_path is None else str(self._csv_path),
+            "visible_devices": None
+            if self._visible_indices is None
+            else sorted(self._visible_indices, key=_device_sort_key),
             "samples": len(samples),
             "started_at": _timestamp(self._started_at),
             "ended_at": _timestamp(self._ended_at),
@@ -194,7 +201,7 @@ class GpuTelemetry:
             self._reason = f"{self._command} failed: {reason}"
             return False
 
-        rows = _parse_rows(completed.stdout)
+        rows = _filter_visible_rows(_parse_rows(completed.stdout), self._visible_indices)
         if not rows:
             self._reason = f"{self._command} returned no GPU rows"
             self._record_error(self._reason)
@@ -314,6 +321,30 @@ def _device_sort_key(value: str) -> tuple[int, str]:
         return int(value), value
     except ValueError:
         return 0, value
+
+
+def _visible_gpu_indices(value: str | None) -> frozenset[str] | None:
+    if value is None or not value.strip():
+        return None
+    if value.strip() in {"-1", "none", "None"}:
+        return frozenset()
+    indexes = []
+    for item in value.split(","):
+        item = item.strip()
+        if item.isdecimal():
+            indexes.append(str(int(item)))
+    if not indexes:
+        return None
+    return frozenset(indexes)
+
+
+def _filter_visible_rows(
+    rows: list[_Sample],
+    visible_indices: frozenset[str] | None,
+) -> list[_Sample]:
+    if visible_indices is None:
+        return rows
+    return [row for row in rows if row.index in visible_indices]
 
 
 def _safe_name(value: str) -> str:

@@ -60,3 +60,35 @@ def test_gpu_telemetry_collects_csv_and_utilization_summary(tmp_path: Path) -> N
     csv_text = csv_path.read_text(encoding="utf-8")
     assert "utilization_gpu_percent" in csv_text
     assert "Fake GPU" in csv_text
+
+
+def test_gpu_telemetry_filters_cuda_visible_devices(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    fake_nvidia_smi = tmp_path / "nvidia-smi"
+    fake_nvidia_smi.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\n' "
+        "'2026/08/02 12:00:00.000, 0, Idle GPU, 0, 1, 10, 40960, 10.0, 250.0' "
+        "'2026/08/02 12:00:00.000, 2, Busy GPU, 80, 40, 20000, 40960, 200.0, 250.0'\n",
+        encoding="utf-8",
+    )
+    fake_nvidia_smi.chmod(0o755)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
+    monitor = GpuTelemetry(
+        reports_dir=tmp_path / "reports",
+        name="tts",
+        sample_interval=60.0,
+        command=str(fake_nvidia_smi),
+    )
+
+    monitor.start()
+    monitor.stop()
+    summary = monitor.summary()
+
+    assert summary["samples"] == 1
+    assert summary["visible_devices"] == ["2"]
+    assert summary["devices"] == [{"index": "2", "name": "Busy GPU"}]
+    utilization = cast(dict[str, Any], summary["utilization_gpu_percent"])
+    assert utilization["mean"] == 80.0
