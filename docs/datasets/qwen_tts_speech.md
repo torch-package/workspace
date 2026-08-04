@@ -243,3 +243,17 @@ LongCat selection block 是 `[selected_text, speaker, frame, codebook]` Tensor�
 `[selected_text, speaker, unit, codebook]` Tensor；固定 acoustic unit 不广播
 到 semantic frame。需要“同 speaker、不同 text”时直接取 column block，再由训练采样器在
 text 轴选择 target/reference，不再维护第二套 paired dataset。
+
+BiCodec BPE 在 codec view 物化之后单独训练，只读取每个 flat cell 的
+`AudioView.BICODEC["semantic"]`。`acoustic` 保持原始 32-slot structured IDs，既不进入
+BPE corpus，也不写回 anydataset store：
+
+```bash
+jobs/wmt19_tts/bpe/bicodec.sh
+```
+
+默认 artifact 位于
+`$BPE_CACHE_DIR/bicodec/semantic/vocab_100k_minfreq_0_maxlen_none_codes_8192/`
+（未设置 `BPE_CACHE_DIR` 时使用 `$STATIC_HOME/bpe`），包含 `codec_bpe.json`、
+`meta.json` 和 `eval.json`。训练/解析顺序是 raw semantic IDs → semantic BPE →
+BiCodec stream packing；外层 structured grammar 仍是 `bicodec-v1`。

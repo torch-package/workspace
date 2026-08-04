@@ -3,8 +3,9 @@
 `scripts/` contains the location-neutral Python entry points. WMT19 TTS prepare
 work is split into three public entries: TTS waveform materialization
 (`scripts.wmt19_tts.prepare`), codec-view materialization
-(`scripts.wmt19_tts.codec_view`), and BPE training
-(`scripts.wmt19_tts.bpe`). Jobs select subcommands where needed and
+(`scripts.wmt19_tts.codec_view`), and BPE training. Frame-code views use
+`scripts.wmt19_tts.bpe`; the Qwen speaker-grid BiCodec semantic stream uses
+`scripts.qwen_tts.bpe`. Jobs select subcommands where needed and
 supply concrete launch defaults. `jobs/` contains location-neutral shell
 launchers grouped by logical resource, processing stage, and launch variant.
 Location profiles define path prefixes, `jobs/env.sh` resolves the actual
@@ -54,6 +55,7 @@ jobs/wmt19_tts/filter/translation.sh
 jobs/wmt19_tts/filter/speech_translation.sh
 jobs/wmt19_tts/bpe/longcat.sh
 jobs/wmt19_tts/bpe/stable.sh
+jobs/wmt19_tts/bpe/bicodec.sh
 jobs/qwen_tts/speaker_grid/smoke.sh
 jobs/wmt19_tts/qwen_speaker_grid/base.sh
 jobs/wmt19_tts/qwen_speaker_grid/longcat.sh
@@ -116,6 +118,14 @@ before training BPE:
 
 ```bash
 jobs/wmt19_tts/bpe/stable.sh --sample-limit 1000
+```
+
+BiCodec BPE reads only the semantic stream from the materialized Qwen TTS
+speaker grid. Acoustic speaker/style slots stay as raw structured IDs. The
+artifact is stored under `bicodec/semantic/`:
+
+```bash
+jobs/wmt19_tts/bpe/bicodec.sh --sample-limit 1000
 ```
 
 Qwen TTS speaker-grid smoke writes two text samples across two Qwen speakers and
