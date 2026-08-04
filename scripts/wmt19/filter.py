@@ -20,6 +20,7 @@ from zhuyin.env import dynamic_home
 class Config:
     split: str
     reports_dir: Path
+    input_id: str | None
     light_processes: int
     batch_size: int
     devices: tuple[str, ...]
@@ -43,6 +44,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     light = wmt19.filter_rule(wmt19.Filter.DEFAULT).apply_with_report(
         dataset_factory=raw_factory,
         labels=wmt19.DEFAULT_FILTER_LABEL,
+        input_id=config.input_id,
         metrics=False,
         device=tuple("cpu" for _ in range(config.light_processes)),
         batch_size=1024,
@@ -62,6 +64,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         model = wmt19.filter_rule(wmt19.Filter.MODEL_V1).apply_with_report(
             dataset_factory=light.dataset.dataset_factory,
             labels=wmt19.DEFAULT_FILTER_LABEL,
+            input_id=config.input_id,
             metrics=config.metrics,
             device=config.devices,
             batch_size=config.batch_size,
@@ -119,6 +122,7 @@ def _config(config: Config) -> dict[str, Any]:
         "dataset_revision": wmt19.DEFAULT_DATASET_REVISION,
         "devices": list(config.devices),
         "filter": wmt19.Filter.MODEL_V1.value,
+        "input_id": config.input_id,
         "light_processes": config.light_processes,
         "max_shard_samples": config.max_shard_samples,
         "metrics": config.metrics,
@@ -146,6 +150,7 @@ def config_from_args(args: argparse.Namespace) -> Config:
     return Config(
         split=args.split,
         reports_dir=reports_dir,
+        input_id=args.input_id,
         light_processes=args.light_processes,
         batch_size=args.batch_size,
         devices=devices,
@@ -171,6 +176,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--split", default=wmt19.DEFAULT_SPLIT)
     parser.add_argument("--reports-dir", type=Path)
+    parser.add_argument("--input-id")
     parser.add_argument("--light-processes", type=int, default=32)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--devices", default="cuda:0,cuda:1,cuda:2,cuda:3")
