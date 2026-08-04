@@ -126,6 +126,21 @@ store_path(*, root=None, split="train", revision=DEFAULT_REVISION)
 不提供兼容或在线转换分支。完整 artifact 和 sample 契约见
 [`docs/datasets/aut.md`](datasets/aut.md)。
 
+原生 WMT19 文本入口直接组合 anydataset preset 和默认 zh-en translation quality：
+
+```python
+from zhuyin.datasets.wmt19 import wmt19
+
+wmt19.load(split="train")  # 默认过滤，只保留 accept
+wmt19.load(split="train", filter=wmt19.Filter.MODEL_V1)  # 独立模型过滤版本
+wmt19.raw(split="train")   # 完整 preset
+```
+
+默认 filter 是 anydataset 的 `TranslationQuality.from_preset(Preset.WMT19, zh, en)`，
+不包含模型规则；`Filter.MODEL_V1` 在轻量 accept 分区上增加 pinned 中文 GEC 和英文
+CoLA batch 规则。其他语言对只通过 `raw(...)` 暴露。完整契约见
+[`docs/datasets/wmt19.md`](datasets/wmt19.md)。
+
 WMT19 TTS 的公开入口不暴露物理 profile。资源族挂在
 `zhuyin.datasets.wmt19` 下，公开调用顺序是 `resource.view(...).filter(...).load()`：
 
