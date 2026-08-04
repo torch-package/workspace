@@ -50,8 +50,10 @@ def test_model_quality_batches_gec_and_acceptability(
     monkeypatch,
 ) -> None:
     calls: list[tuple[str, tuple[str, ...], dict[str, Any]]] = []
+    input_limits: list[int] = []
 
-    def pipeline(task: str, **_kwargs: Any) -> _Pipeline:
+    def pipeline(task: str, **kwargs: Any) -> _Pipeline:
+        input_limits.append(kwargs["input_max_length"])
         return _Pipeline(task, calls)
 
     monkeypatch.setattr(module, "_transformers_pipeline", pipeline)
@@ -75,6 +77,11 @@ def test_model_quality_batches_gec_and_acceptability(
         "text-classification",
     ]
     assert all(call[2]["batch_size"] == 3 for call in calls)
+    assert "max_length" not in calls[0][2]
+    assert input_limits == [
+        module.GEC_MAX_INPUT_TOKENS,
+        module.ACCEPTABILITY_MAX_INPUT_TOKENS,
+    ]
 
 
 def test_model_filter_rule_pins_identity() -> None:

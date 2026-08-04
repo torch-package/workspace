@@ -121,7 +121,6 @@ class BatchedChineseGEC:
                 texts,
                 batch_size=len(texts),
                 truncation=True,
-                max_length=GEC_MAX_INPUT_TOKENS,
                 max_new_tokens=GEC_MAX_NEW_TOKENS,
                 do_sample=False,
                 num_beams=1,
@@ -140,6 +139,7 @@ class BatchedChineseGEC:
                 model=GEC_MODEL,
                 revision=GEC_MODEL_REVISION,
                 device=self.device,
+                input_max_length=GEC_MAX_INPUT_TOKENS,
             )
         return self._pipeline
 
@@ -183,6 +183,7 @@ class BatchedTextAcceptability:
                 model=ACCEPTABILITY_MODEL,
                 revision=ACCEPTABILITY_MODEL_REVISION,
                 device=self.device,
+                input_max_length=ACCEPTABILITY_MAX_INPUT_TOKENS,
             )
         return self._pipeline
 
@@ -287,6 +288,7 @@ def _transformers_pipeline(
     model: str,
     revision: str,
     device: str,
+    input_max_length: int,
 ) -> Any:
     try:
         import torch
@@ -302,7 +304,9 @@ def _transformers_pipeline(
     }
     if device.startswith("cuda"):
         kwargs["dtype"] = torch.bfloat16
-    return cast(Any, pipeline)(task, **kwargs)
+    value = cast(Any, pipeline)(task, **kwargs)
+    value.tokenizer.model_max_length = input_max_length
+    return value
 
 
 def _generated_texts(output: Any, count: int) -> tuple[str, ...]:
