@@ -132,3 +132,25 @@ def test_bicleaner_uses_legacy_keras_before_tensorflow_import(
         module._load_bicleaner_classifier("cuda:0")
 
     assert observed == [expected]
+
+
+def test_model_v2_routes_threshold_margin_to_review() -> None:
+    state = module._State(
+        source="示例。",
+        target="Example.",
+        source_chars=3,
+        target_chars=8,
+        char_ratio=8 / 3,
+        hard_flags=(),
+        soft_flags=(),
+    )
+
+    for score in (0.1995, 0.2005, 0.5995, 0.6005):
+        decision = module._decision(state, score)
+        assert decision.label == QualityLabel.REVIEW
+        flags = decision.metrics["flags"]
+        assert isinstance(flags, list)
+        assert "bicleaner_score_threshold_margin" in flags
+
+    assert module._decision(state, 0.1989).label == QualityLabel.REJECT
+    assert module._decision(state, 0.6011).label == QualityLabel.ACCEPT

@@ -39,6 +39,7 @@ BICLEANER_MODEL = "bitextor/bicleaner-ai-full-en-zh"
 BICLEANER_MODEL_REVISION = "7bed823cb30402e331d3d653b3898bbc1b38a386"
 BICLEANER_ACCEPT_MIN_SCORE = 0.6
 BICLEANER_REJECT_MAX_SCORE = 0.2
+BICLEANER_THRESHOLD_MARGIN = 0.001
 
 _FILTER_DEVICE_ENV = "ANYDATASET_FILTER_DEVICE"
 _SPACE_RE = re.compile(r"\s+")
@@ -98,6 +99,7 @@ def _content_id() -> str:
             "reject_max_score": BICLEANER_REJECT_MAX_SCORE,
             "revision": BICLEANER_MODEL_REVISION,
             "source_lang": Lang.EN.value,
+            "threshold_margin": BICLEANER_THRESHOLD_MARGIN,
             "target_lang": Lang.ZH.value,
         },
         "hard_pair_flags": sorted(_HARD_PAIR_FLAGS),
@@ -318,11 +320,13 @@ def _decision(state: _State, score: float | None) -> FilterDecision:
     else:
         if score is None:
             raise RuntimeError("Bicleaner batch output is missing one selected sample.")
-        if score < BICLEANER_REJECT_MAX_SCORE:
+        if score < BICLEANER_REJECT_MAX_SCORE - BICLEANER_THRESHOLD_MARGIN:
             flags.append("bicleaner_score_reject")
             label = QualityLabel.REJECT
-        elif score < BICLEANER_ACCEPT_MIN_SCORE:
+        elif score < BICLEANER_ACCEPT_MIN_SCORE + BICLEANER_THRESHOLD_MARGIN:
             flags.append("bicleaner_score_review")
+            if _near_bicleaner_threshold(score):
+                flags.append("bicleaner_score_threshold_margin")
             label = QualityLabel.REVIEW
         elif state.soft_flags:
             label = QualityLabel.REVIEW
@@ -420,12 +424,20 @@ def _tensorflow_oom(error: BaseException) -> bool:
     return "resourceexhausted" in name or "out of memory" in message or "oom" in message
 
 
+def _near_bicleaner_threshold(score: float) -> bool:
+    return any(
+        abs(score - threshold) <= BICLEANER_THRESHOLD_MARGIN
+        for threshold in (BICLEANER_REJECT_MAX_SCORE, BICLEANER_ACCEPT_MIN_SCORE)
+    )
+
+
 __all__ = [
     "BICLEANER_ACCEPT_MIN_SCORE",
     "BICLEANER_MODEL",
     "BICLEANER_MODEL_REVISION",
     "BICLEANER_PACKAGE_VERSION",
     "BICLEANER_REJECT_MAX_SCORE",
+    "BICLEANER_THRESHOLD_MARGIN",
     "MODEL_V2_FILTER_CONTENT_ID",
     "MODEL_V2_FILTER_RULE",
     "MODEL_V2_FILTER_RULE_ID",
