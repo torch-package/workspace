@@ -16,6 +16,8 @@ src/zhuyin/
     aut.py                       # WMT19 TTS prepared Qwen2.5 AuT target 入口
     _aut_store.py                # prepared AuT manifest/index/payload 严格读取
     common_voice.py              # Common Voice 逻辑数据集入口
+    covost2.py                    # 自动下载的 canonical S2TT 验证入口
+    libritts.py                   # 自动下载的 canonical TTS 验证入口
     online.py                    # 廉价在线 reject-replace 安全网与 duration predicate
     wmt19/streaming_s2st.py      # 双向 teacher 合成 waveform/codec snapshot 入口
     wmt19/translation_seed.py    # WMT19 pair 展开为双向 teacher-translation seed
@@ -113,6 +115,22 @@ Common Voice 只有一个标准 store root，不公开机器 profile：
 ```python
 common_voice(*, root=None, split="train")
 ```
+
+CoVoST 2 和 LibriTTS 是相互独立的在线验证入口，分别观察 S2TT 与 TTS；主训练数据仍由
+S2ST 资源提供：
+
+```python
+from zhuyin.datasets import covost2, libritts
+
+covost2.load()  # zh-CN -> en, validation
+libritts.load()  # dev-clean
+```
+
+两者都返回惰性 `AnyDataset`。首次访问时由 anydataset 的 Hugging Face source 自动下载 pinned
+Parquet+audio 分发并写入 `$ANYDATASET_HOME` source cache；repo、物理 config 和 cache 路径不进入
+公开参数。CoVoST 2 返回 source audio/source transcript/target translation，LibriTTS 返回 default
+audio/normalized text。完整契约见 [`covost2.md`](datasets/covost2.md) 和
+[`libritts.md`](datasets/libritts.md)。
 
 Prepared AuT 是独立的 map-style tensor store，不走 `anydataset`：
 
