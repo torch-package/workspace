@@ -26,6 +26,7 @@ class _Classifier:
             "Completely unrelated target.": 0.05,
             "Possibly related target.": 0.4,
             "Usable text.": 0.95,
+            "Usable \ufffd text.": 0.95,
         }
         return [[scores[text]] for text in english]
 
@@ -186,6 +187,30 @@ def test_model_v2_reviews_zero_width_control_chars(monkeypatch) -> None:
     flags = decision.metrics["flags"]
     assert isinstance(flags, list)
     assert "source_control_chars" in flags
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "expected_flag"),
+    [
+        ("可\ufffd用文本。", "Usable text.", "source_replacement_chars"),
+        ("可用文本。", "Usable \ufffd text.", "target_replacement_chars"),
+    ],
+)
+def test_model_v2_reviews_unicode_replacement_chars(
+    monkeypatch,
+    source: str,
+    target: str,
+    expected_flag: str,
+) -> None:
+    classifier = _Classifier()
+    monkeypatch.setattr(module, "_load_bicleaner_classifier", lambda device: classifier)
+
+    decision = module.ModelV2Quality(device="cuda:0")(_sample(source, target))
+
+    assert decision.label == QualityLabel.REVIEW
+    flags = decision.metrics["flags"]
+    assert isinstance(flags, list)
+    assert expected_flag in flags
 
 
 def test_model_v2_does_not_parse_hyphenated_year_as_negative() -> None:

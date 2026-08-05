@@ -90,13 +90,13 @@ jobs/wmt19/filter/model_v1.sh \
 `wmt19.Filter.MODEL_V2` 保留 `model_v1` 和默认 filter 的语义及 cache 不变。它直接从 raw
 WMT19 开始，不再先丢弃默认轻量规则的 reject 分区，并按以下顺序分类：
 
-1. 无效或空文本、控制字符、长重复、极端长度比、HTML tag 或严格 placeholder 不一致是
+1. 无效或空文本、语言不匹配、长重复、极端长度比、HTML tag 或严格 placeholder 不一致是
    `reject`。
-2. 中等长度异常、跨语言同文、脚本异常和归一化后的数字 multiset 不一致是 `review`，不会
-   被数字格式、年份或货币 surface 的差异直接硬拒绝。
-3. 其余 pair 使用 `bitextor/bicleaner-ai-full-en-zh` 双语互译概率模型；分数 `>=0.6` 为
-   `accept`，`<0.2` 为 `reject`，中间区间为 `review`。有软异常的高分 pair 仍留在
-   `review`。
+2. 中等长度异常、跨语言同文、脚本异常、控制字符、Unicode 替换字符和归一化后的数字
+   multiset 不一致是 `review`，不会被数字格式、年份、货币 surface 或零宽字符直接硬拒绝。
+3. 其余 pair 使用 `bitextor/bicleaner-ai-full-en-zh` 双语互译概率模型；名义分界为
+   `accept >= 0.45`、`reject < 0.2`，两个分界两侧的 `±0.001` 统一进入 `review`，避免
+   batch 浮点漂移改变 cache label。有软异常的高分 pair 仍留在 `review`。
 
 checkpoint 固定到 revision `7bed823cb30402e331d3d653b3898bbc1b38a386`。该模型和
 `bicleaner-ai` 使用 GPL-3.0，运行入口要求可选依赖 `bicleaner-ai==3.6` / TensorFlow；普通

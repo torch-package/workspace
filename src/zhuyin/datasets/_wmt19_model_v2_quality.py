@@ -42,6 +42,7 @@ BICLEANER_REJECT_MAX_SCORE = 0.2
 BICLEANER_THRESHOLD_MARGIN = 0.001
 
 _FILTER_DEVICE_ENV = "ANYDATASET_FILTER_DEVICE"
+_REPLACEMENT_CHAR = "\ufffd"
 _SPACE_RE = re.compile(r"\s+")
 _NUMBER_RE = re.compile(r"(?<![A-Za-z])[+-]?\d+(?:[.,:/-]\d+)*")
 _GROUPED_NUMBER_RE = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
@@ -106,6 +107,7 @@ def _content_id() -> str:
         "hard_text_flags": sorted(_HARD_TEXT_FLAGS),
         "number_policy": "normalized_multiset_mismatch_review_v1",
         "preset": Preset.WMT19.value,
+        "replacement_char_policy": "review_v1",
         "soft_pair_flags": sorted(_SOFT_PAIR_FLAGS),
         "soft_text_flags": sorted(_SOFT_TEXT_FLAGS),
         "strict_placeholder_policy": "printf_or_braced_mismatch_reject_v1",
@@ -183,6 +185,10 @@ class ModelV2Quality:
         hard.extend(flag for flag in pair_flags if flag in _HARD_PAIR_FLAGS)
         soft = [flag for flag in text_flags if flag in _SOFT_TEXT_FLAGS]
         soft.extend(flag for flag in pair_flags if flag in _SOFT_PAIR_FLAGS)
+        if _REPLACEMENT_CHAR in source:
+            soft.append("source_replacement_chars")
+        if _REPLACEMENT_CHAR in target:
+            soft.append("target_replacement_chars")
 
         if _counts(_strict_placeholders(source)) != _counts(_strict_placeholders(target)):
             hard.append("strict_placeholder_mismatch")
