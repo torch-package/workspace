@@ -251,6 +251,7 @@ class _BicleanerScorer:
 
 def _load_bicleaner_classifier(device: str) -> Any:
     os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
+    os.environ.setdefault("TF_USE_LEGACY_KERAS", "1")
     try:
         tf = importlib.import_module("tensorflow")
         yaml = importlib.import_module("yaml")

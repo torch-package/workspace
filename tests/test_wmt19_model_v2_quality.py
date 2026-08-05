@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from anydataset.quality.rules import QualityLabel
 from anydataset.types import Lang, Modality, Role, TextItem, TextMeta, TextView
 
@@ -106,3 +107,28 @@ def test_model_v2_filter_rule_pins_identity() -> None:
     assert rule.rule_id == module.MODEL_V2_FILTER_RULE_ID
     assert rule.version == module.MODEL_V2_FILTER_VERSION
     assert rule.content_id == module.MODEL_V2_FILTER_CONTENT_ID
+
+
+@pytest.mark.parametrize(("existing", "expected"), [(None, "1"), ("0", "0")])
+def test_bicleaner_uses_legacy_keras_before_tensorflow_import(
+    monkeypatch,
+    existing: str | None,
+    expected: str,
+) -> None:
+    if existing is None:
+        monkeypatch.delenv("TF_USE_LEGACY_KERAS", raising=False)
+    else:
+        monkeypatch.setenv("TF_USE_LEGACY_KERAS", existing)
+    observed: list[str | None] = []
+
+    def import_module(name: str) -> Any:
+        if name == "tensorflow":
+            observed.append(module.os.environ.get("TF_USE_LEGACY_KERAS"))
+        raise ImportError(name)
+
+    monkeypatch.setattr(module.importlib, "import_module", import_module)
+
+    with pytest.raises(ImportError, match="requires bicleaner-ai"):
+        module._load_bicleaner_classifier("cuda:0")
+
+    assert observed == [expected]
