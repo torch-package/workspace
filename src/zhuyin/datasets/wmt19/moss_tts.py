@@ -36,6 +36,9 @@ from anydataset.types import (
     Spec,
     TextView,
 )
+from anydataset.types import (
+    View as StoreView,
+)
 
 from zhuyin._compat import StrEnum
 from zhuyin.datasets._wmt19_tts_selection import load as _load_selection
@@ -82,7 +85,7 @@ class _ViewRequest:
     store_dir: str
     split: str
     transforms: Any = None
-    views: tuple[tuple[Role, Modality, TextView], ...] | None = None
+    views: tuple[tuple[Role, Modality, StoreView], ...] | None = None
     file_mode: Literal["path", "bytes"] = "path"
 
 
@@ -101,7 +104,7 @@ class _ViewConfig:
     loader: str
     store_dir: str
     transforms: Any = None
-    views: tuple[tuple[Role, Modality, TextView], ...] | None = None
+    views: tuple[tuple[Role, Modality, StoreView], ...] | None = None
     file_mode: Literal["path", "bytes"] = "path"
 
 
@@ -360,7 +363,7 @@ def _store_view(
     split: str = "train",
     filter: object = _FILTER_UNSET,
     transforms=None,
-    views: tuple[tuple[Role, Modality, TextView], ...] | None = None,
+    views: tuple[tuple[Role, Modality, StoreView], ...] | None = None,
     file_mode: Literal["path", "bytes"] = "path",
 ) -> MapStyleABC:
     source = _source(loader=loader, root=root)
@@ -410,7 +413,7 @@ def _store_dataset(
     root: Path,
     split: str = "train",
     transforms=None,
-    views: tuple[tuple[Role, Modality, TextView], ...] | None = None,
+    views: tuple[tuple[Role, Modality, StoreView], ...] | None = None,
     file_mode: Literal["path", "bytes"] = "path",
 ) -> AnyDataset:
     if views is not None or file_mode != "path":

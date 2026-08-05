@@ -132,9 +132,30 @@ source sample × 2 个 text row（role metadata 为 source/target）× 2 个 spe
 speaker grid。
 
 Qwen grid loader 读取已经物化好的 generated grid，不复用 WMT19 source filter。
-`qwen_tts.*_grid().filter(None)` 是 no-op；非空 grid filter 会明确失败，直到存在独立的
-grid-level selection artifact。需要控制哪些 WMT19 source 进入 Qwen 生成时，使用 prepare
-入口的 `--source-filter` / `--raw-source`。
+`qwen_tts.speaker_grid(...).filter(None)` 是 no-op；非空 revision 读取该物理 waveform 或
+codec store 自己的 immutable source-level selection artifact。artifact 同时绑定 anydataset
+store snapshot 和 `speaker_grid_manifest.jsonl` checksum，选择后仍保留每个 source 的完整
+`text × speaker` 矩形。revision 缺失、store 被改写或 grid manifest 漂移都会明确失败。
+需要控制哪些 WMT19 source 进入 Qwen 生成时，仍使用 prepare 入口的
+`--source-filter` / `--raw-source`；这和生成后的 grid quality revision 是两套独立契约。
+
+默认 duration 过滤 workflow 只扫描 sample manifest 的 `AudioMeta.DURATION` cost row，不读取
+waveform/codec payload。阈值必须显式以秒配置；任一必需 cell 超阈值时拒绝整个 source，并把
+counts、异常 flat cell、role、speaker 和 duration 写入 artifact 的 checksum-bound
+`audit.json`：
+
+```bash
+PYTHONPATH=src:../third_party/anydataset/src \
+python -m scripts.qwen_tts.speaker_grid_selection \
+  --root /data/qwen-grid \
+  --revision max_duration_v1 \
+  --max-duration-seconds "$MAX_DURATION_SECONDS"
+```
+
+codec store 是独立物理 snapshot，需要对对应 codec root 单独发布 revision，例如增加
+`--codec bicodec --root /data/qwen-grid-bicodec`。训练侧再通过
+`qwen_tts.speaker_grid(...).filter("max_duration_v1").load()` 使用；不要把训练的 token/frame
+cost budget（例如 4800）当作 duration 秒阈值。
 
 WMT19 Qwen 数据以 source sample 作为公开 item 轴；每次读取一个 source 时返回
 `text × speaker` 的二维 block，source/target 只是 text slot 上的 role 标签：

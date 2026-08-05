@@ -36,7 +36,7 @@ def test_wmt19_tts_family_modules_expose_semantic_entrances() -> None:
     assert not hasattr(loader, "speaker_grid_grid")
     assert not hasattr(loader, "SpeakerGridGrid")
     assert not hasattr(loader, "SpeakerGridGridView")
-    assert not hasattr(loader.speaker_grid(), "filter")
+    assert loader.speaker_grid().filter(None).filter_revision is None
     assert isinstance(moss_tts.waveform(), moss_tts.View)
     assert moss_tts.text().filter(None).filter_value is None
     assert isinstance(moss_tts.codec("longcat"), moss_tts.View)

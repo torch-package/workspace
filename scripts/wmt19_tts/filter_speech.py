@@ -7,6 +7,7 @@ summary reports, and leaves synthesis artifacts untouched.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import time
@@ -24,6 +25,10 @@ from scripts.wmt19_tts.io import preview_metrics, write_json, write_metrics_json
 from scripts.wmt19_tts.store import StoreFactory, resolve_root
 from scripts.wmt19_tts.telemetry import gpu_monitor
 from zhuyin.env import context, static_home
+
+DEFAULT_RULE_NAME = (
+    "wmt19_zh_en_tts_speech_quality_v2_utmos28_chrf50_len4_peak005_zhsimp"
+)
 
 
 @dataclass(frozen=True)
@@ -69,7 +74,7 @@ def apply_speech_filter(config: SpeechFilterConfig) -> dict[str, Any]:
         config.root if config.root_explicit else None,
         config.split,
     )
-    rule = FilterRule(config.filter_rule_name, config.quality_factory)
+    rule = quality_rule(config.filter_rule_name, config.quality_factory)
     with gpu_monitor(config.reports_dir, "speech", config.gpu_sample_interval) as gpu:
         start = time.perf_counter()
         applied = rule.apply_with_report(
@@ -123,6 +128,7 @@ class SpeechQualityFactory:
     min_utmos: float
     max_wer: float
     min_chrf: float
+    max_duration_seconds: float | None
     max_seconds_per_text_unit: float
     min_peak_amplitude: float
     min_bleu: float
@@ -146,6 +152,7 @@ class SpeechQualityFactory:
                 min_utmos=self.min_utmos,
                 max_wer=self.max_wer,
                 min_chrf=self.min_chrf,
+                max_duration_seconds=self.max_duration_seconds,
                 max_seconds_per_text_unit=self.max_seconds_per_text_unit,
                 min_peak_amplitude=self.min_peak_amplitude,
                 min_bleu=self.min_bleu,
@@ -167,7 +174,66 @@ def quality_device(override: str | None) -> str:
     return device
 
 
+def quality_rule(name: str, factory: SpeechQualityFactory) -> FilterRule:
+    """Build a cache-safe speech rule while preserving the legacy default key."""
+
+    return FilterRule(name, factory, **quality_rule_identity(factory))
+
+
+def quality_rule_identity(factory: SpeechQualityFactory) -> dict[str, str]:
+    """Return optional rule identity fields for a duration-aware policy."""
+
+    content_id = quality_content_id(factory)
+    return {} if content_id is None else {"content_id": content_id}
+
+
+def quality_content_id(factory: SpeechQualityFactory) -> str | None:
+    """Fingerprint duration-aware policies without invalidating legacy caches."""
+
+    if factory.max_duration_seconds is None:
+        return None
+    payload = {
+        "whisper_model": factory.whisper_model,
+        "thresholds": {
+            "min_utmos": factory.min_utmos,
+            "max_wer": factory.max_wer,
+            "min_chrf": factory.min_chrf,
+            "max_duration_seconds": factory.max_duration_seconds,
+            "max_seconds_per_text_unit": factory.max_seconds_per_text_unit,
+            "min_peak_amplitude": factory.min_peak_amplitude,
+            "min_bleu": factory.min_bleu,
+        },
+    }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def validate_duration_rule_name(
+    name: str,
+    max_duration_seconds: float | None,
+    *,
+    option: str,
+) -> None:
+    """Require a declared rule revision for an absolute-duration policy."""
+
+    if max_duration_seconds is not None and name == DEFAULT_RULE_NAME:
+        raise ValueError(
+            "--max-duration-seconds changes speech filter semantics; pass an explicit "
+            f"new {option} instead of reusing {DEFAULT_RULE_NAME!r}."
+        )
+
+
 def config_from_args(args: argparse.Namespace) -> SpeechFilterConfig:
+    validate_duration_rule_name(
+        args.filter_rule_name,
+        args.max_duration_seconds,
+        option="--filter-rule-name",
+    )
     root_explicit = args.root is not None
     root = resolve_root(args.root)
     return SpeechFilterConfig(
@@ -196,6 +262,7 @@ def config_from_args(args: argparse.Namespace) -> SpeechFilterConfig:
             min_utmos=args.min_utmos,
             max_wer=args.max_wer,
             min_chrf=args.min_chrf,
+            max_duration_seconds=args.max_duration_seconds,
             max_seconds_per_text_unit=args.max_seconds_per_text_unit,
             min_peak_amplitude=args.min_peak_amplitude,
             min_bleu=args.min_bleu,
@@ -235,6 +302,7 @@ def run_config(config: SpeechFilterConfig) -> dict[str, Any]:
             "min_utmos": config.quality_factory.min_utmos,
             "max_wer": config.quality_factory.max_wer,
             "min_chrf": config.quality_factory.min_chrf,
+            "max_duration_seconds": config.quality_factory.max_duration_seconds,
             "max_seconds_per_text_unit": config.quality_factory.max_seconds_per_text_unit,
             "min_peak_amplitude": config.quality_factory.min_peak_amplitude,
             "min_bleu": config.quality_factory.min_bleu,
@@ -255,12 +323,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--min-utmos", type=float, default=2.8)
     parser.add_argument("--max-wer", type=float, default=None)
     parser.add_argument("--min-chrf", type=float, default=50.0)
+    parser.add_argument(
+        "--max-duration-seconds",
+        type=float,
+        default=None,
+        help=(
+            "optional absolute waveform-duration cap; requires an explicit new "
+            "--filter-rule-name"
+        ),
+    )
     parser.add_argument("--max-seconds-per-text-unit", type=float, default=4.0)
     parser.add_argument("--min-peak-amplitude", type=float, default=0.05)
     parser.add_argument("--min-bleu", type=float, default=None)
     parser.add_argument(
         "--filter-rule-name",
-        default="wmt19_zh_en_tts_speech_quality_v2_utmos28_chrf50_len4_peak005_zhsimp",
+        default=DEFAULT_RULE_NAME,
     )
     parser.add_argument("--filter-commit-samples", type=int, default=16)
     parser.add_argument("--preview-metrics", type=int, default=5)

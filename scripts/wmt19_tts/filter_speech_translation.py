@@ -282,6 +282,7 @@ def apply_speech_stage(
     rule = FilterRule(
         config.speech_rule_name,
         config.speech_quality_factory,
+        **speech_filter.quality_rule_identity(config.speech_quality_factory),
     )
     return rule.apply_with_report(
         dataset_factory=dataset_factory,
@@ -370,6 +371,11 @@ def filter_observability(report: FilterApplyReport) -> dict[str, Any]:
 
 
 def config_from_args(args: argparse.Namespace) -> SpeechTranslationConfig:
+    speech_filter.validate_duration_rule_name(
+        args.speech_rule_name,
+        args.max_duration_seconds,
+        option="--speech-rule-name",
+    )
     root_explicit = args.root is not None
     root = resolve_root(args.root)
     return SpeechTranslationConfig(
@@ -417,6 +423,7 @@ def config_from_args(args: argparse.Namespace) -> SpeechTranslationConfig:
             min_utmos=args.min_utmos,
             max_wer=args.max_wer,
             min_chrf=args.min_chrf,
+            max_duration_seconds=args.max_duration_seconds,
             max_seconds_per_text_unit=args.max_seconds_per_text_unit,
             min_peak_amplitude=args.min_peak_amplitude,
             min_bleu=args.min_bleu,
@@ -481,6 +488,7 @@ def run_config(config: SpeechTranslationConfig) -> dict[str, Any]:
                 "min_utmos": config.speech_quality_factory.min_utmos,
                 "max_wer": config.speech_quality_factory.max_wer,
                 "min_chrf": config.speech_quality_factory.min_chrf,
+                "max_duration_seconds": config.speech_quality_factory.max_duration_seconds,
                 "max_seconds_per_text_unit": config.speech_quality_factory.max_seconds_per_text_unit,
                 "min_peak_amplitude": config.speech_quality_factory.min_peak_amplitude,
                 "min_bleu": config.speech_quality_factory.min_bleu,
@@ -527,6 +535,7 @@ def selection_policy(
                 "min_utmos": config.speech_quality_factory.min_utmos,
                 "max_wer": config.speech_quality_factory.max_wer,
                 "min_chrf": config.speech_quality_factory.min_chrf,
+                "max_duration_seconds": config.speech_quality_factory.max_duration_seconds,
                 "max_seconds_per_text_unit": config.speech_quality_factory.max_seconds_per_text_unit,
                 "min_peak_amplitude": config.speech_quality_factory.min_peak_amplitude,
                 "min_bleu": config.speech_quality_factory.min_bleu,
@@ -587,12 +596,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--min-utmos", type=float, default=2.8)
     parser.add_argument("--max-wer", type=float, default=None)
     parser.add_argument("--min-chrf", type=float, default=50.0)
+    parser.add_argument(
+        "--max-duration-seconds",
+        type=float,
+        default=None,
+        help=(
+            "optional absolute waveform-duration cap; requires an explicit new "
+            "--speech-rule-name"
+        ),
+    )
     parser.add_argument("--max-seconds-per-text-unit", type=float, default=4.0)
     parser.add_argument("--min-peak-amplitude", type=float, default=0.05)
     parser.add_argument("--min-bleu", type=float, default=None)
     parser.add_argument(
         "--speech-rule-name",
-        default="wmt19_zh_en_tts_speech_quality_v2_utmos28_chrf50_len4_peak005_zhsimp",
+        default=speech_filter.DEFAULT_RULE_NAME,
     )
     parser.add_argument("--speech-commit-samples", type=int, default=16)
     parser.add_argument("--speech-num-workers", type=int, default=1)

@@ -12,6 +12,26 @@ model_train = wmt19.load(filter=wmt19.Filter.MODEL_V1)
 raw = wmt19.raw()
 ```
 
+需要把每个平行文本对作为两个独立 teacher-translation seed 时，使用单独的高层入口：
+
+```python
+from zhuyin.datasets.wmt19 import translation_seed
+
+seeds = translation_seed.load()
+assert len(seeds) == 2 * len(wmt19.load())
+```
+
+`translation_seed.load()` 先按原 WMT19 pair 执行 filter，再把第 `i` 个 pair 展开为两个稳定
+index：`2*i` 是原 source -> target language，`2*i+1` 是原 target -> source language。每个展开
+sample 的 source text 是待翻译 seed；target text item 只保留目标语言和原 WMT19 global index，
+不会暴露原平行语料另一侧的文本。翻译 provider 必须生成新的 target text，materializer 因而会
+把两个方向作为两个独立 sample 写入 store，而不是把原 pair 直接当作监督标签。
+
+teacher 生成 source/target waveform 并发布标准 store 后，通过独立的
+`streaming_s2st.waveform(...).load()` / `streaming_s2st.codec(...).load()` 读取；该资源不会
+应用原 `moss_tts` selection，也不会再次展开方向。完整 store 和 codec 契约见
+[`streaming_s2st.md`](streaming_s2st.md)。
+
 `wmt19.load()` 默认读取 `AnyDataset.preset(Preset.WMT19)` 的 zh-en `train` split，
 应用 anydataset 的 `TranslationQuality.from_preset(Preset.WMT19, zh, en)`，并只保留
 `accept` label。首次读取没有 ready cache 时，anydataset 会在自己的 cache 下执行过滤；

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import cast
 
-from anydataset.dataset import MapStyleABC
+from anydataset.dataset import IndexSelection, MapStyleABC
 from anydataset.types import Lang, Modality, Role, TextItem, TextMeta, TextView
 
 from scripts.qwen_tts import wmt19_speaker_grid as script
@@ -69,6 +69,62 @@ def test_speaker_grid_dataset_projects_offset_role_and_speaker() -> None:
     assert last.views[TextView.SPEAKERS] == "ryan"
     assert last.meta[TextMeta.SOURCE_INDEX] == 2
     assert last.meta[TextMeta.LANG] is Lang.EN
+
+
+def test_speaker_grid_dataset_and_manifest_use_sparse_global_indices(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    class BaseDataset(MapStyleABC):
+        def __init__(self) -> None:
+            self.samples = tuple(_sample(f"s{index}", f"t{index}") for index in range(30))
+
+        def __len__(self) -> int:
+            return len(self.samples)
+
+        def __getitem__(self, index: int):
+            return self.samples[index]
+
+    dataset = IndexSelection(BaseDataset(), (3, 11, 29))
+    view = script.SpeakerGridDataset(
+        dataset,
+        offset=1,
+        limit=2,
+        roles=(Role.SOURCE,),
+        speaker_ids=("vivian",),
+    )
+    first = cast(TextItem, view[0][Role.DEFAULT, Modality.TEXT])
+    last = cast(TextItem, view[1][Role.DEFAULT, Modality.TEXT])
+    assert first.meta[TextMeta.SOURCE_INDEX] == 11
+    assert last.meta[TextMeta.SOURCE_INDEX] == 29
+
+    args = script.parse_args(
+        [
+            "--root",
+            str(tmp_path / "wmt19"),
+            "--output-dir",
+            str(tmp_path / "out"),
+            "--offset",
+            "1",
+            "--limit",
+            "2",
+            "--role",
+            "source",
+            "--speaker-id",
+            "vivian",
+        ]
+    )
+    config = script.config_from_args(args)
+    monkeypatch.setattr(
+        script,
+        "StoreFactory",
+        lambda _root, _split, **_kwargs: lambda: dataset,
+    )
+
+    script.write_manifest(config)
+
+    manifest = json.loads(config.manifest_path.read_text(encoding="utf-8"))
+    assert [entry["source_index"] for entry in manifest["entries"]] == [11, 29]
 
 
 def test_write_manifest_uses_available_source_count(tmp_path: Path, monkeypatch) -> None:

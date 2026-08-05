@@ -1299,6 +1299,14 @@ def test_speech_translation_filter_parser_defaults_to_translation_first() -> Non
     )
     assert args.translation_labels == ["accept"]
     assert args.translation_rule_name == "wmt19_zh_en_translation_quality_rules_v1"
+    assert args.max_duration_seconds is None
+
+
+def test_speech_filter_parser_preserves_legacy_duration_default() -> None:
+    args = speech_filter.parse_args([])
+
+    assert args.max_duration_seconds is None
+    assert args.filter_rule_name == speech_filter.DEFAULT_RULE_NAME
 
 
 def test_speech_translation_filter_parser_rejects_prefetch_factor_alias() -> None:

@@ -54,7 +54,7 @@ def test_asset_registry_is_complete_and_stable() -> None:
         "tokenizers/codec_bpe/longcat",
     )
     assert len(names) == len(set(names))
-    assert len(observer._ASSETS.select("datasets")) == 13
+    assert len(observer._ASSETS.select("datasets")) == 14
     assert tuple(
         asset.name for asset in observer._ASSETS.select("datasets/wmt19/moss_tts/codec/stable")
     ) == tuple(
@@ -303,7 +303,7 @@ def test_sample_summary_is_bounded_and_does_not_emit_payload_values() -> None:
             AudioView.WAVEFORM: (torch.ones(1, 16), 16_000),
             AudioView.BICODEC: {
                 "semantic": torch.ones(4, 1, dtype=torch.int64),
-                "acoustic": torch.ones(4, 2, dtype=torch.int64),
+                "global": torch.ones(4, 2, dtype=torch.int64),
             },
         },
         meta={AudioMeta.SPEAKER_ID: "private-speaker"},

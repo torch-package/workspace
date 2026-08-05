@@ -20,7 +20,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, cast
 
 from anydataset.dataset import MapStyleABC
 from anydataset.store import ModalityMaterializer
@@ -239,8 +239,9 @@ class SpeakerGridDataset:
             roles=self.roles,
             speaker_ids=self.speaker_ids,
         )
-        source_index = self.offset + task.source_index
-        source_sample = self.dataset[source_index]
+        dataset_index = self.offset + task.source_index
+        source_sample = self.dataset[dataset_index]
+        source_index = _global_index(self.dataset, dataset_index)
         text = _text_item(source_sample[task.role, Modality.TEXT], task.role)
         meta = dict(text.meta)
         meta[TextMeta.SOURCE_INDEX] = source_index
@@ -282,7 +283,8 @@ def speaker_grid_task(
 
 
 def write_manifest(config: SpeakerGridConfig) -> None:
-    source_count = speaker_grid_source_count(config)
+    source_indices = speaker_grid_source_indices(config)
+    source_count = len(source_indices)
     entries = []
     total = source_count * len(config.roles) * len(config.speaker_ids)
     roles = config.roles
@@ -292,7 +294,7 @@ def write_manifest(config: SpeakerGridConfig) -> None:
         entries.append(
             {
                 "flat_index": flat_index,
-                "source_index": config.offset + task.source_index,
+                "source_index": source_indices[task.source_index],
                 "role": task.role.value,
                 "speaker_id": task.speaker_id,
             }
@@ -324,6 +326,10 @@ def write_manifest(config: SpeakerGridConfig) -> None:
 
 
 def speaker_grid_source_count(config: SpeakerGridConfig) -> int:
+    return len(speaker_grid_source_indices(config))
+
+
+def speaker_grid_source_indices(config: SpeakerGridConfig) -> tuple[int, ...]:
     dataset = StoreFactory(
         config.root,
         config.split,
@@ -331,7 +337,21 @@ def speaker_grid_source_count(config: SpeakerGridConfig) -> int:
         filter=config.source_filter,
     )()
     available = max(0, len(dataset) - config.offset)
-    return min(config.limit, available)
+    count = min(config.limit, available)
+    return tuple(
+        _global_index(dataset, config.offset + index)
+        for index in range(count)
+    )
+
+
+def _global_index(dataset: MapStyleABC, index: int) -> int:
+    method = getattr(dataset, "global_index", None)
+    value = index if not callable(method) else cast(Callable[[int], int], method)(index)
+    if type(value) is not int:
+        raise TypeError("dataset global_index() must return an integer.")
+    if value < 0:
+        raise ValueError("dataset global_index() must return a non-negative integer.")
+    return value
 
 
 def config_from_args(args: argparse.Namespace) -> SpeakerGridConfig:

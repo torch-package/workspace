@@ -393,6 +393,24 @@ python -m scripts.wmt19_tts.filter speech
 jobs/wmt19_tts/filter/speech.sh
 ```
 
+语音过滤可额外用 `--max-duration-seconds` 设置 waveform 的绝对时长上限。该参数默认
+为 `None`，因此现有 rule 和 cache identity 不会静默变化。启用时必须同时声明新的
+`--filter-rule-name`；组合入口使用新的 `--speech-rule-name`。绝对时长上限与
+`--max-seconds-per-text-unit` 相互独立，训练侧的 `4800` 等 sequence cost budget 也不是
+秒数，不能直接作为这里的阈值。
+
+例如，在审计得到 `$MAX_DURATION_SECONDS` 后运行新的组合规则：
+
+```bash
+PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
+python -m scripts.wmt19_tts.filter speech-translation \
+  --max-duration-seconds "$MAX_DURATION_SECONDS" \
+  --speech-rule-name wmt19_zh_en_tts_speech_quality_v3_duration_cap
+```
+
+该值会进入 speech profile、运行报告和 anydataset rule `content_id`；不同阈值不会复用
+同一个 filter cache。旧默认规则在没有该参数时继续沿用原 cache identity。
+
 翻译质量过滤检查 source/target 文本句对，输出 `accept` 和 `reject` 两档；默认训练选择是
 `accept`：
 
@@ -449,6 +467,11 @@ python -m scripts.wmt19_tts.filter speech-translation \
 `indices.json`、`manifest.json` 和 `.ready`。manifest 绑定 base store snapshot、filter
 policy 和最终 indices checksum；同名 revision 已存在但内容不同会直接报错，不做旧路径
 兼容或静默覆盖。发布命令只读取指定 ready cache，不触发新的过滤计算。
+
+如果 ready cache 使用了 `--max-duration-seconds`，发布时必须重复传入完全相同的
+`--max-duration-seconds` 和 `--speech-rule-name`，并使用新的明确
+`--publish-revision`。selection manifest 会把绝对时长上限写入 speech thresholds；不要
+把带时长上限的结果发布到既有 `speech_translation_v1`。
 
 LongCat 训练契约和 speech-to-speech 保持一致：source 和 target 两侧 audio 都包含
 `AudioView.LONGCAT`，逻辑值统一为 `[frame, codebook]` Tensor，第 0 个 codebook 是

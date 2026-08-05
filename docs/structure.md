@@ -17,6 +17,8 @@ src/zhuyin/
     _aut_store.py                # prepared AuT manifest/index/payload 严格读取
     common_voice.py              # Common Voice 逻辑数据集入口
     online.py                    # 廉价在线 reject-replace 安全网与 duration predicate
+    wmt19/streaming_s2st.py      # 双向 teacher 合成 waveform/codec snapshot 入口
+    wmt19/translation_seed.py    # WMT19 pair 展开为双向 teacher-translation seed
     wmt19/moss_tts.py           # WMT19 MOSS-TTS waveform/text/codec 链式入口
     wmt19/qwen_tts.py           # prepared Qwen speaker-grid 按 text 聚合读取
   tokenizers/
@@ -129,17 +131,27 @@ store_path(*, root=None, split="train", revision=DEFAULT_REVISION)
 原生 WMT19 文本入口直接组合 anydataset preset 和默认 zh-en translation quality：
 
 ```python
-from zhuyin.datasets.wmt19 import wmt19
+from zhuyin.datasets.wmt19 import translation_seed, wmt19
 
 wmt19.load(split="train")  # 默认过滤，只保留 accept
 wmt19.load(split="train", filter=wmt19.Filter.MODEL_V1)  # 独立模型过滤版本
 wmt19.raw(split="train")   # 完整 preset
+translation_seed.load(split="train")  # 每个 filtered pair 展开为两个生成 seed
 ```
 
 默认 filter 是 anydataset 的 `TranslationQuality.from_preset(Preset.WMT19, zh, en)`，
 不包含模型规则；`Filter.MODEL_V1` 在轻量 accept 分区上增加 pinned 中文 GEC 和英文
 CoLA batch 规则。其他语言对只通过 `raw(...)` 暴露。完整契约见
 [`docs/datasets/wmt19.md`](datasets/wmt19.md)。
+
+`translation_seed.load()` 是面向合成/蒸馏流程的高层 wrapper：它在 filter 后将每个 WMT19
+pair 展开为正反两个独立 sample，只保留 seed 文本和目标语言，不把原另一侧文本暴露为 target
+label。展开后的 map-style 长度严格为原数据集两倍，适合 materializer 以独立 sample index
+持久化两个方向。
+
+双向合成结果由 `streaming_s2st` 资源读取。它使用独立默认 root，不应用 `moss_tts` 的旧
+selection；`base`、codec view 和训练 loader 都保持 `translation_seed` 的 `2N` 长度，不再次
+展开方向。LongCat 离线入口为 `python -m scripts.streaming_s2st.codec_view`。
 
 WMT19 TTS 的公开入口不暴露物理 profile。资源族挂在
 `zhuyin.datasets.wmt19` 下，公开调用顺序是 `resource.view(...).filter(...).load()`：

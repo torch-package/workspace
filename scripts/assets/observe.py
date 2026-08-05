@@ -445,8 +445,8 @@ def _environment() -> dict[str, object]:
 
 
 def _moss_probe(view: str, *, quantizer: str | None = None) -> AssetProbe:
-    if view == "longcat":
-        entry = "zhuyin.datasets.wmt19.moss_tts.codec(Codec.LONGCAT)"
+    if view in {"bicodec", "longcat"}:
+        entry = f"zhuyin.datasets.wmt19.moss_tts.codec(Codec.{view.upper()})"
     elif view == "stable":
         entry = f"zhuyin.datasets.wmt19.moss_tts.stable(quantizer={quantizer!r})"
     else:
@@ -574,8 +574,8 @@ def _load_moss(
         selected = moss_tts.waveform(split=split)
     elif view == "text":
         selected = moss_tts.text(split=split)
-    elif view == "longcat":
-        selected = moss_tts.codec(moss_tts.Codec.LONGCAT, split=split)
+    elif view in {"bicodec", "longcat"}:
+        selected = moss_tts.codec(moss_tts.Codec(view), split=split)
     elif view == "dac":
         selected = moss_tts.dac(split=split)
     elif view == "stable":

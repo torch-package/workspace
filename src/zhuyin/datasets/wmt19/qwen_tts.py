@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import auto
 from io import BytesIO
 from os import PathLike
@@ -25,6 +25,7 @@ from anydataset.types import (
 )
 
 from zhuyin._compat import StrEnum
+from zhuyin.datasets._qwen_tts_grid_selection import apply as _apply_selection
 from zhuyin.datasets.qwen_tts_grid import (
     SPEAKER_GRID_DEFAULT_VARIANT,
     SPEAKER_GRID_ROOT_ENV,
@@ -46,9 +47,9 @@ class Codec(StrEnum):
 class SpeakerGridView:
     """Deferred Qwen TTS speaker-grid view.
 
-    The view captures path, codec and language options. Call load() to open the
-    physical store. Qwen grid filtering is intentionally not mapped to WMT19
-    source filtering; source selection belongs to the materialization workflow.
+    The view captures path, codec, language and optional grid-selection options.
+    Call load() to open the physical store. Grid selections are independent of
+    WMT19 source-filter revisions and are bound to this exact physical grid.
     """
 
     root: str | PathLike[str] | None
@@ -58,17 +59,34 @@ class SpeakerGridView:
     audio_ref: tuple[Role, Modality]
     source_lang: Lang
     target_lang: Lang
+    filter_revision: str | None = None
+
+    def filter(self, revision: str | None) -> SpeakerGridView:
+        """Bind an immutable grid source-selection revision, or None for all sources."""
+
+        if revision is not None and (not isinstance(revision, str) or not revision):
+            raise TypeError("Qwen TTS grid filter revision must be a non-empty str or None.")
+        return replace(self, filter_revision=revision)
 
     def load(self) -> SpeakerAudioGrid:
         """Open the selected waveform or codec speaker grid."""
 
-        return _grid(
-            root=_root_for_codec(self.root, self.codec),
+        root = _root_for_codec(self.root, self.codec)
+        grid = _grid(
+            root=root,
             split=self.split,
             text_ref=self.text_ref,
             audio_ref=self.audio_ref,
             source_lang=self.source_lang,
             target_lang=self.target_lang,
+        )
+        if self.filter_revision is None:
+            return grid
+        return _apply_selection(
+            grid,
+            root=root,
+            revision=self.filter_revision,
+            split=self.split,
         )
 
 

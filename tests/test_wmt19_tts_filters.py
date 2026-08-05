@@ -99,9 +99,10 @@ class FakeRule:
     results: ClassVar[list[FakeFilteredResult]] = []
     calls: ClassVar[list[dict[str, Any]]] = []
 
-    def __init__(self, name: str, quality_factory: object) -> None:
+    def __init__(self, name: str, quality_factory: object, **identity: str) -> None:
         self.name = name
         self.quality_factory = quality_factory
+        self.identity = dict(identity)
 
     def apply(self, **_kwargs: Any) -> FakeFilteredResult:
         raise AssertionError("WMT19 filter scripts must collect apply reports.")
@@ -111,6 +112,7 @@ class FakeRule:
             {
                 "rule_name": self.name,
                 "quality_factory": self.quality_factory,
+                "identity": self.identity,
                 "kwargs": kwargs,
             }
         )
@@ -359,6 +361,7 @@ def test_speech_filter_writes_metrics_report_and_summary(
         "wmt19_zh_en_tts_speech_quality_v2_utmos28_chrf50_len4_peak005_zhsimp"
     )
     assert rule.calls[0]["quality_factory"] is config.quality_factory
+    assert rule.calls[0]["identity"] == {}
     assert rule.calls[0]["kwargs"] == {
         "dataset_factory": dataset_factory,
         "metrics": True,
@@ -386,6 +389,87 @@ def test_speech_filter_writes_metrics_report_and_summary(
     assert summary["metrics_path"] is None
     assert summary["metrics_jsonl"] == str(metrics_report)
     assert summary["preview"] == [{"index": 0, "label": "accept", "utmos": 3.2}]
+
+
+def test_speech_duration_cap_enters_profile_run_config_and_cache_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.setenv("ANYTRAIN_WHISPER_ROOT", str(tmp_path / "whisper"))
+    args = speech_filter.parse_args(
+        [
+            "--root",
+            str(tmp_path / "wmt19_tts"),
+            "--max-duration-seconds",
+            "45.5",
+            "--filter-rule-name",
+            "wmt19_zh_en_tts_speech_quality_v3_duration455",
+            "--quality-device",
+            "cpu",
+        ]
+    )
+    config = speech_filter.config_from_args(args)
+
+    predicate = config.quality_factory()
+    rule = speech_filter.quality_rule(config.filter_rule_name, config.quality_factory)
+    run = speech_filter.run_config(config)
+
+    assert predicate.profile.max_duration_seconds == 45.5
+    assert run["thresholds"]["max_duration_seconds"] == 45.5
+    assert rule.content_id == speech_filter.quality_content_id(config.quality_factory)
+    assert rule.content_id is not None
+
+    other_args = speech_filter.parse_args(
+        [
+            "--root",
+            str(tmp_path / "wmt19_tts"),
+            "--max-duration-seconds",
+            "46.0",
+            "--filter-rule-name",
+            "wmt19_zh_en_tts_speech_quality_v3_duration455",
+        ]
+    )
+    other = speech_filter.config_from_args(other_args)
+    assert speech_filter.quality_content_id(other.quality_factory) != rule.content_id
+
+
+def test_speech_duration_cap_requires_explicit_new_rule_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+
+    with pytest.raises(ValueError, match="--filter-rule-name"):
+        speech_filter.config_from_args(
+            speech_filter.parse_args(
+                [
+                    "--root",
+                    str(tmp_path / "wmt19_tts"),
+                    "--max-duration-seconds",
+                    "45.5",
+                ]
+            )
+        )
+
+
+def test_speech_translation_duration_cap_requires_explicit_new_rule_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+
+    with pytest.raises(ValueError, match="--speech-rule-name"):
+        speech_translation_filter.config_from_args(
+            speech_translation_filter.parse_args(
+                [
+                    "--root",
+                    str(tmp_path / "wmt19_tts"),
+                    "--max-duration-seconds",
+                    "45.5",
+                ]
+            )
+        )
 
 
 def test_speech_translation_filter_chains_factories_and_writes_stage_reports(
@@ -547,7 +631,7 @@ def test_speech_translation_publish_selection_uses_final_indices(
         selected_factory=speech_selected_factory,
         indices=(0, 2),
     )
-    _install_fake_rule(
+    rule = _install_fake_rule(
         monkeypatch,
         speech_translation_filter,
         [translation_result, speech_result],
@@ -563,7 +647,11 @@ def test_speech_translation_publish_selection_uses_final_indices(
             "--split",
             "dev",
             "--publish-revision",
-            "speech_translation_v1",
+            "speech_translation_duration_v1",
+            "--max-duration-seconds",
+            "45.5",
+            "--speech-rule-name",
+            "wmt19_zh_en_tts_speech_quality_v3_duration455",
             "--gpu-sample-interval",
             "0",
         ]
@@ -575,23 +663,27 @@ def test_speech_translation_publish_selection_uses_final_indices(
     manifest, indices = selection_artifact.read(
         root,
         store_dir="base",
-        revision="speech_translation_v1",
+        revision="speech_translation_duration_v1",
         split="dev",
     )
 
     assert indices == (0, 2)
-    assert summary["revision"] == "speech_translation_v1"
+    assert summary["revision"] == "speech_translation_duration_v1"
     assert summary["store_dir"] == "base"
     assert summary["split"] == "dev"
     assert summary["count"] == 2
     assert Path(cast(str, summary["path"])).is_dir()
     assert manifest["policy"]["task"] == "speech_translation"
     assert manifest["policy"]["order"] == ["translation", "speech"]
+    assert manifest["policy"]["speech"]["thresholds"]["max_duration_seconds"] == 45.5
     assert manifest["policy"]["final"] == {
         "stage": "speech",
         "selected_labels": ["accept"],
         "selected_count": 2,
     }
+    assert rule.calls[1]["identity"]["content_id"] == speech_filter.quality_content_id(
+        config.speech_quality_factory
+    )
     assert manifest["store"]["sample_count"] == 4
 
 
