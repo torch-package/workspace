@@ -9,6 +9,7 @@ prefix without relying on separate source/target intermediate stores.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -29,6 +30,7 @@ from anydataset.types import (
     AudioItem,
     AudioMeta,
     AudioView,
+    FileBytes,
     Modality,
     Role,
     Sample,
@@ -49,15 +51,31 @@ from scripts.wmt19_tts.io import (
 from scripts.wmt19_tts.io import (
     stage as new_stage,
 )
+from scripts.wmt19_tts.storage import (
+    StorageProjectionMonitor,
+    audio_storage_metric,
+    encode_audio_file,
+    storage_monitor,
+)
 from scripts.wmt19_tts.store import resolve_root
 from scripts.wmt19_tts.telemetry import GpuTelemetry, gpu_monitor, summarize_gpu_csv
+from zhuyin.datasets.wmt19 import moss_tts as moss_tts_dataset
 from zhuyin.datasets.wmt19.moss_tts import WMT19_TTS
 from zhuyin.env import context, static_home
 
 TTS_STORE_DIR = "base"
 DEFAULT_TTS_REFERENCE_SECONDS = 8.0
 DEFAULT_TTS_COMMIT_SAMPLES = 32
+DEFAULT_AUDIO_FORMAT = "flac"
+DEFAULT_PCM_BITS = 16
+DEFAULT_MAX_SHARD_BYTES = 1 << 30
+DEFAULT_STORAGE_LOG_INTERVAL = 30.0
+DEFAULT_STORAGE_EMA_ALPHA = 0.05
+DEFAULT_STORAGE_OPUS_PROBE_EVERY = 64
+DEFAULT_STORAGE_OPUS_COMPRESSION_LEVEL = 0.8
+_STORAGE_OPUS_WARMUP_PAIRS = 4
 INPUT_PROVENANCE_KEY = "input_id"
+PROVIDER_PROVENANCE_KEY = "provider_id"
 TTS_METRICS_DIR_ENV = "WMT19_TTS_METRICS_DIR"
 
 
@@ -110,6 +128,9 @@ class TTSPrepareConfig:
     dataset_id: str
     devices: str
     max_shard_samples: int
+    max_shard_bytes: int | None
+    audio_format: str
+    pcm_bits: int
     tts_batch_size: int
     tts_commit_samples: int
     tts_write_workers: int
@@ -118,6 +139,10 @@ class TTSPrepareConfig:
     snapshot_only: bool
     tts_reference_seconds: float | None
     gpu_sample_interval: float
+    storage_log_interval: float
+    storage_ema_alpha: float
+    storage_opus_probe_every: int
+    storage_opus_compression_level: float
     hf_endpoint: str | None
     moss: MossTTSConfig
 
@@ -138,6 +163,7 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
     ):
         raise ValueError("--snapshot-store requires --max-new-samples.")
     if is_ready_store(config.tts_store) and not config.snapshot_only:
+        validate_tts_store(config.tts_store, config)
         return ready_stage("tts", config.tts_store)
 
     start = time.perf_counter()
@@ -148,16 +174,26 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
     provider_factory = MossTTSSampleFactory(
         config.moss,
         config.tts_reference_seconds,
+        config.audio_format,
+        config.pcm_bits,
+        config.storage_opus_probe_every,
+        config.storage_opus_compression_level,
     )
     materializer = SampleMaterializer(
         config.tts_store,
         split=config.split,
         max_shard_samples=config.max_shard_samples,
+        max_shard_bytes=config.max_shard_bytes,
         batch_size=config.tts_batch_size,
         commit_samples=config.tts_commit_samples,
         write_workers=config.tts_write_workers,
         input_id=input_id,
-        provider_id=moss_tts_provider_id(config.moss, config.tts_reference_seconds),
+        provider_id=moss_tts_provider_id(
+            config.moss,
+            config.tts_reference_seconds,
+            audio_format=config.audio_format,
+            pcm_bits=config.pcm_bits,
+        ),
     )
 
     if config.snapshot_only:
@@ -231,10 +267,12 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
     else:
         validate_text_store(text_store, config)
 
+    expected_pairs = store_sample_count(text_store)
     metrics_dir = tts_metrics_dir(config)
     previous_metrics_dir = os.environ.get(TTS_METRICS_DIR_ENV)
     os.environ[TTS_METRICS_DIR_ENV] = str(metrics_dir)
     gpu: GpuTelemetry | None = None
+    storage: StorageProjectionMonitor | None = None
     snapshot_seconds: float | None = None
     try:
         try:
@@ -242,7 +280,16 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
                 config.reports_dir,
                 "tts",
                 config.gpu_sample_interval,
-            ) as gpu:
+            ) as gpu, storage_monitor(
+                metrics_dir,
+                expected_pairs=expected_pairs,
+                output_dir=metrics_dir,
+                interval=config.storage_log_interval,
+                ema_alpha=config.storage_ema_alpha,
+                pcm_bits=config.pcm_bits,
+                opus_compression_level=config.storage_opus_compression_level,
+                free_space_path=config.root,
+            ) as storage:
                 try:
                     result = materializer.write(
                         dataset_factory=dataset_factory,
@@ -306,7 +353,14 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
             end_to_end_seconds=elapsed,
             snapshot_seconds=snapshot_seconds,
         )
-        stage = with_efficiency(stage, gpu_summary, sample_metrics)
+        if storage is None:
+            raise RuntimeError("WMT19 TTS storage telemetry did not initialize.")
+        stage = with_efficiency(
+            stage,
+            gpu_summary,
+            sample_metrics,
+            storage.summary(),
+        )
         return stage
     except Exception as error:
         if gpu is not None:
@@ -315,6 +369,7 @@ def write_tts_store(config: TTSPrepareConfig) -> Stage:
                 gpu,
                 metrics_dir,
                 error,
+                storage=storage,
                 end_to_end_seconds=time.perf_counter() - start,
                 snapshot_seconds=snapshot_seconds,
             )
@@ -334,12 +389,20 @@ class TextStoreFactory:
 class MossTTSSampleFactory:
     config: MossTTSConfig
     reference_seconds: float | None
+    audio_format: str
+    pcm_bits: int
+    storage_opus_probe_every: int
+    storage_opus_compression_level: float
 
     def __call__(self, device: str) -> MossTTSSampleProvider:
         return MossTTSSampleProvider(
             provider=MossTTSFactory(self.config, reference_role=None)(device),
             reference_seconds=self.reference_seconds,
             device=device,
+            audio_format=self.audio_format,
+            pcm_bits=self.pcm_bits,
+            storage_opus_probe_every=self.storage_opus_probe_every,
+            storage_opus_compression_level=self.storage_opus_compression_level,
         )
 
 
@@ -348,10 +411,15 @@ class MossTTSSampleProvider:
     provider: MossTTSProvider
     reference_seconds: float | None
     device: str
+    audio_format: str = DEFAULT_AUDIO_FORMAT
+    pcm_bits: int = DEFAULT_PCM_BITS
+    storage_opus_probe_every: int = 0
+    storage_opus_compression_level: float = DEFAULT_STORAGE_OPUS_COMPRESSION_LEVEL
     sample_index: int = field(default=0, init=False)
+    _opus_probe_available: bool = field(default=True, init=False)
 
     def __call__(self, sample: Sample) -> Sample:
-        output, metric = self._sample_with_metric(sample)
+        output, metric = self._sample_with_metric(sample, self.sample_index)
         self._write_metrics([metric])
         return output
 
@@ -359,8 +427,10 @@ class MossTTSSampleProvider:
         started_at_unix = time.time()
         materialized: list[tuple[Sample, dict[str, object]]] = []
         try:
-            for sample in samples:
-                materialized.append(self._sample_with_metric(sample))
+            for offset, sample in enumerate(samples):
+                materialized.append(
+                    self._sample_with_metric(sample, self.sample_index + offset)
+                )
         except Exception as error:
             write_tts_event_best_effort(
                 "batch_failed",
@@ -380,6 +450,7 @@ class MossTTSSampleProvider:
     def _sample_with_metric(
         self,
         sample: Sample,
+        sample_index: int,
     ) -> tuple[Sample, dict[str, object]]:
         started_at_unix = time.time()
         started_at = time.perf_counter()
@@ -387,7 +458,10 @@ class MossTTSSampleProvider:
         target_text = cast(TextItem, sample[Role.TARGET, Modality.TEXT])
         phase = "source"
         source_seconds: float | None = None
+        target_seconds: float | None = None
         reference_prepare_seconds: float | None = None
+        source_encode_seconds: float | None = None
+        target_encode_seconds: float | None = None
         try:
             source_audio, source_seconds = self._timed_synthesize(
                 source_text.views[TextView.TEXT],
@@ -402,6 +476,10 @@ class MossTTSSampleProvider:
                 target_text.views[TextView.TEXT],
                 reference=reference,
             )
+            phase = "source_encode"
+            source_file, source_encode_seconds = self._timed_encode(source_audio)
+            phase = "target_encode"
+            target_file, target_encode_seconds = self._timed_encode(target_audio)
         except Exception as error:
             failure: dict[str, object] = {
                 "device": self.device,
@@ -415,15 +493,46 @@ class MossTTSSampleProvider:
                 failure["source_seconds"] = source_seconds
             if reference_prepare_seconds is not None:
                 failure["reference_prepare_seconds"] = reference_prepare_seconds
+            if target_seconds is not None:
+                failure["target_seconds"] = target_seconds
+            if source_encode_seconds is not None:
+                failure["source_encode_seconds"] = source_encode_seconds
+            if target_encode_seconds is not None:
+                failure["target_encode_seconds"] = target_encode_seconds
             write_tts_event_best_effort("sample_failed", failure)
             raise
-        total_seconds = time.perf_counter() - started_at
         output: Sample = {
             (Role.SOURCE, Modality.TEXT): source_text,
             (Role.TARGET, Modality.TEXT): target_text,
-            (Role.SOURCE, Modality.AUDIO): source_audio,
-            (Role.TARGET, Modality.AUDIO): target_audio,
+            (Role.SOURCE, Modality.AUDIO): source_file,
+            (Role.TARGET, Modality.AUDIO): target_file,
         }
+        probe_opus = self._opus_probe_available and should_probe_opus(
+            source_text.views[TextView.TEXT],
+            target_text.views[TextView.TEXT],
+            sample_index=sample_index,
+            every=self.storage_opus_probe_every,
+        )
+        source_audio_metric = audio_metric(
+            source_audio,
+            flac_bytes=_file_payload_size(source_file),
+            pcm_bits=self.pcm_bits,
+            probe_opus=probe_opus,
+            opus_compression_level=self.storage_opus_compression_level,
+        )
+        target_audio_metric = audio_metric(
+            target_audio,
+            flac_bytes=_file_payload_size(target_file),
+            pcm_bits=self.pcm_bits,
+            probe_opus=probe_opus,
+            opus_compression_level=self.storage_opus_compression_level,
+        )
+        if probe_opus and (
+            storage_probe_failed(source_audio_metric)
+            or storage_probe_failed(target_audio_metric)
+        ):
+            self._opus_probe_available = False
+        total_seconds = time.perf_counter() - started_at
         metric: dict[str, object] = {
             "started_at_unix": started_at_unix,
             "ended_at_unix": time.time(),
@@ -432,9 +541,11 @@ class MossTTSSampleProvider:
             "source_seconds": source_seconds,
             "target_seconds": target_seconds,
             "reference_prepare_seconds": reference_prepare_seconds,
+            "source_encode_seconds": source_encode_seconds,
+            "target_encode_seconds": target_encode_seconds,
             "total_seconds": total_seconds,
-            "source_audio": audio_metric(source_audio),
-            "target_audio": audio_metric(target_audio),
+            "source_audio": source_audio_metric,
+            "target_audio": target_audio_metric,
         }
         return output, metric
 
@@ -447,6 +558,15 @@ class MossTTSSampleProvider:
         started_at = time.perf_counter()
         audio = self._synthesize(text, reference=reference)
         return audio, time.perf_counter() - started_at
+
+    def _timed_encode(self, item: AudioItem) -> tuple[AudioItem, float]:
+        started_at = time.perf_counter()
+        encoded = encode_audio_file(
+            item,
+            audio_format=self.audio_format,
+            pcm_bits=self.pcm_bits,
+        )
+        return encoded, time.perf_counter() - started_at
 
     def _synthesize(self, text: str, *, reference: AudioItem | None) -> AudioItem:
         views: dict[Any, Any] = {TextView.TEXT: text}
@@ -581,14 +701,18 @@ def with_efficiency(
     stage: Stage,
     gpu: dict[str, object],
     sample_metrics: dict[str, object],
+    storage: dict[str, object] | None = None,
 ) -> Stage:
+    result: dict[str, object] = {
+        **stage,
+        "gpu": gpu,
+        "sample_metrics": sample_metrics,
+    }
+    if storage is not None:
+        result["storage"] = storage
     return cast(
         Stage,
-        {
-            **stage,
-            "gpu": gpu,
-            "sample_metrics": sample_metrics,
-        },
+        result,
     )
 
 
@@ -628,6 +752,7 @@ def write_tts_failure_report(
     metrics_dir: Path,
     error: Exception,
     *,
+    storage: StorageProjectionMonitor | None = None,
     end_to_end_seconds: float,
     snapshot_seconds: float | None,
 ) -> None:
@@ -637,17 +762,17 @@ def write_tts_failure_report(
         end_to_end_seconds=end_to_end_seconds,
         snapshot_seconds=snapshot_seconds,
     )
-    write_json(
-        config.reports_dir / "prepare_tts_failure.json",
-        {
-            "error": {
-                "type": type(error).__name__,
-                "message": str(error),
-            },
-            "gpu": gpu_summary,
-            "sample_metrics": sample_metrics,
+    report: dict[str, object] = {
+        "error": {
+            "type": type(error).__name__,
+            "message": str(error),
         },
-    )
+        "gpu": gpu_summary,
+        "sample_metrics": sample_metrics,
+    }
+    if storage is not None:
+        report["storage"] = storage.summary()
+    write_json(config.reports_dir / "prepare_tts_failure.json", report)
 
 
 def write_tts_failure_report_best_effort(
@@ -656,6 +781,7 @@ def write_tts_failure_report_best_effort(
     metrics_dir: Path,
     error: Exception,
     *,
+    storage: StorageProjectionMonitor | None = None,
     end_to_end_seconds: float,
     snapshot_seconds: float | None,
 ) -> None:
@@ -665,6 +791,7 @@ def write_tts_failure_report_best_effort(
             gpu,
             metrics_dir,
             error,
+            storage=storage,
             end_to_end_seconds=end_to_end_seconds,
             snapshot_seconds=snapshot_seconds,
         )
@@ -701,7 +828,9 @@ def with_lifecycle_metrics(
 
 
 def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
-    files = sorted(metrics_dir.glob("*.jsonl")) if metrics_dir.exists() else []
+    sample_files = sorted(metrics_dir.glob("provider_*.jsonl")) if metrics_dir.exists() else []
+    event_files = sorted(metrics_dir.glob("events_*.jsonl")) if metrics_dir.exists() else []
+    files = [*sample_files, *event_files]
     if not files:
         return {
             "available": False,
@@ -712,16 +841,17 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
             "sample_count": 0,
         }
 
-    sample_files = sorted(metrics_dir.glob("provider_*.jsonl"))
-    event_files = sorted(metrics_dir.glob("events_*.jsonl"))
-
     accumulators: dict[str, list[float]] = {
         "source_seconds": [],
         "target_seconds": [],
         "reference_prepare_seconds": [],
+        "source_encode_seconds": [],
+        "target_encode_seconds": [],
         "total_seconds": [],
         "source_audio_duration_seconds": [],
         "target_audio_duration_seconds": [],
+        "source_audio_storage_probe_seconds": [],
+        "target_audio_storage_probe_seconds": [],
         "source_text_chars": [],
         "target_text_chars": [],
     }
@@ -772,6 +902,14 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
                     accumulators["reference_prepare_seconds"],
                     row.get("reference_prepare_seconds"),
                 )
+                _append_number(
+                    accumulators["source_encode_seconds"],
+                    row.get("source_encode_seconds"),
+                )
+                _append_number(
+                    accumulators["target_encode_seconds"],
+                    row.get("target_encode_seconds"),
+                )
                 _append_number(accumulators["total_seconds"], row.get("total_seconds"))
                 _append_number(
                     accumulators["source_text_chars"],
@@ -787,12 +925,24 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
                         accumulators["source_audio_duration_seconds"],
                         source_audio.get("duration_seconds"),
                     )
+                    source_storage = source_audio.get("storage")
+                    if isinstance(source_storage, dict):
+                        _append_number(
+                            accumulators["source_audio_storage_probe_seconds"],
+                            source_storage.get("opus_probe_seconds"),
+                        )
                 target_audio = row.get("target_audio")
                 if isinstance(target_audio, dict):
                     _append_number(
                         accumulators["target_audio_duration_seconds"],
                         target_audio.get("duration_seconds"),
                     )
+                    target_storage = target_audio.get("storage")
+                    if isinstance(target_storage, dict):
+                        _append_number(
+                            accumulators["target_audio_storage_probe_seconds"],
+                            target_storage.get("opus_probe_seconds"),
+                        )
     for file in event_files:
         with file.open(encoding="utf-8") as handle:
             for line in handle:
@@ -904,6 +1054,22 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
     source_audio_seconds = sum(accumulators["source_audio_duration_seconds"])
     target_audio_seconds = sum(accumulators["target_audio_duration_seconds"])
     output_audio_seconds = source_audio_seconds + target_audio_seconds
+    storage_probe_seconds = sum(
+        accumulators["source_audio_storage_probe_seconds"]
+        + accumulators["target_audio_storage_probe_seconds"]
+    )
+    summary["storage_probe_seconds"] = storage_probe_seconds
+    encode_seconds = sum(
+        accumulators["source_encode_seconds"]
+        + accumulators["target_encode_seconds"]
+    )
+    summary["encode_seconds"] = encode_seconds
+    provider_seconds = sum(accumulators["total_seconds"])
+    if provider_seconds > 0:
+        summary["encode_share_of_provider_seconds"] = encode_seconds / provider_seconds
+        summary["storage_probe_share_of_provider_seconds"] = (
+            storage_probe_seconds / provider_seconds
+        )
     derived_field_counts = {
         name: len(accumulators[name])
         for name in (
@@ -997,7 +1163,48 @@ def tts_sample_metrics_summary(metrics_dir: Path) -> dict[str, object]:
     return summary
 
 
-def audio_metric(item: AudioItem) -> dict[str, object]:
+def should_probe_opus(
+    source_text: str,
+    target_text: str,
+    *,
+    sample_index: int,
+    every: int,
+) -> bool:
+    if every <= 0:
+        return False
+    if sample_index < _STORAGE_OPUS_WARMUP_PAIRS:
+        return True
+    digest = hashlib.sha256(
+        source_text.encode("utf-8") + b"\0" + target_text.encode("utf-8")
+    ).digest()
+    return int.from_bytes(digest[:8], "big") % every == 0
+
+
+def storage_probe_failed(metric: dict[str, object]) -> bool:
+    storage = metric.get("storage")
+    return isinstance(storage, dict) and isinstance(
+        storage.get("opus_probe_error"),
+        str,
+    )
+
+
+def _file_payload_size(item: AudioItem) -> int:
+    value = item.views.get(AudioView.FILE)
+    if not isinstance(value, FileBytes):
+        raise TypeError("WMT19 TTS encoded audio must contain FileBytes.")
+    if value.suffix != ".flac":
+        raise ValueError("WMT19 TTS encoded audio must use the .flac suffix.")
+    return len(value.data)
+
+
+def audio_metric(
+    item: AudioItem,
+    *,
+    flac_bytes: int,
+    pcm_bits: int,
+    probe_opus: bool = False,
+    opus_compression_level: float = DEFAULT_STORAGE_OPUS_COMPRESSION_LEVEL,
+) -> dict[str, object]:
     value = item.views.get(AudioView.WAVEFORM)
     if not isinstance(value, tuple) or len(value) != 2:
         return {"has_waveform": False}
@@ -1011,6 +1218,14 @@ def audio_metric(item: AudioItem) -> dict[str, object]:
         "sample_rate": sample_rate_int,
         "sample_count": sample_count,
         "duration_seconds": sample_count / float(sample_rate_int),
+        "storage": audio_storage_metric(
+            tensor,
+            sample_rate_int,
+            flac_bytes=flac_bytes,
+            pcm_bits=pcm_bits,
+            probe_opus=probe_opus,
+            opus_compression_level=opus_compression_level,
+        ),
     }
 
 
@@ -1104,16 +1319,41 @@ def validate_text_store(path: Path, config: TTSPrepareConfig) -> None:
         )
 
 
+def validate_tts_store(path: Path, config: TTSPrepareConfig) -> None:
+    manifest = read_store_manifest(path)
+    expected = {
+        INPUT_PROVENANCE_KEY: tts_input_id(config),
+        PROVIDER_PROVENANCE_KEY: moss_tts_provider_id(
+            config.moss,
+            config.tts_reference_seconds,
+            audio_format=config.audio_format,
+            pcm_bits=config.pcm_bits,
+        ),
+    }
+    actual = dict(manifest.provenance)
+    if actual != expected:
+        raise ValueError(
+            f"WMT19 TTS ready store contract mismatch at {path}: expected "
+            f"{expected!r}, got {actual!r}. Existing waveform or differently "
+            "encoded stores cannot be reused or resumed in place; choose a new "
+            "--root/staging path and rebuild the base store."
+        )
+
+
 def moss_tts_provider_id(
     config: MossTTSConfig,
     reference_seconds: float | None,
+    *,
+    audio_format: str,
+    pcm_bits: int,
 ) -> str:
     reference = "full" if reference_seconds is None else f"{reference_seconds:g}s"
     return (
         f"moss-tts:model={config.model}:codec={config.codec_model}:"
         f"reference={reference}:sample_rate={config.sample_rate}:"
         f"max_new_tokens={config.max_new_tokens}:temperature={config.temperature}:"
-        f"top_p={config.top_p}:seed={config.seed}:do_sample={config.do_sample}"
+        f"top_p={config.top_p}:seed={config.seed}:do_sample={config.do_sample}:"
+        f"audio_format={audio_format}:pcm_bits={pcm_bits}"
     )
 
 
@@ -1151,7 +1391,10 @@ def resolve_pretrained_source(source: str, config: MossTTSConfig) -> str:
 
 
 def inspect_sample(path: Path, split: str) -> dict[str, Any]:
-    dataset = store_dataset(path, split)
+    dataset = moss_tts_dataset.waveform(
+        root=path.parent,
+        split=split,
+    ).filter(None).load()
     sample = dataset[0]
     output: dict[str, Any] = {}
     for role in (Role.SOURCE, Role.TARGET):
@@ -1168,9 +1411,28 @@ def inspect_sample(path: Path, split: str) -> dict[str, Any]:
 
 def config_from_args(args: argparse.Namespace) -> TTSPrepareConfig:
     root = resolve_root(args.root)
+    audio_format = _audio_format(args.audio_format)
+    pcm_bits = _pcm_bits(args.pcm_bits)
+    max_shard_bytes = _max_shard_bytes(args.max_shard_bytes)
     tts_reference_seconds = _positive_optional_float(
         "--tts-reference-seconds",
         args.tts_reference_seconds,
+    )
+    storage_log_interval = _non_negative_float(
+        "--storage-log-interval",
+        args.storage_log_interval,
+    )
+    storage_ema_alpha = _positive_unit_float(
+        "--storage-ema-alpha",
+        args.storage_ema_alpha,
+    )
+    storage_opus_probe_every = _non_negative_int(
+        "--storage-opus-probe-every",
+        args.storage_opus_probe_every,
+    )
+    storage_opus_compression_level = _unit_float(
+        "--storage-opus-compression-level",
+        args.storage_opus_compression_level,
     )
     return TTSPrepareConfig(
         root=root,
@@ -1185,6 +1447,9 @@ def config_from_args(args: argparse.Namespace) -> TTSPrepareConfig:
         dataset_id=args.dataset_id,
         devices=args.devices,
         max_shard_samples=args.max_shard_samples,
+        max_shard_bytes=max_shard_bytes,
+        audio_format=audio_format,
+        pcm_bits=pcm_bits,
         tts_batch_size=args.tts_batch_size,
         tts_commit_samples=args.tts_commit_samples,
         tts_write_workers=args.tts_write_workers,
@@ -1193,6 +1458,10 @@ def config_from_args(args: argparse.Namespace) -> TTSPrepareConfig:
         snapshot_only=args.snapshot_only,
         tts_reference_seconds=tts_reference_seconds,
         gpu_sample_interval=args.gpu_sample_interval,
+        storage_log_interval=storage_log_interval,
+        storage_ema_alpha=storage_ema_alpha,
+        storage_opus_probe_every=storage_opus_probe_every,
+        storage_opus_compression_level=storage_opus_compression_level,
         hf_endpoint=args.hf_endpoint,
         moss=MossTTSConfig(
             model=args.moss_model,
@@ -1235,6 +1504,48 @@ def _positive_optional_float(name: str, value: float | None) -> float | None:
     return value
 
 
+def _audio_format(value: str) -> str:
+    if value != "flac":
+        raise ValueError("--audio-format currently only supports 'flac'.")
+    return value
+
+
+def _pcm_bits(value: int) -> int:
+    if value not in {16, 24}:
+        raise ValueError("--pcm-bits must be 16 or 24.")
+    return value
+
+
+def _max_shard_bytes(value: int) -> int | None:
+    if value < 0:
+        raise ValueError("--max-shard-bytes must be non-negative.")
+    return None if value == 0 else value
+
+
+def _non_negative_float(name: str, value: float) -> float:
+    if value < 0:
+        raise ValueError(f"{name} must be non-negative.")
+    return value
+
+
+def _positive_unit_float(name: str, value: float) -> float:
+    if not 0 < value <= 1:
+        raise ValueError(f"{name} must be greater than 0 and at most 1.")
+    return value
+
+
+def _unit_float(name: str, value: float) -> float:
+    if not 0 <= value <= 1:
+        raise ValueError(f"{name} must be between 0 and 1.")
+    return value
+
+
+def _non_negative_int(name: str, value: int) -> int:
+    if value < 0:
+        raise ValueError(f"{name} must be non-negative.")
+    return value
+
+
 def run_config(config: TTSPrepareConfig) -> dict[str, Any]:
     return {
         "root": str(config.root),
@@ -1246,6 +1557,10 @@ def run_config(config: TTSPrepareConfig) -> dict[str, Any]:
         "limit": config.limit,
         "cleanup_work": config.cleanup_work,
         "devices": config.devices,
+        "max_shard_samples": config.max_shard_samples,
+        "max_shard_bytes": config.max_shard_bytes,
+        "audio_format": config.audio_format,
+        "pcm_bits": config.pcm_bits,
         "tts_batch_size": config.tts_batch_size,
         "tts_commit_samples": config.tts_commit_samples,
         "tts_write_workers": config.tts_write_workers,
@@ -1256,6 +1571,10 @@ def run_config(config: TTSPrepareConfig) -> dict[str, Any]:
         "snapshot_only": config.snapshot_only,
         "tts_reference_seconds": config.tts_reference_seconds,
         "gpu_sample_interval": config.gpu_sample_interval,
+        "storage_log_interval": config.storage_log_interval,
+        "storage_ema_alpha": config.storage_ema_alpha,
+        "storage_opus_probe_every": config.storage_opus_probe_every,
+        "storage_opus_compression_level": config.storage_opus_compression_level,
         "moss_model": config.moss.model,
         "moss_codec_model": config.moss.codec_model,
         "first_sample": inspect_sample(config.tts_store, config.split)
@@ -1282,6 +1601,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--dataset-id", default=WMT19_TTS)
     parser.add_argument("--devices", default="auto")
     parser.add_argument("--max-shard-samples", type=int, default=100_000)
+    parser.add_argument(
+        "--max-shard-bytes",
+        type=int,
+        default=DEFAULT_MAX_SHARD_BYTES,
+        help="maximum payload bytes per shard; 0 disables the byte limit",
+    )
+    parser.add_argument(
+        "--audio-format",
+        default=DEFAULT_AUDIO_FORMAT,
+        help="physical source/target audio payload format; currently only flac",
+    )
+    parser.add_argument(
+        "--pcm-bits",
+        type=int,
+        default=DEFAULT_PCM_BITS,
+        help="FLAC PCM bit depth: 16 or 24",
+    )
     parser.add_argument("--tts-batch-size", type=int, default=1)
     parser.add_argument(
         "--tts-commit-samples",
@@ -1297,6 +1633,30 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=float,
         default=5.0,
         help="seconds between nvidia-smi GPU utilization samples; <=0 disables sampling",
+    )
+    parser.add_argument(
+        "--storage-log-interval",
+        type=float,
+        default=DEFAULT_STORAGE_LOG_INTERVAL,
+        help="seconds between live WAV/FLAC/Opus projections; 0 writes only the final projection",
+    )
+    parser.add_argument(
+        "--storage-ema-alpha",
+        type=float,
+        default=DEFAULT_STORAGE_EMA_ALPHA,
+        help="EMA alpha for recent per-audio storage size",
+    )
+    parser.add_argument(
+        "--storage-opus-probe-every",
+        type=int,
+        default=DEFAULT_STORAGE_OPUS_PROBE_EVERY,
+        help="probe roughly one paired sample per N after warmup; 0 disables Opus probes",
+    )
+    parser.add_argument(
+        "--storage-opus-compression-level",
+        type=float,
+        default=DEFAULT_STORAGE_OPUS_COMPRESSION_LEVEL,
+        help="Ogg/Opus compression used by sparse size probes",
     )
     parser.add_argument(
         "--tts-reference-seconds",

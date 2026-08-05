@@ -1,14 +1,23 @@
 from __future__ import annotations
 
 import os
+import tarfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
+import anydataset.store.reader as store_reader
 import pytest
 import torch
+from anydataset.store import DatasetWriter
+from anydataset.store.manifest.io import read_view_manifest
+from anydataset.store.paths import view_shard_path
+from anydataset.store.payload.files import files_dir
 from anydataset.types import (
+    AudioItem,
     AudioMeta,
     AudioView,
+    FileBytes,
     Modality,
     Role,
     Source,
@@ -34,6 +43,26 @@ class BuiltDataset:
         self.merged = dataset
         return self
 
+    @classmethod
+    def from_store(
+        cls,
+        path: Path,
+        *,
+        split: str,
+        transforms: Any = None,
+        views: Any = None,
+        file_mode: str = "path",
+    ) -> BuiltDataset:
+        return cls(
+            SimpleNamespace(
+                source=Source.STORE,
+                path=str(path),
+                split=split,
+                load_options={"file_mode": file_mode},
+            ),
+            transforms=transforms,
+        )
+
 
 def _built(dataset: Any) -> BuiltDataset:
     return cast(BuiltDataset, dataset)
@@ -51,6 +80,127 @@ def test_wmt19_tts_uses_explicit_root(
     assert dataset.spec.source == Source.STORE
     assert dataset.spec.path == "/data/wmt19/base"
     assert dataset.spec.split == "dev"
+    assert dataset.spec.load_options == {"file_mode": "bytes"}
+
+
+def test_waveform_transform_decodes_flac_file_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[bytes, str | None, bool]] = []
+
+    def load(source: Any, *, format: str | None, channels_first: bool):
+        calls.append((source.read(), format, channels_first))
+        return torch.tensor([[0.25, -0.5]]), 16_000
+
+    monkeypatch.setattr(module, "torchaudio", SimpleNamespace(load=load))
+    item = AudioItem(
+        views={AudioView.FILE: FileBytes(b"encoded-flac", ".flac")},
+        meta={AudioMeta.SPEAKER_ID: "speaker"},
+    )
+
+    decoded = module._waveform_item(item)
+
+    assert calls == [(b"encoded-flac", "flac", True)]
+    assert AudioView.FILE not in decoded.views
+    waveform, sample_rate = decoded.views[AudioView.WAVEFORM]
+    assert torch.equal(waveform, torch.tensor([[0.25, -0.5]]))
+    assert sample_rate == 16_000
+    assert decoded.meta == item.meta
+
+
+def test_waveform_transform_rejects_wrong_file_suffix() -> None:
+    item = AudioItem(views={AudioView.FILE: FileBytes(b"audio", ".ogg")})
+
+    with pytest.raises(ValueError, match="expects .flac"):
+        module._waveform_item(item)
+
+
+def test_waveform_transform_keeps_legacy_waveform_item() -> None:
+    item = AudioItem(
+        views={AudioView.WAVEFORM: (torch.tensor([[1.0]]), 16_000)},
+    )
+
+    assert module._waveform_item(item) is item
+
+
+def test_waveform_transform_rejects_ambiguous_file_and_waveform() -> None:
+    item = AudioItem(
+        views={
+            AudioView.FILE: FileBytes(b"audio", ".flac"),
+            AudioView.WAVEFORM: (torch.tensor([[1.0]]), 16_000),
+        },
+    )
+
+    with pytest.raises(ValueError, match="both file and waveform"):
+        module._waveform_item(item)
+
+
+def test_waveform_loader_round_trips_flac_bytes_without_file_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "wmt19_tts"
+    store = root / "base"
+    audio_views = tuple(
+        (role, Modality.AUDIO, AudioView.FILE)
+        for role in (Role.SOURCE, Role.TARGET)
+    )
+    samples = [
+        {
+            (role, Modality.AUDIO): AudioItem(
+                views={AudioView.FILE: FileBytes(bytes([index]) * 6_000, ".flac")}
+            )
+            for role in (Role.SOURCE, Role.TARGET)
+        }
+        for index in range(2)
+    ]
+    DatasetWriter(
+        store,
+        dataset_id="wmt19_tts_unit",
+        split="train",
+        max_shard_bytes=10_240,
+    ).write(samples)
+
+    for view in audio_views:
+        entries = tuple(read_view_manifest(store, view))
+        assert [entry.shard for entry in entries] == ["000000.tar", "000001.tar"]
+        for entry in entries:
+            shard = view_shard_path(store, view, entry.shard)
+            assert shard.stat().st_size <= 10_240
+            with tarfile.open(shard) as archive:
+                assert archive.getnames() == [f"{entry.sample_index:012d}.flac"]
+
+    calls: list[bytes] = []
+
+    def load(source: Any, *, format: str | None, channels_first: bool):
+        calls.append(source.read())
+        assert format == "flac"
+        assert channels_first is True
+        return torch.tensor([[0.25, -0.5]]), 16_000
+
+    def fail_lease(_root: Path):
+        raise AssertionError("bytes mode acquired a lease")
+
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset_home"))
+    monkeypatch.setattr(module, "torchaudio", SimpleNamespace(load=load))
+    monkeypatch.setattr(
+        store_reader,
+        "lease_store_files",
+        fail_lease,
+    )
+
+    dataset = cast(Any, module.waveform(root=root).filter(None).load())
+    sample = dataset[0]
+
+    assert calls == [bytes([0]) * 6_000, bytes([0]) * 6_000]
+    for role in (Role.SOURCE, Role.TARGET):
+        audio = cast(AudioItem, sample[role, Modality.AUDIO])
+        assert AudioView.FILE not in audio.views
+        waveform, sample_rate = audio.views[AudioView.WAVEFORM]
+        assert torch.equal(waveform, torch.tensor([[0.25, -0.5]]))
+        assert sample_rate == 16_000
+    assert dataset.dataset._file_lease is None
+    assert not files_dir(store).exists()
 
 
 def test_wmt19_tts_explicit_root_ignores_location_source(

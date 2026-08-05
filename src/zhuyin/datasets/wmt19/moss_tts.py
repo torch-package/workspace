@@ -18,9 +18,10 @@ import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import auto
+from io import BytesIO
 from os import PathLike
 from pathlib import Path
-from typing import Any, NoReturn, Protocol, Union, cast
+from typing import Any, Literal, NoReturn, Protocol, Union, cast
 
 from anydataset import AnyDataset
 from anydataset.dataset import MapStyleABC
@@ -28,6 +29,7 @@ from anydataset.filter import FilterPredicate
 from anydataset.types import (
     AudioItem,
     AudioView,
+    FileBytes,
     Modality,
     Role,
     Source,
@@ -57,6 +59,7 @@ _TEXT_VIEWS = (
     (Role.SOURCE, Modality.TEXT, TextView.TEXT),
     (Role.TARGET, Modality.TEXT, TextView.TEXT),
 )
+torchaudio: Any | None = None
 
 _FilterStep = Union[str, FilterPredicate]
 Filter = Union[_FilterStep, Sequence[_FilterStep], None]
@@ -80,6 +83,7 @@ class _ViewRequest:
     split: str
     transforms: Any = None
     views: tuple[tuple[Role, Modality, TextView], ...] | None = None
+    file_mode: Literal["path", "bytes"] = "path"
 
 
 @dataclass(frozen=True)
@@ -98,6 +102,7 @@ class _ViewConfig:
     store_dir: str
     transforms: Any = None
     views: tuple[tuple[Role, Modality, TextView], ...] | None = None
+    file_mode: Literal["path", "bytes"] = "path"
 
 
 class _PhysicalSource(Protocol):
@@ -130,6 +135,7 @@ class _StandardStoreSource:
             split=request.split,
             transforms=request.transforms,
             views=request.views,
+            file_mode=request.file_mode,
         )
 
     def select(
@@ -237,6 +243,7 @@ class View:
             filter=self.filter_value,
             transforms=self._config.transforms,
             views=self._config.views,
+            file_mode=self._config.file_mode,
         )
 
 
@@ -248,7 +255,12 @@ def waveform(
     """Select the MOSS-TTS waveform dataset view."""
 
     return View(
-        _config=_ViewConfig(loader="moss_tts.waveform", store_dir=_TTS_STORE_DIR),
+        _config=_ViewConfig(
+            loader="moss_tts.waveform",
+            store_dir=_TTS_STORE_DIR,
+            transforms=_waveform_transforms(),
+            file_mode="bytes",
+        ),
         root=root,
         split=split,
     )
@@ -349,6 +361,7 @@ def _store_view(
     filter: object = _FILTER_UNSET,
     transforms=None,
     views: tuple[tuple[Role, Modality, TextView], ...] | None = None,
+    file_mode: Literal["path", "bytes"] = "path",
 ) -> MapStyleABC:
     source = _source(loader=loader, root=root)
     offline_name, online_preds = _filter(_filter_value(filter))
@@ -357,6 +370,7 @@ def _store_view(
         split=split,
         transforms=transforms,
         views=views,
+        file_mode=file_mode,
     )
     dataset = source.open(request)
     if offline_name is not None:
@@ -397,13 +411,15 @@ def _store_dataset(
     split: str = "train",
     transforms=None,
     views: tuple[tuple[Role, Modality, TextView], ...] | None = None,
+    file_mode: Literal["path", "bytes"] = "path",
 ) -> AnyDataset:
-    if views is not None:
+    if views is not None or file_mode != "path":
         return AnyDataset.from_store(
             root / store_dir,
             split=split,
             views=views,
             transforms=transforms,
+            file_mode=file_mode,
         )
     return AnyDataset(
         Spec(source=Source.STORE, path=str(root / store_dir), split=split),
@@ -484,6 +500,78 @@ def _raise_unimplemented_location(loader: str, loc: Location) -> NoReturn:
         f"{loader} default loading has no source implementation for {loc.value!r}; "
         "pass root=... or add an explicit source implementation for this location."
     )
+
+
+def _waveform_transforms():
+    return {(role, Modality.AUDIO): _waveform_item for role in (Role.SOURCE, Role.TARGET)}
+
+
+def _waveform_item(item: AudioItem) -> AudioItem:
+    has_file = AudioView.FILE in item.views
+    has_waveform = AudioView.WAVEFORM in item.views
+    if has_file and has_waveform:
+        raise ValueError(
+            "WMT19 TTS base audio contains both file and waveform views; "
+            "the physical audio contract must be unambiguous."
+        )
+    if has_waveform:
+        return item
+    if not has_file:
+        raise ValueError("WMT19 TTS base audio requires a file or waveform view.")
+
+    payload = item.views[AudioView.FILE]
+    if isinstance(payload, FileBytes):
+        if payload.suffix.lower() != ".flac":
+            raise ValueError(
+                f"WMT19 TTS base audio expects .flac files, got {payload.suffix!r}."
+            )
+        data = payload.data
+    elif isinstance(payload, bytes):
+        data = payload
+    else:
+        raise TypeError(
+            "WMT19 TTS waveform loading with file_mode='bytes' requires "
+            "FileBytes or bytes payloads."
+        )
+
+    try:
+        waveform, sample_rate = _torchaudio().load(
+            BytesIO(data),
+            format="flac",
+            channels_first=True,
+        )
+    except (ImportError, RuntimeError) as exc:
+        raise RuntimeError(
+            "Failed to decode WMT19 TTS FLAC bytes; install the workspace "
+            "torchaudio/torchcodec audio runtime and verify the payload."
+        ) from exc
+
+    import torch
+
+    tensor = torch.as_tensor(waveform, dtype=torch.float32)
+    if tensor.ndim == 1:
+        tensor = tensor.unsqueeze(0)
+    if tensor.ndim != 2:
+        raise ValueError("decoded WMT19 TTS waveform must have shape [channel, time].")
+    if not isinstance(sample_rate, int) or isinstance(sample_rate, bool) or sample_rate <= 0:
+        raise ValueError("decoded WMT19 TTS sample rate must be a positive integer.")
+    views = {key: value for key, value in item.views.items() if key is not AudioView.FILE}
+    views[AudioView.WAVEFORM] = (tensor, sample_rate)
+    return AudioItem(views=views, meta=item.meta)
+
+
+def _torchaudio():
+    global torchaudio
+    if torchaudio is not None:
+        return torchaudio
+    try:
+        import torchaudio as loaded
+    except ImportError as exc:
+        raise ImportError(
+            "WMT19 TTS FLAC stores require torchaudio with torchcodec support."
+        ) from exc
+    torchaudio = loaded
+    return torchaudio
 
 
 def _longcat_transforms():

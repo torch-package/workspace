@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from anydataset.dataset import MapStyleABC
@@ -84,6 +87,25 @@ class BuiltDataset:
         self.spec = spec
         self.parse_fn = parse_fn
         self.transforms = transforms
+
+    @classmethod
+    def from_store(
+        cls,
+        path: Path,
+        *,
+        split: str,
+        transforms: Any = None,
+        views: Any = None,
+        file_mode: str = "path",
+    ) -> BuiltDataset:
+        return cls(
+            SimpleNamespace(
+                path=str(path),
+                split=split,
+                load_options={"file_mode": file_mode},
+            ),
+            transforms=transforms,
+        )
 
 
 def _index(sample: Sample) -> int:

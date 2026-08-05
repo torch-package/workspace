@@ -9,7 +9,16 @@ from typing import Any, cast
 
 import pytest
 import torch
-from anydataset.types import AudioItem, AudioView, Modality, Role, Sample, TextItem, TextView
+from anydataset.types import (
+    AudioItem,
+    AudioView,
+    FileBytes,
+    Modality,
+    Role,
+    Sample,
+    TextItem,
+    TextView,
+)
 
 from scripts.wmt19_tts import codec_view as codec_prepare
 from scripts.wmt19_tts import filter as filter_wmt19_tts
@@ -20,6 +29,24 @@ from scripts.wmt19_tts import prepare as prepare_wmt19_tts
 from scripts.wmt19_tts import store as wmt19_store
 
 tts_prepare = prepare_wmt19_tts
+
+
+@pytest.fixture(autouse=True)
+def _fake_flac_encoder(monkeypatch: pytest.MonkeyPatch) -> None:
+    def encode(
+        item: AudioItem,
+        *,
+        audio_format: str,
+        pcm_bits: int,
+    ) -> AudioItem:
+        assert audio_format == "flac"
+        assert pcm_bits in {16, 24}
+        return AudioItem(
+            views={AudioView.FILE: FileBytes(b"fake-flac", suffix=".flac")},
+            meta=item.meta,
+        )
+
+    monkeypatch.setattr(tts_prepare, "encode_audio_file", encode)
 
 
 class FakeView:
@@ -89,6 +116,9 @@ def test_prepare_tts_parser_accepts_chunk_options() -> None:
     assert args.tts_commit_samples == 16
     assert args.tts_write_workers == 2
     assert args.gpu_sample_interval == 2.5
+    assert args.audio_format == "flac"
+    assert args.pcm_bits == 16
+    assert args.max_shard_bytes == 1 << 30
 
 
 def test_prepare_tts_config_resolves_derived_paths(
@@ -120,12 +150,18 @@ def test_prepare_tts_config_resolves_derived_paths(
     assert config.tts_batch_size == 4
     assert config.tts_commit_samples == tts_prepare.DEFAULT_TTS_COMMIT_SAMPLES
     assert config.tts_write_workers == 1
+    assert config.audio_format == "flac"
+    assert config.pcm_bits == 16
+    assert config.max_shard_bytes == 1 << 30
     assert config.gpu_sample_interval == 5.0
     assert config.hf_endpoint == "https://hf.example.test"
     assert config.moss.hf_home == tmp_path / "hf"
     run_config = tts_prepare.run_config(config)
     assert run_config["root"] == str(root)
     assert run_config["tts_store"] == str(root / "base")
+    assert run_config["audio_format"] == "flac"
+    assert run_config["pcm_bits"] == 16
+    assert run_config["max_shard_bytes"] == 1 << 30
 
 
 def test_write_tts_store_snapshots_incremental_samples(
@@ -228,7 +264,8 @@ def test_write_tts_store_snapshots_incremental_samples(
     assert stage["path"] == str(snapshot)
     assert stage["sample_count"] == 2
     assert stage["seconds"] == 6.0
-    sample_metrics = cast(dict[str, Any], stage["sample_metrics"])
+    details = cast(dict[str, Any], stage)
+    sample_metrics = cast(dict[str, Any], details["sample_metrics"])
     assert sample_metrics["snapshot_seconds"] == 3.0
     assert sample_metrics["end_to_end_seconds"] == 6.0
     assert events == [
@@ -238,10 +275,12 @@ def test_write_tts_store_snapshots_incremental_samples(
             tts_prepare.DEFAULT_TTS_COMMIT_SAMPLES,
             1,
             tts_prepare.tts_input_id(config),
-            tts_prepare.moss_tts_provider_id(
-                config.moss,
-                config.tts_reference_seconds,
-            ),
+                tts_prepare.moss_tts_provider_id(
+                    config.moss,
+                    config.tts_reference_seconds,
+                    audio_format=config.audio_format,
+                    pcm_bits=config.pcm_bits,
+                ),
         ),
         (
             "writer",
@@ -293,6 +332,7 @@ def test_write_tts_store_preserves_efficiency_report_on_failure(
     monkeypatch.setattr(tts_prepare, "DatasetWriter", FakeWriter)
     monkeypatch.setattr(tts_prepare, "SampleMaterializer", FailingMaterializer)
     monkeypatch.setattr(tts_prepare, "is_ready_store", lambda _path: False)
+    monkeypatch.setattr(tts_prepare, "store_sample_count", lambda _path: 1)
     monkeypatch.setattr(tts_prepare, "limited_wmt19_samples", lambda **_kwargs: ())
 
     with pytest.raises(RuntimeError, match="synthetic failure"):
@@ -366,6 +406,7 @@ def test_write_tts_store_preserves_efficiency_report_when_snapshot_fails(
         SnapshotFailingMaterializer,
     )
     monkeypatch.setattr(tts_prepare, "is_ready_store", lambda _path: False)
+    monkeypatch.setattr(tts_prepare, "store_sample_count", lambda _path: 1)
     monkeypatch.setattr(tts_prepare, "limited_wmt19_samples", lambda **_kwargs: ())
 
     with pytest.raises(RuntimeError, match="snapshot failed"):
@@ -440,9 +481,10 @@ def test_write_tts_store_snapshot_only_uses_existing_fragments(
     assert stage["name"] == "tts-snapshot"
     assert stage["path"] == str(snapshot)
     assert stage["sample_count"] == 7
-    gpu = cast(dict[str, Any], stage["gpu"])
+    details = cast(dict[str, Any], stage)
+    gpu = cast(dict[str, Any], details["gpu"])
     assert cast(dict[str, Any], gpu["overall"])["reason"] == "disabled"
-    sample_metrics = cast(dict[str, Any], stage["sample_metrics"])
+    sample_metrics = cast(dict[str, Any], details["sample_metrics"])
     assert cast(float, sample_metrics["snapshot_seconds"]) >= 0
     assert cast(float, sample_metrics["end_to_end_seconds"]) >= cast(
         float,

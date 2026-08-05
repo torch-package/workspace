@@ -174,7 +174,10 @@ python -m scripts.wmt19_tts.prepare
 ```
 
 默认输出到 `$STATIC_HOME/datasets/wmt19_tts`。其中 `base` 是 source/target 文本和
-waveform 的 TTS store；报告放在 `reports/` 下。生成时以完整 sample 为发布单元：
+FLAC 音频文件载荷的 TTS store；报告放在 `reports/` 下。物理 store 使用
+`AudioView.FILE: FileBytes(..., ".flac")`，`moss_tts.waveform()` 以 bytes mode 读取并在
+内存中解码成训练侧的 `AudioView.WAVEFORM`，不会建立 extracted-file cache。生成时以完整
+sample 为发布单元：
 脚本会先生成同一条样本的 source audio，再立刻把它作为 target 的 MOSS reference
 生成 target audio，最后写出包含 source/target 文本与音频的 paired sample。target
 阶段默认只取 source audio 前 8 秒作为 reference，避免 MOSS tokenizer 对长 reference
@@ -241,6 +244,42 @@ fragment writer 完成前的时间。效率排查至少同时看
 表示最后一对样本合成完成后等待 writer/commit 收尾的时间，不代表与生成重叠的全部写入成本。
 prepare 在 provider load、source/target 生成、写入或 snapshot 阶段失败时，仍会把失败 phase、
 已完成的阶段耗时和 GPU 时间窗写进 `reports/prepare_tts_failure.json`，然后重新抛出原异常。
+
+长跑期间还会动态打印完整数据集的音频容量投影。当前 `base` 实际保存的是 FLAC；日志使用
+每条已编码 FLAC 的真实字节数更新累计均值和 EMA，并同时报告：
+
+- `raw`：生成时 waveform tensor 的原始字节量级。
+- `wav16` / `wav24`：按配置的 PCM bit depth 估算 WAV payload。
+- `flac`：实际写入 store 的编码 payload，是当前物理格式。
+- `opus`：按与 Qwen TTS store 相同的 Ogg/Opus 参数稀疏实测 payload 大小。
+
+source 和 target 分别维护累计均值与 EMA，父进程统一 tail 所有 GPU worker 的
+`provider_*.jsonl`，再用 text store 的真实 paired sample count 投影最终容量。默认每个 worker
+前四条 paired sample 做 warm-up，之后按稳定文本 hash 约每 64 条 probe 一次；Opus encoder
+不可用时只在日志中标记，不会中断 TTS。控制项如下：
+
+```bash
+jobs/wmt19_tts/base.sh \
+  --storage-log-interval 30 \
+  --storage-ema-alpha 0.05 \
+  --storage-opus-probe-every 64 \
+  --storage-opus-compression-level 0.8
+```
+
+`--storage-log-interval 0` 只写最终投影，`--storage-opus-probe-every 0` 禁用 Opus
+probe。逐次结构化结果写到
+`reports/tts_sample_metrics/run-*/storage_projection.jsonl`，最终结果同时进入
+`prepare_tts_summary.json` 的 `stage.storage`；失败时进入
+`prepare_tts_failure.json` 的 `storage`。每种格式同时报告 payload bytes 和加入 anydataset
+tar member header/512-byte 对齐后的 store bytes，并与当前文件系统剩余空间比较。
+默认 `--max-shard-bytes` 为 1 GiB；它与 `--max-shard-samples` 同时生效，单个超大 payload
+允许独占一个 shard，普通 shard 会在预计关闭后的 tar 大小超过上限前滚动。
+
+`projected_*` 始终表示完整目标数据集的预计 footprint。每次 prepare run 使用独立 metrics
+目录，因此断点续跑时 `observed_pairs` 只统计本次新生成的数据；此时
+`estimated_remaining_*` 和磁盘 `fits` 会把旧 fragments 也按待写入计算，是有意保守的增量估计。
+如果后续需要精确的 resume 增量，应由 anydataset 暴露公开 completed-count/status 契约后再接入，
+workspace 不读取其私有 resume 文件。
 
 ## 准备 LongCat
 

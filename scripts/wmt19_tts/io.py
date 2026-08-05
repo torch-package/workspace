@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, TypedDict, cast
 
 from anydataset.store.reader import read_store_manifest
+from typing_extensions import NotRequired
 
 
 class Stage(TypedDict):
@@ -19,6 +20,9 @@ class Stage(TypedDict):
     reused: bool
     seconds: float | None
     sample_count: int | None
+    gpu: NotRequired[dict[str, object]]
+    sample_metrics: NotRequired[dict[str, object]]
+    storage: NotRequired[dict[str, object]]
 
 
 def stage(

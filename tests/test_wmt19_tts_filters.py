@@ -233,6 +233,9 @@ def test_translation_filter_real_runtime_summary_includes_observability(
         (Role.SOURCE, Modality.AUDIO): AudioItem(
             views={AudioView.WAVEFORM: (torch.zeros(1, 16), 16_000)}
         ),
+        (Role.TARGET, Modality.AUDIO): AudioItem(
+            views={AudioView.WAVEFORM: (torch.zeros(1, 16), 16_000)}
+        ),
         (Role.SOURCE, Modality.TEXT): TextItem(views={TextView.TEXT: "你好"}),
         (Role.TARGET, Modality.TEXT): TextItem(views={TextView.TEXT: "hello"}),
     }
