@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 import pytest
@@ -227,4 +228,54 @@ def test_model_v2_reviews_short_identical_text(monkeypatch) -> None:
 
 
 def test_model_v2_does_not_parse_hyphenated_year_as_negative() -> None:
-    assert module._numbers("mid-1980s") == module._numbers("1980年代")
+    assert module._number_values("mid-1980s", Lang.EN, "1980年代") == (
+        module._number_values("1980年代", Lang.ZH, "mid-1980s")
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        ("人口达到6.8亿。", "The population reached 680 million."),
+        ("该国有16亿人口。", "The country has 1.6 billion people."),
+        ("投资额为2.7亿元。", "The investment was 270 million yuan."),
+        ("总额为1 000亿美元。", "The total was $100 billion."),
+        ("统计期为2008—2009年。", "The period was 2008-2009."),
+        ("统计期为2008至2009年。", "The period was 2008~2009."),
+        ("这发生在20世纪90年代。", "This happened in the 1990s."),
+        ("会议于2020年11月举行。", "The meeting was held in November 2020."),
+        ("会议于２０２０年１１月举行。", "The meeting was held in November 2020."),
+    ],
+)
+def test_number_values_recognize_conservative_cross_lingual_equivalence(
+    source: str,
+    target: str,
+) -> None:
+    assert module._number_values(source, Lang.ZH, target) == module._number_values(
+        target,
+        Lang.EN,
+        source,
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        ("价格是128美元。", "The price was $218."),
+        ("价格是21美元和35美元。", "The prices were $24 and $37."),
+        ("比例从40%上升。", "The proportion rose from 60%."),
+        ("事情发生在1999年。", "It happened in 1990."),
+        ("2020年和2020年各举行一次。", "It was held once in 2020."),
+        ("会议于2020年5月举行。", "The meeting may happen in 2020."),
+    ],
+)
+def test_number_values_preserve_real_mismatches(source: str, target: str) -> None:
+    assert module._number_values(source, Lang.ZH, target) != module._number_values(
+        target,
+        Lang.EN,
+        source,
+    )
+
+
+def test_english_may_is_only_a_month_with_matching_chinese_month() -> None:
+    assert module._number_values("It may help.", Lang.EN, "这也许有帮助。") == Counter()
