@@ -53,7 +53,8 @@ _DECIMAL_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
 _SCALED_NUMBER_RE = re.compile(
     r"(?<![A-Za-z0-9])"
     r"(?P<number>[+-]?(?:\d{1,3}(?:[,\s]\d{3})+|\d+)(?:\.\d+)?)"
-    r"\s*(?P<scale>万亿|亿|万|thousand|million|billion|trillion)(?![A-Za-z])",
+    r"[\s-]*(?P<scale>万多亿|万亿|亿|万|thousand|million|billion|trillion)"
+    r"(?![A-Za-z])",
     re.IGNORECASE,
 )
 _ZH_CENTURY_DECADE_RE = re.compile(
@@ -70,6 +71,7 @@ _SCALE_MULTIPLIERS = {
     "万": Decimal(10_000),
     "亿": Decimal(100_000_000),
     "万亿": Decimal(1_000_000_000_000),
+    "万多亿": Decimal(1_000_000_000_000),
     "thousand": Decimal(1_000),
     "million": Decimal(1_000_000),
     "billion": Decimal(1_000_000_000),
@@ -148,7 +150,7 @@ def _content_id() -> str:
         "hard_pair_flags": sorted(_HARD_PAIR_FLAGS),
         "hard_text_flags": sorted(_HARD_TEXT_FLAGS),
         "identical_text_policy": "stripped_exact_match_review_v1",
-        "number_policy": "cross_lingual_numeric_value_multiset_review_v3",
+        "number_policy": "cross_lingual_numeric_value_multiset_review_v4",
         "preset": Preset.WMT19.value,
         "replacement_char_policy": "review_v1",
         "soft_pair_flags": sorted(_SOFT_PAIR_FLAGS),
@@ -420,27 +422,27 @@ def _strict_placeholders(value: str) -> tuple[str, ...]:
 
 
 def _number_values(value: str, lang: Lang, counterpart: str) -> Counter[str]:
-    normalized = _numeric_text(value)
-    zh_months = (
-        _zh_months(_numeric_text(counterpart)) if lang == Lang.EN and "月" in counterpart else set()
-    )
-    return _normalized_number_values(normalized, lang, zh_months)
+    if lang == Lang.ZH:
+        return _number_value_pair(value, counterpart)[0]
+    if lang == Lang.EN:
+        return _number_value_pair(counterpart, value)[1]
+    raise ValueError(f"WMT19 number values require zh or en, got {lang.value!r}.")
 
 
 def _number_value_pair(source: str, target: str) -> tuple[Counter[str], Counter[str]]:
     source = _numeric_text(source)
     target = _numeric_text(target)
-    zh_months = _zh_months(source) if "月" in source else set()
+    months = _zh_months(source) & _en_months(target) if "月" in source else set()
     return (
-        _normalized_number_values(source, Lang.ZH, set()),
-        _normalized_number_values(target, Lang.EN, zh_months),
+        _normalized_number_values(source, Lang.ZH, months),
+        _normalized_number_values(target, Lang.EN, months),
     )
 
 
 def _normalized_number_values(
     value: str,
     lang: Lang,
-    zh_months: set[int],
+    months: set[int],
 ) -> Counter[str]:
     values: list[str] = []
     spans: list[tuple[int, int]] = []
@@ -470,11 +472,18 @@ def _normalized_number_values(
             values.append(_decimal(scaled))
             spans.append((match.start(), match.end()))
 
-    if lang == Lang.EN and zh_months:
-        for match in _EN_MONTH_RE.finditer(value):
-            month = _EN_MONTHS[match.group(0)]
-            if month in zh_months:
+    if months:
+        month_matches = _ZH_MONTH_RE.finditer(value) if lang == Lang.ZH else _EN_MONTH_RE.finditer(value)
+        for match in month_matches:
+            month = (
+                int(match.group("month"))
+                if lang == Lang.ZH
+                else _EN_MONTHS[match.group(0)]
+            )
+            if month in months:
                 values.append(str(month))
+                if lang == Lang.ZH:
+                    spans.append((match.start(), match.end()))
 
     remaining = _masked(value, spans) if spans else value
     values.extend(_number(match.group(0)) for match in _NUMBER_RE.finditer(remaining))
@@ -482,6 +491,8 @@ def _normalized_number_values(
 
 
 def _numeric_text(value: str) -> str:
+    if "\N{FULLWIDTH HYPHEN-MINUS}" in value:
+        value = value.replace("\N{FULLWIDTH HYPHEN-MINUS}", "\N{EN DASH}")
     normalized = value if value.isascii() else unicodedata.normalize("NFKC", value)
     if "\N{FRACTION SLASH}" in normalized:
         return _UNICODE_FRACTION_RE.sub(" ", normalized)
@@ -490,6 +501,10 @@ def _numeric_text(value: str) -> str:
 
 def _zh_months(value: str) -> set[int]:
     return {int(match.group("month")) for match in _ZH_MONTH_RE.finditer(value)}
+
+
+def _en_months(value: str) -> set[int]:
+    return {_EN_MONTHS[match.group(0)] for match in _EN_MONTH_RE.finditer(value)}
 
 
 def _number(value: str) -> str:

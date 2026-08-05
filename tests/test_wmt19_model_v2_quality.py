@@ -240,10 +240,14 @@ def test_model_v2_does_not_parse_hyphenated_year_as_negative() -> None:
         ("该国有16亿人口。", "The country has 1.6 billion people."),
         ("投资额为2.7亿元。", "The investment was 270 million yuan."),
         ("总额为1 000亿美元。", "The total was $100 billion."),
+        ("全球经济产值为70万亿美元。", "The $70-trillion global economy."),
+        ("流入超过1万多亿美元。", "More than $1 trillion flowed in."),
         ("统计期为2008—2009年。", "The period was 2008-2009."),
         ("统计期为2008至2009年。", "The period was 2008~2009."),
         ("这发生在20世纪90年代。", "This happened in the 1990s."),
         ("会议于2020年11月举行。", "The meeting was held in November 2020."),
+        ("FOMC9月会议。", "The FOMC September meeting."),
+        ("柏林－19年来一直如此。", "BERLIN – This has been true for 19 years."),
         ("会议于２０２０年１１月举行。", "The meeting was held in November 2020."),
     ],
 )
@@ -267,6 +271,7 @@ def test_number_values_recognize_conservative_cross_lingual_equivalence(
         ("事情发生在1999年。", "It happened in 1990."),
         ("2020年和2020年各举行一次。", "It was held once in 2020."),
         ("会议于2020年5月举行。", "The meeting may happen in 2020."),
+        ("资源为3兆美元。", "The resources totaled $3 trillion."),
     ],
 )
 def test_number_values_preserve_real_mismatches(source: str, target: str) -> None:
