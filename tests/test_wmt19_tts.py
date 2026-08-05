@@ -132,6 +132,41 @@ def test_wmt19_tts_location_source_handles_open_select_and_online_filter(
     ]
 
 
+def test_wmt19_tts_bicodec_filter_uses_bicodec_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[Any, ...]] = []
+
+    class LocationSource:
+        def open(self, request: Any) -> tuple[str, str]:
+            events.append(("open", request.store_dir, request.split))
+            return (request.store_dir, request.split)
+
+        def select(
+            self,
+            dataset: Any,
+            request: Any,
+            revision: str,
+        ) -> tuple[str, Any]:
+            events.append(("select", revision, request.store_dir, request.split))
+            return ("selected", dataset)
+
+    monkeypatch.setenv("LOCATION", "hz")
+    monkeypatch.setattr(
+        module,
+        "_LOCATION_SOURCES",
+        {env.Location.HZ: LocationSource},
+    )
+
+    dataset = module.codec(module.Codec.BICODEC, split="dev").filter("published").load()
+
+    assert dataset[0] == "selected"
+    assert events == [
+        ("open", "bicodec", "dev"),
+        ("select", "published", "bicodec", "dev"),
+    ]
+
+
 def test_wmt19_tts_uses_static_home(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LOCATION", "fudan")
     monkeypatch.setenv("STATIC_HOME", "/data/static")
@@ -194,6 +229,61 @@ def test_wmt19_tts_codec_longcat_fudan_default_uses_store(
     assert dataset.spec.path == "/data/static/datasets/wmt19_tts/longcat"
     assert dataset.spec.split == "train"
     assert dataset.merged is None
+
+
+def test_wmt19_tts_codec_bicodec_uses_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCATION", "fudan")
+    monkeypatch.setenv("STATIC_HOME", "/data/static")
+    monkeypatch.setattr(module, "AnyDataset", BuiltDataset)
+
+    dataset = _built(
+        module.codec(
+            module.Codec.BICODEC,
+            split="dev",
+        )
+        .filter(None)
+        .load()
+    )
+
+    assert dataset.spec.source == Source.STORE
+    assert dataset.spec.path == "/data/static/datasets/wmt19_tts/bicodec"
+    assert dataset.spec.split == "dev"
+    assert set(dataset.transforms) == {
+        (Role.SOURCE, Modality.AUDIO),
+        (Role.TARGET, Modality.AUDIO),
+    }
+
+
+def test_bicodec_store_transform_accepts_semantic_global_codes() -> None:
+    item = module.AudioItem(
+        views={
+            AudioView.BICODEC: {
+                "semantic": torch.tensor([[1], [2]]),
+                "global": torch.tensor([[3], [4], [5]]),
+            }
+        },
+        meta={AudioMeta.SPEAKER_ID: "test"},
+    )
+
+    transformed = module._bicodec_item(item)
+
+    assert transformed is item
+
+
+def test_bicodec_store_transform_rejects_legacy_acoustic_field() -> None:
+    item = module.AudioItem(
+        views={
+            AudioView.BICODEC: {
+                "semantic": torch.tensor([[1], [2]]),
+                "acoustic": torch.tensor([[3], [4], [5]]),
+            }
+        }
+    )
+
+    with pytest.raises(ValueError, match="bicodec_global"):
+        module._bicodec_item(item)
 
 
 def test_longcat_store_transform_accepts_anytrain_codes() -> None:

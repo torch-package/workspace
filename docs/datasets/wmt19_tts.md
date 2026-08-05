@@ -12,6 +12,7 @@ from zhuyin.datasets.wmt19 import moss_tts
 
 # offline revision 名由 location / 调用方显式传入，不是 loader 预置常量
 tts = moss_tts.waveform().filter("speech_translation_v1").load()
+bicodec = moss_tts.codec(moss_tts.Codec.BICODEC).filter("speech_translation_v1").load()
 longcat = moss_tts.codec(moss_tts.Codec.LONGCAT).filter("speech_translation_v1").load()
 dac = moss_tts.dac().filter("speech_translation_v1").load()
 stable = moss_tts.stable().filter("speech_translation_v1").load()
@@ -35,9 +36,21 @@ explicit = reject_replace(
   `"speech_translation_v1"`）；未配置规则的 location 会 `RuntimeWarning` 点名该
   location。显式 `.filter(None)` 只用于审计/构建完整 store。
 
-`root` 始终指 WMT19 TTS 数据集根目录，其下包含 `base/`、`longcat/`、`dac/`、
+`root` 始终指 WMT19 TTS 数据集根目录，其下包含 `base/`、`bicodec/`、`longcat/`、`dac/`、
 `stable-1x46656_400bps/` 等视图，不指向具体 view 目录。Stable Codec 视图的
 目录名始终包含 quantizer preset。
+
+BiCodec 视图统一使用 structured store schema：`{"semantic": Tensor, "global": Tensor}`。
+`global` 是 fixed-length speaker/style slots，不是 frame-aligned acoustic stream。loader
+只接受这两个精确字段，不在运行时把旧 `acoustic` 字段改名。
+
+旧 store 必须写到新目录显式迁移；输入不会被原地修改，绑定旧 snapshot 的 WMT19/Qwen
+selection 也不会复制，迁移后需要重新发布：
+
+```bash
+PYTHONPATH=src:../third_party/anydataset/src \
+python -m scripts.anydataset_store.bicodec_global /data/old-bicodec /data/new-bicodec
+```
 
 ## filter：offline 名与 online callable
 
@@ -97,6 +110,7 @@ LOCATION=fudan  store://$STATIC_HOME/datasets/wmt19_tts/longcat:train
 ```python
 from zhuyin.datasets.wmt19 import moss_tts
 
+bicodec = moss_tts.codec(moss_tts.Codec.BICODEC).load()
 longcat = moss_tts.codec(moss_tts.Codec.LONGCAT).load()
 dac = moss_tts.dac().load()
 stable = moss_tts.stable().load()

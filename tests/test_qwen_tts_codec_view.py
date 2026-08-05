@@ -7,7 +7,7 @@ from typing import cast
 import pytest
 import torch
 from anydataset.types import AudioView, Modality, Role, TextMeta, TextView
-from anytrain.codec import SemanticAcousticCodec, SemanticAcousticCodes
+from anytrain.codec import SemanticGlobalCodec, SemanticGlobalCodes
 
 from scripts.qwen_tts import codec_view as script
 from zhuyin.datasets.qwen_tts_grid import (
@@ -19,21 +19,22 @@ from zhuyin.datasets.wmt19 import qwen_tts
 
 def test_bicodec_provider_writes_structured_audio_view() -> None:
     class FakeCodec:
-        def tokenize(self, audio: torch.Tensor, sample_rate: int) -> SemanticAcousticCodes:
+        def tokenize(self, audio: torch.Tensor, sample_rate: int) -> SemanticGlobalCodes:
             assert audio.shape == (1, 1, 4)
             assert sample_rate == 16_000
-            return SemanticAcousticCodes(
+            return SemanticGlobalCodes(
                 semantic=torch.tensor([[[1], [2]]]),
-                acoustic=torch.tensor([[[3], [4], [5]]]),
+                global_codes=torch.tensor([[[3], [4], [5]]]),
             )
 
-    provider = script.BiCodecProvider(cast(SemanticAcousticCodec, FakeCodec()))
+    provider = script.BiCodecProvider(cast(SemanticGlobalCodec, FakeCodec()))
 
     value = provider({AudioView.WAVEFORM: (torch.ones(1, 4), 16_000)})
 
     assert provider.output is AudioView.BICODEC
+    assert set(value) == {"semantic", "global"}
     assert torch.equal(value["semantic"], torch.tensor([[1], [2]]))
-    assert torch.equal(value["acoustic"], torch.tensor([[3], [4], [5]]))
+    assert torch.equal(value["global"], torch.tensor([[3], [4], [5]]))
 
 
 def test_ready_codec_view_copies_and_validates_grid_manifest(

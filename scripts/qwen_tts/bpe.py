@@ -2,7 +2,7 @@
 
 The input store remains the raw structured BiCodec view. This workflow reads
 only ``AudioView.BICODEC["semantic"]`` from each flat speaker-grid cell and
-writes an external tokenizer artifact; fixed-length acoustic codes never enter
+writes an external tokenizer artifact; fixed-length global codes never enter
 the BPE corpus.
 """
 
@@ -148,7 +148,7 @@ def corpus(
 
 
 def semantic_frames_for(sample: Sample) -> list[list[int]]:
-    """Return one cell's semantic frames without reading its acoustic payload."""
+    """Return one cell's semantic frames without adding global codes to the corpus."""
 
     audio = sample.get((Role.DEFAULT, Modality.AUDIO))
     if not isinstance(audio, AudioItem):
@@ -156,7 +156,17 @@ def semantic_frames_for(sample: Sample) -> list[list[int]]:
     view = audio.views.get(AudioView.BICODEC)
     if not isinstance(view, Mapping):
         raise TypeError("AudioView.BICODEC must contain structured stream tensors.")
-    semantic = view.get("semantic")
+    fields = set(view)
+    if "acoustic" in fields:
+        raise ValueError(
+            "AudioView.BICODEC uses the legacy 'acoustic' field; run "
+            "python -m scripts.anydataset_store.bicodec_global first."
+        )
+    if fields != {"semantic", "global"}:
+        raise ValueError(
+            "AudioView.BICODEC must contain exactly 'semantic' and 'global'."
+        )
+    semantic = view["semantic"]
     if not isinstance(semantic, torch.Tensor):
         raise TypeError("AudioView.BICODEC semantic stream must be a Tensor.")
     if semantic.ndim != 2 or semantic.shape[-1] != 1:

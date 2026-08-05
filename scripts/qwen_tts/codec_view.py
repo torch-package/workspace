@@ -17,7 +17,7 @@ from anydataset.provider.abc import AudioProvider
 from anydataset.provider.codec import CodecProvider
 from anydataset.store import ViewMaterializer
 from anydataset.types import AudioView, Modality, Role, TextMeta, TextReq, TextView
-from anytrain.codec import SemanticAcousticCodes, load_frame, load_semantic_acoustic
+from anytrain.codec import SemanticGlobalCodes, load_frame, load_semantic_global
 from torch import Tensor, nn
 
 from zhuyin.datasets.qwen_tts_grid import (
@@ -30,7 +30,7 @@ from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.env import context
 
 if TYPE_CHECKING:
-    from anytrain.codec import SemanticAcousticCodec
+    from anytrain.codec import SemanticGlobalCodec
 
 
 @dataclass(frozen=True)
@@ -238,13 +238,13 @@ class FrameCodecFactory:
 @dataclass(frozen=True)
 class BiCodecFactory:
     def __call__(self, device: str) -> BiCodecProvider:
-        return BiCodecProvider(load_semantic_acoustic("bicodec", device=device))
+        return BiCodecProvider(load_semantic_global("bicodec", device=device))
 
 
 class BiCodecProvider(nn.Module, AudioProvider):
     output = AudioView.BICODEC
 
-    def __init__(self, codec: SemanticAcousticCodec) -> None:
+    def __init__(self, codec: SemanticGlobalCodec) -> None:
         super().__init__()
         self.codec = codec
         if isinstance(codec, nn.Module):
@@ -253,12 +253,12 @@ class BiCodecProvider(nn.Module, AudioProvider):
     @torch.inference_mode()
     def forward(self, views: Mapping[AudioView, Any]) -> dict[str, Tensor]:
         waveform, sample_rate = self._batch(views)
-        semantic, acoustic = _codes(self.codec.tokenize(waveform, sample_rate))
-        if semantic.shape[0] != 1 or acoustic.shape[0] != 1:
+        semantic, global_codes = _codes(self.codec.tokenize(waveform, sample_rate))
+        if semantic.shape[0] != 1 or global_codes.shape[0] != 1:
             raise ValueError("single-sample BiCodec provider expects one codec result.")
         return {
             "semantic": self._tensor(semantic[0]),
-            "acoustic": self._tensor(acoustic[0]),
+            "global": self._tensor(global_codes[0]),
         }
 
     @torch.inference_mode()
@@ -268,8 +268,11 @@ class BiCodecProvider(nn.Module, AudioProvider):
             raise ValueError("Qwen BiCodec materialization expects one audio reference.")
         waveform, sample_rates, waveform_lengths = self._waveform_batch(batch, refs[0])
         sample_rate = _sample_rate(sample_rates)
-        semantic, acoustic = _codes(self.codec.tokenize(waveform, sample_rate))
-        if semantic.shape[0] != waveform.shape[0] or acoustic.shape[0] != waveform.shape[0]:
+        semantic, global_codes = _codes(self.codec.tokenize(waveform, sample_rate))
+        if (
+            semantic.shape[0] != waveform.shape[0]
+            or global_codes.shape[0] != waveform.shape[0]
+        ):
             raise ValueError("BiCodec batch size does not match waveform batch size.")
         semantic_lengths = torch.div(
             waveform_lengths.cpu() * semantic.shape[1] + waveform.shape[-1] - 1,
@@ -279,7 +282,7 @@ class BiCodecProvider(nn.Module, AudioProvider):
         return tuple(
             {
                 "semantic": self._tensor(semantic[index, : int(length.item())]),
-                "acoustic": self._tensor(acoustic[index]),
+                "global": self._tensor(global_codes[index]),
             }
             for index, length in enumerate(semantic_lengths)
         )
@@ -326,11 +329,11 @@ def _codec_audio_view(codec: qwen_tts.Codec) -> AudioView:
 
 
 def _codes(value: object) -> tuple[Tensor, Tensor]:
-    if not isinstance(value, SemanticAcousticCodes):
-        raise TypeError("BiCodec tokenize() must return SemanticAcousticCodes.")
+    if not isinstance(value, SemanticGlobalCodes):
+        raise TypeError("BiCodec tokenize() must return SemanticGlobalCodes.")
     semantic = _batched_units(value.semantic, name="semantic")
-    acoustic = _batched_units(value.acoustic, name="acoustic")
-    return semantic, acoustic
+    global_codes = _batched_units(value.global_codes, name="global")
+    return semantic, global_codes
 
 
 def _batched_units(value: object, *, name: str) -> Tensor:

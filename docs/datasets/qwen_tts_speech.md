@@ -230,7 +230,7 @@ codec = codec_grid.select(source=0, text=Role.SOURCE, speaker="vivian").load(
 
 waveforms, sample_rate = wav.audio.views[AudioView.WAVEFORM]
 semantic = codec.audio.views[AudioView.BICODEC]["semantic"]
-acoustic = codec.audio.views[AudioView.BICODEC]["acoustic"]
+global_codes = codec.audio.views[AudioView.BICODEC]["global"]
 assert wav.text_indices == codec.text_indices
 assert wav.source_indices == codec.source_indices
 assert wav.roles == codec.roles
@@ -239,13 +239,18 @@ assert wav.texts == codec.texts
 
 LongCat selection block 是 `[selected_text, speaker, frame, codebook]` Tensor。
 如果需要完整 source/target 配对 tensor，可以按 `grid.source_indices` / `grid.text_roles` 在训练采样器中
-组合。BiCodec view 保留独立的 `semantic` 和 `acoustic`
-`[selected_text, speaker, unit, codebook]` Tensor；固定 acoustic unit 不广播
+组合。BiCodec view 保留独立的 `semantic` 和 `global`
+`[selected_text, speaker, unit, codebook]` Tensor；固定 global unit 不广播
 到 semantic frame。需要“同 speaker、不同 text”时直接取 column block，再由训练采样器在
 text 轴选择 target/reference，不再维护第二套 paired dataset。
 
+旧 grid 如果仍使用 `{"semantic", "acoustic"}`，先运行
+`python -m scripts.anydataset_store.bicodec_global OLD_ROOT NEW_ROOT` 写出新 store。
+迁移会复制并校验 speaker-grid manifest，但不会复制绑定旧 snapshot 的 `.selections`；新 root
+需要重新发布 grid revision。
+
 BiCodec BPE 在 codec view 物化之后单独训练，只读取每个 flat cell 的
-`AudioView.BICODEC["semantic"]`。`acoustic` 保持原始 32-slot structured IDs，既不进入
+`AudioView.BICODEC["semantic"]`。`global` 保持原始 32-slot structured IDs，既不进入
 BPE corpus，也不写回 anydataset store：
 
 ```bash

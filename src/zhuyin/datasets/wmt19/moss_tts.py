@@ -65,6 +65,7 @@ Filter = Union[_FilterStep, Sequence[_FilterStep], None]
 class Codec(StrEnum):
     """Logical codec view available under the MOSS-TTS resource."""
 
+    BICODEC = auto()
     LONGCAT = auto()
     DAC = auto()
     STABLE = auto()
@@ -173,6 +174,14 @@ def _register_codec(codec: Codec) -> Callable[[_CodecViewFactory], _CodecViewFac
         return factory
 
     return register
+
+
+@_register_codec(Codec.BICODEC)
+def _bicodec_codec(_quantizer: StableQuantizer | str) -> _CodecViewConfig:
+    return _CodecViewConfig(
+        store_dir=Codec.BICODEC.value,
+        transforms=_bicodec_transforms(),
+    )
 
 
 @_register_codec(Codec.LONGCAT)
@@ -479,6 +488,43 @@ def _raise_unimplemented_location(loader: str, loc: Location) -> NoReturn:
 
 def _longcat_transforms():
     return {(role, Modality.AUDIO): _longcat_item for role in (Role.SOURCE, Role.TARGET)}
+
+
+def _bicodec_transforms():
+    return {(role, Modality.AUDIO): _bicodec_item for role in (Role.SOURCE, Role.TARGET)}
+
+
+def _bicodec_item(item: AudioItem) -> AudioItem:
+    import torch
+
+    value = item.views[AudioView.BICODEC]
+    if not isinstance(value, Mapping):
+        raise TypeError(
+            "stored BiCodec view must be a {'semantic', 'global'} mapping."
+        )
+    fields = set(value)
+    if "acoustic" in fields:
+        raise ValueError(
+            "stored BiCodec view uses the legacy 'acoustic' field; run "
+            "python -m scripts.anydataset_store.bicodec_global before loading it."
+        )
+    if fields != {"semantic", "global"}:
+        raise ValueError(
+            "stored BiCodec view must contain exactly 'semantic' and 'global'."
+        )
+    for name in ("semantic", "global"):
+        units = value[name]
+        if not isinstance(units, torch.Tensor):
+            raise TypeError(f"stored BiCodec {name} units must be a Tensor.")
+        if units.ndim != 2 or units.shape[0] < 1 or units.shape[1] < 1:
+            raise ValueError(
+                f"stored BiCodec {name} units must have shape [unit, codebook]."
+            )
+        if units.dtype == torch.bool or units.is_floating_point() or units.is_complex():
+            raise TypeError(f"stored BiCodec {name} units must contain integer ids.")
+        if bool((units < 0).any()):
+            raise ValueError(f"stored BiCodec {name} units must not contain negative ids.")
+    return item
 
 
 def _longcat_item(item: AudioItem) -> AudioItem:

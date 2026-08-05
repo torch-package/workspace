@@ -48,7 +48,7 @@ def test_corpus_reads_only_semantic_stream() -> None:
         [
             sample(
                 semantic=[1, 2, 1, 2],
-                acoustic=[[50_000, 60_000], [70_000, 80_000]],
+                global_codes=[[50_000, 60_000], [70_000, 80_000]],
             )
         ]
     )
@@ -56,12 +56,33 @@ def test_corpus_reads_only_semantic_stream() -> None:
     assert list(script.corpus(dataset)) == [[[1], [2], [1], [2]]]
 
 
+def test_corpus_rejects_legacy_acoustic_field() -> None:
+    sample_value = sample(
+        semantic=[1, 2],
+        global_codes=[[3, 4]],
+    )
+    audio = sample_value[Role.DEFAULT, Modality.AUDIO]
+    legacy = {
+        (Role.DEFAULT, Modality.AUDIO): AudioItem(
+            views={
+                AudioView.BICODEC: {
+                    "semantic": audio.views[AudioView.BICODEC]["semantic"],
+                    "acoustic": audio.views[AudioView.BICODEC]["global"],
+                }
+            }
+        )
+    }
+
+    with pytest.raises(ValueError, match="bicodec_global"):
+        script.semantic_frames_for(legacy)
+
+
 def test_run_trains_semantic_bpe_under_nested_artifact_path(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     dataset = FakeDataset(
-        [sample(semantic=[1, 2, 1, 2], acoustic=[[4095, 4095]])]
+        [sample(semantic=[1, 2, 1, 2], global_codes=[[4095, 4095]])]
     )
     calls: list[dict[str, object]] = []
     train_calls: list[dict[str, object]] = []
@@ -147,13 +168,17 @@ def config(tmp_path: Path, *, root: Path) -> script.BPEConfig:
     )
 
 
-def sample(*, semantic: Sequence[int], acoustic: Sequence[Sequence[int]]) -> Sample:
+def sample(
+    *,
+    semantic: Sequence[int],
+    global_codes: Sequence[Sequence[int]],
+) -> Sample:
     return {
         (Role.DEFAULT, Modality.AUDIO): AudioItem(
             views={
                 AudioView.BICODEC: {
                     "semantic": torch.tensor(semantic).unsqueeze(-1),
-                    "acoustic": torch.tensor(acoustic),
+                    "global": torch.tensor(global_codes),
                 }
             }
         )
