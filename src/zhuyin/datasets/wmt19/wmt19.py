@@ -27,6 +27,10 @@ from zhuyin.datasets._wmt19_model_quality import (
     MODEL_FILTER_RULE,
     model_filter_rule,
 )
+from zhuyin.datasets._wmt19_model_v2_quality import (
+    MODEL_V2_FILTER_RULE,
+    model_v2_filter_rule,
+)
 
 DEFAULT_SPLIT = "train"
 DEFAULT_SOURCE_LANG = Lang.ZH
@@ -41,6 +45,7 @@ class Filter(StrEnum):
 
     DEFAULT = auto()
     MODEL_V1 = auto()
+    MODEL_V2 = auto()
 
 
 @dataclass(frozen=True)
@@ -86,7 +91,9 @@ def load(
     The first call may build an anydataset filter cache.  Filtering is pinned
     to CPU for the default deterministic text-only policy. ``model_v1`` first
     applies that policy, then runs pinned batched Chinese GEC and English CoLA
-    models. Use :func:`raw` for the complete dataset or another language pair.
+    models. ``model_v2`` instead starts from raw WMT19 and combines conservative
+    deterministic rules with a pinned bilingual scorer. Use :func:`raw` for the
+    complete dataset or another language pair.
     """
 
     source, target = _filtered_languages(source_lang, target_lang)
@@ -98,6 +105,13 @@ def load(
         target_lang=target,
         load_options=tuple(options.items()),
     )
+    if revision == Filter.MODEL_V2:
+        return model_v2_filter_rule().apply(
+            dataset_factory=dataset_factory,
+            labels=DEFAULT_FILTER_LABEL,
+            device="auto",
+            batch_size=64,
+        )
     lightweight = FilterRule(
         DEFAULT_FILTER_RULE,
         _QualityFactory(source, target),
@@ -147,6 +161,8 @@ def filter_rule(value: Filter | str = Filter.DEFAULT) -> FilterRule:
         )
     if revision == Filter.MODEL_V1:
         return model_filter_rule()
+    if revision == Filter.MODEL_V2:
+        return model_v2_filter_rule()
     raise AssertionError(f"unhandled WMT19 filter policy: {revision!r}.")
 
 
@@ -192,6 +208,7 @@ __all__ = [
     "DEFAULT_TARGET_LANG",
     "Filter",
     "MODEL_FILTER_RULE",
+    "MODEL_V2_FILTER_RULE",
     "filter_rule",
     "load",
     "raw",

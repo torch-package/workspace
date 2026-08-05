@@ -9,6 +9,7 @@ from zhuyin.datasets.wmt19 import wmt19
 train = wmt19.load()
 validation = wmt19.load(split="validation")
 model_train = wmt19.load(filter=wmt19.Filter.MODEL_V1)
+high_recall_train = wmt19.load(filter=wmt19.Filter.MODEL_V2)
 raw = wmt19.raw()
 ```
 
@@ -83,3 +84,36 @@ jobs/wmt19/filter/model_v1.sh \
 入口先使用 CPU 多进程准备轻量分区，再让 anydataset 按设备切分 model stage。首次运行会
 下载固定模型和 WMT19 parquet；cache、Hugging Face 根和报告位置应由 job 环境或提交命令
 显式放到容量足够的 store。
+
+## model_v2
+
+`wmt19.Filter.MODEL_V2` 保留 `model_v1` 和默认 filter 的语义及 cache 不变。它直接从 raw
+WMT19 开始，不再先丢弃默认轻量规则的 reject 分区，并按以下顺序分类：
+
+1. 无效或空文本、控制字符、长重复、极端长度比、HTML tag 或严格 placeholder 不一致是
+   `reject`。
+2. 中等长度异常、跨语言同文、脚本异常和归一化后的数字 multiset 不一致是 `review`，不会
+   被数字格式、年份或货币 surface 的差异直接硬拒绝。
+3. 其余 pair 使用 `bitextor/bicleaner-ai-full-en-zh` 双语互译概率模型；分数 `>=0.6` 为
+   `accept`，`<0.2` 为 `reject`，中间区间为 `review`。有软异常的高分 pair 仍留在
+   `review`。
+
+checkpoint 固定到 revision `7bed823cb30402e331d3d653b3898bbc1b38a386`。该模型和
+`bicleaner-ai` 使用 GPL-3.0，运行入口要求可选依赖 `bicleaner-ai==3.6` / TensorFlow；普通
+`wmt19.load()`、`raw()` 和 `model_v1` 导入不加载这些依赖。每条 metrics 只保存 label、flags、
+Bicleaner score 和长度统计，正文通过 metrics index 回查输入 dataset。
+
+生产与 probe 共用一个入口：
+
+```bash
+jobs/wmt19/filter/model_v2.sh \
+  --split 'train[:100000]' \
+  --devices cuda:0 \
+  --batch-size 64 \
+  --audit-samples-per-label 32
+```
+
+`model_v2` workflow 不构造默认轻量分区。公开 loader 仍只选择 `accept`；`review` 和
+`reject` 保留在完整 filter generation 中供审计，不会静默并入训练集。
+probe 开启 metrics 后，`--audit-samples-per-label` 会在 reports 目录生成确定性 reservoir
+sample，并在 `summary.json` 汇总各 label 的 score histogram、missing score 和 flag 频次。

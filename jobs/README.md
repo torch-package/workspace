@@ -60,6 +60,8 @@ jobs/qwen_tts/speaker_grid/smoke.sh
 jobs/wmt19_tts/qwen_speaker_grid/base.sh
 jobs/wmt19_tts/qwen_speaker_grid/longcat.sh
 jobs/wmt19_tts/qwen_speaker_grid/bicodec.sh
+jobs/wmt19/filter/model_v1.sh
+jobs/wmt19/filter/model_v2.sh
 ```
 
 All workspace jobs source this single `workspace/jobs/env.sh` entry. It owns the
@@ -90,6 +92,11 @@ inside cache internals:
 | `samples_per_second` | `base_count / elapsed_seconds`, useful for comparing filter predicates and worker settings. |
 | `gpu` | Best-effort `nvidia-smi` telemetry summary for the stage; check `available`, `utilization_gpu_percent.mean`, memory, and power fields before publishing long-run results. |
 | `metrics_jsonl` | Workspace copy of per-sample filter metrics for quick inspection. |
+
+Native WMT19 model filters use `jobs/wmt19/filter/model_v1.sh` and
+`jobs/wmt19/filter/model_v2.sh`. Both call `scripts.wmt19.filter`; v1 first uses the
+lightweight accept partition, while v2 deliberately starts from raw WMT19. Select GPUs and
+probe ranges at submission time, for example `--split 'train[:100000]' --devices cuda:0`.
 
 The translation and speech single-stage wrappers write
 `reports/translation_filter_summary.json` and

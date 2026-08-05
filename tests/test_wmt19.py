@@ -126,3 +126,37 @@ def test_raw_loads_unfiltered_preset_and_accepts_other_language_pair(
             "revision": module.DEFAULT_DATASET_REVISION,
         },
     )
+
+
+def test_model_v2_loads_from_raw_wmt19_without_lightweight_prefilter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    class _ModelV2Rule:
+        def apply(self, *, dataset_factory: Any, **kwargs: Any) -> dict[str, Any]:
+            result = {"dataset": dataset_factory(), **kwargs}
+            calls.append(result)
+            return result
+
+    monkeypatch.setattr(module, "AnyDataset", _AnyDataset)
+    monkeypatch.setattr(module, "FilterRule", _FilterRule)
+    monkeypatch.setattr(module, "model_v2_filter_rule", lambda: _ModelV2Rule())
+
+    dataset = module.load(filter=module.Filter.MODEL_V2)
+
+    assert _FilterRule.calls == []
+    assert dataset == calls[0]
+    assert calls[0]["labels"] == "accept"
+    assert calls[0]["device"] == "auto"
+    assert calls[0]["batch_size"] == 64
+    assert calls[0]["dataset"] == (
+        "raw",
+        Preset.WMT19,
+        {
+            "split": "train",
+            "source_lang": Lang.ZH,
+            "target_lang": Lang.EN,
+            "revision": module.DEFAULT_DATASET_REVISION,
+        },
+    )

@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+from typing import Any
+
+from anydataset.quality.rules import QualityLabel
+from anydataset.types import Lang, Modality, Role, TextItem, TextMeta, TextView
+
+from zhuyin.datasets import _wmt19_model_v2_quality as module
+
+
+class _Classifier:
+    def __init__(self) -> None:
+        self.calls: list[tuple[tuple[str, ...], tuple[str, ...], dict[str, Any]]] = []
+
+    def predict(
+        self,
+        english: list[str],
+        chinese: list[str],
+        **kwargs: Any,
+    ) -> list[list[float]]:
+        self.calls.append((tuple(english), tuple(chinese), kwargs))
+        scores = {
+            "The meeting was held in 2020.": 0.95,
+            "The meeting was held in 2021.": 0.95,
+            "Completely unrelated target.": 0.05,
+            "Possibly related target.": 0.4,
+        }
+        return [[scores[text]] for text in english]
+
+
+def _sample(source: str, target: str):
+    return {
+        (Role.SOURCE, Modality.TEXT): TextItem(
+            views={TextView.TEXT: source},
+            meta={TextMeta.LANG: Lang.ZH},
+        ),
+        (Role.TARGET, Modality.TEXT): TextItem(
+            views={TextView.TEXT: target},
+            meta={TextMeta.LANG: Lang.EN},
+        ),
+    }
+
+
+def test_model_v2_batches_bilingual_scores_and_preserves_review_findings(
+    monkeypatch,
+) -> None:
+    classifier = _Classifier()
+    monkeypatch.setattr(
+        module,
+        "_load_bicleaner_classifier",
+        lambda device: classifier,
+    )
+    quality = module.ModelV2Quality(device="cuda:0")
+
+    decisions = quality.call_batch(
+        (
+            _sample("会议于2020年举行。", "The meeting was held in 2020."),
+            _sample("会议于2020年举行。", "The meeting was held in 2021."),
+            _sample("会议今天举行。", "Completely unrelated target."),
+            _sample("会议今天举行。", "Possibly related target."),
+            _sample("欢迎{name}。", "Welcome {user}."),
+        )
+    )
+
+    assert tuple(decision.label for decision in decisions) == (
+        QualityLabel.ACCEPT,
+        QualityLabel.REVIEW,
+        QualityLabel.REJECT,
+        QualityLabel.REVIEW,
+        QualityLabel.REJECT,
+    )
+    assert classifier.calls == [
+        (
+            (
+                "The meeting was held in 2020.",
+                "The meeting was held in 2021.",
+                "Completely unrelated target.",
+                "Possibly related target.",
+            ),
+            ("会议于2020年举行。", "会议于2020年举行。", "会议今天举行。", "会议今天举行。"),
+            {
+                "batch_size": 4,
+                "calibrated": True,
+                "raw": False,
+                "verbose": 0,
+            },
+        )
+    ]
+    flags: list[list[Any]] = []
+    for decision in decisions:
+        value = decision.metrics["flags"]
+        assert isinstance(value, list)
+        flags.append(value)
+    assert "number_value_mismatch" in flags[1]
+    assert "bicleaner_score_reject" in flags[2]
+    assert "bicleaner_score_review" in flags[3]
+    assert "strict_placeholder_mismatch" in flags[4]
+    assert "source" not in decisions[0].metrics
+    assert "target" not in decisions[0].metrics
+
+
+def test_model_v2_filter_rule_pins_identity() -> None:
+    rule = module.model_v2_filter_rule()
+
+    assert rule.name == module.MODEL_V2_FILTER_RULE
+    assert rule.rule_id == module.MODEL_V2_FILTER_RULE_ID
+    assert rule.version == module.MODEL_V2_FILTER_VERSION
+    assert rule.content_id == module.MODEL_V2_FILTER_CONTENT_ID

@@ -135,6 +135,7 @@ from zhuyin.datasets.wmt19 import translation_seed, wmt19
 
 wmt19.load(split="train")  # 默认过滤，只保留 accept
 wmt19.load(split="train", filter=wmt19.Filter.MODEL_V1)  # 独立模型过滤版本
+wmt19.load(split="train", filter=wmt19.Filter.MODEL_V2)  # raw + 双语质量过滤
 wmt19.raw(split="train")   # 完整 preset
 translation_seed.load(split="train")  # 每个 filtered pair 展开为两个生成 seed
 ```
@@ -143,6 +144,10 @@ translation_seed.load(split="train")  # 每个 filtered pair 展开为两个生�
 不包含模型规则；`Filter.MODEL_V1` 在轻量 accept 分区上增加 pinned 中文 GEC 和英文
 CoLA batch 规则。其他语言对只通过 `raw(...)` 暴露。完整契约见
 [`docs/datasets/wmt19.md`](datasets/wmt19.md)。
+
+`Filter.MODEL_V2` 不复用轻量 accept 分区；它从 raw pair 开始，用保守硬规则、软 review
+路由和固定 Bicleaner zh-en checkpoint 生成新的三分区 cache。公开 loader 只选 accept，
+模型依赖保持可选并在 worker 内延迟加载。
 
 `translation_seed.load()` 是面向合成/蒸馏流程的高层 wrapper：它在 filter 后将每个 WMT19
 pair 展开为正反两个独立 sample，只保留 seed 文本和目标语言，不把原另一侧文本暴露为 target

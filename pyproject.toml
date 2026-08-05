@@ -11,6 +11,7 @@ dependencies = ["anydataset", "torch>=2.0", "torchaudio>=2.0", "torchcodec"]
 
 [project.optional-dependencies]
 test = ["pytest>=8.0"]
+wmt19-model-v2 = ["bicleaner-ai==3.6"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
