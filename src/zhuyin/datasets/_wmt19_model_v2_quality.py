@@ -37,13 +37,13 @@ MODEL_V2_FILTER_VERSION = "2"
 BICLEANER_PACKAGE_VERSION = "3.6"
 BICLEANER_MODEL = "bitextor/bicleaner-ai-full-en-zh"
 BICLEANER_MODEL_REVISION = "7bed823cb30402e331d3d653b3898bbc1b38a386"
-BICLEANER_ACCEPT_MIN_SCORE = 0.6
+BICLEANER_ACCEPT_MIN_SCORE = 0.45
 BICLEANER_REJECT_MAX_SCORE = 0.2
 BICLEANER_THRESHOLD_MARGIN = 0.001
 
 _FILTER_DEVICE_ENV = "ANYDATASET_FILTER_DEVICE"
 _SPACE_RE = re.compile(r"\s+")
-_NUMBER_RE = re.compile(r"[+-]?\d+(?:[.,:/-]\d+)*")
+_NUMBER_RE = re.compile(r"(?<![A-Za-z])[+-]?\d+(?:[.,:/-]\d+)*")
 _GROUPED_NUMBER_RE = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
 _DECIMAL_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
 _STRICT_PLACEHOLDER_RE = re.compile(
@@ -55,12 +55,10 @@ _HARD_TEXT_FLAGS = frozenset(
     {
         "source_invalid_text",
         "source_empty_text",
-        "source_control_chars",
         "source_long_repeated_run",
         "source_lang_mismatch",
         "target_invalid_text",
         "target_empty_text",
-        "target_control_chars",
         "target_long_repeated_run",
         "target_lang_mismatch",
     }
@@ -69,8 +67,10 @@ _SOFT_TEXT_FLAGS = frozenset(
     {
         "source_script_low",
         "source_script_mismatch",
+        "source_control_chars",
         "target_script_low",
         "target_script_mismatch",
+        "target_control_chars",
     }
 )
 _HARD_PAIR_FLAGS = frozenset(

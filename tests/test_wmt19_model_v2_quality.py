@@ -25,6 +25,7 @@ class _Classifier:
             "The meeting was held in 2021.": 0.95,
             "Completely unrelated target.": 0.05,
             "Possibly related target.": 0.4,
+            "Usable text.": 0.95,
         }
         return [[scores[text]] for text in english]
 
@@ -145,12 +146,47 @@ def test_model_v2_routes_threshold_margin_to_review() -> None:
         soft_flags=(),
     )
 
-    for score in (0.1995, 0.2005, 0.5995, 0.6005):
-        decision = module._decision(state, score)
-        assert decision.label == QualityLabel.REVIEW
-        flags = decision.metrics["flags"]
-        assert isinstance(flags, list)
-        assert "bicleaner_score_threshold_margin" in flags
+    margin = module.BICLEANER_THRESHOLD_MARGIN
+    for threshold in (
+        module.BICLEANER_REJECT_MAX_SCORE,
+        module.BICLEANER_ACCEPT_MIN_SCORE,
+    ):
+        for score in (threshold - margin / 2, threshold + margin / 2):
+            decision = module._decision(state, score)
+            assert decision.label == QualityLabel.REVIEW
+            flags = decision.metrics["flags"]
+            assert isinstance(flags, list)
+            assert "bicleaner_score_threshold_margin" in flags
 
-    assert module._decision(state, 0.1989).label == QualityLabel.REJECT
-    assert module._decision(state, 0.6011).label == QualityLabel.ACCEPT
+    assert (
+        module._decision(
+            state,
+            module.BICLEANER_REJECT_MAX_SCORE - margin - 0.0001,
+        ).label
+        == QualityLabel.REJECT
+    )
+    assert (
+        module._decision(
+            state,
+            module.BICLEANER_ACCEPT_MIN_SCORE + margin + 0.0001,
+        ).label
+        == QualityLabel.ACCEPT
+    )
+
+
+def test_model_v2_reviews_zero_width_control_chars(monkeypatch) -> None:
+    classifier = _Classifier()
+    monkeypatch.setattr(module, "_load_bicleaner_classifier", lambda device: classifier)
+
+    decision = module.ModelV2Quality(device="cuda:0")(
+        _sample("可\u200b用文本。", "Usable text.")
+    )
+
+    assert decision.label == QualityLabel.REVIEW
+    flags = decision.metrics["flags"]
+    assert isinstance(flags, list)
+    assert "source_control_chars" in flags
+
+
+def test_model_v2_does_not_parse_hyphenated_year_as_negative() -> None:
+    assert module._numbers("mid-1980s") == module._numbers("1980年代")
