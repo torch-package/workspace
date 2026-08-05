@@ -36,7 +36,7 @@ DEFAULT_SPLIT = "train"
 DEFAULT_SOURCE_LANG = Lang.ZH
 DEFAULT_TARGET_LANG = Lang.EN
 DEFAULT_DATASET_REVISION = "c8a87a86736e7bf10c74c22e9033eba9146774e9"
-DEFAULT_FILTER_RULE = "wmt19_zh_en_translation_quality_rules_v2"
+DEFAULT_FILTER_RULE = "translation_quality_rules_v2"
 DEFAULT_FILTER_LABEL = QualityLabel.ACCEPT.value
 
 

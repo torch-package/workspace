@@ -59,7 +59,7 @@ workspace 默认入口目前只为 zh-en 定义；其他语言对使用 `wmt19.r
 自己的处理流程。
 
 filter cache identity 使用
-`wmt19_zh_en_translation_quality_rules_v2`。修改 anydataset 的默认阈值或规则语义时，
+`translation_quality_rules_v2`。修改 anydataset 的默认阈值或规则语义时，
 必须同步升级该名字，避免复用旧 cache。
 
 ## model_v1

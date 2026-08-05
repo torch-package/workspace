@@ -47,6 +47,7 @@ def _reset_calls() -> None:
 def test_load_uses_default_anydataset_wmt19_quality_filter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    assert module.DEFAULT_FILTER_RULE == "translation_quality_rules_v2"
     monkeypatch.setattr(module, "AnyDataset", _AnyDataset)
     monkeypatch.setattr(module, "FilterRule", _FilterRule)
 
