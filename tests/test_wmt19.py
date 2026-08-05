@@ -4,7 +4,9 @@ from typing import Any
 
 import pytest
 from anydataset import Lang, Preset
+from anydataset.quality.rules import QualityLabel
 from anydataset.quality.translation import TranslationQuality
+from anydataset.types import Modality, Role, TextItem, TextView
 
 from zhuyin.datasets.wmt19 import wmt19 as module
 
@@ -75,6 +77,17 @@ def test_load_uses_default_anydataset_wmt19_quality_filter(
     assert predicate.profile.reject_max_ratio == 20.0
     assert predicate.profile.min_identical_script_chars == 4
 
+    equivalent = predicate(
+        _text_pair("人口达到6.8亿。", "The population reached 680 million.")
+    )
+    mismatch = predicate(
+        _text_pair("价值1.5亿美元。", "It was worth $1.5 trillion.")
+    )
+    assert equivalent.label == QualityLabel.ACCEPT
+    assert "number_surface_mismatch" in equivalent.metrics["flags"]
+    assert mismatch.label == QualityLabel.REJECT
+    assert "number_value_mismatch" in mismatch.metrics["flags"]
+
 
 def test_load_forwards_split_and_hugging_face_options(
     monkeypatch: pytest.MonkeyPatch,
@@ -126,6 +139,13 @@ def test_raw_loads_unfiltered_preset_and_accepts_other_language_pair(
             "revision": module.DEFAULT_DATASET_REVISION,
         },
     )
+
+
+def _text_pair(source: str, target: str):
+    return {
+        (Role.SOURCE, Modality.TEXT): TextItem(views={TextView.TEXT: source}),
+        (Role.TARGET, Modality.TEXT): TextItem(views={TextView.TEXT: target}),
+    }
 
 
 def test_model_v2_loads_from_raw_wmt19_without_lightweight_prefilter(

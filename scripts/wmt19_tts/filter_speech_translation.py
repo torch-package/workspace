@@ -571,7 +571,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--translation-device", default="cpu")
     parser.add_argument(
         "--translation-rule-name",
-        default="wmt19_zh_en_translation_quality_rules_v1",
+        default=translation_filter.DEFAULT_RULE_NAME,
     )
     parser.add_argument("--translation-labels", nargs="+", default=["accept"])
     parser.add_argument("--translation-commit-samples", type=int, default=100_000)

@@ -23,7 +23,10 @@ from anydataset.types import Lang
 from scripts.wmt19_tts.io import preview_metrics, write_json, write_metrics_jsonl
 from scripts.wmt19_tts.store import StoreFactory, resolve_root
 from scripts.wmt19_tts.telemetry import gpu_monitor
+from zhuyin.datasets.wmt19 import wmt19
 from zhuyin.env import context
+
+DEFAULT_RULE_NAME = wmt19.DEFAULT_FILTER_RULE
 
 
 @dataclass(frozen=True)
@@ -221,7 +224,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--filter-device", default="cpu")
     parser.add_argument(
         "--filter-rule-name",
-        default="wmt19_zh_en_translation_quality_rules_v1",
+        default=DEFAULT_RULE_NAME,
     )
     parser.add_argument(
         "--selected-labels",

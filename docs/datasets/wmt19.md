@@ -52,11 +52,14 @@ revision。
 - `min_identical_script_chars=4`
 
 规则检查 source/target 文本有效性、字符长度比、跨语言同文、placeholder、HTML tag、
-复杂数字和数字值一致性。它不包含 Bicleaner、TextAcceptability、ChineseGEC 或模型推理。
-默认规则目前只为 zh-en 定义；其他语言对使用 `wmt19.raw(...)` 后显式选择自己的处理流程。
+复杂数字和数字值一致性。zh-en 自动使用 anydataset 的双向数字等价层，对全角数字、
+范围端点、有限的中英文数量单位、世纪年代和显式月份做严格 multiset 比较；无法证明
+等价的表达继续拒绝。它不包含 Bicleaner、TextAcceptability、ChineseGEC 或模型推理。
+workspace 默认入口目前只为 zh-en 定义；其他语言对使用 `wmt19.raw(...)` 后显式选择
+自己的处理流程。
 
 filter cache identity 使用
-`wmt19_zh_en_translation_quality_rules_v1`。修改 anydataset 的默认阈值或规则语义时，
+`wmt19_zh_en_translation_quality_rules_v2`。修改 anydataset 的默认阈值或规则语义时，
 必须同步升级该名字，避免复用旧 cache。
 
 ## model_v1

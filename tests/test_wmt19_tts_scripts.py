@@ -1273,7 +1273,7 @@ def test_translation_filter_parser_defaults_to_accept_cpu() -> None:
 
     assert args.filter_device == "cpu"
     assert args.selected_labels == ["accept"]
-    assert args.filter_rule_name == "wmt19_zh_en_translation_quality_rules_v1"
+    assert args.filter_rule_name == translation_filter.DEFAULT_RULE_NAME
 
 
 def test_translation_filter_parser_rejects_prefetch_factor_alias() -> None:
@@ -1298,7 +1298,7 @@ def test_speech_translation_filter_parser_defaults_to_translation_first() -> Non
         speech_translation_filter.Stage.SPEECH,
     )
     assert args.translation_labels == ["accept"]
-    assert args.translation_rule_name == "wmt19_zh_en_translation_quality_rules_v1"
+    assert args.translation_rule_name == translation_filter.DEFAULT_RULE_NAME
     assert args.max_duration_seconds is None
 
 

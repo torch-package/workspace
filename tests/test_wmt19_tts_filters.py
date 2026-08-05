@@ -193,7 +193,7 @@ def test_translation_filter_writes_metrics_report_and_summary(
 
     metrics_report = root / "reports" / "translation_quality_metrics.jsonl"
     assert store_calls == [(root, "dev")]
-    assert rule.calls[0]["rule_name"] == "wmt19_zh_en_translation_quality_rules_v1"
+    assert rule.calls[0]["rule_name"] == translation_filter.DEFAULT_RULE_NAME
     assert rule.calls[0]["quality_factory"] is config.quality_factory
     assert rule.calls[0]["kwargs"] == {
         "dataset_factory": dataset_factory,
@@ -546,7 +546,7 @@ def test_speech_translation_filter_chains_factories_and_writes_stage_reports(
 
     assert store_calls == [(root, "dev")]
     assert [call["rule_name"] for call in rule.calls] == [
-        "wmt19_zh_en_translation_quality_rules_v1",
+        translation_filter.DEFAULT_RULE_NAME,
         "wmt19_zh_en_tts_speech_quality_v2_utmos28_chrf50_len4_peak005_zhsimp",
     ]
     assert rule.calls[0]["kwargs"]["dataset_factory"] is source_factory
