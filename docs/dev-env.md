@@ -55,18 +55,30 @@ Workspace 专属的 Fudan 运行细节、Qwen-TTS/WMT19 大 store 路径和 GPU 
 
 如果两个环境只因服务器名不同而依赖集合相同，应合并为同一个 capability family。如果两个服务器同名 location 但 CUDA 或 GPU ABI 不同，应拆成不同 family。
 
+目录位于共享 `/mnt` 还不等于环境可跨服务器使用。发布或登记共享环境前还要检查：
+
+- conda prefix 自带的 Python，或 venv 的 `bin/python` 最终解析到共享 `/mnt`，不能软链到某台机器的 `/home/.../python`。
+- `pyvenv.cfg` 的 `home`、脚本 shebang 和动态库搜索路径不能依赖创建环境的 host-local 路径。
+- GPU runtime 需要的 CUDA / cuDNN 等用户态库也必须来自共享 prefix，或由激活命令显式加入 `LD_LIBRARY_PATH`。
+- 至少在一台不是环境创建机的服务器上检查 `sys.executable`、关键包版本和框架可见的 GPU 列表。
+
+如果已有环境只是可复用的 site-packages overlay，而它的 interpreter 不可移植，可以临时与另一个共享 base interpreter 组合使用；这类组合必须在下文记录完整激活方式，不能直接执行失效的 `venv/bin/python`。后续重建时应发布一个 interpreter、依赖和动态库闭包都在 `/mnt` 的新 family，不原地修补已发布目录。
+
 ## Activation Contract
 
 `jobs/env.sh` 默认读取 `WORKSPACE_CONDA_ENV` 并执行 `conda activate`。调用方可以用环境变量覆盖具体环境，但不要在普通 wrapper 中写死服务器名：
 
 ```bash
-LOCATION=fudan WORKSPACE_CONDA_ENV=py312 WORKSPACE_ENV_HOME=/mnt/<shared-root>/envs/fudan/cuda-12.4/py312-torch2.7-sm89 jobs/wmt19_tts/codec/longcat.sh
+LOCATION=fudan \
+WORKSPACE_CONDA_ENV=/mnt/<shared-root>/env/fudan/cuda-12.4/py312-torch2.7-sm89/conda \
+WORKSPACE_ENV_HOME=/mnt/<shared-root>/env/fudan/cuda-12.4/py312-torch2.7-sm89 \
+jobs/wmt19_tts/codec/longcat.sh
 ```
 
 约定：
 
 - `LOCATION` 描述 location profile，不描述某台机器。
-- `WORKSPACE_CONDA_ENV` 是激活名，适合保持短名，例如 `py312` 或 `torch27-cu124`。
+- `WORKSPACE_CONDA_ENV` 是传给 `conda activate` 的名称或 prefix。共享环境优先使用 `/mnt` 下的完整 prefix；`py312` 这类短名只适用于已经确认各服务器同名环境一致的情况。
 - `WORKSPACE_ENV_HOME` 是该环境对应的 cache home；默认值为 `$DYNAMIC_HOME/env/$WORKSPACE_CONDA_ENV`。
 - `HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE`、`ANYTRAIN_HOME` 和 `TORCH_HOME` 默认从 `WORKSPACE_ENV_HOME` 派生。
 - `ANYDATASET_HOME` 默认指向 `$STATIC_HOME/anydataset`，用于跨机器复用稳定数据源
@@ -84,6 +96,62 @@ LOCATION=fudan WORKSPACE_CONDA_ENV=py312 WORKSPACE_ENV_HOME=/mnt/<shared-root>/e
 - 多人共用的环境不要在 job wrapper 中自动 `pip install`。
 - 临时验证可以 fork 一个 debug 环境，验证通过后再发布成稳定 family。
 - 删除旧环境前先确认没有活跃 job 或文档引用。
+
+## Installed WMT19 Filter Environment
+
+Fudan shared `/mnt` 已有 WMT19 `model_v2` 过滤所需的 Bicleaner runtime：
+
+```text
+/mnt/pami201/zhuyin/dynamic/env/fudan/cuda-12.9/py312-tf2.20-bicleaner3.6-sm86
+```
+
+Runtime 版本为 Python 3.12.12、TensorFlow 2.20.0、Bicleaner AI 3.6、
+`tf_keras 2.20.1`、Transformers 4.57.3 和 Hugging Face Hub 0.36.2。family
+内包含固定 `bitextor/bicleaner-ai-full-en-zh` checkpoint cache；venv interpreter
+解析到下面的 shared base，而不是任何服务器的 `/home`：
+
+```text
+/mnt/pami202/zhuyin/dynamic/env/fudan/cuda-12.9/py312-torch2.9-moss-tts-tf5-sm89/conda/bin/python
+```
+
+2026-08-06 已在 `125` 的 6 张 RTX 3090（`sm86`）上验证 TensorFlow 能看到全部
+6 张 GPU，并完成单条 Bicleaner GPU 真实推理。激活方式：
+
+```bash
+BASE=/mnt/pami202/zhuyin/dynamic/env/fudan/cuda-12.9/py312-torch2.9-moss-tts-tf5-sm89/conda
+FAMILY=/mnt/pami201/zhuyin/dynamic/env/fudan/cuda-12.9/py312-tf2.20-bicleaner3.6-sm86
+NVIDIA_LIBS="$(find "$BASE/lib/python3.12/site-packages/nvidia" \
+  -mindepth 2 -maxdepth 2 -type d -name lib | paste -sd:)"
+
+export LOCATION=fudan
+export WORKSPACE_SKIP_CONDA_ACTIVATE=1
+export WORKSPACE_PYTHON="$FAMILY/venv/bin/python"
+export WORKSPACE_ENV_HOME="$FAMILY"
+export TF_USE_LEGACY_KERAS=1
+export LD_LIBRARY_PATH="$NVIDIA_LIBS:$BASE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+jobs/wmt19/filter/model_v2.sh --devices cuda:0
+```
+
+`TF_USE_LEGACY_KERAS=1` 必须在 Python 进程启动前设置。只在导入 TensorFlow 后再设置
+会让 Bicleaner 的 generator 继承 Keras 3 `PyDataset`，而 Transformers 的 legacy
+TensorFlow model 使用 `tf_keras` data adapter，最终报无法处理输入。
+
+跨服务器先检查版本和 GPU，再用小 split 走一次真实模型路径：
+
+```bash
+"$WORKSPACE_PYTHON" -c \
+  'import bicleaner_ai, tensorflow as tf, transformers; print(tf.__version__, transformers.__version__, tf.config.list_physical_devices("GPU"))'
+
+jobs/wmt19/filter/model_v2.sh \
+  --split 'train[:16]' \
+  --devices cuda:0 \
+  --batch-size 16 \
+  --no-metrics
+```
+
+如果输出的 GPU 列表为空，先检查 `LD_LIBRARY_PATH` 是否包含 shared base 下的
+`nvidia/*/lib`；不要退回 host-local Python，也不要原地修改上述已发布 family。
 
 ## Installed Codec Environments
 
