@@ -105,6 +105,7 @@ def _content_id() -> str:
         },
         "hard_pair_flags": sorted(_HARD_PAIR_FLAGS),
         "hard_text_flags": sorted(_HARD_TEXT_FLAGS),
+        "identical_text_policy": "stripped_exact_match_review_v1",
         "number_policy": "normalized_multiset_mismatch_review_v1",
         "preset": Preset.WMT19.value,
         "replacement_char_policy": "review_v1",
@@ -189,6 +190,8 @@ class ModelV2Quality:
             soft.append("source_replacement_chars")
         if _REPLACEMENT_CHAR in target:
             soft.append("target_replacement_chars")
+        if source.strip() == target.strip():
+            soft.append("identical_text")
 
         if _counts(_strict_placeholders(source)) != _counts(_strict_placeholders(target)):
             hard.append("strict_placeholder_mismatch")

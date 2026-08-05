@@ -27,6 +27,7 @@ class _Classifier:
             "Possibly related target.": 0.4,
             "Usable text.": 0.95,
             "Usable \ufffd text.": 0.95,
+            "-4.4": 0.95,
         }
         return [[scores[text]] for text in english]
 
@@ -211,6 +212,18 @@ def test_model_v2_reviews_unicode_replacement_chars(
     flags = decision.metrics["flags"]
     assert isinstance(flags, list)
     assert expected_flag in flags
+
+
+def test_model_v2_reviews_short_identical_text(monkeypatch) -> None:
+    classifier = _Classifier()
+    monkeypatch.setattr(module, "_load_bicleaner_classifier", lambda device: classifier)
+
+    decision = module.ModelV2Quality(device="cuda:0")(_sample(" -4.4 ", "-4.4"))
+
+    assert decision.label == QualityLabel.REVIEW
+    flags = decision.metrics["flags"]
+    assert isinstance(flags, list)
+    assert "identical_text" in flags
 
 
 def test_model_v2_does_not_parse_hyphenated_year_as_negative() -> None:
