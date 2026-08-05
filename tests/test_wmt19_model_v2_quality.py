@@ -279,3 +279,15 @@ def test_number_values_preserve_real_mismatches(source: str, target: str) -> Non
 
 def test_english_may_is_only_a_month_with_matching_chinese_month() -> None:
     assert module._number_values("It may help.", Lang.EN, "这也许有帮助。") == Counter()
+
+
+def test_nfkc_does_not_turn_mojibake_fraction_separator_into_numbers() -> None:
+    source, target = module._number_value_pair(
+        "这最终取决于判断¾这只是多种判断之一。",
+        "It depends on a judgment – one of many judgments.",
+    )
+
+    assert source == target == Counter()
+    assert module._number_value_pair("比例为¾。", "The ratio is 3/4.")[0] != (
+        module._number_value_pair("比例为¾。", "The ratio is 3/4.")[1]
+    )

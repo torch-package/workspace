@@ -65,6 +65,7 @@ _EN_MONTH_RE = re.compile(
     r"\b(?:January|February|March|April|May|June|July|August|September|"
     r"October|November|December)\b"
 )
+_UNICODE_FRACTION_RE = re.compile(r"\d+\N{FRACTION SLASH}\d+")
 _SCALE_MULTIPLIERS = {
     "万": Decimal(10_000),
     "亿": Decimal(100_000_000),
@@ -147,7 +148,7 @@ def _content_id() -> str:
         "hard_pair_flags": sorted(_HARD_PAIR_FLAGS),
         "hard_text_flags": sorted(_HARD_TEXT_FLAGS),
         "identical_text_policy": "stripped_exact_match_review_v1",
-        "number_policy": "cross_lingual_numeric_value_multiset_review_v2",
+        "number_policy": "cross_lingual_numeric_value_multiset_review_v3",
         "preset": Preset.WMT19.value,
         "replacement_char_policy": "review_v1",
         "soft_pair_flags": sorted(_SOFT_PAIR_FLAGS),
@@ -236,11 +237,8 @@ class ModelV2Quality:
 
         if _counts(_strict_placeholders(source)) != _counts(_strict_placeholders(target)):
             hard.append("strict_placeholder_mismatch")
-        if _number_values(source, Lang.ZH, target) != _number_values(
-            target,
-            Lang.EN,
-            source,
-        ):
+        source_numbers, target_numbers = _number_value_pair(source, target)
+        if source_numbers != target_numbers:
             soft.append("number_value_mismatch")
 
         source_chars = _nonspace_len(source)
@@ -422,42 +420,76 @@ def _strict_placeholders(value: str) -> tuple[str, ...]:
 
 
 def _number_values(value: str, lang: Lang, counterpart: str) -> Counter[str]:
-    normalized = unicodedata.normalize("NFKC", value)
-    values: list[str] = []
-    masked = list(normalized)
+    normalized = _numeric_text(value)
+    zh_months = (
+        _zh_months(_numeric_text(counterpart)) if lang == Lang.EN and "月" in counterpart else set()
+    )
+    return _normalized_number_values(normalized, lang, zh_months)
 
-    if lang == Lang.ZH:
-        for match in _ZH_CENTURY_DECADE_RE.finditer(normalized):
+
+def _number_value_pair(source: str, target: str) -> tuple[Counter[str], Counter[str]]:
+    source = _numeric_text(source)
+    target = _numeric_text(target)
+    zh_months = _zh_months(source) if "月" in source else set()
+    return (
+        _normalized_number_values(source, Lang.ZH, set()),
+        _normalized_number_values(target, Lang.EN, zh_months),
+    )
+
+
+def _normalized_number_values(
+    value: str,
+    lang: Lang,
+    zh_months: set[int],
+) -> Counter[str]:
+    values: list[str] = []
+    spans: list[tuple[int, int]] = []
+
+    if lang == Lang.ZH and "世纪" in value and "年代" in value:
+        for match in _ZH_CENTURY_DECADE_RE.finditer(value):
             century = int(match.group("century"))
             decade = int(match.group("decade"))
             if century > 0 and decade < 100:
                 values.append(str((century - 1) * 100 + decade))
-                _mask(masked, match.start(), match.end())
+                spans.append((match.start(), match.end()))
 
-    remaining = "".join(masked)
-    for match in _SCALED_NUMBER_RE.finditer(remaining):
-        number = match.group("number").replace(",", "")
-        number = _SPACE_RE.sub("", number)
-        try:
-            scaled = Decimal(number) * _SCALE_MULTIPLIERS[match.group("scale").lower()]
-        except InvalidOperation:
-            continue
-        values.append(_decimal(scaled))
-        _mask(masked, match.start(), match.end())
+    lowered = value.lower() if lang == Lang.EN else ""
+    has_scale = (
+        "万" in value or "亿" in value
+        if lang == Lang.ZH
+        else "illion" in lowered or "thousand" in lowered
+    )
+    if has_scale:
+        for match in _SCALED_NUMBER_RE.finditer(value):
+            number = match.group("number").replace(",", "")
+            number = _SPACE_RE.sub("", number)
+            try:
+                scaled = Decimal(number) * _SCALE_MULTIPLIERS[match.group("scale").lower()]
+            except InvalidOperation:
+                continue
+            values.append(_decimal(scaled))
+            spans.append((match.start(), match.end()))
 
-    if lang == Lang.EN:
-        zh_months = {
-            int(match.group("month"))
-            for match in _ZH_MONTH_RE.finditer(unicodedata.normalize("NFKC", counterpart))
-        }
-        for match in _EN_MONTH_RE.finditer(normalized):
+    if lang == Lang.EN and zh_months:
+        for match in _EN_MONTH_RE.finditer(value):
             month = _EN_MONTHS[match.group(0)]
             if month in zh_months:
                 values.append(str(month))
 
-    remaining = "".join(masked)
+    remaining = _masked(value, spans) if spans else value
     values.extend(_number(match.group(0)) for match in _NUMBER_RE.finditer(remaining))
     return Counter(values)
+
+
+def _numeric_text(value: str) -> str:
+    normalized = value if value.isascii() else unicodedata.normalize("NFKC", value)
+    if "\N{FRACTION SLASH}" in normalized:
+        return _UNICODE_FRACTION_RE.sub(" ", normalized)
+    return normalized
+
+
+def _zh_months(value: str) -> set[int]:
+    return {int(match.group("month")) for match in _ZH_MONTH_RE.finditer(value)}
 
 
 def _number(value: str) -> str:
@@ -475,8 +507,11 @@ def _decimal(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
-def _mask(value: list[str], start: int, end: int) -> None:
-    value[start:end] = " " * (end - start)
+def _masked(value: str, spans: Sequence[tuple[int, int]]) -> str:
+    masked = list(value)
+    for start, end in spans:
+        masked[start:end] = " " * (end - start)
+    return "".join(masked)
 
 
 def _counts(values: Sequence[str]) -> Counter[str]:
