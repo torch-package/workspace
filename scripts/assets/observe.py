@@ -484,9 +484,9 @@ def _resolve_common_voice(split: str) -> dict[str, object]:
 
 
 def _load_common_voice(split: str) -> object:
-    from zhuyin.datasets.common_voice import common_voice
+    from zhuyin.datasets.common_voice import CommonVoice
 
-    return common_voice(split=split)
+    return CommonVoice(split=split).load()
 
 
 def _inspect_common_voice(dataset: object) -> dict[str, object]:
@@ -877,7 +877,7 @@ def _register_assets() -> None:
     datasets.asset(
         "common_voice",
         AssetProbe(
-            "zhuyin.datasets.common_voice.common_voice",
+            "zhuyin.datasets.common_voice.CommonVoice(...).load()",
             _resolve_common_voice,
             _load_common_voice,
             _inspect_common_voice,

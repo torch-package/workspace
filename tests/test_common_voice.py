@@ -7,7 +7,7 @@ import pytest
 from anydataset.types import AudioMeta, Modality, Role
 
 from zhuyin._locations import fudan
-from zhuyin.datasets.common_voice import common_voice, dataset_root
+from zhuyin.datasets.common_voice import CommonVoice, dataset_root
 from zhuyin.env import context
 
 
@@ -22,7 +22,7 @@ def test_common_voice_builds_split(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
 
-    dataset = common_voice(root=tmp_path)
+    dataset = CommonVoice(root=tmp_path).load()
 
     assert dataset.spec.path == str(corpus.parent)
     assert dataset.spec.split == "train"
@@ -41,7 +41,7 @@ def test_common_voice_accepts_args(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
 
-    dataset = common_voice(root=tmp_path, split="dev")
+    dataset = CommonVoice(root=tmp_path, split="dev").load()
 
     assert dataset.spec.path == str(corpus.parent)
     assert dataset.spec.split == "dev"
@@ -68,7 +68,7 @@ def test_common_voice_infers_language_from_language_root(
 
     monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
 
-    dataset = common_voice(root=corpus)
+    dataset = CommonVoice(root=corpus).load()
 
     assert dataset.spec.path == str(corpus.parent)
     assert dataset.spec.version == "24.0-2025-12-05"
@@ -111,7 +111,7 @@ def test_common_voice_sample_contains_speaker_label(
     monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
 
     with context(ANYDATASET_HOME=tmp_path / "anydataset"):
-        sample = next(iter(common_voice(root=tmp_path)))
+        sample = next(iter(CommonVoice(root=tmp_path).load()))
 
     assert "ANYDATASET_HOME" not in os.environ
     audio = sample[(Role.DEFAULT, Modality.AUDIO)]
@@ -136,7 +136,7 @@ def test_common_voice_does_not_configure_derived_environment(
     monkeypatch.delenv("ANYDATASET_HOME", raising=False)
     monkeypatch.delenv("HF_HOME", raising=False)
 
-    common_voice(root=tmp_path)
+    CommonVoice(root=tmp_path).load()
 
     assert "ANYDATASET_HOME" not in os.environ
     assert "HF_HOME" not in os.environ

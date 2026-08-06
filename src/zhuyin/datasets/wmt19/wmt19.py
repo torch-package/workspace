@@ -1,4 +1,8 @@
-"""Load native WMT19 text pairs with the standard anydataset quality filter.
+"""Load native WMT19 text pairs and derive aligned dynamic views.
+
+``WMT19`` is the immutable chain entrance.  Text filters remain logical
+selections, while ``synthesize("moss")`` and later ``tokenize("longcat")``
+materialize their complete universes independently of those selections.
 
 ``load()`` reads the canonical Hugging Face WMT19 preset and keeps samples
 accepted by :class:`anydataset.quality.translation.TranslationQuality`.  The
@@ -13,9 +17,12 @@ the prepared ``wmt19_tts`` stores.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from enum import auto
-from typing import Any
+from os import PathLike
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from anydataset import AnyDataset, FilterRule, Lang, Preset
 from anydataset.filter import FilteredDataset
@@ -23,6 +30,11 @@ from anydataset.quality.rules import QualityLabel
 from anydataset.quality.translation import TranslationQuality
 
 from zhuyin._compat import StrEnum
+from zhuyin.datasets._filtering import (
+    FilterBinding,
+    bind_filter,
+    selection_factory,
+)
 from zhuyin.datasets._wmt19_model_quality import (
     MODEL_FILTER_RULE,
     model_filter_rule,
@@ -31,6 +43,12 @@ from zhuyin.datasets._wmt19_model_v2_quality import (
     MODEL_V2_FILTER_RULE,
     model_v2_filter_rule,
 )
+
+if TYPE_CHECKING:
+    from anydataset.dataset import MapStyleABC
+    from anydataset.filter import FilterLabel
+
+    from .synthesis import MossSynthesis
 
 DEFAULT_SPLIT = "train"
 DEFAULT_SOURCE_LANG = Lang.ZH
@@ -49,11 +67,114 @@ class Filter(StrEnum):
 
 
 @dataclass(frozen=True)
+class WMT19:
+    """Immutable native WMT19 resource for dynamic derived-view chains.
+
+    ``filter()`` only appends a live selection over the native text universe.
+    ``synthesize()`` owns the physical transform independently, so changing a
+    selection never changes the MOSS waveform store or provider identity.
+    """
+
+    split: str = DEFAULT_SPLIT
+    source_lang: Lang | str = DEFAULT_SOURCE_LANG
+    target_lang: Lang | str = DEFAULT_TARGET_LANG
+    revision: str = DEFAULT_DATASET_REVISION
+    load_options: tuple[tuple[str, Any], ...] = ()
+    filters: tuple[FilterBinding, ...] = field(default=(), repr=False)
+
+    def __post_init__(self) -> None:
+        _validate_split(self.split)
+        _lang("source_lang", self.source_lang)
+        _lang("target_lang", self.target_lang)
+        if not isinstance(self.revision, str) or not self.revision:
+            raise ValueError("WMT19 revision must be a non-empty string.")
+        if not isinstance(self.load_options, tuple):
+            raise TypeError("WMT19 load_options must be a tuple of key/value pairs.")
+        if any(
+            not isinstance(entry, tuple)
+            or len(entry) != 2
+            or not isinstance(entry[0], str)
+            or not entry[0]
+            for entry in self.load_options
+        ):
+            raise TypeError("WMT19 load_options entries must be non-empty string key/value pairs.")
+        if any(not isinstance(binding, FilterBinding) for binding in self.filters):
+            raise TypeError("WMT19 filters must contain FilterBinding values.")
+
+    def filter(
+        self,
+        rule: FilterRule,
+        *,
+        labels: FilterLabel | Sequence[FilterLabel] | None = None,
+    ) -> WMT19:
+        """Append one asynchronous full-universe text filter selection."""
+
+        return replace(self, filters=self.filters + (bind_filter(rule, labels),))
+
+    def load(self) -> MapStyleABC:
+        """Open the native text universe with all bound live selections."""
+
+        factory = self._selection_factory()
+        return self._dataset_factory()() if factory is None else factory()
+
+    def synthesize(
+        self,
+        provider: str = "moss",
+        *,
+        root: str | PathLike[str] | None = None,
+        device: str = "cpu",
+        reference_seconds: float | None = None,
+    ) -> MossSynthesis:
+        """Derive a paired source/target waveform universe.
+
+        ``root`` names the ``moss_tts`` resource-family directory. Concrete
+        waveform and tokenizer stores live in separate view/split leaves below
+        it, so publishing one canonical store cannot overwrite another.
+        """
+
+        from .synthesis import MossSynthesis
+
+        return MossSynthesis(
+            source=self,
+            provider=provider,
+            root=root,
+            device=device,
+            reference_seconds=reference_seconds,
+        )
+
+    def _dataset_factory(self) -> _DatasetFactory:
+        options = dict(self.load_options)
+        if "revision" in options:
+            raise ValueError("WMT19 load_options must not override revision.")
+        options["revision"] = self.revision
+        return _DatasetFactory(
+            split=self.split,
+            source_lang=self.source_lang,
+            target_lang=self.target_lang,
+            load_options=tuple(options.items()),
+        )
+
+    def _selection_factory(self):
+        return selection_factory(self._dataset_factory(), self.filters)
+
+
+@dataclass(frozen=True)
 class _DatasetFactory:
     split: str
     source_lang: Lang | str
     target_lang: Lang | str
     load_options: tuple[tuple[str, Any], ...]
+
+    @property
+    def spec_id(self) -> str:
+        """Return the pinned native WMT19 source identity without loading data."""
+
+        return Preset.WMT19.spec(
+            split=self.split,
+            source_lang=self.source_lang,
+            target_lang=self.target_lang,
+            **dict(self.load_options),
+        ).id
 
     def __call__(self) -> AnyDataset:
         return AnyDataset.preset(
@@ -96,6 +217,7 @@ def load(
     complete dataset or another language pair.
     """
 
+    _validate_split(split)
     source, target = _filtered_languages(source_lang, target_lang)
     revision = Filter(filter)
     options = _load_options(load_options)
@@ -141,6 +263,7 @@ def raw(
 ) -> AnyDataset:
     """Load one unfiltered native WMT19 preset split."""
 
+    _validate_split(split)
     options = _load_options(load_options)
     return _DatasetFactory(
         split=split,
@@ -199,6 +322,19 @@ def _lang(name: str, value: Lang | str) -> Lang:
         raise ValueError(f"unsupported WMT19 {name}: {value!r}.") from error
 
 
+def _validate_split(split: object) -> str:
+    if not isinstance(split, str):
+        raise TypeError("WMT19 split must be a string.")
+    if not split:
+        raise ValueError("WMT19 split must be a non-empty string.")
+    if split == "." or Path(split).is_absolute() or "/" in split or "\\" in split or ".." in split:
+        raise ValueError(
+            "WMT19 split must be one relative Hugging Face split expression "
+            "without path separators, '.' or '..'."
+        )
+    return split
+
+
 __all__ = [
     "DEFAULT_FILTER_LABEL",
     "DEFAULT_FILTER_RULE",
@@ -209,6 +345,7 @@ __all__ = [
     "Filter",
     "MODEL_FILTER_RULE",
     "MODEL_V2_FILTER_RULE",
+    "WMT19",
     "filter_rule",
     "load",
     "raw",

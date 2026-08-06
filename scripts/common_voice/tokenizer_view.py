@@ -1,0 +1,171 @@
+"""Inspect or finalize online-materializing Common Voice tokenizer views.
+
+``status`` is read-only and never loads a tokenizer model. ``finalize`` reuses
+compatible dynamic staging fragments, generates every missing source index and
+atomically publishes the complete canonical store.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from anydataset.store import MaterializationStatus
+
+from zhuyin.datasets.common_voice import CommonVoice
+
+if TYPE_CHECKING:
+    from zhuyin.datasets._tokenization import TokenizedView
+
+
+@dataclass(frozen=True)
+class TokenizerViewConfig:
+    """Resolved options for one Common Voice tokenizer-view operation."""
+
+    command: str
+    tokenizer: str
+    root: Path | None
+    source_root: Path | None
+    split: str
+    devices: str = "auto"
+    max_shard_samples: int = 100_000
+    batch_size: int = 1
+    commit_samples: int | None = None
+    num_workers: int = 0
+    prefetch_factor: int | None = None
+    write_workers: int = 1
+    write_prefetch: int | None = None
+
+    def view(self) -> TokenizedView[CommonVoice]:
+        """Return the deferred tokenizer view without loading source or model."""
+
+        return CommonVoice(root=self.source_root, split=self.split).tokenize(
+            self.tokenizer,
+            root=self.root,
+        )
+
+
+def status(config: TokenizerViewConfig) -> dict[str, object]:
+    """Return canonical/staging coverage without constructing the provider."""
+
+    return _summary(config, config.view().status())
+
+
+def finalize(config: TokenizerViewConfig) -> dict[str, object]:
+    """Complete missing indexes and publish the canonical store."""
+
+    view = config.view()
+    view.finalize(
+        devices=config.devices,
+        max_shard_samples=config.max_shard_samples,
+        batch_size=config.batch_size,
+        commit_samples=config.commit_samples,
+        num_workers=config.num_workers,
+        prefetch_factor=config.prefetch_factor,
+        write_workers=config.write_workers,
+        write_prefetch=config.write_prefetch,
+    )
+    return _summary(config, view.status())
+
+
+def run(config: TokenizerViewConfig) -> dict[str, object]:
+    """Run one parsed Common Voice tokenizer-view command."""
+
+    if config.command == "status":
+        return status(config)
+    if config.command == "finalize":
+        return finalize(config)
+    raise ValueError(f"Unsupported Common Voice tokenizer-view command: {config.command!r}.")
+
+
+def config_from_args(args: argparse.Namespace) -> TokenizerViewConfig:
+    """Convert CLI arguments into the typed workflow contract."""
+
+    return TokenizerViewConfig(
+        command=args.command,
+        tokenizer=args.tokenizer,
+        root=args.root,
+        source_root=args.source_root,
+        split=args.split,
+        devices=getattr(args, "devices", "auto"),
+        max_shard_samples=getattr(args, "max_shard_samples", 100_000),
+        batch_size=getattr(args, "batch_size", 1),
+        commit_samples=getattr(args, "commit_samples", None),
+        num_workers=getattr(args, "num_workers", 0),
+        prefetch_factor=getattr(args, "prefetch_factor", None),
+        write_workers=getattr(args, "write_workers", 1),
+        write_prefetch=getattr(args, "write_prefetch", None),
+    )
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse the public status/finalize command line."""
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    status_parser = subparsers.add_parser(
+        "status",
+        help="inspect canonical and staging coverage without loading the tokenizer",
+    )
+    _view_arguments(status_parser)
+
+    finalize_parser = subparsers.add_parser(
+        "finalize",
+        help="fill missing indexes and publish the complete canonical store",
+    )
+    _view_arguments(finalize_parser)
+    finalize_parser.add_argument("--devices", default="auto")
+    finalize_parser.add_argument("--max-shard-samples", type=int, default=100_000)
+    finalize_parser.add_argument("--batch-size", type=int, default=1)
+    finalize_parser.add_argument("--commit-samples", type=int)
+    finalize_parser.add_argument("--num-workers", type=int, default=0)
+    finalize_parser.add_argument("--prefetch-factor", type=int)
+    finalize_parser.add_argument("--write-workers", type=int, default=1)
+    finalize_parser.add_argument("--write-prefetch", type=int)
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the CLI and print one stable JSON summary."""
+
+    summary = run(config_from_args(parse_args(argv)))
+    print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
+    return 0
+
+
+def _view_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("tokenizer")
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--source-root", type=Path)
+    parser.add_argument("--split", default="train")
+
+
+def _summary(
+    config: TokenizerViewConfig,
+    materialization: MaterializationStatus,
+) -> dict[str, object]:
+    values: dict[str, object] = _json_value(asdict(materialization))
+    return {
+        "tokenizer": config.tokenizer,
+        "split": config.split,
+        **values,
+    }
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    return value
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -5,7 +5,8 @@ work is split into three public entries: TTS waveform materialization
 (`scripts.wmt19_tts.prepare`), codec-view materialization
 (`scripts.wmt19_tts.codec_view`), and BPE training. Frame-code views use
 `scripts.wmt19_tts.bpe`; the Qwen speaker-grid BiCodec semantic stream uses
-`scripts.qwen_tts.bpe`. Jobs select subcommands where needed and
+`scripts.qwen_tts.bpe`. Common Voice tokenizer status/finalize operations use
+`scripts.common_voice.tokenizer_view`. Jobs select subcommands where needed and
 supply concrete launch defaults. `jobs/` contains location-neutral shell
 launchers grouped by logical resource, processing stage, and launch variant.
 Location profiles define path prefixes, `jobs/env.sh` resolves the actual
@@ -44,8 +45,10 @@ ordinary job wrappers by location.
 Implemented wrappers:
 
 ```bash
+jobs/common_voice/tokenizer/longcat.sh
 jobs/wmt19_tts/base.sh
 jobs/wmt19_tts/chunks.sh
+jobs/wmt19_tts/dynamic/moss_longcat_probe.sh
 jobs/wmt19_tts/codec/longcat.sh
 jobs/wmt19_tts/codec/dac.sh
 jobs/wmt19_tts/codec/stable.sh
@@ -63,6 +66,30 @@ jobs/wmt19_tts/qwen_speaker_grid/bicodec.sh
 jobs/wmt19/filter/model_v1.sh
 jobs/wmt19/filter/model_v2.sh
 ```
+
+The Common Voice wrapper materializes the native AnyTrain LongCat token contract
+selected by `CommonVoice(...).tokenize("longcat")`:
+
+```bash
+jobs/common_voice/tokenizer/longcat.sh --devices auto
+```
+
+It calls `scripts.common_voice.tokenizer_view finalize longcat`; use the Python
+entry directly with the `status` subcommand for a read-only coverage check.
+
+The WMT19 dynamic-view performance wrapper exercises the source-owned online
+chain rather than the prepared legacy `base/` and codec-view workflows:
+
+```bash
+jobs/wmt19_tts/dynamic/moss_longcat_probe.sh \
+  --split 'train[:4]' \
+  --device cuda:0
+```
+
+It writes a unique debug-root MOSS waveform store, publishes it, derives and
+publishes the aligned LongCat store, and records online/finalize/ready-access
+timings plus GPU telemetry. Use `--root` for a deliberate isolated run path and
+`--resume` only when continuing that exact probe identity.
 
 All workspace jobs source this single `workspace/jobs/env.sh` entry. It owns the
 shared workspace runtime, location roots, and cache defaults. Project-specific

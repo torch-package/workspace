@@ -1,5 +1,93 @@
 # WMT19
 
+## 动态派生视图
+
+新代码可以从原生 WMT19 资源直接构造不可变链，而不是先选择一个脱离 source 的物理
+store：
+
+```python
+from zhuyin.datasets.wmt19 import WMT19
+
+speech = (
+    WMT19()
+    .filter(text_rule)
+    .synthesize("moss", device="cuda:0")
+    .filter(speech_rule)
+)
+tokens = speech.tokenize("longcat")
+selected_tokens = tokens.filter(token_rule)
+
+with selected_tokens.load(device="cuda:0") as dataset:
+    sample = dataset[0]
+```
+
+这里的 transform 和 selection 是两层契约：
+
+- WMT 文本 filter 会扫描完整原生 WMT19 universe。
+- MOSS 为完整 WMT19 universe 生成 source/target 两个 waveform；source filter 不减少生成量。
+- speech filter 会扫描完整 MOSS waveform universe。
+- LongCat 会处理完整 waveform universe 中 source/target 两个 audio role；两个 filter 都不减少
+  tokenization 量。
+- token filter 同样扫描完整 token universe，只在最终返回边界追加 selection；它不改变 token
+  store、status 或 finalize 身份。
+- 最终返回的 `dataset` 才按绑定顺序应用所有 selection 的交集；一对一阶段始终保留稳定
+  `sample_id`。
+
+首次访问如果没有兼容的 ready store，会在线计算当前样本，并在后台继续覆盖完整 universe，
+同时把结果异步写入 staging。返回对象必须用 context manager 或显式 `close()`；成功关闭会等待
+完整 coverage 和 staging flush，但不会自动发布 canonical store。生产发布显式分阶段执行：
+
+```python
+speech.finalize(devices="cuda:0,cuda:1", batch_size=1)
+tokens.finalize(devices="cuda:0,cuda:1", batch_size=8)
+```
+
+大规模 WMT19 推荐先完成 waveform canonical store，再多卡 finalize token view。直接
+`speech.tokenize(...).load()` 允许两个阶段同时在线，适合调试和小规模访问；它会同时持有 MOSS
+与 tokenizer runtime，显存规划由调用方负责。当前 AnyDataset 不把 incomplete staging 暴露成
+可读 dataset；如果下游再次请求一个已经 staged、但尚未 canonical publish 的 waveform，在线
+source 会重新计算该值。因此昂贵的完整生产链应按上面的 waveform -> token 顺序发布，而不是
+依赖未发布 staging 充当随机读 cache。
+
+默认物理布局把 `moss_tts` 当作资源族、view 当作独立目录、split 当作 canonical leaf：
+
+```text
+$STATIC_HOME/datasets/wmt19/moss_tts/waveform/train
+$STATIC_HOME/datasets/wmt19/moss_tts/longcat/train
+
+$DYNAMIC_HOME/anydataset/materialize/wmt19/moss_tts/waveform/train
+$DYNAMIC_HOME/anydataset/materialize/wmt19/moss_tts/longcat/train
+```
+
+不能让 waveform canonical store 本身再包含 `longcat` 子 store：AnyDataset 发布 canonical root
+时需要原子替换该目录，这样组织会让两个 store 互相覆盖。因此这里没有含糊的 `base`，而是
+明确使用 `waveform` 与 tokenizer 名作为 sibling view。`synthesize(root=...)` 的 `root` 是
+`moss_tts` 资源族目录；`tokenize(root=...)` 仍表示该 token view 的精确 canonical store。
+
+filter 不进入 transform path、MOSS provider identity 或 LongCat provider identity，因此改变
+source/speech selection 不会复制 waveform/token store。MOSS `provider_id` 只描述 AnyTrain
+backend、生成参数和 paired-source-reference adapter；LongCat 复用与 Common Voice 相同的全局
+AnyTrain tokenizer descriptor。WMT token view 使用可静态推导的显式 `input_id`：它由 pinned
+WMT source `Spec.id`、MOSS provider semantic identity 和 paired-waveform recipe contract 组成，
+不需要打开 WMT 数据，也不受 selection、物理 root 或执行 device 影响。waveform/token store
+都显式使用逻辑 split 作为 `dataset_id`，所以 exact custom root 的 basename 不会改变 universe
+identity。
+
+MOSS 默认模型固定为 `OpenMOSS-Team/MOSS-TTS-v1.5` revision
+`cdd3b911b1585e3f2dbc7775ef10f9926f58850a`，audio tokenizer 固定为
+`OpenMOSS-Team/MOSS-Audio-Tokenizer` revision
+`3cd226ba2947efa357ef453bcad111b6eafba782`。远程 codec source 在构造 provider 时先解析到该
+snapshot，再把本地 snapshot 路径交给 AnyTrain；显式 `codec_model_path` 则按调用方声明直接
+使用。model/codec revision、dtype 和 attention implementation 进入 `provider_id`；设备、cache
+目录和本地物理路径不进入。
+
+动态入口的 split 同时是 canonical store leaf，只接受单个相对 Hugging Face split expression。
+`train[:100]` 这类 slice 合法；绝对路径、`.`、`..`、正反斜杠路径会直接拒绝。
+
+旧的 `moss_tts.waveform()` / `moss_tts.codec()` 仍用于读取历史 prepared store。历史
+`longcat` 是完整 frame tensor 契约；新的 `.tokenize("longcat")` 是 AnyTrain native
+semantic/acoustic mapping，二者不会静默复用同一物理 slot。
+
 原生 WMT19 文本对入口位于 `zhuyin.datasets.wmt19.wmt19`，与准备后的
 `wmt19_tts` 物理 store 分开：
 

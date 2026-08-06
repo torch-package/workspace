@@ -1,0 +1,313 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from anydataset import FilterRule
+from anydataset.dataset import MapStyleABC
+from anydataset.store import MaterializationStatus
+from anydataset.types import (
+    AudioMeta,
+    AudioReq,
+    AudioView,
+    Modality,
+    Role,
+    TextMeta,
+    TextReq,
+    TextView,
+)
+
+import zhuyin.datasets.common_voice as common_voice_module
+from scripts.common_voice import tokenizer_view as workflow
+from zhuyin.datasets._audio_tokenizers import LONGCAT
+from zhuyin.datasets.common_voice import CommonVoice
+
+
+class _FakeMaterializer:
+    instances: list[_FakeMaterializer] = []
+
+    def __init__(self, output_dir: str | Path, **kwargs: Any) -> None:
+        self.output_dir = Path(output_dir)
+        self.kwargs = kwargs
+        self.open_kwargs: dict[str, Any] | None = None
+        self.status_kwargs: dict[str, Any] | None = None
+        self.write_kwargs: dict[str, Any] | None = None
+        self.instances.append(self)
+
+    def open(self, **kwargs: Any) -> object:
+        self.open_kwargs = kwargs
+        return _OPENED
+
+    def status(self, **kwargs: Any) -> MaterializationStatus:
+        self.status_kwargs = kwargs
+        return MaterializationStatus(
+            output_dir=self.output_dir,
+            expected=11,
+            completed=3,
+            finalized=False,
+        )
+
+    def write(self, **kwargs: Any) -> Path:
+        self.write_kwargs = kwargs
+        return self.output_dir
+
+
+class _IdentitySource(MapStyleABC):
+    def __init__(
+        self,
+        *,
+        version: str = "24.0-2025-12-05",
+        languages: tuple[str, ...] = ("en",),
+    ) -> None:
+        self.spec = SimpleNamespace(
+            version=version,
+            split="train",
+            load_options={"subdirs": languages},
+        )
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, _index: int) -> dict[Any, Any]:
+        raise AssertionError("identity validation must not read source payloads")
+
+    def sample_id(self, index: int) -> str:
+        return f"identity-{index}"
+
+
+class _WorkflowView:
+    def __init__(self, materialization: MaterializationStatus) -> None:
+        self.materialization = materialization
+        self.finalize_kwargs: dict[str, Any] | None = None
+
+    def status(self) -> MaterializationStatus:
+        return self.materialization
+
+    def finalize(self, **kwargs: Any) -> Path:
+        self.finalize_kwargs = kwargs
+        return self.materialization.output_dir
+
+
+_OPENED = object()
+
+
+@pytest.fixture(autouse=True)
+def _clear_materializers() -> None:
+    _FakeMaterializer.instances.clear()
+
+
+def test_tokenize_builds_native_materializer_contract_lazily(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    static_home = tmp_path / "static"
+    dynamic_home = tmp_path / "dynamic"
+    monkeypatch.setenv("STATIC_HOME", str(static_home))
+    monkeypatch.setenv("DYNAMIC_HOME", str(dynamic_home))
+    monkeypatch.setattr("anydataset.store.ViewMaterializer", _FakeMaterializer)
+    monkeypatch.setattr(
+        common_voice_module._CommonVoiceFactory,
+        "__call__",
+        lambda _self: pytest.fail("source factory must stay lazy"),
+    )
+
+    opened = CommonVoice().tokenize("longcat").load(device="cuda:2")
+
+    assert opened is _OPENED
+    materializer = _FakeMaterializer.instances[0]
+    assert materializer.output_dir == (
+        static_home / "datasets/common_voice_tokenized/longcat/train"
+    )
+    assert materializer.kwargs["staging_dir"] == (
+        dynamic_home / "anydataset/materialize/common_voice_tokenized/longcat/train"
+    )
+    assert materializer.kwargs["split"] == "train"
+    assert materializer.kwargs["dataset_id"] == "train"
+    assert materializer.kwargs["provider_id"] == LONGCAT.provider_id
+    assert "common_voice" not in LONGCAT.provider_id
+    assert materializer.kwargs["output"] is AudioView.LONGCAT
+    assert materializer.kwargs["input_id_factory"] is common_voice_module._input_id
+    assert materializer.kwargs["keep_schema"] == {
+        (Role.DEFAULT, Modality.TEXT): TextReq(
+            views=frozenset({TextView.TEXT}),
+            meta=frozenset({TextMeta.LANG}),
+        )
+    }
+    assert materializer.kwargs["schema"] == {
+        (Role.DEFAULT, Modality.AUDIO): AudioReq(
+            views=frozenset({AudioView.LONGCAT}),
+            meta=frozenset({AudioMeta.SPEAKER_ID, AudioMeta.LABELS}),
+        ),
+        (Role.DEFAULT, Modality.TEXT): TextReq(
+            views=frozenset({TextView.TEXT}),
+            meta=frozenset({TextMeta.LANG}),
+        ),
+    }
+    assert materializer.open_kwargs is not None
+    assert materializer.open_kwargs["provider_factory"] == LONGCAT
+    assert materializer.open_kwargs["selection_factory"] is None
+    assert materializer.open_kwargs["device"] == "cuda:2"
+
+
+def test_custom_tokenizer_roots_use_isolated_staging_slots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dynamic_home = tmp_path / "dynamic"
+    monkeypatch.setenv("DYNAMIC_HOME", str(dynamic_home))
+    monkeypatch.setattr("anydataset.store.ViewMaterializer", _FakeMaterializer)
+
+    CommonVoice().tokenize("longcat", root=tmp_path / "first").load()
+    CommonVoice().tokenize("longcat", root=tmp_path / "second").load()
+
+    first, second = _FakeMaterializer.instances
+    first_staging = first.kwargs["staging_dir"]
+    second_staging = second.kwargs["staging_dir"]
+    expected_parent = (
+        dynamic_home / "anydataset/materialize/common_voice_tokenized/longcat/train"
+    )
+    assert first_staging.parent == expected_parent
+    assert second_staging.parent == expected_parent
+    assert first_staging != second_staging
+
+
+def test_common_voice_input_identity_is_path_independent(tmp_path: Path) -> None:
+    first = _corpus(tmp_path / "first", language="en", split="train")
+    second = _corpus(tmp_path / "second", language="en", split="train")
+
+    first_id = common_voice_module._input_id(CommonVoice(root=first).load())
+    second_id = common_voice_module._input_id(CommonVoice(root=second).load())
+
+    assert first_id == second_id
+    assert first_id.startswith("common-voice-v1:")
+
+
+def test_common_voice_input_identity_changes_with_snapshot() -> None:
+    english = _IdentitySource(languages=("en",))
+    chinese = _IdentitySource(languages=("zh-CN",))
+
+    assert common_voice_module._input_id(english) != common_voice_module._input_id(chinese)
+
+
+def test_filter_selection_does_not_change_tokenization_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    rule = FilterRule(
+        "quality",
+        lambda: lambda _sample: True,
+        version="v1",
+        content_id="quality-v1",
+    )
+    raw = CommonVoice(root=tmp_path / "source")
+    filtered = raw.filter(rule, labels=True)
+
+    raw_binding = raw._tokenization_binding("longcat")
+    filtered_binding = filtered._tokenization_binding("longcat")
+
+    assert filtered_binding.output_dir == raw_binding.output_dir
+    assert filtered_binding.staging_dir == raw_binding.staging_dir
+    assert filtered_binding.provider_id == raw_binding.provider_id
+    assert filtered_binding.dataset_id == raw_binding.dataset_id == "train"
+    assert filtered_binding.input_id_factory is common_voice_module._input_id
+    assert filtered_binding.dataset_factory == raw_binding.dataset_factory
+    assert raw_binding.selection_factory is None
+    assert isinstance(
+        filtered_binding.selection_factory,
+        common_voice_module._CommonVoiceResourceFactory,
+    )
+
+
+def test_tokenization_rejects_filter_without_stable_identity() -> None:
+    rule = FilterRule("quality", lambda: lambda _sample: True)
+
+    with pytest.raises(ValueError, match="version and content_id"):
+        CommonVoice().filter(rule).tokenize("longcat").status()
+
+
+def test_status_and_finalize_use_tokenized_view_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    monkeypatch.setattr("anydataset.store.ViewMaterializer", _FakeMaterializer)
+    view = CommonVoice(root=tmp_path / "source").tokenize(
+        "longcat",
+        root=tmp_path / "canonical",
+    )
+
+    status = view.status()
+    output = view.finalize(
+        devices="cuda:0",
+        batch_size=4,
+        commit_samples=8,
+        write_workers=0,
+    )
+
+    assert status.completed == 3
+    status_materializer, finalize_materializer = _FakeMaterializer.instances
+    assert status_materializer.status_kwargs is not None
+    assert finalize_materializer.kwargs["batch_size"] == 4
+    assert finalize_materializer.kwargs["commit_samples"] == 8
+    assert finalize_materializer.kwargs["write_workers"] == 0
+    assert finalize_materializer.write_kwargs is not None
+    assert finalize_materializer.write_kwargs["devices"] == "cuda:0"
+    assert output == tmp_path / "canonical"
+
+
+def test_tokenizer_view_cli_status_is_model_lazy(monkeypatch: pytest.MonkeyPatch) -> None:
+    expected = MaterializationStatus(
+        output_dir=Path("/tokenized/longcat/train"),
+        expected=10,
+        completed=4,
+        finalized=False,
+    )
+    view = _WorkflowView(expected)
+    monkeypatch.setattr(
+        CommonVoice,
+        "tokenize",
+        lambda _self, _tokenizer, *, root=None: view,
+    )
+    config = workflow.config_from_args(workflow.parse_args(["status", "longcat"]))
+
+    summary = workflow.run(config)
+
+    assert summary == {
+        "tokenizer": "longcat",
+        "split": "train",
+        "output_dir": "/tokenized/longcat/train",
+        "expected": 10,
+        "completed": 4,
+        "finalized": False,
+    }
+    assert view.finalize_kwargs is None
+
+
+def test_longcat_job_calls_tokenizer_entry_and_preserves_arguments() -> None:
+    script = Path("jobs/common_voice/tokenizer/longcat.sh").read_text(encoding="utf-8")
+
+    assert "-m scripts.common_voice.tokenizer_view finalize longcat" in script
+    assert '"$@"' in script
+
+
+def test_legacy_common_voice_entrances_are_not_exported() -> None:
+    assert common_voice_module.__all__ == ["CommonVoice", "dataset_root"]
+    assert not hasattr(common_voice_module, "common_voice")
+    assert not hasattr(common_voice_module, "Codec")
+    assert not hasattr(common_voice_module, "CodecView")
+    assert not hasattr(common_voice_module, "codec")
+
+
+def _corpus(root: Path, *, language: str, split: str) -> Path:
+    corpus = root / "cv-corpus-24.0-2025-12-05" / language
+    (corpus / "clips").mkdir(parents=True)
+    (corpus / f"{split}.tsv").write_text(
+        "client_id\tpath\tsentence_id\tsentence\tsentence_domain\t"
+        "up_votes\tdown_votes\tage\tgender\taccents\tvariant\tlocale\tsegment\n",
+        encoding="utf-8",
+    )
+    return root

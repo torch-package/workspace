@@ -1,0 +1,408 @@
+"""Adapt one lazy MOSS-TTS backend to paired WMT19 speech synthesis.
+
+``MossProviderFactory`` is a frozen, process-safe materializer factory.  Its
+identity describes only the logical MOSS backend and this paired-reference
+adapter; dataset, filter, sample, device and physical cache paths belong to
+other layers.  AnyDataset's MOSS provider and AnyTrain are imported only when
+the factory is called.
+
+``PairedMossProvider`` consumes source/target text pairs.  It first synthesizes
+the source waveform, then uses that role-local waveform as the target
+reference.  It returns only the two generated audio items; a
+``SampleMaterializer`` should retain source text with :func:`text_schema`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from os import PathLike
+from pathlib import Path
+from typing import Any, Protocol, cast
+
+from anydataset.types import (
+    AudioItem,
+    AudioMeta,
+    AudioReq,
+    AudioView,
+    Modality,
+    Role,
+    Sample,
+    Schema,
+    TextItem,
+    TextMeta,
+    TextReq,
+    TextView,
+)
+
+DEFAULT_MODEL = "OpenMOSS-Team/MOSS-TTS-v1.5"
+DEFAULT_CODEC_MODEL = "OpenMOSS-Team/MOSS-Audio-Tokenizer"
+DEFAULT_MODEL_REVISION = "cdd3b911b1585e3f2dbc7775ef10f9926f58850a"
+DEFAULT_CODEC_REVISION = "3cd226ba2947efa357ef453bcad111b6eafba782"
+
+_BACKEND_ID = "anytrain-moss-tts-v1.5"
+_PAIRED_ADAPTER_ID = "anydataset-paired-moss-reference-v1"
+
+
+class _MossProvider(Protocol):
+    reference_role: Role | None
+
+    def __call__(self, views: Mapping[Any, Any]) -> AudioItem: ...
+
+
+@dataclass(frozen=True)
+class MossProviderFactory:
+    """Lazy global MOSS backend plus paired-reference adapter descriptor.
+
+    ``model`` and ``codec_model`` plus their pinned revisions are logical
+    artifact identities. Optional ``*_path`` values may point at
+    location-specific snapshots without changing provider identity; callers are
+    responsible for ensuring those snapshots contain the declared artifacts.
+    Without ``codec_model_path``, provider construction resolves the codec repo
+    to its pinned snapshot before handing it to AnyTrain.
+    """
+
+    reference_seconds: float | None = None
+    model: str = DEFAULT_MODEL
+    codec_model: str = DEFAULT_CODEC_MODEL
+    revision: str = DEFAULT_MODEL_REVISION
+    codec_revision: str = DEFAULT_CODEC_REVISION
+    model_path: str | PathLike[str] | None = None
+    codec_model_path: str | PathLike[str] | None = None
+    cache_dir: str | PathLike[str] | None = None
+    local_files_only: bool = False
+    trust_remote_code: bool = True
+    dtype: str | None = "auto"
+    attn_implementation: str | None = "sdpa"
+    sample_rate: int | None = None
+    max_new_tokens: int | None = None
+    temperature: float | None = None
+    top_p: float | None = None
+    seed: int | None = None
+    do_sample: bool | None = None
+
+    def __post_init__(self) -> None:
+        _non_empty("model", self.model)
+        _non_empty("codec_model", self.codec_model)
+        _non_empty("revision", self.revision)
+        _non_empty("codec_revision", self.codec_revision)
+        _positive_float("reference_seconds", self.reference_seconds)
+        _positive_int("sample_rate", self.sample_rate)
+        _positive_int("max_new_tokens", self.max_new_tokens)
+        _positive_float("temperature", self.temperature)
+        if self.top_p is not None and (
+            isinstance(self.top_p, bool)
+            or not isinstance(self.top_p, (int, float))
+            or not 0 < self.top_p <= 1
+        ):
+            raise ValueError("MOSS top_p must be in (0, 1] when set.")
+        if self.seed is not None and (
+            isinstance(self.seed, bool) or not isinstance(self.seed, int)
+        ):
+            raise TypeError("MOSS seed must be an integer when set.")
+        if self.do_sample is not None and not isinstance(self.do_sample, bool):
+            raise TypeError("MOSS do_sample must be a bool or None.")
+        for name, value in (
+            ("dtype", self.dtype),
+            ("attn_implementation", self.attn_implementation),
+        ):
+            if value is not None:
+                _non_empty(name, value)
+
+    @property
+    def provider_id(self) -> str:
+        """Return global backend+adapter provenance without importing AnyTrain."""
+
+        payload = {
+            "adapter": {
+                "name": _PAIRED_ADAPTER_ID,
+                "reference_seconds": _optional_float(self.reference_seconds),
+                "source_role": Role.SOURCE.value,
+                "target_role": Role.TARGET.value,
+            },
+            "backend": {
+                "name": _BACKEND_ID,
+                "model": self.model,
+                "codec_model": self.codec_model,
+                "revision": self.revision,
+                "codec_revision": self.codec_revision,
+                "dtype": self.dtype,
+                "attn_implementation": self.attn_implementation,
+                "options": {
+                    "sample_rate": self.sample_rate,
+                    "max_new_tokens": self.max_new_tokens,
+                    "temperature": _optional_float(self.temperature),
+                    "top_p": _optional_float(self.top_p),
+                    "seed": self.seed,
+                    "do_sample": self.do_sample,
+                },
+            },
+        }
+        encoded = json.dumps(
+            payload,
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return f"paired-moss-tts-v1:{hashlib.sha256(encoded).hexdigest()}"
+
+    def __call__(self, device: str) -> PairedMossProvider:
+        """Load the declared backend on ``device`` and bind pair synthesis."""
+
+        if not isinstance(device, str) or not device:
+            raise ValueError("MOSS provider device must be a non-empty string.")
+        try:
+            from anydataset.provider import MossTTSProvider
+            from anytrain.tts import TTSOptions
+        except ImportError as exc:
+            raise ImportError(
+                "Online paired MOSS synthesis requires AnyDataset's MOSS "
+                "provider and the AnyTrain MOSS-TTS runtime."
+            ) from exc
+
+        option_values = {
+            "sample_rate": self.sample_rate,
+            "max_new_tokens": self.max_new_tokens,
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "seed": self.seed,
+        }
+        options = TTSOptions(
+            **{name: value for name, value in option_values.items() if value is not None}
+        )
+        runtime_kwargs = None if self.do_sample is None else {"do_sample": self.do_sample}
+        load_options: dict[str, Any] = {
+            "codec_model": self._codec_source(),
+            "device": device,
+            "local_files_only": self.local_files_only,
+            "trust_remote_code": self.trust_remote_code,
+        }
+        if self.cache_dir is not None:
+            load_options["cache_dir"] = str(Path(self.cache_dir).expanduser())
+        load_options["revision"] = self.revision
+        if self.dtype is not None:
+            load_options["dtype"] = self.dtype
+        if self.attn_implementation is not None:
+            load_options["attn_implementation"] = self.attn_implementation
+        provider = MossTTSProvider(
+            _source(self.model, self.model_path),
+            options=options,
+            reference_role=None,
+            runtime_kwargs=runtime_kwargs,
+            **load_options,
+        )
+        return PairedMossProvider(
+            provider=cast(_MossProvider, provider),
+            reference_seconds=self.reference_seconds,
+        )
+
+    def _codec_source(self) -> str:
+        if self.codec_model_path is not None:
+            return str(Path(self.codec_model_path).expanduser())
+        try:
+            from huggingface_hub import snapshot_download
+        except ImportError as exc:
+            raise ImportError(
+                "Resolving the pinned MOSS audio-tokenizer snapshot requires `huggingface-hub`."
+            ) from exc
+        return snapshot_download(
+            repo_id=self.codec_model,
+            revision=self.codec_revision,
+            cache_dir=(None if self.cache_dir is None else str(Path(self.cache_dir).expanduser())),
+            local_files_only=self.local_files_only,
+        )
+
+
+@dataclass
+class PairedMossProvider:
+    """Generate a source waveform and its pair-local referenced target."""
+
+    provider: _MossProvider
+    reference_seconds: float | None = None
+
+    output = AudioView.WAVEFORM
+
+    def __post_init__(self) -> None:
+        if not callable(self.provider):
+            raise TypeError("Paired MOSS provider must be callable.")
+        _positive_float("reference_seconds", self.reference_seconds)
+
+    def __call__(self, sample: Sample) -> Sample:
+        source_text = _text(sample, Role.SOURCE)
+        target_text = _text(sample, Role.TARGET)
+        source_audio = self._synthesize(source_text, reference=None)
+        target_audio = self._synthesize(
+            target_text,
+            reference=_reference(source_audio, self.reference_seconds),
+        )
+        return {
+            (Role.SOURCE, Modality.AUDIO): source_audio,
+            (Role.TARGET, Modality.AUDIO): target_audio,
+        }
+
+    def call_batch(self, samples: Sequence[Sample]) -> tuple[Sample, ...]:
+        """Materialize each source/target pair without sharing references."""
+
+        if isinstance(samples, (str, bytes)) or not isinstance(samples, Sequence):
+            raise TypeError("Paired MOSS call_batch expects a sample sequence.")
+        return tuple(self(sample) for sample in samples)
+
+    def _synthesize(
+        self,
+        text: str,
+        *,
+        reference: AudioItem | None,
+    ) -> AudioItem:
+        views: dict[Any, Any] = {TextView.TEXT: text}
+        reference_role = None
+        if reference is not None:
+            views.update(reference.views)
+            reference_role = Role.SOURCE
+        previous_role = self.provider.reference_role
+        self.provider.reference_role = reference_role
+        try:
+            output = self.provider(views)
+        finally:
+            self.provider.reference_role = previous_role
+        if not isinstance(output, AudioItem):
+            raise TypeError("MOSS provider must return an AudioItem.")
+        if AudioView.WAVEFORM not in output.views:
+            raise ValueError("MOSS provider output is missing waveform audio.")
+        return output
+
+
+def text_schema() -> Schema:
+    """Return the source/target text contract retained during synthesis."""
+
+    requirement = TextReq(
+        views=frozenset({TextView.TEXT}),
+        meta=frozenset({TextMeta.LANG}),
+    )
+    return {
+        (Role.SOURCE, Modality.TEXT): requirement,
+        (Role.TARGET, Modality.TEXT): requirement,
+    }
+
+
+def waveform_schema() -> Schema:
+    """Return the complete paired text plus waveform store contract."""
+
+    return _audio_schema(AudioView.WAVEFORM)
+
+
+def token_schema(output: AudioView) -> Schema:
+    """Return the complete paired text plus one audio-token view contract."""
+
+    if not isinstance(output, AudioView):
+        raise TypeError("MOSS token output must be an AudioView.")
+    return _audio_schema(output)
+
+
+def _audio_schema(output: AudioView) -> Schema:
+    requirement = AudioReq(
+        views=frozenset({output}),
+        meta=frozenset({AudioMeta.DURATION}),
+    )
+    return {
+        **text_schema(),
+        (Role.SOURCE, Modality.AUDIO): requirement,
+        (Role.TARGET, Modality.AUDIO): requirement,
+    }
+
+
+def _text(sample: Sample, role: Role) -> str:
+    ref = (role, Modality.TEXT)
+    try:
+        item = sample[ref]
+    except KeyError as exc:
+        raise ValueError(f"MOSS sample is missing {role.value!r} text.") from exc
+    if not isinstance(item, TextItem):
+        raise TypeError(f"MOSS {role.value} text must be a TextItem.")
+    try:
+        text = item.views[TextView.TEXT]
+    except KeyError as exc:
+        raise ValueError(f"MOSS {role.value} text is missing TextView.TEXT.") from exc
+    if not isinstance(text, str):
+        raise TypeError(f"MOSS {role.value} text view must be a string.")
+    return text
+
+
+def _reference(item: AudioItem, seconds: float | None) -> AudioItem:
+    if seconds is None:
+        return item
+    waveform, sample_rate = _waveform(item)
+    import torch
+
+    tensor = torch.as_tensor(waveform)
+    sample_count = max(1, int(round(seconds * sample_rate)))
+    clipped = tensor[..., :sample_count]
+    return AudioItem(
+        views={AudioView.WAVEFORM: (clipped, sample_rate)},
+        meta={
+            **item.meta,
+            AudioMeta.DURATION: float(clipped.shape[-1]) / float(sample_rate),
+        },
+    )
+
+
+def _waveform(item: AudioItem) -> tuple[Any, int]:
+    try:
+        value = item.views[AudioView.WAVEFORM]
+    except KeyError as exc:
+        raise ValueError("MOSS reference audio is missing waveform audio.") from exc
+    if not isinstance(value, tuple) or len(value) != 2:
+        raise TypeError("MOSS waveform view must be a (waveform, sample_rate) tuple.")
+    waveform, sample_rate = value
+    if isinstance(sample_rate, bool) or not isinstance(sample_rate, int):
+        raise TypeError("MOSS waveform sample rate must be an integer.")
+    if sample_rate <= 0:
+        raise ValueError("MOSS waveform sample rate must be positive.")
+    return waveform, sample_rate
+
+
+def _source(logical: str, physical: str | PathLike[str] | None) -> str:
+    if physical is None:
+        return logical
+    return str(Path(physical).expanduser())
+
+
+def _non_empty(name: str, value: str) -> None:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"MOSS {name} must be a non-empty string.")
+
+
+def _positive_int(name: str, value: int | None) -> None:
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"MOSS {name} must be an integer when set.")
+    if value <= 0:
+        raise ValueError(f"MOSS {name} must be positive when set.")
+
+
+def _positive_float(name: str, value: float | None) -> None:
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"MOSS {name} must be numeric when set.")
+    if value <= 0:
+        raise ValueError(f"MOSS {name} must be positive when set.")
+
+
+def _optional_float(value: float | None) -> float | None:
+    return None if value is None else float(value)
+
+
+__all__ = [
+    "DEFAULT_CODEC_MODEL",
+    "DEFAULT_CODEC_REVISION",
+    "DEFAULT_MODEL",
+    "DEFAULT_MODEL_REVISION",
+    "MossProviderFactory",
+    "PairedMossProvider",
+    "text_schema",
+    "token_schema",
+    "waveform_schema",
+]

@@ -15,7 +15,7 @@ src/zhuyin/
   datasets/
     aut.py                       # WMT19 TTS prepared Qwen2.5 AuT target 入口
     _aut_store.py                # prepared AuT manifest/index/payload 严格读取
-    common_voice.py              # Common Voice 逻辑数据集入口
+    common_voice.py              # Common Voice source/filter/tokenizer 链式入口
     covost2.py                    # 自动下载的 canonical S2TT 验证入口
     libritts.py                   # 自动下载的 canonical TTS 验证入口
     online.py                    # 廉价在线 reject-replace 安全网与 duration predicate
@@ -29,7 +29,10 @@ src/zhuyin/
 scripts/
   assets/
     observe.py                   # 逐项访问所有公开资产 loader 并输出结构化状态
+  common_voice/
+    tokenizer_view.py            # Common Voice tokenizer status/finalize 入口
   wmt19_tts/
+    dynamic_view.py              # WMT19 MOSS/LongCat 在线视图性能 probe
     prepare.py                   # WMT19 TTS waveform store 入口
     codec_view.py                # WMT19 codec view 统一入口：longcat/dac/stable/unicodec
     bpe.py                       # WMT19 LongCat / Stable Codec BPE 入口
@@ -48,7 +51,9 @@ scripts/
 jobs/
   env.sh                         # 共享 runtime 环境解析：LOCATION、Python、cache、resource 默认值
   location.sh                    # 按 marker 自动推断 location，优先级 us > hz > fudan
+  common_voice/tokenizer/*.sh    # Common Voice tokenizer 物化任务
   wmt19_tts/base.sh              # WMT19 TTS base store
+  wmt19_tts/dynamic/*.sh         # WMT19 source-owned 动态视图 probe
   wmt19_tts/codec/*.sh           # LongCat / DAC / Stable Codec / UniCodec 视图
   wmt19_tts/filter/*.sh          # speech / translation / 组合过滤
   wmt19_tts/bpe/*.sh             # codec BPE 训练任务
@@ -110,11 +115,21 @@ runtime/cache 环境，由 `jobs/env.sh` 按 `$WORKSPACE_ENV_HOME` 统一派生�
 公开 loader 返回稳定逻辑对象，并隐藏机器专用协议和 export 路径。默认参数必须能够构造
 目标对象；缺少文件、请求的视图没有可用物理来源或参数组合无效时直接抛出清晰异常。
 
-Common Voice 只有一个标准 store root，不公开机器 profile：
+Common Voice 不公开机器 profile，并通过不可变资源对象表达 source、过滤和 tokenizer
+之间的对齐关系：
 
 ```python
-common_voice(*, root=None, split="train")
+from zhuyin.datasets.common_voice import CommonVoice
+
+source = CommonVoice(root=None, split="train")
+dataset = source.load()
+tokens = source.filter(audio_rule).tokenize("longcat").filter(token_rule)
 ```
+
+`CommonVoice.root` 只选择 raw source；`.tokenize(..., root=...)` 的 `root` 是精确的 canonical
+token store。过滤始终扫描当前阶段的完整 universe，只在最终返回边界应用 selection；tokenizer
+物化不因上游或下游过滤而裁剪。完整契约见
+[`docs/datasets/common_voice.md`](datasets/common_voice.md)。
 
 CoVoST 2 和 LibriTTS 是相互独立的在线验证入口，分别观察 S2TT 与 TTS；主训练数据仍由
 S2ST 资源提供：
@@ -266,6 +281,10 @@ tokenizer metadata；`resolve` 只检查入口、路径解析及路径存在性�
 MOSS-TTS 检查沿用 location 默认 filter，不通过 `.filter(None)` 把未发布 selection 隐藏成
 成功。`--strict` 会在完整 JSON 输出后，因任意资产未 ready 而返回非零状态。
 
+Common Voice tokenizer 的覆盖度查询和完整物化统一通过
+`python -m scripts.common_voice.tokenizer_view status|finalize longcat`。脚本直接构造
+`CommonVoice(...).tokenize("longcat")`，不另设函数式 source 或 tokenizer 兼容入口。
+
 WMT19 TTS 的 prepare、codec、filter 和 BPE 规则放在 `scripts.wmt19_tts` 模块组中。`src`
 只提供稳定 loader、路径解析和对象契约，不承接数据构建、过滤、模型推理或报告写入规则。
 
@@ -303,6 +322,10 @@ job wrapper 按逻辑对象、处理阶段和运行变体组织，例如
 location profile 只定义路径 prefix 和 marker；共享 Python 环境、cache 和 workspace-owned
 资源默认值由 `jobs/env.sh` 持有。GPU 选择和训练 launcher 属于具体 job wrapper，不写进统一
 `scripts/`。
+
+Common Voice LongCat tokenizer 使用
+`jobs/common_voice/tokenizer/longcat.sh`，并调用唯一真实入口
+`scripts.common_voice.tokenizer_view finalize longcat`。
 
 WMT19 数据处理脚本统一使用 `--root` 表示数据集根目录。BPE 输出根使用 `--bpe-root`，与
 输入数据集根分开；未传时由 `BPE_CACHE_DIR` 或 workspace 默认路径解析。
