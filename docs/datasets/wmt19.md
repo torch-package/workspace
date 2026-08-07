@@ -11,13 +11,16 @@ from zhuyin.datasets.wmt19 import WMT19
 speech = (
     WMT19()
     .filter(text_rule)
-    .synthesize("moss", device="cuda:0")
+    .synthesize("moss")
     .filter(speech_rule)
 )
 tokens = speech.tokenize("longcat")
 selected_tokens = tokens.filter(token_rule)
 
-with selected_tokens.load(device="cuda:0") as dataset:
+speech.produce(device="cuda:0", snapshot_samples=1024)
+tokens.produce(device="cuda:0", snapshot_samples=1024)
+
+with selected_tokens.load() as dataset:
     sample = dataset[0]
 ```
 
@@ -29,25 +32,13 @@ with selected_tokens.load(device="cuda:0") as dataset:
 - LongCat 会处理完整 waveform universe 中 source/target 两个 audio role；两个 filter 都不减少
   tokenization 量。
 - token filter 同样扫描完整 token universe，只在最终返回边界追加 selection；它不改变 token
-  store、status 或 finalize 身份。
+  store、status 或 producer identity。
 - 最终返回的 `dataset` 才按绑定顺序应用所有 selection 的交集；一对一阶段始终保留稳定
   `sample_id`。
 
-首次访问如果没有兼容的 ready store，会在线计算当前样本，并在后台继续覆盖完整 universe，
-同时把结果异步写入 staging。返回对象必须用 context manager 或显式 `close()`；成功关闭会等待
-完整 coverage 和 staging flush，但不会自动发布 canonical store。生产发布显式分阶段执行：
-
-```python
-speech.finalize(devices="cuda:0,cuda:1", batch_size=1)
-tokens.finalize(devices="cuda:0,cuda:1", batch_size=8)
-```
-
-大规模 WMT19 推荐先完成 waveform canonical store，再多卡 finalize token view。直接
-`speech.tokenize(...).load()` 允许两个阶段同时在线，适合调试和小规模访问；它会同时持有 MOSS
-与 tokenizer runtime，显存规划由调用方负责。当前 AnyDataset 不把 incomplete staging 暴露成
-可读 dataset；如果下游再次请求一个已经 staged、但尚未 canonical publish 的 waveform，在线
-source 会重新计算该值。因此昂贵的完整生产链应按上面的 waveform -> token 顺序发布，而不是
-依赖未发布 staging 充当随机读 cache。
+每次 `load()` 都只打开调用时 catalog 中的固定 snapshot prefix；epoch 结束后重新调用入口即可
+看到新 prefix，旧 dataset 不会在 epoch 内变长。模型、设备、staging writer 和 producer lease
+只属于显式 `produce()` 任务；consumer 永远不会因为首次访问而成为 producer。
 
 默认物理布局把 `moss_tts` 当作资源族、view 当作独立目录、split 当作 canonical leaf：
 

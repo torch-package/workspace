@@ -1,8 +1,7 @@
-"""Inspect or finalize online-materializing Common Voice tokenizer views.
+"""Inspect or produce snapshot-backed Common Voice tokenizer views.
 
-``status`` is read-only and never loads a tokenizer model. ``finalize`` reuses
-compatible dynamic staging fragments, generates every missing source index and
-atomically publishes the complete canonical store.
+``status`` and dataset loading are read-only. ``produce`` is the explicit task
+that loads the tokenizer model and appends immutable snapshot segments.
 """
 
 from __future__ import annotations
@@ -31,7 +30,8 @@ class TokenizerViewConfig:
     root: Path | None
     source_root: Path | None
     split: str
-    devices: str = "auto"
+    device: str = "cpu"
+    snapshot_samples: int | None = None
     max_shard_samples: int = 100_000
     batch_size: int = 1
     commit_samples: int | None = None
@@ -55,12 +55,13 @@ def status(config: TokenizerViewConfig) -> dict[str, object]:
     return _summary(config, config.view().status())
 
 
-def finalize(config: TokenizerViewConfig) -> dict[str, object]:
-    """Complete missing indexes and publish the canonical store."""
+def produce(config: TokenizerViewConfig) -> dict[str, object]:
+    """Run the tokenizer producer and publish the current source prefix."""
 
     view = config.view()
-    view.finalize(
-        devices=config.devices,
+    view.produce(
+        device=config.device,
+        snapshot_samples=config.snapshot_samples,
         max_shard_samples=config.max_shard_samples,
         batch_size=config.batch_size,
         commit_samples=config.commit_samples,
@@ -77,8 +78,8 @@ def run(config: TokenizerViewConfig) -> dict[str, object]:
 
     if config.command == "status":
         return status(config)
-    if config.command == "finalize":
-        return finalize(config)
+    if config.command == "produce":
+        return produce(config)
     raise ValueError(f"Unsupported Common Voice tokenizer-view command: {config.command!r}.")
 
 
@@ -91,7 +92,8 @@ def config_from_args(args: argparse.Namespace) -> TokenizerViewConfig:
         root=args.root,
         source_root=args.source_root,
         split=args.split,
-        devices=getattr(args, "devices", "auto"),
+        device=getattr(args, "device", "cpu"),
+        snapshot_samples=getattr(args, "snapshot_samples", None),
         max_shard_samples=getattr(args, "max_shard_samples", 100_000),
         batch_size=getattr(args, "batch_size", 1),
         commit_samples=getattr(args, "commit_samples", None),
@@ -103,7 +105,7 @@ def config_from_args(args: argparse.Namespace) -> TokenizerViewConfig:
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    """Parse the public status/finalize command line."""
+    """Parse the public status/produce command line."""
 
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -114,19 +116,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     _view_arguments(status_parser)
 
-    finalize_parser = subparsers.add_parser(
-        "finalize",
-        help="fill missing indexes and publish the complete canonical store",
+    produce_parser = subparsers.add_parser(
+        "produce",
+        help="run the tokenizer producer and append a snapshot prefix",
     )
-    _view_arguments(finalize_parser)
-    finalize_parser.add_argument("--devices", default="auto")
-    finalize_parser.add_argument("--max-shard-samples", type=int, default=100_000)
-    finalize_parser.add_argument("--batch-size", type=int, default=1)
-    finalize_parser.add_argument("--commit-samples", type=int)
-    finalize_parser.add_argument("--num-workers", type=int, default=0)
-    finalize_parser.add_argument("--prefetch-factor", type=int)
-    finalize_parser.add_argument("--write-workers", type=int, default=1)
-    finalize_parser.add_argument("--write-prefetch", type=int)
+    _view_arguments(produce_parser)
+    produce_parser.add_argument("--device", default="cpu")
+    produce_parser.add_argument("--snapshot-samples", type=int)
+    produce_parser.add_argument("--max-shard-samples", type=int, default=100_000)
+    produce_parser.add_argument("--batch-size", type=int, default=1)
+    produce_parser.add_argument("--commit-samples", type=int)
+    produce_parser.add_argument("--num-workers", type=int, default=0)
+    produce_parser.add_argument("--prefetch-factor", type=int)
+    produce_parser.add_argument("--write-workers", type=int, default=1)
+    produce_parser.add_argument("--write-prefetch", type=int)
     return parser.parse_args(argv)
 
 

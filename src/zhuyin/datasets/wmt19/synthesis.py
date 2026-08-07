@@ -10,10 +10,9 @@ resource-family container, with concrete view roots at
 ``datasets/wmt19/moss_tts/waveform`` and
 ``datasets/wmt19/moss_tts/<tokenizer>``; each split is a canonical leaf below
 that root.  Separate leaves are required because an AnyDataset canonical store
-cannot also safely contain another canonical store.  A compatible ready store
-is opened without loading MOSS or AnyTrain; otherwise access generates samples
-online and asynchronously records complete coverage in the materializer
-staging area.
+ cannot also safely contain another canonical store. Consumers open only the
+ fixed snapshot prefix. A separate ``produce`` call loads MOSS and appends
+ immutable snapshot segments below the same root.
 """
 
 from __future__ import annotations
@@ -72,7 +71,6 @@ class MossSynthesis:
     source: WMT19
     provider: str = _PROVIDER
     root: str | PathLike[str] | None = None
-    device: str = "cpu"
     reference_seconds: float | None = None
     filters: tuple[FilterBinding, ...] = field(default=(), repr=False)
 
@@ -84,8 +82,6 @@ class MossSynthesis:
             )
         if isinstance(self.root, str) and not self.root:
             raise ValueError("WMT19 synthesis root must not be empty.")
-        if not isinstance(self.device, str) or not self.device:
-            raise ValueError("WMT19 synthesis device must be a non-empty string.")
         if self.reference_seconds is not None and (
             isinstance(self.reference_seconds, bool)
             or not isinstance(self.reference_seconds, (int, float))
@@ -96,12 +92,7 @@ class MossSynthesis:
             raise TypeError("WMT19 synthesis filters must contain FilterBinding values.")
 
     def load(self) -> MapStyleABC:
-        """Open the selected paired waveform view.
-
-        Transform coverage remains the complete raw WMT19 universe.  Bound text
-        and speech filters only affect which aligned rows this returned object
-        exposes.
-        """
+        """Open the fixed published waveform prefix visible for this epoch."""
 
         selected = self._selection_factory()
         return self._complete_factory()() if selected is None else selected()
@@ -112,13 +103,13 @@ class MossSynthesis:
         provider = self._provider_factory()
         return self._materializer(provider).status(
             dataset_factory=self.source._dataset_factory(),
-            provider_factory=provider,
         )
 
-    def finalize(
+    def produce(
         self,
         *,
-        devices: str = "auto",
+        device: str = "cpu",
+        snapshot_samples: int | None = None,
         max_shard_samples: int = 100_000,
         batch_size: int = 1,
         commit_samples: int | None = None,
@@ -126,11 +117,11 @@ class MossSynthesis:
         prefetch_factor: int | None = None,
         write_workers: int = 1,
         write_prefetch: int | None = None,
-    ) -> Path:
-        """Fill the complete waveform universe and publish its canonical store."""
+    ) -> MaterializationStatus:
+        """Run the explicit MOSS producer and publish immutable waveform deltas."""
 
         provider = self._provider_factory()
-        result = self._materializer(
+        return self._materializer(
             provider,
             max_shard_samples=max_shard_samples,
             batch_size=batch_size,
@@ -139,16 +130,11 @@ class MossSynthesis:
             prefetch_factor=prefetch_factor,
             write_workers=write_workers,
             write_prefetch=write_prefetch,
-        ).write(
+        ).produce(
             dataset_factory=self.source._dataset_factory(),
             provider_factory=provider,
-            devices=devices,
-        )
-        if isinstance(result, Path):
-            return result
-        raise RuntimeError(
-            "WMT19 MOSS synthesis stopped before publishing the canonical store: "
-            f"{result.completed}/{result.expected} samples complete."
+            device=device,
+            snapshot_samples=snapshot_samples,
         )
 
     def filter(
@@ -232,7 +218,6 @@ class MossSynthesis:
             dataset_id=self.source.split,
             input_id=_wmt19_input_id(dataset_factory),
             provider_factory=provider,
-            device=self.device,
         )
 
     def _provider_factory(self) -> MossProviderFactory:
@@ -303,7 +288,6 @@ class _SynthesisFactory:
     dataset_id: str
     input_id: str
     provider_factory: MossProviderFactory
-    device: str
 
     def __call__(self) -> MapStyleABC:
         from anydataset.store import SampleMaterializer
@@ -321,8 +305,6 @@ class _SynthesisFactory:
         ).open(
             dataset_factory=self.dataset_factory,
             selection_factory=self.selection_factory,
-            provider_factory=self.provider_factory,
-            device=self.device,
         )
 
 

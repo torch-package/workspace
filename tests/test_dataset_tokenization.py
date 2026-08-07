@@ -97,14 +97,14 @@ class _Source:
 
 class _FakeMaterializer:
     instances: list[_FakeMaterializer] = []
-    write_result: Path | MaterializationStatus | None = None
+    produce_result: MaterializationStatus | None = None
 
     def __init__(self, output_dir: str | Path, **kwargs: Any) -> None:
         self.output_dir = Path(output_dir)
         self.kwargs = kwargs
         self.open_kwargs: dict[str, Any] | None = None
         self.status_kwargs: dict[str, Any] | None = None
-        self.write_kwargs: dict[str, Any] | None = None
+        self.produce_kwargs: dict[str, Any] | None = None
         self.instances.append(self)
 
     def open(self, **kwargs: Any) -> object:
@@ -120,11 +120,11 @@ class _FakeMaterializer:
             finalized=False,
         )
 
-    def write(self, **kwargs: Any) -> Path | MaterializationStatus:
-        self.write_kwargs = kwargs
-        if self.write_result is not None:
-            return self.write_result
-        return self.output_dir
+    def produce(self, **kwargs: Any) -> MaterializationStatus:
+        self.produce_kwargs = kwargs
+        if self.produce_result is not None:
+            return self.produce_result
+        return MaterializationStatus(self.output_dir, 9, 9, True)
 
 
 _OPENED = object()
@@ -133,7 +133,7 @@ _OPENED = object()
 @pytest.fixture(autouse=True)
 def _clear_materializers() -> None:
     _FakeMaterializer.instances.clear()
-    _FakeMaterializer.write_result = None
+    _FakeMaterializer.produce_result = None
 
 
 def test_tokenized_view_builds_complete_materializer_contract_lazily(
@@ -144,7 +144,7 @@ def test_tokenized_view_builds_complete_materializer_contract_lazily(
     view = TokenizedView(_Source(binding), "longcat")
     monkeypatch.setattr("anydataset.store.ViewMaterializer", _FakeMaterializer)
 
-    opened = view.load(device="cuda:2")
+    opened = view.load()
 
     assert opened is _OPENED
     materializer = _FakeMaterializer.instances[0]
@@ -162,9 +162,7 @@ def test_tokenized_view_builds_complete_materializer_contract_lazily(
     }
     assert materializer.open_kwargs == {
         "dataset_factory": binding.dataset_factory,
-        "provider_factory": binding.provider_factory,
         "selection_factory": None,
-        "device": "cuda:2",
     }
 
 
@@ -222,7 +220,7 @@ def test_explicit_input_id_validates_ready_store_without_source_or_provider(
         ]
     )
 
-    dataset = cast(Any, view.load(device="cuda:7"))
+    dataset = cast(Any, view.load())
     try:
         assert dataset[0][Role.DEFAULT, Modality.TEXT].views[TextView.TEXT] == "hello"
     finally:
@@ -249,7 +247,7 @@ def test_binding_requires_exactly_one_input_identity(tmp_path: Path) -> None:
         )
 
 
-def test_status_and_finalize_share_binding_and_forward_execution_options(
+def test_status_and_produce_share_binding_and_forward_execution_options(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -258,8 +256,9 @@ def test_status_and_finalize_share_binding_and_forward_execution_options(
     monkeypatch.setattr("anydataset.store.ViewMaterializer", _FakeMaterializer)
 
     status = view.status()
-    output = view.finalize(
-        devices="cuda:0",
+    output = view.produce(
+        device="cuda:0",
+        snapshot_samples=16,
         max_shard_samples=64,
         batch_size=4,
         commit_samples=8,
@@ -270,41 +269,41 @@ def test_status_and_finalize_share_binding_and_forward_execution_options(
     )
 
     assert (status.expected, status.completed, status.finalized) == (9, 4, False)
-    status_materializer, finalize_materializer = _FakeMaterializer.instances
+    status_materializer, produce_materializer = _FakeMaterializer.instances
     assert status_materializer.status_kwargs == {
         "dataset_factory": binding.dataset_factory,
-        "provider_factory": binding.provider_factory,
     }
-    assert finalize_materializer.kwargs["max_shard_samples"] == 64
-    assert finalize_materializer.kwargs["batch_size"] == 4
-    assert finalize_materializer.kwargs["commit_samples"] == 8
-    assert finalize_materializer.kwargs["num_workers"] == 2
-    assert finalize_materializer.kwargs["prefetch_factor"] == 3
-    assert finalize_materializer.kwargs["write_workers"] == 0
-    assert finalize_materializer.kwargs["write_prefetch"] == 5
-    assert finalize_materializer.write_kwargs == {
+    assert produce_materializer.kwargs["max_shard_samples"] == 64
+    assert produce_materializer.kwargs["batch_size"] == 4
+    assert produce_materializer.kwargs["commit_samples"] == 8
+    assert produce_materializer.kwargs["num_workers"] == 2
+    assert produce_materializer.kwargs["prefetch_factor"] == 3
+    assert produce_materializer.kwargs["write_workers"] == 0
+    assert produce_materializer.kwargs["write_prefetch"] == 5
+    assert produce_materializer.produce_kwargs == {
         "dataset_factory": binding.dataset_factory,
         "provider_factory": binding.provider_factory,
-        "devices": "cuda:0",
+        "device": "cuda:0",
+        "snapshot_samples": 16,
     }
-    assert output == binding.output_dir
+    assert output.finalized
 
 
-def test_finalize_reports_incomplete_publication(
+def test_produce_reports_incomplete_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     view = TokenizedView(_Source(_binding(tmp_path)), "longcat")
     monkeypatch.setattr("anydataset.store.ViewMaterializer", _FakeMaterializer)
-    _FakeMaterializer.write_result = MaterializationStatus(
+    _FakeMaterializer.produce_result = MaterializationStatus(
         output_dir=tmp_path / "canonical",
         expected=12,
         completed=7,
         finalized=False,
     )
 
-    with pytest.raises(RuntimeError, match="7/12 samples complete"):
-        view.finalize()
+    status = view.produce()
+    assert (status.completed, status.expected, status.finalized) == (7, 12, False)
 
 
 def test_binding_and_factories_are_frozen_and_pickle_safe(tmp_path: Path) -> None:
@@ -350,8 +349,8 @@ def test_pinned_audio_tokenizer_identity_is_global_lazy_and_pickle_safe(
 def test_pinned_audio_tokenizer_factory_validates_then_wraps_anytrain(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import anytrain.codec as codec_registry
-    from anytrain.codec import AcousticLayout, AudioCodeSchema
+    import anytrain.audio.codec as codec_registry
+    from anytrain.audio.codec import AcousticLayout, AudioCodeSchema
 
     loaded = object()
     monkeypatch.setattr(
@@ -398,7 +397,7 @@ def test_pinned_audio_tokenizer_factory_validates_then_wraps_anytrain(
 def test_pinned_audio_tokenizer_rejects_registry_drift_before_loading(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import anytrain.codec as codec_registry
+    import anytrain.audio.codec as codec_registry
 
     monkeypatch.setattr(
         codec_registry,

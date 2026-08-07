@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -79,8 +78,8 @@ class _TokenView:
         self._events.append("token_status")
         return self._state.status()
 
-    def load(self, *, device: str) -> _Dataset:
-        self._events.append(f"token_load:{device}:{self._state.finalized}")
+    def load(self) -> _Dataset:
+        self._events.append(f"token_load:{self._state.finalized}")
         return _Dataset(
             _token_sample(),
             self._state,
@@ -89,13 +88,13 @@ class _TokenView:
             name="token",
         )
 
-    def finalize(self, **_options: Any) -> Path:
-        self._events.append("token_finalize")
+    def produce(self, **_options: Any) -> MaterializationStatus:
+        self._events.append("token_produce")
         self._state.completed = self._state.expected
         self._state.finalized = True
         self._state.output_dir.mkdir(parents=True, exist_ok=True)
         (self._state.output_dir / ".ready").write_text("ready", encoding="utf-8")
-        return self._state.output_dir
+        return self._state.status()
 
     def _complete(self) -> None:
         self._state.completed = self._state.expected
@@ -121,13 +120,13 @@ class _SpeechView:
             name="speech",
         )
 
-    def finalize(self, **_options: Any) -> Path:
-        self._events.append("speech_finalize")
+    def produce(self, **_options: Any) -> MaterializationStatus:
+        self._events.append("speech_produce")
         self._state.completed = self._state.expected
         self._state.finalized = True
         self._state.output_dir.mkdir(parents=True, exist_ok=True)
         (self._state.output_dir / ".ready").write_text("ready", encoding="utf-8")
-        return self._state.output_dir
+        return self._state.status()
 
     def tokenize(self, tokenizer: str) -> _TokenView:
         assert tokenizer == "longcat"
@@ -151,17 +150,7 @@ class _WMT19:
         return _SpeechView(self._root, self._split, self._events)
 
 
-class _Monitor:
-    def summary(self) -> dict[str, object]:
-        return {"available": False, "reason": "test"}
-
-
-@contextmanager
-def _monitor(*_args: Any, **_kwargs: Any):
-    yield _Monitor()
-
-
-def test_run_probe_covers_online_finalize_and_ready_paths(
+def test_run_probe_covers_producer_and_ready_paths(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -172,20 +161,17 @@ def test_run_probe_covers_online_finalize_and_ready_paths(
         "WMT19",
         lambda split: _WMT19(split, root=root, events=events),
     )
-    monkeypatch.setattr(probe, "gpu_monitor", _monitor)
     config = probe.ProbeConfig(
         root=root,
         report=tmp_path / "reports/summary.json",
         split="train[:2]",
         device="cpu",
-        devices="cpu",
         reference_seconds=None,
         moss_batch_size=1,
         token_batch_size=2,
         commit_samples=2,
         write_workers=1,
         write_prefetch=None,
-        gpu_sample_interval=0,
         access_repeats=2,
         resume=False,
     )
@@ -210,19 +196,15 @@ def test_run_probe_covers_online_finalize_and_ready_paths(
     assert isinstance(stages, list)
     assert [stage["name"] for stage in stages] == [
         "waveform_preflight_status",
-        "waveform_online",
-        "waveform_finalize",
+        "waveform_produce",
         "waveform_ready_access",
         "longcat_preflight_status",
-        "longcat_online",
-        "longcat_finalize",
+        "longcat_produce",
         "longcat_ready_access",
     ]
-    assert events.index("speech_finalize") < events.index("token_load:cpu:False")
-    assert events.count("speech_load:False") == 1
+    assert events.index("speech_produce") < events.index("token_produce")
     assert events.count("speech_load:True") == 1
-    assert events.count("token_load:cpu:False") == 1
-    assert events.count("token_load:cpu:True") == 1
+    assert events.count("token_load:True") == 1
 
 
 def _waveform_sample() -> Sample:

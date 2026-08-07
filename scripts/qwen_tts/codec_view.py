@@ -17,7 +17,7 @@ from anydataset.provider.abc import AudioProvider
 from anydataset.provider.codec import CodecProvider
 from anydataset.store import ViewMaterializer
 from anydataset.types import AudioView, Modality, Role, TextMeta, TextReq, TextView
-from anytrain.codec import SemanticGlobalCodes, load_frame, load_semantic_global
+from anytrain.audio.codec import SemanticGlobalCodes, load_frame, load_semantic_global
 from torch import Tensor, nn
 
 from zhuyin.datasets.qwen_tts_grid import (
@@ -30,7 +30,7 @@ from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.env import context
 
 if TYPE_CHECKING:
-    from anytrain.codec import SemanticGlobalCodec
+    from anytrain.audio.codec import SemanticGlobalCodec
 
 
 @dataclass(frozen=True)

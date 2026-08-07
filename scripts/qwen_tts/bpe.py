@@ -36,7 +36,7 @@ from zhuyin.tokenizers._codec_bpe_artifact import (
 from zhuyin.tokenizers.codec_bpe import codec_bpe_path
 
 if TYPE_CHECKING:
-    from anytrain.tokenizer import CodecBPE
+    from anytrain.audio.bpe import CodecBPE
 
 STATE_FILE = "codec_bpe.json"
 META_FILE = "meta.json"
@@ -100,7 +100,7 @@ def run(config: BPEConfig) -> dict[str, object]:
     if artifact_dir.exists() and config.overwrite:
         shutil.rmtree(artifact_dir)
 
-    from anytrain.tokenizer import CodecBPE
+    from anytrain.audio.bpe import CodecBPE
 
     if (artifact_dir / STATE_FILE).exists():
         bpe = CodecBPE.from_pretrained(artifact_dir)

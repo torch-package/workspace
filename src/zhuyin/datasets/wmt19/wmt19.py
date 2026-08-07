@@ -122,7 +122,6 @@ class WMT19:
         provider: str = "moss",
         *,
         root: str | PathLike[str] | None = None,
-        device: str = "cpu",
         reference_seconds: float | None = None,
     ) -> MossSynthesis:
         """Derive a paired source/target waveform universe.
@@ -138,7 +137,6 @@ class WMT19:
             source=self,
             provider=provider,
             root=root,
-            device=device,
             reference_seconds=reference_seconds,
         )
 

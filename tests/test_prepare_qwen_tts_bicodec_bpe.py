@@ -113,7 +113,7 @@ def test_run_trains_semantic_bpe_under_nested_artifact_path(
             return {"encoded_tokens": 1, "num_sequences": 1}
 
     monkeypatch.setattr(script.qwen_tts, "speaker_grid", fake_speaker_grid)
-    monkeypatch.setattr("anytrain.tokenizer.CodecBPE", FakeBPE)
+    monkeypatch.setattr("anytrain.audio.bpe.CodecBPE", FakeBPE)
     root = tmp_path / "speaker-grid-bicodec"
 
     summary = script.run(config(tmp_path, root=root))

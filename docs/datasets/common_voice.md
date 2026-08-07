@@ -60,29 +60,32 @@ tokens = (
     .filter(token_rule)
 )
 
-with tokens.load(device="cuda:0") as dataset:
+tokens.produce(device="cuda:0", snapshot_samples=1024)
+with tokens.load() as dataset:
     sample = dataset[0]
 ```
 
 `CommonVoice(...).tokenize("longcat")` 使用 AnyTrain 的 native LongCat contract：
 `AudioView.LONGCAT` 的值是包含 `semantic` 和 `acoustic` 的 mapping。末端 token filter 扫描完整
-token universe，但不会改变 token store 的 identity、coverage、`status()` 或 `finalize()`；
+token universe，但不会改变 token store 的 identity、coverage、`status()` 或 producer identity；
 ordered selection intersection 只在返回样本时应用。
 
-`load()` 对整个 tokenizer view 只做一次二选一：
+`load()` 对整个 tokenizer view 只做只读 snapshot open：
 
-1. compatible canonical store 已完整发布时，只打开这个 store；
-2. canonical store 不存在时，从完整 Common Voice source universe 在线生成被访问的 token，
-   并把结果异步写入 private staging fragments。
+1. 旧的 compatible canonical store 作为 sealed 单 store 打开；
+2. snapshot catalog 存在时，打开调用时的 immutable prefix；
+3. 尚未初始化时返回空 logical prefix，不构造 tokenizer 或 writer。
 
 不存在逐 sample 或逐 batch 的物理/在线混合命中。partial staging 不作为数据集读取；在线路径
-每次访问都执行 tokenizer provider，staging sink 只对磁盘持久化去重。生成结果在 provider
-完成后立即返回，只有磁盘写入异步。
+不会执行 tokenizer provider。训练任务在每个 epoch 重新调用 `load()`，即可获得当时 catalog
+记录的 `0..latest snapshot` 固定逻辑前缀；已打开的数据集不会在 epoch 内变长，也不需要先检查
+入口是否更新。
 
-在线数据集持有 writer lock，必须用 context manager 或显式 `close()`；当前限定单进程和
-`DataLoader(num_workers=0)`。默认 `load()` 使用 CPU，训练时应显式传入实际 device。
+只有独立的 `produce()` 任务持有 producer lock、选择 device、加载 tokenizer 并写入 staging。
+consumer 和 producer 只通过相同物理 root 下的 catalog 与 immutable delta stores 通信；consumer
+可正常使用 DataLoader worker，不承担 writer 生命周期。
 
-online 和 canonical 两条路径返回相同 schema：
+snapshot 和 sealed store 两条路径返回相同 schema：
 
 - default audio：`AudioView.LONGCAT`，以及 `AudioMeta.SPEAKER_ID` 和
   `AudioMeta.LABELS`；
@@ -118,7 +121,7 @@ revision: 5c2493c6c68959bd9ad4b06cc3df9292fc1d670f
 schema:   semantic_acoustic
 ```
 
-provider factory 只有在 online/finalize 真正需要生成时才 lazy import AnyTrain、核验 registry
+provider factory 只有在 `produce` 真正需要生成时才 lazy import AnyTrain、核验 registry
 identity 和静态 audio spec，再加载模型。ready store 和 `status` 路径都不加载 tokenizer。
 
 ## Status and publication
@@ -128,18 +131,17 @@ tokenizer workflow 查询覆盖度或补齐并发布：
 
 ```bash
 python -m scripts.common_voice.tokenizer_view status longcat
-python -m scripts.common_voice.tokenizer_view finalize longcat --devices auto
+python -m scripts.common_voice.tokenizer_view produce longcat --device cuda:0
 ```
 
-`status` 是只读操作。`finalize` 对完整 source universe 工作，复用 compatible staging，并只对
-缺失 index 调 provider；只有 coverage 精确等于 `range(len(source))`，且
-identity/schema/provenance 全部一致时才原子发布 ready store。active online writer、损坏或
-不兼容的 canonical/staging state 都直接报错，不会静默 fallback。
+`status` 是只读操作。`produce` 对完整 source universe 工作，复用 compatible staging，并只对
+缺失 index 调 provider；每个 durable delta 原子追加到 catalog。active producer、损坏或不兼容的
+root/state 都直接报错，不会静默 fallback。
 
 location-neutral job wrapper：
 
 ```bash
-jobs/common_voice/tokenizer/longcat.sh --devices auto
+jobs/common_voice/tokenizer/longcat.sh --device cuda:0
 ```
 
 wrapper 只 source `jobs/env.sh` 并调用上述真实 Python 入口；GPU 可见性由调度器或提交命令

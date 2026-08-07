@@ -17,7 +17,7 @@ from zhuyin.env import static_home
 from ._codec_bpe_artifact import DEFAULT_ARTIFACT
 
 if TYPE_CHECKING:
-    from anytrain.tokenizer import CodecBPE
+    from anytrain.audio.bpe import CodecBPE
 
 BPE_CACHE_DIR_ENV = "BPE_CACHE_DIR"
 
@@ -38,7 +38,7 @@ def codec_bpe_path(
 def codec_bpe(path: str | PathLike[str]) -> CodecBPE:
     """Load a prepared codec BPE tokenizer from one artifact path."""
 
-    from anytrain.tokenizer import CodecBPE
+    from anytrain.audio.bpe import CodecBPE
 
     return CodecBPE.from_pretrained(Path(path).expanduser())
 

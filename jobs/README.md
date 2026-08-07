@@ -3,7 +3,7 @@
 `scripts/` contains the location-neutral Python entry points. WMT19 speech uses
 the source-owned `WMT19().synthesize(...).tokenize(...)` chain; the retained
 `scripts.wmt19_tts.dynamic_view` entry only benchmarks that lifecycle. The Qwen
-speaker-grid BiCodec semantic stream uses `scripts.qwen_tts.bpe`. Common Voice tokenizer status/finalize operations use
+speaker-grid BiCodec semantic stream uses `scripts.qwen_tts.bpe`. Common Voice tokenizer status/producer operations use
 `scripts.common_voice.tokenizer_view`. Jobs select subcommands where needed and
 supply concrete launch defaults. `jobs/` contains location-neutral shell
 launchers grouped by logical resource, processing stage, and launch variant.
@@ -64,10 +64,10 @@ The Common Voice wrapper materializes the native AnyTrain LongCat token contract
 selected by `CommonVoice(...).tokenize("longcat")`:
 
 ```bash
-jobs/common_voice/tokenizer/longcat.sh --devices auto
+jobs/common_voice/tokenizer/longcat.sh --device cuda:0
 ```
 
-It calls `scripts.common_voice.tokenizer_view finalize longcat`; use the Python
+It calls `scripts.common_voice.tokenizer_view produce longcat`; use the Python
 entry directly with the `status` subcommand for a read-only coverage check.
 
 The WMT19 dynamic-view performance wrapper exercises the source-owned online
@@ -80,8 +80,8 @@ jobs/wmt19_tts/dynamic/moss_longcat_probe.sh \
 ```
 
 It writes a unique debug-root MOSS waveform store, publishes it, derives and
-publishes the aligned LongCat store, and records online/finalize/ready-access
-timings plus GPU telemetry. Use `--root` for a deliberate isolated run path and
+publishes the aligned LongCat store, and records producer/ready-access
+timings. Use `--root` for a deliberate isolated run path and
 `--resume` only when continuing that exact probe identity.
 
 The synthetic S2ST wrapper runs exactly one factory per process:

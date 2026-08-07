@@ -178,7 +178,7 @@ def test_wmt19_filter_is_immutable_and_owned_by_the_resource() -> None:
     with pytest.raises(FrozenInstanceError):
         filtered.split = "validation"  # type: ignore[misc]
     with pytest.raises(FrozenInstanceError):
-        speech_filtered.device = "cuda:0"  # type: ignore[misc]
+        speech_filtered.provider = "changed"  # type: ignore[misc]
     with pytest.raises(FrozenInstanceError):
         token_filtered.tokenizer = "changed"  # type: ignore[misc]
 
@@ -280,13 +280,13 @@ def test_wmt19_token_input_identity_is_static_and_execution_independent(
     first = (
         wmt19_module.WMT19()
         .filter(rule, labels=True)
-        .synthesize(root=tmp_path / "first", device="cpu")
+        .synthesize(root=tmp_path / "first")
         .filter(rule, labels=True)
         ._tokenization_binding("longcat", root=tmp_path / "tokens-first")
     )
     second = (
         wmt19_module.WMT19()
-        .synthesize(root=tmp_path / "second", device="cuda:7")
+        .synthesize(root=tmp_path / "second")
         ._tokenization_binding("longcat", root=tmp_path / "tokens-second")
     )
 
@@ -377,6 +377,7 @@ def test_source_and_post_synthesis_filters_each_scan_the_complete_universe(
         .filter(speech_rule, labels=True)
     )
 
+    resource.produce(write_workers=0)
     dataset = cast(Any, resource.load())
     try:
         assert [_sample_value(sample) for sample in dataset] == [2]
@@ -411,7 +412,11 @@ def test_tokenization_processes_both_waveforms_preserves_lineage_and_ready_is_la
         "__call__",
         lambda _self, _device: _TokenizerProvider(token_calls),
     )
-    view = wmt19_module.WMT19().synthesize(root=tmp_path / "moss").tokenize("longcat")
+    speech = wmt19_module.WMT19().synthesize(root=tmp_path / "moss")
+    speech.produce(write_workers=0)
+    view = speech.tokenize("longcat")
+    status = view.produce(write_workers=0)
+    assert status.finalized
 
     dataset = cast(Any, view.load())
     try:
@@ -433,8 +438,6 @@ def test_tokenization_processes_both_waveforms_preserves_lineage_and_ready_is_la
         dataset.close()
 
     assert set(token_calls) == {0, 1, 2, 10, 11, 12}
-    assert view.finalize(devices="cpu", write_workers=0) == (tmp_path / "moss/longcat/train")
-
     monkeypatch.setattr(
         synthesis_module.MossProviderFactory,
         "__call__",
@@ -445,7 +448,7 @@ def test_tokenization_processes_both_waveforms_preserves_lineage_and_ready_is_la
         "__call__",
         lambda _self, _device: pytest.fail("ready token store must not load LongCat"),
     )
-    ready = cast(Any, view.load(device="cuda:7"))
+    ready = cast(Any, view.load())
     try:
         assert [ready.sample_id(index) for index in range(3)] == [
             "wmt19-test-0",
@@ -509,6 +512,8 @@ def test_complete_filtered_chain_materializes_every_stage_before_returning_inter
         .tokenize("longcat")
     )
 
+    view.source.produce(write_workers=0)
+    view.produce(write_workers=0)
     dataset = cast(Any, view.load())
     try:
         assert len(dataset) == 1
@@ -577,6 +582,8 @@ def test_token_filter_scans_complete_token_universe_and_only_changes_returned_se
     filtered = unfiltered.filter(token_rule, labels=True)
 
     assert filtered._binding() == unfiltered._binding()
+    unfiltered.source.produce(write_workers=0)
+    unfiltered.produce(write_workers=0)
     dataset = cast(Any, filtered.load())
     try:
         assert len(dataset) == 1

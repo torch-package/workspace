@@ -31,13 +31,13 @@ scripts/
   assets/
     observe.py                   # 逐项访问所有公开资产 loader 并输出结构化状态
   common_voice/
-    tokenizer_view.py            # Common Voice tokenizer status/finalize 入口
+    tokenizer_view.py            # Common Voice tokenizer status/produce 入口
   s2st/
     producer.py                  # 通用 synthetic S2ST translation/TTS producer
   wmt19_tts/
     dynamic_view.py              # WMT19 MOSS/LongCat 在线视图性能 probe
     io.py                        # store 状态和报告 IO
-    telemetry.py                 # 动态视图与 WMT19 filter GPU telemetry
+    telemetry.py                 # WMT19 filter GPU telemetry
   qwen_tts/
     speaker_grid.py              # 独立 Qwen TTS speaker-grid smoke 入口
     wmt19_speaker_grid.py        # WMT19 text × Qwen speaker-grid 物化入口
@@ -191,7 +191,8 @@ from zhuyin.datasets.wmt19 import WMT19
 source = WMT19(split="train")
 speech = source.filter(text_rule).synthesize("moss")
 tokens = speech.filter(speech_rule).tokenize("longcat")
-dataset = tokens.filter(token_rule).load(device="cuda:0")
+tokens.filter(token_rule).produce(device="cuda:0")
+dataset = tokens.filter(token_rule).load()
 ```
 
 `synthesize(root=...)` 的 `root` 表示 `wmt19/moss_tts` 资源族目录；waveform 与 tokenizer
@@ -265,7 +266,7 @@ tokenizer metadata；`resolve` 只检查入口、路径解析及路径存在性�
 链的生命周期和性能检查使用 `scripts.wmt19_tts.dynamic_view`。
 
 Common Voice tokenizer 的覆盖度查询和完整物化统一通过
-`python -m scripts.common_voice.tokenizer_view status|finalize longcat`。脚本直接构造
+`python -m scripts.common_voice.tokenizer_view status|produce longcat`。脚本直接构造
 `CommonVoice(...).tokenize("longcat")`，不另设函数式 source 或 tokenizer 兼容入口。
 
 WMT19 speech 的普通构造和物化直接使用 `WMT19().synthesize(...).tokenize(...)`；
@@ -302,7 +303,7 @@ location profile 只定义路径 prefix 和 marker；共享 Python 环境、cach
 
 Common Voice LongCat tokenizer 使用
 `jobs/common_voice/tokenizer/longcat.sh`，并调用唯一真实入口
-`scripts.common_voice.tokenizer_view finalize longcat`。
+`scripts.common_voice.tokenizer_view produce longcat`。
 
 WMT19 动态 probe 的 `--root` 表示隔离的 `wmt19/moss_tts` 资源族目录；不接受旧
 `wmt19_tts/base` prepared-store root。

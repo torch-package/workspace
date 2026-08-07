@@ -1,17 +1,16 @@
-"""Compose dataset resources with online-materializing audio tokenization.
+"""Compose dataset resources with snapshot-backed audio tokenization.
 
 This private module defines the workspace boundary between dataset-specific
 resources and :class:`anydataset.store.ViewMaterializer`. A source exposes one
 ``_tokenization_binding()`` hook that returns the complete immutable contract
 for one tokenizer. ``TokenizedView`` owns only the logical source and tokenizer
-name; it does not import AnyTrain or construct a model until the materializer
-selects the online path.
+name. Consumer loads are read-only; only an explicit producer operation imports
+AnyTrain, constructs the tokenizer model and publishes immutable snapshots.
 
 Dataset and provider factories stored in a binding must be frozen, top-level,
-picklable callables. This is required by multi-device finalization. A dataset
-returned by ``load()`` owns physical resources: callers must use it as a context
-manager or call ``close()``. In the online case that lifecycle also owns the
-asynchronous staging writer and materializer lock.
+picklable callables. A dataset returned by ``load()`` owns only read resources:
+callers must use it as a context manager or call ``close()``. Producer model,
+writer and lease lifetimes belong exclusively to ``produce()``.
 """
 
 from __future__ import annotations
@@ -59,8 +58,8 @@ class AudioTokenizerSpec:
     """Primitive pinned form of AnyTrain's static audio token contract.
 
     Keeping this descriptor in workspace primitives lets ready canonical reads
-    and status inspection construct bindings without importing AnyTrain. The
-    factory compares every field with ``anytrain.codec.audio_spec()`` before it
+    and consumer loads construct bindings without importing AnyTrain. The
+    factory compares every field with ``anytrain.audio.codec.audio_spec()`` before it
     loads a tokenizer backend.
     """
 
@@ -133,7 +132,8 @@ class PinnedAudioTokenizerFactory:
     The derived ``provider_id`` is global across datasets. It identifies only
     the pinned AnyTrain tokenizer contract and the shared AnyDataset adapter;
     source/filter identity belongs in ``input_id`` and the retained dataset
-    shape belongs in the materializer's output contract.
+    shape belongs in the materializer's output contract. Device placement is a
+    producer concern and is never part of the returned logical view.
     """
 
     preset: str
@@ -179,7 +179,7 @@ class PinnedAudioTokenizerFactory:
         """Validate the pinned registry contract, then load its provider."""
 
         try:
-            from anytrain.codec import (
+            from anytrain.audio.codec import (
                 audio_backend_identity,
                 audio_spec,
                 load_audio_tokenizer,
@@ -225,8 +225,7 @@ class TokenizationBinding:
     ``dataset_id`` is the stable logical store identity, while ``provider_id``
     and the output contract are global provenance. Execution settings such as
     device, batch size and writer concurrency deliberately stay on
-    ``TokenizedView.load()`` or ``TokenizedView.finalize()`` and do not alter the
-    binding identity.
+    ``TokenizedView.produce()`` and do not alter the binding identity.
     """
 
     output_dir: str | Path
@@ -305,20 +304,13 @@ class TokenizedView(Generic[SourceT]):
         if any(not isinstance(binding, FilterBinding) for binding in self.filters):
             raise TypeError("Tokenized view filters must contain FilterBinding values.")
 
-    def load(self, *, device: str = "cpu") -> MapStyleABC:
-        """Open the complete canonical store or tokenize the source online.
-
-        The returned dataset must be used as a context manager or explicitly
-        closed. Online datasets support only single-process access and
-        ``DataLoader(num_workers=0)`` while they own an asynchronous writer.
-        """
+    def load(self) -> MapStyleABC:
+        """Open the fixed published token prefix visible for this epoch."""
 
         binding = self._binding()
         dataset = self._materializer(binding).open(
             dataset_factory=binding.dataset_factory,
-            provider_factory=binding.provider_factory,
             selection_factory=binding.selection_factory,
-            device=device,
         )
         if not self.filters:
             return dataset
@@ -344,18 +336,18 @@ class TokenizedView(Generic[SourceT]):
         return replace(self, filters=self.filters + (bind_filter(rule, labels),))
 
     def status(self) -> MaterializationStatus:
-        """Inspect canonical or staging coverage without loading the tokenizer."""
+        """Inspect the currently published token prefix without loading a model."""
 
         binding = self._binding()
         return self._materializer(binding).status(
             dataset_factory=binding.dataset_factory,
-            provider_factory=binding.provider_factory,
         )
 
-    def finalize(
+    def produce(
         self,
         *,
-        devices: str = "auto",
+        device: str = "cpu",
+        snapshot_samples: int | None = None,
         max_shard_samples: int = 100_000,
         batch_size: int = 1,
         commit_samples: int | None = None,
@@ -363,11 +355,11 @@ class TokenizedView(Generic[SourceT]):
         prefetch_factor: int | None = None,
         write_workers: int = 1,
         write_prefetch: int | None = None,
-    ) -> Path:
-        """Fill missing indexes and atomically publish the canonical store."""
+    ) -> MaterializationStatus:
+        """Run the explicit tokenizer producer and publish immutable deltas."""
 
         binding = self._binding()
-        result = self._materializer(
+        return self._materializer(
             binding,
             max_shard_samples=max_shard_samples,
             batch_size=batch_size,
@@ -376,16 +368,11 @@ class TokenizedView(Generic[SourceT]):
             prefetch_factor=prefetch_factor,
             write_workers=write_workers,
             write_prefetch=write_prefetch,
-        ).write(
+        ).produce(
             dataset_factory=binding.dataset_factory,
             provider_factory=binding.provider_factory,
-            devices=devices,
-        )
-        if isinstance(result, Path):
-            return result
-        raise RuntimeError(
-            f"{self.tokenizer!r} tokenization stopped before publishing the "
-            f"canonical store: {result.completed}/{result.expected} samples complete."
+            device=device,
+            snapshot_samples=snapshot_samples,
         )
 
     def _binding(self) -> TokenizationBinding:

@@ -33,7 +33,7 @@ class _FakeMaterializer:
         self.kwargs = kwargs
         self.open_kwargs: dict[str, Any] | None = None
         self.status_kwargs: dict[str, Any] | None = None
-        self.write_kwargs: dict[str, Any] | None = None
+        self.produce_kwargs: dict[str, Any] | None = None
         self.instances.append(self)
 
     def open(self, **kwargs: Any) -> object:
@@ -49,9 +49,9 @@ class _FakeMaterializer:
             finalized=False,
         )
 
-    def write(self, **kwargs: Any) -> Path:
-        self.write_kwargs = kwargs
-        return self.output_dir
+    def produce(self, **kwargs: Any) -> MaterializationStatus:
+        self.produce_kwargs = kwargs
+        return MaterializationStatus(self.output_dir, 11, 11, True)
 
 
 class _IdentitySource(MapStyleABC):
@@ -80,14 +80,14 @@ class _IdentitySource(MapStyleABC):
 class _WorkflowView:
     def __init__(self, materialization: MaterializationStatus) -> None:
         self.materialization = materialization
-        self.finalize_kwargs: dict[str, Any] | None = None
+        self.produce_kwargs: dict[str, Any] | None = None
 
     def status(self) -> MaterializationStatus:
         return self.materialization
 
-    def finalize(self, **kwargs: Any) -> Path:
-        self.finalize_kwargs = kwargs
-        return self.materialization.output_dir
+    def produce(self, **kwargs: Any) -> MaterializationStatus:
+        self.produce_kwargs = kwargs
+        return self.materialization
 
 
 _OPENED = object()
@@ -113,7 +113,7 @@ def test_tokenize_builds_native_materializer_contract_lazily(
         lambda _self: pytest.fail("source factory must stay lazy"),
     )
 
-    opened = CommonVoice().tokenize("longcat").load(device="cuda:2")
+    opened = CommonVoice().tokenize("longcat").load()
 
     assert opened is _OPENED
     materializer = _FakeMaterializer.instances[0]
@@ -146,9 +146,7 @@ def test_tokenize_builds_native_materializer_contract_lazily(
         ),
     }
     assert materializer.open_kwargs is not None
-    assert materializer.open_kwargs["provider_factory"] == LONGCAT
     assert materializer.open_kwargs["selection_factory"] is None
-    assert materializer.open_kwargs["device"] == "cuda:2"
 
 
 def test_custom_tokenizer_roots_use_isolated_staging_slots(
@@ -229,7 +227,7 @@ def test_tokenization_rejects_filter_without_stable_identity() -> None:
         CommonVoice().filter(rule).tokenize("longcat").status()
 
 
-def test_status_and_finalize_use_tokenized_view_contract(
+def test_status_and_produce_use_tokenized_view_contract(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -241,22 +239,22 @@ def test_status_and_finalize_use_tokenized_view_contract(
     )
 
     status = view.status()
-    output = view.finalize(
-        devices="cuda:0",
+    output = view.produce(
+        device="cuda:0",
         batch_size=4,
         commit_samples=8,
         write_workers=0,
     )
 
     assert status.completed == 3
-    status_materializer, finalize_materializer = _FakeMaterializer.instances
+    status_materializer, produce_materializer = _FakeMaterializer.instances
     assert status_materializer.status_kwargs is not None
-    assert finalize_materializer.kwargs["batch_size"] == 4
-    assert finalize_materializer.kwargs["commit_samples"] == 8
-    assert finalize_materializer.kwargs["write_workers"] == 0
-    assert finalize_materializer.write_kwargs is not None
-    assert finalize_materializer.write_kwargs["devices"] == "cuda:0"
-    assert output == tmp_path / "canonical"
+    assert produce_materializer.kwargs["batch_size"] == 4
+    assert produce_materializer.kwargs["commit_samples"] == 8
+    assert produce_materializer.kwargs["write_workers"] == 0
+    assert produce_materializer.produce_kwargs is not None
+    assert produce_materializer.produce_kwargs["device"] == "cuda:0"
+    assert output.finalized
 
 
 def test_tokenizer_view_cli_status_is_model_lazy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -284,13 +282,13 @@ def test_tokenizer_view_cli_status_is_model_lazy(monkeypatch: pytest.MonkeyPatch
         "completed": 4,
         "finalized": False,
     }
-    assert view.finalize_kwargs is None
+    assert view.produce_kwargs is None
 
 
 def test_longcat_job_calls_tokenizer_entry_and_preserves_arguments() -> None:
     script = Path("jobs/common_voice/tokenizer/longcat.sh").read_text(encoding="utf-8")
 
-    assert "-m scripts.common_voice.tokenizer_view finalize longcat" in script
+    assert "-m scripts.common_voice.tokenizer_view produce longcat" in script
     assert '"$@"' in script
 
 

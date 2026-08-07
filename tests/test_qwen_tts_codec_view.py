@@ -7,7 +7,7 @@ from typing import cast
 import pytest
 import torch
 from anydataset.types import AudioView, Modality, Role, TextMeta, TextView
-from anytrain.codec import SemanticGlobalCodec, SemanticGlobalCodes
+from anytrain.audio.codec import SemanticGlobalCodec, SemanticGlobalCodes
 
 from scripts.qwen_tts import codec_view as script
 from zhuyin.datasets.qwen_tts_grid import (
