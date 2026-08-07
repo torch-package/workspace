@@ -151,6 +151,52 @@ def test_generate_exposes_only_translation_and_tts_factories(tmp_path: Path) -> 
     assert "codec" not in generation.factories
 
 
+def test_generate_keeps_factory_placement_options_and_profiles_independent(
+    tmp_path: Path,
+) -> None:
+    resource = s2st.source(root=tmp_path)
+
+    generation = resource.generate(
+        translation=s2st.FactorySpec(
+            devices=("0", "1"),
+            options={"batch_size": 16},
+        ),
+        tts=s2st.FactorySpec(
+            devices=("2", "3"),
+            options={"max_new_tokens": 96, "temperature": 0.7},
+        ),
+    )
+
+    translation = generation.factories["translation"]
+    tts = generation.factories["tts"]
+    assert translation.spec.devices == ("0", "1")
+    assert tts.spec.devices == ("2", "3")
+    assert translation.environment["CUDA_VISIBLE_DEVICES"] == "0,1"
+    assert tts.environment["CUDA_VISIBLE_DEVICES"] == "2,3"
+    assert json.loads(translation.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
+        "batch_size": 16
+    }
+    assert json.loads(tts.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
+        "max_new_tokens": 96,
+        "temperature": 0.7,
+    }
+    assert translation.environment["S2ST_PROFILE_PATH"] == str(
+        tmp_path / "profiles" / "translation.jsonl"
+    )
+    assert tts.environment["S2ST_PROFILE_PATH"] == str(
+        tmp_path / "profiles" / "tts.jsonl"
+    )
+
+
+def test_factory_spec_rejects_invalid_placement_or_options() -> None:
+    with pytest.raises(ValueError, match="unique"):
+        s2st.FactorySpec(devices=("0", "0"))
+    with pytest.raises(ValueError, match="must not be empty"):
+        s2st.FactorySpec(devices=("",))
+    with pytest.raises(TypeError, match="JSON serializable"):
+        s2st.FactorySpec(options={"bad": object()})
+
+
 def test_toy_uses_all_slots_and_keeps_one_speaker_per_family(tmp_path: Path) -> None:
     resource = s2st.source(
         root=tmp_path,

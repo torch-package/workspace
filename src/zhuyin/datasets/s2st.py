@@ -9,7 +9,7 @@ The public :func:`source` entrance unifies three capabilities:
 * :meth:`Source.status` reports the currently published snapshots without loading
   translation or TTS models.
 * :meth:`Source.generate` describes the workspace-owned translation and TTS
-  factories without choosing devices or exposing their dependency graph.
+  factories with independent device groups, options and performance profiles.
 * :meth:`Source.toy` returns deterministic waveform samples with the same
   logical pair view for real-model performance probes.
 
@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from os import PathLike
 from pathlib import Path
 from types import MappingProxyType
@@ -203,11 +203,35 @@ class DatasetSource:
 
 
 @dataclass(frozen=True)
+class FactorySpec:
+    """Independent placement and execution options for one factory."""
+
+    devices: tuple[str, ...] = ()
+    options: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.devices, tuple):
+            raise TypeError("factory devices must be a tuple of strings.")
+        names: set[str] = set()
+        for device in self.devices:
+            _name("factory device", device)
+            if device in names:
+                raise ValueError(f"factory devices must be unique: {device!r}.")
+            names.add(device)
+        if not isinstance(self.options, Mapping):
+            raise TypeError("factory options must be a mapping.")
+        for name, value in self.options.items():
+            _name("factory option", name)
+            _json_value(value, f"factory option {name!r}")
+
+
+@dataclass(frozen=True)
 class Factory:
     """One independently placeable generation factory."""
 
     command: tuple[str, ...]
     environment: Mapping[str, str]
+    spec: FactorySpec = field(default_factory=FactorySpec)
 
     def __post_init__(self) -> None:
         if not self.command or any(not isinstance(value, str) or not value for value in self.command):
@@ -220,9 +244,35 @@ class Factory:
                 raise TypeError("factory environment values must be strings.")
 
 
+def _factory(
+    *,
+    command: tuple[str, ...],
+    environment: Mapping[str, str],
+    spec: FactorySpec,
+    profile_root: Path,
+) -> Factory:
+    values = dict(environment)
+    if spec.devices:
+        values["CUDA_VISIBLE_DEVICES"] = ",".join(spec.devices)
+    if spec.options:
+        values["S2ST_FACTORY_OPTIONS_JSON"] = json.dumps(
+            dict(spec.options),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+    values["S2ST_PROFILE_PATH"] = str(
+        profile_root / f"{environment['S2ST_FACTORY']}.jsonl"
+    )
+    return Factory(
+        command=command,
+        environment=MappingProxyType(values),
+        spec=spec,
+    )
+
+
 @dataclass(frozen=True)
 class Generation:
-    """Workspace producer descriptors; device assignment stays downstream."""
+    """Workspace producer descriptors with independently placeable factories."""
 
     lineage_id: str
     factories: Mapping[str, Factory]
@@ -300,7 +350,19 @@ class Source:
     def toy(self) -> Toy:
         return Toy(self)
 
-    def generate(self) -> Generation:
+    def generate(
+        self,
+        *,
+        translation: FactorySpec | None = None,
+        tts: FactorySpec | None = None,
+    ) -> Generation:
+        """Describe independently configured translation and TTS producers.
+
+        Device identifiers are intentionally opaque to workspace. They are
+        copied into each factory's launch environment and interpreted by the
+        selected runtime as ``CUDA_VISIBLE_DEVICES`` values.
+        """
+
         payload = json.dumps(
             self._generation_payload(),
             sort_keys=True,
@@ -311,10 +373,20 @@ class Source:
             "S2ST_CONFIG_JSON": payload,
         }
         command = _workspace_root() / "jobs/s2st/producer.sh"
+        specs = {
+            "translation": (
+                FactorySpec(options={"batch_size": 8})
+                if translation is None
+                else translation
+            ),
+            "tts": FactorySpec() if tts is None else tts,
+        }
         factories = {
-            name: Factory(
+            name: _factory(
                 command=(str(command), name),
                 environment=MappingProxyType({**base, "S2ST_FACTORY": name}),
+                spec=specs[name],
+                profile_root=self.root / "profiles",
             )
             for name in ("translation", "tts")
         }
@@ -809,6 +881,7 @@ __all__ = [
     "DEFAULT_TTS",
     "DatasetSource",
     "Factory",
+    "FactorySpec",
     "Generation",
     "Source",
     "Toy",

@@ -8,7 +8,7 @@ append-only declaration revisions. The lineage is not tied to WMT19 or any
 other physical dataset. WMT19 is only one possible monolingual text source.
 
 ```python
-from zhuyin.datasets.s2st import source
+from zhuyin.datasets.s2st import FactorySpec, source
 
 resource = source(
     languages={
@@ -105,15 +105,37 @@ materialization workflow.
 
 `generate()` is a pure descriptor. It exposes exactly two factory names,
 `translation` and `tts`; their dependency order remains workspace-owned code.
-The descriptor does not allocate devices for the consuming runtime, require a
-fixed card count, publish codec stages, or expose a dependency graph. A
-downstream training project may assign one or more devices to either factory;
-each process loads one model replica per visible device.
+Each factory accepts its own `FactorySpec`, so device groups and inference
+options are independent:
+
+```python
+generation = resource.generate(
+    translation=FactorySpec(devices=("0",), options={"batch_size": 16}),
+    tts=FactorySpec(
+        devices=("1", "2", "3"),
+        options={"max_new_tokens": 96, "temperature": 0.7},
+    ),
+)
+```
+
+The device ids are copied to `CUDA_VISIBLE_DEVICES`; each process loads one
+model replica per visible device. Translation currently accepts only
+`batch_size`; TTS accepts `max_new_tokens`, `temperature`, `top_p`, `seed` and
+JSON-serializable `extra`. Unsupported options fail before model loading.
+The descriptor does not publish codec stages or expose a dependency graph.
 Each factory command executes one bounded step, publishes at most one
 incremental snapshot, and exits. A scheduler that intends to advance more
 revisions starts the command again explicitly; there is no polling or background
 producer loop. Dataset refresh is a synchronous catalog check at a consumer
 planning boundary, not a long-running service.
+
+Every producer invocation appends one JSONL record to
+`<root>/profiles/{translation,tts}.jsonl`. Records include physical and
+process-local device ids, factory options,
+model-load and stage durations, action and snapshot counts, pairs per second,
+peak allocated bytes per physical device, and failure details. Use these
+records to choose the translation/TTS device ratio; do not infer that ratio
+from model parameter counts alone.
 
 `toy()` builds deterministic waveform pairs without loading translation or TTS
 models. It is used only when no first snapshot exists and the run has a single

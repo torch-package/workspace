@@ -229,6 +229,8 @@ class _TTSCall:
     language: str | None
     language_set: bool
     seed_set: bool
+    max_new_tokens: int | None
+    temperature: float | None
     reference: bool
 
 
@@ -256,6 +258,8 @@ class _RecordingTTS:
         fields = cast(frozenset[str], getattr(options, "_set_fields", frozenset()))
         speaker = getattr(options, "speaker", None)
         language = getattr(options, "language", None)
+        max_new_tokens = getattr(options, "max_new_tokens", None)
+        temperature = getattr(options, "temperature", None)
         assert speaker is None or isinstance(speaker, str)
         assert language is None or isinstance(language, str)
         call = _TTSCall(
@@ -264,6 +268,8 @@ class _RecordingTTS:
             language=language,
             language_set="language" in fields,
             seed_set="seed" in fields,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
             reference=kwargs.get("reference_audio") is not None,
         )
         self.calls.append(call)
@@ -723,6 +729,35 @@ def test_qwen_generation_uses_model_language_names_without_seed(
     assert all(not call.seed_set for call in tts.calls)
 
 
+def test_tts_factory_options_apply_to_source_and_target_synthesis(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(s2st.wmt19, "load", lambda **_kwargs: _WMT19Rows(1))
+    resource = s2st.source(root=tmp_path, initial_sources=1, interval_sources=1)
+    environment = resource.generate(
+        tts=s2st.FactorySpec(
+            devices=("0",),
+            options={"max_new_tokens": 96, "temperature": 0.7},
+        )
+    ).factories["tts"].environment
+    config = config_from_environment(
+        environment,
+        tts_options=json.loads(environment["S2ST_FACTORY_OPTIONS_JSON"]),
+    )
+    controller = GenerationController(config)
+    translation = controller.translation_once((FakeTranslator(),))
+    assert translation.action is StepAction.PUBLISHED
+    backend = _RecordingTTS()
+
+    synthesized = controller.tts_once((backend,))
+
+    assert synthesized.action is StepAction.PUBLISHED
+    assert len(backend.calls) == 2
+    assert all(call.max_new_tokens == 96 for call in backend.calls)
+    assert all(call.temperature == 0.7 for call in backend.calls)
+
+
 @pytest.mark.parametrize(
     ("profile", "message"),
     [
@@ -979,8 +1014,9 @@ def test_producer_uses_one_replica_per_visible_device_and_forwards_batch_size(
         environment={
             "S2ST_FACTORY": "translation",
             "CUDA_VISIBLE_DEVICES": "7,3,9",
+            "S2ST_FACTORY_OPTIONS_JSON": json.dumps({"batch_size": 2}),
+            "S2ST_PROFILE_PATH": str(tmp_path / "translation-profile.jsonl"),
         },
-        batch_size=2,
     )
 
     assert result == 0
@@ -992,6 +1028,51 @@ def test_producer_uses_one_replica_per_visible_device_and_forwards_batch_size(
     assert all(backend.calls for backend in backends)
     assert sum(len(call.texts) for backend in backends for call in backend.calls) == 5
     assert all(len(call.texts) <= 2 for backend in backends for call in backend.calls)
+    profile = json.loads((tmp_path / "translation-profile.jsonl").read_text())
+    assert profile["status"] == "completed"
+    assert profile["action"] == "published"
+    assert profile["devices"] == ["7", "3", "9"]
+    assert profile["local_devices"] == ["cuda:0", "cuda:1", "cuda:2"]
+    assert profile["options"] == {"batch_size": 2}
+    assert profile["added_pairs"] == 5
+    assert profile["pairs_per_second"] > 0
+
+
+def test_producer_profiles_backend_load_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=1),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=1,
+    )
+    profile_path = tmp_path / "failed-profile.jsonl"
+    monkeypatch.setattr(producer, "config_from_environment", lambda _environment: config)
+
+    def failed_load(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("model load failed")
+
+    monkeypatch.setattr(producer, "load_backends", failed_load)
+
+    with pytest.raises(RuntimeError, match="model load failed"):
+        producer.run(
+            "translation",
+            environment={
+                "S2ST_FACTORY": "translation",
+                "CUDA_VISIBLE_DEVICES": "4",
+                "S2ST_PROFILE_PATH": str(profile_path),
+            },
+        )
+
+    profile = json.loads(profile_path.read_text())
+    assert profile["status"] == "failed"
+    assert profile["devices"] == ["4"]
+    assert profile["local_devices"] == ["cuda:0"]
+    assert profile["load_elapsed_seconds"] >= 0
+    assert profile["step_elapsed_seconds"] is None
+    assert profile["error"] == "RuntimeError: model load failed"
 
 
 @pytest.mark.parametrize(
@@ -1058,6 +1139,23 @@ def test_producer_requires_explicit_visible_devices(visible: str | None) -> None
     environment = {} if visible is None else {"CUDA_VISIBLE_DEVICES": visible}
     with pytest.raises(RuntimeError, match="explicit non-empty CUDA_VISIBLE_DEVICES"):
         producer.replica_devices(environment)
+
+
+def test_producer_rejects_factory_specific_unknown_options() -> None:
+    with pytest.raises(ValueError, match="unsupported translation factory options"):
+        producer._batch_size("translation", {"temperature": 0.7}, None)
+    with pytest.raises(ValueError, match="do not support batch_size"):
+        producer._batch_size("tts", {"batch_size": 2}, None)
+
+
+def test_tts_factory_option_validation_is_explicit(tmp_path: Path) -> None:
+    resource = s2st.source(root=tmp_path)
+    environment = resource.generate().factories["translation"].environment
+
+    with pytest.raises(ValueError, match="unsupported TTS factory options"):
+        config_from_environment(environment, tts_options={"batch_size": 2})
+    with pytest.raises(ValueError, match="temperature must be positive"):
+        config_from_environment(environment, tts_options={"temperature": 0})
 
 
 def _config(

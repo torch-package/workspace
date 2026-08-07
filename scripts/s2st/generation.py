@@ -24,10 +24,10 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import auto
 from pathlib import Path
-from typing import Protocol, TypeVar, cast
+from typing import Any, Protocol, TypeVar, cast
 
 import torch
 from anydataset.cache import FileLock
@@ -123,6 +123,7 @@ class GenerationConfig:
     dataset: S2STConfig
     translator: Mapping[str, object]
     tts: Mapping[str, object]
+    tts_options: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.root, Path) or not self.root.is_absolute():
@@ -133,6 +134,7 @@ class GenerationConfig:
         _profile("tts", self.tts)
         _language_names("translator", self.translator, allow_none=False)
         _language_names("TTS", self.tts, allow_none=True)
+        _tts_options(self.tts_options)
 
     @classmethod
     def from_resource(
@@ -141,6 +143,7 @@ class GenerationConfig:
         *,
         translator: Mapping[str, object],
         tts: Mapping[str, object],
+        tts_options: Mapping[str, object] | None = None,
     ) -> GenerationConfig:
         if not isinstance(resource, Source):
             raise TypeError("resource must be a zhuyin.datasets.s2st.Source.")
@@ -149,6 +152,7 @@ class GenerationConfig:
             dataset=resource.config,
             translator=dict(translator),
             tts=dict(tts),
+            tts_options={} if tts_options is None else dict(tts_options),
         )
 
     @property
@@ -189,7 +193,7 @@ class GenerationConfig:
         elif stage is S2STStage.TRANSLATION:
             value = self.translator
         elif stage is S2STStage.TTS:
-            value = self.tts
+            value = {"profile": self.tts, "options": self.tts_options}
         else:
             raise ValueError(f"unsupported S2ST stage: {stage}.")
         return _digest_json(value)
@@ -678,6 +682,7 @@ class GenerationController:
                     self.config.provider_id(S2STStage.TTS),
                     values,
                 ),
+                options=self.config.tts_options,
                 work=work,
             )
             samples = work.dataset(len(parent.records))
@@ -1195,7 +1200,11 @@ class FakeTTS:
         )
 
 
-def config_from_environment(environment: Mapping[str, str]) -> GenerationConfig:
+def config_from_environment(
+    environment: Mapping[str, str],
+    *,
+    tts_options: Mapping[str, object] | None = None,
+) -> GenerationConfig:
     """Resolve the generation resource from ``S2ST_ROOT`` and JSON payload."""
 
     root = Path(_required(environment, "S2ST_ROOT")).expanduser().resolve()
@@ -1289,6 +1298,7 @@ def config_from_environment(environment: Mapping[str, str]) -> GenerationConfig:
         resource,
         translator=translator,
         tts=tts,
+        tts_options=tts_options,
     )
 
 
@@ -1343,6 +1353,7 @@ def _synthesize(
     root: Path,
     publisher: CatalogPublisher,
     provider_id: str,
+    options: Mapping[str, object],
     work: _StageWork,
 ) -> None:
     pending = work.pending(len(records))
@@ -1381,6 +1392,7 @@ def _synthesize(
                     require_historical=(
                         (record.source_slot, record.source_row) not in new_source_keys
                     ),
+                    options=options,
                 )
                 target_audio = _synthesize_audio(
                     backend,
@@ -1389,6 +1401,7 @@ def _synthesize(
                     language=record.target_language,
                     speaker=record.speaker_id,
                     reference=None,
+                    options=options,
                 )
             else:
                 source_key = (record.source_slot, record.source_row)
@@ -1407,6 +1420,7 @@ def _synthesize(
                     language=record.target_language,
                     speaker=None,
                     reference=source_audio,
+                    options=options,
                 )
             sample[(Role.SOURCE, Modality.AUDIO)] = source_audio
             sample[(Role.TARGET, Modality.AUDIO)] = target_audio
@@ -1459,23 +1473,22 @@ def _synthesize_audio(
     language: str,
     speaker: str | None,
     reference: AudioItem | None,
+    options: Mapping[str, object],
 ) -> AudioItem:
     from anytrain.tts import TTSOptions, WaveformReference
 
     language_name = config.tts_language(language)
-    if speaker is None:
-        options = TTSOptions() if language_name is None else TTSOptions(language=language_name)
-    else:
-        options = (
-            TTSOptions(speaker=speaker)
-            if language_name is None
-            else TTSOptions(speaker=speaker, language=language_name)
-        )
+    values = dict(options)
+    if speaker is not None:
+        values["speaker"] = speaker
+    if language_name is not None:
+        values["language"] = language_name
+    resolved = cast(Any, TTSOptions)(**values)
     kwargs: dict[str, object] = {}
     if reference is not None:
         waveform, sample_rate = _waveform(reference)
         kwargs["reference_audio"] = WaveformReference(waveform, sample_rate)
-    output = backend.synthesize(text, options, **kwargs)
+    output = backend.synthesize(text, resolved, **kwargs)
     if isinstance(output, Sequence):
         raise TypeError("single-text TTS synthesis must return one TTSOutput.")
     waveform = getattr(output, "waveform", None)
@@ -1507,6 +1520,7 @@ def _speaker_source_audio(
     text: str,
     historical: AudioItem | None,
     require_historical: bool,
+    options: Mapping[str, object],
 ) -> AudioItem:
     if record.speaker_id is None:
         raise ValueError("speaker source audio requires speaker_id.")
@@ -1549,6 +1563,7 @@ def _speaker_source_audio(
             language=record.source_language,
             speaker=record.speaker_id,
             reference=None,
+            options=options,
         )
         _write_source_audio(directory, identity, audio)
         return audio
@@ -1874,8 +1889,45 @@ def _required(environment: Mapping[str, str], name: str) -> str:
 
 
 def _profile(name: str, value: Mapping[str, object]) -> Mapping[str, object]:
-    for field in ("name", "model", "revision", "runtime"):
-        _string(value.get(field), f"{name} {field}")
+    for profile_field in ("name", "model", "revision", "runtime"):
+        _string(value.get(profile_field), f"{name} {profile_field}")
+    return value
+
+
+_TTS_FACTORY_OPTION_KEYS = frozenset(
+    ("max_new_tokens", "temperature", "top_p", "seed", "extra")
+)
+
+
+def _tts_options(value: Mapping[str, object]) -> Mapping[str, object]:
+    if not isinstance(value, Mapping):
+        raise TypeError("TTS factory options must be a mapping.")
+    unknown = set(value) - _TTS_FACTORY_OPTION_KEYS
+    if unknown:
+        names = ", ".join(sorted(unknown))
+        raise ValueError(f"unsupported TTS factory options: {names}.")
+    if "max_new_tokens" in value:
+        _integer(value["max_new_tokens"], "TTS max_new_tokens", minimum=1)
+    if "temperature" in value:
+        temperature = value["temperature"]
+        if isinstance(temperature, bool) or not isinstance(temperature, (int, float)):
+            raise TypeError("TTS temperature must be numeric.")
+        if temperature <= 0:
+            raise ValueError("TTS temperature must be positive.")
+    if "top_p" in value:
+        top_p = value["top_p"]
+        if isinstance(top_p, bool) or not isinstance(top_p, (int, float)):
+            raise TypeError("TTS top_p must be numeric.")
+        if not 0 < top_p <= 1:
+            raise ValueError("TTS top_p must be in (0, 1].")
+    if "seed" in value:
+        _integer(value["seed"], "TTS seed", minimum=0)
+    if "extra" in value:
+        extra = _mapping(value["extra"], "TTS extra")
+        try:
+            json.dumps(extra, sort_keys=True)
+        except (TypeError, ValueError) as error:
+            raise TypeError("TTS extra must be JSON serializable.") from error
     return value
 
 

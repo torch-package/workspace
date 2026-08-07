@@ -84,11 +84,15 @@ publishes the aligned LongCat store, and records producer/ready-access
 timings. Use `--root` for a deliberate isolated run path and
 `--resume` only when continuing that exact probe identity.
 
-The synthetic S2ST wrapper runs exactly one factory per process:
+The synthetic S2ST wrapper runs exactly one factory per process. Keep device
+groups and factory options separate, then compare the profile files before
+choosing a production ratio:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 jobs/s2st/producer.sh translation --batch-size 8
-CUDA_VISIBLE_DEVICES=1,2 jobs/s2st/producer.sh tts
+S2ST_FACTORY_OPTIONS_JSON='{"batch_size":16}' \
+CUDA_VISIBLE_DEVICES=0 jobs/s2st/producer.sh translation
+S2ST_FACTORY_OPTIONS_JSON='{"max_new_tokens":96,"temperature":0.7}' \
+CUDA_VISIBLE_DEVICES=1,2,3 jobs/s2st/producer.sh tts
 ```
 
 Each visible device becomes one replica, so a consuming project can change the
@@ -98,7 +102,10 @@ falls back to `WORKSPACE_PYTHON`; this keeps model-specific environments
 separate without exposing them in the dataset declaration. Factory order and
 exact upstream snapshots are enforced by workspace code. The wrapper does not
 allocate the remaining visible devices or run codec: final S2ST snapshots
-contain waveforms.
+contain waveforms. Each invocation appends performance data to
+`<S2ST_ROOT>/profiles/translation.jsonl` or `tts.jsonl`, including physical
+and local devices, load/stage timings, pairs/sec, peak allocated memory and
+failure details.
 
 All workspace jobs source this single `workspace/jobs/env.sh` entry. It owns the
 shared workspace runtime, location roots, and cache defaults. Project-specific
