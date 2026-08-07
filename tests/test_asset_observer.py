@@ -30,19 +30,18 @@ def _probe(entry: str = "asset") -> observer.AssetProbe:
 def test_asset_registry_is_complete_and_stable() -> None:
     from zhuyin.datasets.wmt19 import qwen_tts
 
-    leaves = observer._ASSETS.leaves()
-    names = tuple(asset.name for asset in leaves)
-    qwen_codecs = tuple(f"datasets/wmt19/qwen_tts/codec/{codec.value}" for codec in qwen_tts.Codec)
+    assets = observer._ASSETS.assets()
+    names = tuple(asset.name for asset in assets)
+    qwen_views = tuple(f"datasets/wmt19/qwen_tts/{codec.value}" for codec in qwen_tts.Codec)
 
     assert names == (
         "datasets/common_voice",
-        "datasets/aut/prepared",
-        "datasets/wmt19/qwen_tts/waveform",
-        *qwen_codecs,
+        "datasets/wmt19/qwen_tts",
+        *qwen_views,
         "tokenizers/codec_bpe/longcat",
     )
     assert len(names) == len(set(names))
-    assert len(observer._ASSETS.select("datasets")) == 5
+    assert len(observer._ASSETS.select("datasets")) == 1 + 1 + len(qwen_tts.Codec)
     assert tuple(asset.name for asset in observer._ASSETS.select("tokenizers")) == (
         "tokenizers/codec_bpe/longcat",
     )
@@ -56,28 +55,37 @@ def test_asset_registry_walks_namespaces_in_stable_dfs_order() -> None:
     registry.group("tokenizers").asset("b", _probe("third"))
     branch.asset("first", _probe("first"))
 
-    assert tuple(item.name for item in registry.leaves()) == (
+    assert tuple(item.name for item in registry.assets()) == (
         "datasets/a/second",
         "datasets/a/first",
         "tokenizers/b",
     )
 
 
-def test_asset_registry_rejects_duplicate_and_conflicting_leaf_paths() -> None:
+def test_asset_registry_supports_assets_with_derived_children() -> None:
     registry = observer.AssetRegistry()
     datasets = registry.group("datasets")
-    datasets.asset("a", _probe("first"))
+    asset = datasets.group("a")
+    asset.define(_probe("base"))
+    asset.asset("view", _probe("view"))
 
-    with pytest.raises(ValueError, match="duplicate asset leaf"):
+    assert tuple(item.name for item in registry.assets()) == (
+        "datasets/a",
+        "datasets/a/view",
+    )
+    with pytest.raises(ValueError, match="duplicate asset path"):
+        asset.define(_probe("duplicate"))
+    with pytest.raises(ValueError, match="duplicate asset path"):
         datasets.asset("a", _probe("duplicate"))
-    with pytest.raises(ValueError, match="asset leaf"):
-        datasets.group("a")
 
     reverse = observer.AssetRegistry()
     reverse_datasets = reverse.group("datasets")
     reverse_datasets.group("a").asset("child", _probe("child"))
-    with pytest.raises(ValueError, match="existing namespace"):
-        reverse_datasets.asset("a", _probe("parent"))
+    reverse_datasets.asset("a", _probe("parent"))
+    assert tuple(item.name for item in reverse.assets()) == (
+        "datasets/a",
+        "datasets/a/child",
+    )
 
 
 def test_asset_registry_selects_branches_and_deduplicates_overlaps() -> None:
@@ -406,8 +414,7 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
 
     report = observer.observe(
         selectors=(
-            "datasets/aut/prepared",
-            "datasets/wmt19/qwen_tts/codec/longcat",
+            "datasets/wmt19/qwen_tts/longcat",
             "tokenizers/codec_bpe/longcat",
         ),
         level="resolve",
@@ -415,12 +422,7 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
 
     assets = {asset["name"]: asset for asset in _assets(report)}
     assert all(asset["status"] == "missing" for asset in assets.values())
-    assert assets["datasets/aut/prepared"]["path"] == str(
-        tmp_path
-        / "static/datasets/prepared_aut/wmt19_tts/qwen2_5-omni-7b"
-        / "ae9e1690543ffd5c0221dc27f79834d0294cba00/train"
-    )
-    assert assets["datasets/wmt19/qwen_tts/codec/longcat"]["path"] == str(
+    assert assets["datasets/wmt19/qwen_tts/longcat"]["path"] == str(
         tmp_path / "static/datasets/wmt19_qwen_tts_speaker_grid_longcat/train_0_10000"
     )
     assert assets["tokenizers/codec_bpe/longcat"]["path"] == str(

@@ -1,8 +1,9 @@
 """Observe every public workspace asset through its real loading entrance.
 
-The registry stores assets in a namespace tree.  Every leaf owns one
-:class:`AssetProbe`; dataset and tokenizer entrances are opened independently
-so one unavailable asset does not hide the state of the others.
+The registry stores assets in a namespace tree. A node may own an
+:class:`AssetProbe` and additional derived-view children; dataset and tokenizer
+entrances are opened independently so one unavailable asset does not hide the
+state of the others.
 """
 
 from __future__ import annotations
@@ -52,7 +53,7 @@ class RegisteredAsset(NamedTuple):
 
 
 class AssetNode:
-    """One namespace node; only leaves may carry a probe."""
+    """One logical asset node which may also own derived-view children."""
 
     def __init__(self, path: tuple[str, ...] = ()) -> None:
         self.path = path
@@ -63,17 +64,21 @@ class AssetNode:
         """Return or create a namespace child."""
 
         segment = _asset_segment(segment)
-        if self.probe is not None:
-            raise ValueError(f"namespace {_render_path(self.path)!r} is already an asset leaf.")
         child = self.children.get(segment)
         if child is None:
             child = AssetNode((*self.path, segment))
             self.children[segment] = child
-        elif child.probe is not None:
-            raise ValueError(
-                f"namespace {_render_path(child.path)!r} conflicts with an asset leaf."
-            )
         return child
+
+    def define(self, probe: AssetProbe) -> AssetProbe:
+        """Bind a probe to this node without preventing derived children."""
+
+        if not isinstance(probe, AssetProbe):
+            raise TypeError(f"asset node must use AssetProbe, got {type(probe).__name__}.")
+        if self.probe is not None:
+            raise ValueError(f"duplicate asset path {_render_path(self.path)!r}.")
+        self.probe = probe
+        return probe
 
     def asset(self, segment: str, probe: AssetProbe) -> AssetProbe:
         """Register one executable leaf below this namespace node."""
@@ -81,28 +86,20 @@ class AssetNode:
         segment = _asset_segment(segment)
         if not isinstance(probe, AssetProbe):
             raise TypeError(f"asset leaf must use AssetProbe, got {type(probe).__name__}.")
-        if self.probe is not None:
-            raise ValueError(f"namespace {_render_path(self.path)!r} is already an asset leaf.")
         path = (*self.path, segment)
         child = self.children.get(segment)
-        if child is not None:
-            if child.probe is not None:
-                raise ValueError(f"duplicate asset leaf path {_render_path(path)!r}.")
-            raise ValueError(
-                f"asset path {_render_path(path)!r} conflicts with existing namespace."
-            )
-        child = AssetNode(path)
-        child.probe = probe
-        self.children[segment] = child
-        return probe
+        if child is None:
+            child = AssetNode(path)
+            self.children[segment] = child
+        return child.define(probe)
 
-    def leaves(self) -> Iterable[RegisteredAsset]:
-        """Yield executable leaves in stable depth-first insertion order."""
+    def assets(self) -> Iterable[RegisteredAsset]:
+        """Yield defined assets in stable depth-first insertion order."""
 
         if self.probe is not None:
             yield RegisteredAsset(self.path, self.probe)
         for child in self.children.values():
-            yield from child.leaves()
+            yield from child.assets()
 
 
 class AssetRegistry:
@@ -121,20 +118,20 @@ class AssetRegistry:
             node = node.group(segment)
         return node
 
-    def leaves(self) -> tuple[RegisteredAsset, ...]:
-        """Return all leaves in stable depth-first insertion order."""
+    def assets(self) -> tuple[RegisteredAsset, ...]:
+        """Return all defined assets in stable depth-first insertion order."""
 
-        return tuple(self._root.leaves())
+        return tuple(self._root.assets())
 
     def select(self, paths: str | Sequence[str] | None = None) -> tuple[RegisteredAsset, ...]:
         """Select leaf or namespace paths, preserving global DFS order.
 
-        Selecting a namespace includes every descendant leaf.  Overlapping
-        selectors are deduplicated because each registry leaf is visited once.
+        Selecting a node includes its own asset and every descendant view.
+        Overlapping selectors are deduplicated because each asset is visited once.
         """
 
         if paths is None:
-            return self.leaves()
+            return self.assets()
         values = (paths,) if isinstance(paths, str) else tuple(paths)
         selected = tuple(dict.fromkeys(_asset_path(value) for value in values))
         for path in selected:
@@ -142,7 +139,7 @@ class AssetRegistry:
                 raise ValueError(f"unknown asset path {_render_path(path)!r}.")
         return tuple(
             leaf
-            for leaf in self.leaves()
+            for leaf in self.assets()
             if any(leaf.path[: len(path)] == path for path in selected)
         )
 
@@ -227,7 +224,7 @@ class _CodecBPEAsset(Protocol):
 
 
 def registered_assets(selectors: Sequence[str] | None = None) -> tuple[RegisteredAsset, ...]:
-    """Return all leaves or selected branches from the asset registry."""
+    """Return all defined assets or selected logical branches."""
 
     return _ASSETS.select(selectors)
 
@@ -485,34 +482,6 @@ def _inspect_common_voice(dataset: object) -> dict[str, object]:
         "languages": list(languages),
     }
     return result
-
-
-def _resolve_prepared_aut(split: str) -> dict[str, object]:
-    from zhuyin.datasets.aut import (
-        CHECKPOINT,
-        DEFAULT_REVISION,
-        FEATURE_DIM,
-        SAMPLE_RATE,
-        TRANSFORMERS_VERSION,
-        store_path,
-    )
-
-    return {
-        "kind": "dataset",
-        "split": split,
-        "revision": DEFAULT_REVISION,
-        "checkpoint": CHECKPOINT,
-        "transformers_version": TRANSFORMERS_VERSION,
-        "feature_dim": FEATURE_DIM,
-        "sample_rate": SAMPLE_RATE,
-        **_path_info(store_path(split=split, revision=DEFAULT_REVISION)),
-    }
-
-
-def _load_prepared_aut(split: str) -> object:
-    from zhuyin.datasets.aut import prepared_aut
-
-    return prepared_aut(split=split)
 
 
 def _resolve_qwen(split: str, *, codec: str | None) -> dict[str, object]:
@@ -807,25 +776,13 @@ def _register_assets() -> None:
             _sample_dataset,
         ),
     )
-    datasets.group("aut").asset(
-        "prepared",
-        AssetProbe(
-            "zhuyin.datasets.aut.prepared_aut",
-            _resolve_prepared_aut,
-            _load_prepared_aut,
-            _inspect_dataset,
-            _sample_dataset,
-        ),
-    )
-
     wmt19 = datasets.group("wmt19")
     qwen = wmt19.group("qwen_tts")
-    qwen.asset("waveform", _qwen_probe(None))
-    qwen_codecs = qwen.group("codec")
+    qwen.define(_qwen_probe(None))
     from zhuyin.datasets.wmt19 import qwen_tts
 
     for codec in qwen_tts.Codec:
-        qwen_codecs.asset(codec.value, _qwen_probe(codec.value))
+        qwen.asset(codec.value, _qwen_probe(codec.value))
 
     _ASSETS.group("tokenizers").group("codec_bpe").asset(
         "longcat",

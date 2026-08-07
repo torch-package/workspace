@@ -13,8 +13,6 @@ src/zhuyin/
     hz.py                        # 杭州 no-implement 占位；启用时单独补 profile 和测试
     us.py                        # US no-implement 占位；启用时单独补 profile 和测试
   datasets/
-    aut.py                       # WMT19 TTS prepared Qwen2.5 AuT target 入口
-    _aut_store.py                # prepared AuT manifest/index/payload 严格读取
     common_voice.py              # Common Voice source/filter/tokenizer 链式入口
     covost2.py                    # 自动下载的 canonical S2TT 验证入口
     libritts.py                   # 自动下载的 canonical TTS 验证入口
@@ -142,20 +140,6 @@ Parquet+audio 分发并写入 `$ANYDATASET_HOME` source cache；repo、物理 co
 audio/normalized text。完整契约见 [`covost2.md`](datasets/covost2.md) 和
 [`libritts.md`](datasets/libritts.md)。
 
-Prepared AuT 是独立的 map-style tensor store，不走 `anydataset`：
-
-```python
-prepared_aut(*, root=None, split="train", revision=DEFAULT_REVISION)
-store_path(*, root=None, split="train", revision=DEFAULT_REVISION)
-```
-
-默认读取
-`datasets_home() / "prepared_aut/wmt19_tts/qwen2_5-omni-7b/<revision>/<split>"`；显式
-`root` 表示 `prepared_aut/wmt19_tts` 数据集根。teacher checkpoint/revision、Transformers
-版本、feature schema、Qwen2.5 timing 和 16 kHz mono waveform 都由 manifest 固定，loader
-不提供兼容或在线转换分支。完整 artifact 和 sample 契约见
-[`docs/datasets/aut.md`](datasets/aut.md)。
-
 原生 WMT19 文本入口直接组合 anydataset preset 和默认 zh-en translation quality：
 
 ```python
@@ -246,14 +230,14 @@ artifact 名的转换属于 BPE 训练服务，不暴露给普通加载方。这
 
 ### Asset Observer
 
-跨资源资产检查使用 `AssetRegistry` 维护逻辑资产树：分支只表达 namespace，叶子才注册真实
-loader probe。观察入口只遍历树，不扫描函数名，也不进入 `zhuyin.env.context()` 修改当前环境。
-Qwen codec 叶子直接从公开 loader 的枚举展开；已经删除 loader 的历史 WMT19 prepared stores
-不进入资产清单：
+跨资源资产检查使用 `AssetRegistry` 维护逻辑资产树：一个节点可以同时注册自身 loader probe
+并挂接派生 view。观察入口只遍历树，不扫描函数名，也不进入 `zhuyin.env.context()` 修改当前
+环境。`datasets/wmt19/qwen_tts` 自身表示 waveform，codec view 直接从公开 loader 的枚举展开为
+下一层；已经删除 loader 的历史 prepared stores 不进入资产清单：
 
 ```bash
 python -m scripts.assets.observe
-python -m scripts.assets.observe --level sample --only datasets/wmt19/qwen_tts/codec/longcat
+python -m scripts.assets.observe --level sample --only datasets/wmt19/qwen_tts/longcat
 python -m scripts.assets.observe --strict
 ```
 
