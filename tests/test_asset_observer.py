@@ -28,40 +28,21 @@ def _probe(entry: str = "asset") -> observer.AssetProbe:
 
 
 def test_asset_registry_is_complete_and_stable() -> None:
-    from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts
     from zhuyin.datasets.wmt19 import qwen_tts
 
     leaves = observer._ASSETS.leaves()
     names = tuple(asset.name for asset in leaves)
-    moss_codecs: list[str] = []
-    for codec in moss_tts.Codec:
-        if codec is moss_tts.Codec.STABLE:
-            moss_codecs.extend(
-                f"datasets/wmt19_tts/prepared/codec/stable/{quantizer.value}"
-                for quantizer in moss_tts.StableQuantizer
-            )
-        else:
-            moss_codecs.append(f"datasets/wmt19_tts/prepared/codec/{codec.value}")
     qwen_codecs = tuple(f"datasets/wmt19/qwen_tts/codec/{codec.value}" for codec in qwen_tts.Codec)
 
     assert names == (
         "datasets/common_voice",
         "datasets/aut/prepared",
-        "datasets/wmt19_tts/prepared/waveform",
-        "datasets/wmt19_tts/prepared/text",
-        *moss_codecs,
         "datasets/wmt19/qwen_tts/waveform",
         *qwen_codecs,
         "tokenizers/codec_bpe/longcat",
     )
     assert len(names) == len(set(names))
-    assert len(observer._ASSETS.select("datasets")) == 14
-    assert tuple(
-        asset.name for asset in observer._ASSETS.select("datasets/wmt19_tts/prepared/codec/stable")
-    ) == tuple(
-        f"datasets/wmt19_tts/prepared/codec/stable/{quantizer.value}"
-        for quantizer in moss_tts.StableQuantizer
-    )
+    assert len(observer._ASSETS.select("datasets")) == 5
     assert tuple(asset.name for asset in observer._ASSETS.select("tokenizers")) == (
         "tokenizers/codec_bpe/longcat",
     )
@@ -426,7 +407,6 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
     report = observer.observe(
         selectors=(
             "datasets/aut/prepared",
-            "datasets/wmt19_tts/prepared/codec/stable/2x15625_700bps",
             "datasets/wmt19/qwen_tts/codec/longcat",
             "tokenizers/codec_bpe/longcat",
         ),
@@ -439,9 +419,6 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
         tmp_path
         / "static/datasets/prepared_aut/wmt19_tts/qwen2_5-omni-7b"
         / "ae9e1690543ffd5c0221dc27f79834d0294cba00/train"
-    )
-    assert assets["datasets/wmt19_tts/prepared/codec/stable/2x15625_700bps"]["path"] == str(
-        tmp_path / "static/datasets/wmt19_tts/stable-2x15625_700bps"
     )
     assert assets["datasets/wmt19/qwen_tts/codec/longcat"]["path"] == str(
         tmp_path / "static/datasets/wmt19_qwen_tts_speaker_grid_longcat/train_0_10000"

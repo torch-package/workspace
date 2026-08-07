@@ -28,12 +28,8 @@
 - `scripts/` 业务 workflow 已不再接收或修改 `argparse.Namespace`；Namespace 只保留在 `parse_args()` 与 `config_from_args()` 这类 CLI adapter 边界。
 - R003 已通过新 speaker-grid store 契约收口：materialization 写入 `TextMeta.LANG`，loader 使用 `parse_fn` 校验语言 metadata 并解码文件音频，不再手写 dataset wrapper 或调用 `_shuffle`。
 - R004 已通过 `zhuyin.datasets.qwen_tts_grid` resource contract 收口：loader、prepare / codec / migration 脚本和 jobs wrapper 共用同一组 env/root/variant/manifest 规则。
-- Fudan 资产发布边界已记录在 `docs/fdu-assets.md`；未发布的 filter cache、staging Stable store 和缺失 BPE artifact 不能作为公开 loader 或 archival workflow 的 fallback。
+- Fudan 资产发布边界已记录在 `docs/fdu-assets.md`；历史 prepared-store 资产不再属于 workspace loader 或 workflow 契约。
 
 ## Debt Index
 
-| ID | Priority | Scope | Issue | Next action |
-|---|---|---|---|---|
-| R005 | P2 | Asset publication | 历史 prepared-store 的 `speech_translation_v1` selection 尚未发布；远端现状只有 legacy 1k filter cache。该资产不再阻塞公开 `WMT19` 动态链，但会阻塞要求此 revision 的 archival replay。 | 在需要复现实验前重新跑当前 filter，审计 counts/metrics 和 `final.cache_path`，再用 `scripts.wmt19_tts.filter speech-translation --publish-revision speech_translation_v1 --publish-cache-path "$FINAL_CACHE_PATH"` 写入 immutable selection。 |
-| R006 | P2 | Asset publication | 历史 prepared-store 的 `stable-1x46656_400bps` canonical sibling 尚未发布；已有 `stable/` 是 legacy native-FSQ 输出，私有 adapter 不应兼容 fallback。该资产不属于公开动态链。 | archival Stable/BPE workflow 需要它时，将 staging 产物推广到 canonical root，或重新运行 `scripts.wmt19_tts.codec_view stable`。 |
-| R007 | P2 | Asset publication | Stable Codec BPE 文档和 tokenizer namespace 期望 `stable_codec/vocab_100k_minfreq_0_maxlen_none_codes_46656`，远端当前只确认 LongCat BPE artifacts。 | canonical Stable store 发布后训练并发布 Stable Codec BPE artifact。 |
+当前没有登记中的 refactor debt。

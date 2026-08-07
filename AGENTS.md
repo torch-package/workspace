@@ -25,9 +25,8 @@ from zhuyin import WMT19
 ```
 
 - WMT19 的公开派生入口由 `WMT19().synthesize(...).tokenize(...)` 表达 source、合成和
-  tokenizer view 的对齐关系。历史 `$STATIC_HOME/datasets/wmt19_tts` prepared store 只由
-  workspace 私有 adapter 和 `scripts/wmt19_tts/` archival workflow 维护，不重新暴露独立的
-  `moss_tts` dataset 入口。
+  tokenizer view 的对齐关系。历史 `$STATIC_HOME/datasets/wmt19_tts` prepared-store loader、
+  selection 和维护 workflow 已删除；新代码不得重新引入独立 `moss_tts` 入口或旧布局 fallback。
 
 - 新增入口时，优先打磨函数签名和返回类型；不要让调用方依赖内部目录结构、临时文件名或第三方对象的隐式副作用。
 - 对外入口要明确失败原因。缺少数据、环境变量错误、远程资源不可用时直接抛出清晰异常，不用兼容逻辑静默降级。
@@ -38,7 +37,7 @@ from zhuyin import WMT19
 
 - `src/` 存加载入口和轻量适配逻辑，只负责提供已经处理好的具体逻辑对象、路径解析和稳定返回契约。
 - `src/zhuyin/datasets/` 存数据集相关入口；新增数据集按对象或任务建子模块。
-- `scripts/` 提供可复用的构建、过滤、格式转换和模型推理 workflow。目录和命名应尽量与 `src/zhuyin/datasets/` 的资源族对称；例如 WMT19 TTS 相关 workflow 放在 `scripts/wmt19_tts/`，Qwen TTS speaker-grid 相关 workflow 放在 `scripts/qwen_tts/`。无法对应单一 `src` 资源族的跨资源 store 维护、schema/metadata 迁移和兼容修补逻辑，统一放进单独的 `scripts/anydataset_store/` 模块，不散落在资源族入口里。WMT19 prepare 入口按 TTS、codec-view、BPE 三件事分开；同一件事只保留一个公开脚本入口，具体动作通过子命令区分。脚本应可传参、模块化并复用 `src` 入口拿到具体对象，不写 location 专属路径、镜像或 GPU 选择逻辑。
+- `scripts/` 提供可复用的构建、过滤、格式转换和模型推理 workflow。目录和命名应尽量与 `src/zhuyin/datasets/` 的资源族对称；例如 WMT19 动态视图 workflow 放在 `scripts/wmt19_tts/`，Qwen TTS speaker-grid 相关 workflow 放在 `scripts/qwen_tts/`。无法对应单一 `src` 资源族的跨资源 store 维护、schema/metadata 迁移和兼容修补逻辑，统一放进单独的 `scripts/anydataset_store/` 模块，不散落在资源族入口里。脚本应可传参、模块化并复用 `src` 入口拿到具体对象，不写 location 专属路径、镜像或 GPU 选择逻辑。
 - `jobs/` 存 location-neutral 可提交任务，按逻辑对象、处理阶段和运行变体组织，不镜像 Python 脚本名；location 只定义路径 prefix；`jobs/env.sh` 是唯一共享环境入口，根据 `LOCATION` 激活环境、定义缓存、镜像和 workspace-owned 资源默认值；GPU 分配由调度器或提交命令负责，训练 launcher 和项目专属模型路径由具体项目持有；shell wrapper 从任意目录深度定位并 source 该入口，只调用一个真实 Python 入口，命令末尾保留 `"$@"`。
 - `notebooks/` 存交互式调试，目录和命名尽量与 `src/` 对称。
     1. 不要通过sys.path.insert加载包，而是应该在环境里安装。

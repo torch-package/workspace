@@ -181,9 +181,7 @@ export ANYTRAIN_HOME="${ANYTRAIN_HOME:-${WORKSPACE_ENV_HOME}/anytrain}"
 export TORCH_HOME="${TORCH_HOME:-${WORKSPACE_ENV_HOME}/torch}"
 
 if [[ "$LOCATION" == "fudan" ]]; then
-  export WMT19_TTS_CHUNKS_ROOT="${WMT19_TTS_CHUNKS_ROOT:-/mnt/pami201/zhuyin/datasets/wmt19_tts_chunks_500k}"
   export WMT19_QWEN_TTS_DATASETS_HOME="${WMT19_QWEN_TTS_DATASETS_HOME:-/mnt/pami201/zhuyin/datasets}"
-  export WMT19_TTS_PYTHON="${WMT19_TTS_PYTHON:-$WORKSPACE_PYTHON}"
   export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
 else
   export WMT19_QWEN_TTS_DATASETS_HOME="${WMT19_QWEN_TTS_DATASETS_HOME:-${STATIC_HOME}/datasets}"

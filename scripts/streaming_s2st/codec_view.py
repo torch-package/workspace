@@ -15,8 +15,8 @@ from anydataset.store.reader import read_store_manifest
 from anydataset.types import Modality, Role, Sample, TextMeta, TextReq, TextView
 from torch.utils.data import Dataset
 
-from scripts.wmt19_tts.codec import LongCatFactory
 from scripts.wmt19_tts.io import Stage, is_ready_store, ready_stage, stage, write_json
+from zhuyin.datasets._audio_tokenizers import audio_tokenizer
 from zhuyin.datasets.wmt19 import streaming_s2st
 from zhuyin.env import context
 
@@ -90,7 +90,7 @@ def prepare_codec_view(config: CodecViewConfig) -> Stage:
         provider_id=config.provider_id,
     ).write(
         dataset_factory=source,
-        provider_factory=LongCatFactory(),
+        provider_factory=audio_tokenizer("longcat"),
         devices=config.devices,
     )
     manifest = read_store_manifest(output)

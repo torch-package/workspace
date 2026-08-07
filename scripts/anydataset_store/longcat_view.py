@@ -14,7 +14,6 @@ from anydataset import AnyDataset, Source, Spec
 from anydataset.store import ViewMaterializer
 from anydataset.types import Modality, Role, TextMeta, TextReq, TextView
 
-from scripts.wmt19_tts.codec import LongCatFactory
 from scripts.wmt19_tts.io import (
     Stage,
     is_ready_store,
@@ -23,6 +22,7 @@ from scripts.wmt19_tts.io import (
     store_sample_count,
     write_json,
 )
+from zhuyin.datasets._audio_tokenizers import audio_tokenizer
 
 
 @dataclass(frozen=True)
@@ -99,7 +99,7 @@ def prepare_longcat_view(
         provider_id="longcat",
     ).write(
         dataset_factory=StoreDatasetFactory(input_dir, split),
-        provider_factory=LongCatFactory(),
+        provider_factory=audio_tokenizer("longcat"),
         devices=devices,
     )
     return stage(

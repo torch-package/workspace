@@ -414,7 +414,6 @@ def test_jobs_env_centralizes_environment_cache_homes() -> None:
     assert 'export ANYDATASET_HOME="${ANYDATASET_HOME:-${STATIC_HOME}/anydataset}"' in source
     assert 'export ANYTRAIN_HOME="${ANYTRAIN_HOME:-${WORKSPACE_ENV_HOME}/anytrain}"' in source
     assert 'export TORCH_HOME="${TORCH_HOME:-${WORKSPACE_ENV_HOME}/torch}"' in source
-    assert "/mnt/pami201/zhuyin/datasets/wmt19_tts_chunks_500k" in source
     assert "/mnt/pami201/zhuyin/datasets" in source
 
 

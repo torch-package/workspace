@@ -444,18 +444,6 @@ def _environment() -> dict[str, object]:
     return result
 
 
-def _moss_probe(view: str, *, quantizer: str | None = None) -> AssetProbe:
-    detail = view if quantizer is None else f"{view}:{quantizer}"
-    entry = f"workspace private prepared WMT19 TTS store ({detail})"
-    return AssetProbe(
-        entry,
-        partial(_resolve_moss, view=view, quantizer=quantizer),
-        partial(_load_moss, view=view, quantizer=quantizer),
-        _inspect_dataset,
-        _sample_dataset,
-    )
-
-
 def _qwen_probe(codec: str | None) -> AssetProbe:
     entry = "zhuyin.datasets.wmt19.qwen_tts.speaker_grid"
     if codec is not None:
@@ -525,67 +513,6 @@ def _load_prepared_aut(split: str) -> object:
     from zhuyin.datasets.aut import prepared_aut
 
     return prepared_aut(split=split)
-
-
-def _resolve_moss(
-    split: str,
-    *,
-    view: str,
-    quantizer: str | None,
-) -> dict[str, object]:
-    from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts
-
-    if view in {"waveform", "text"}:
-        store_dir = "base"
-    elif view == "stable":
-        if quantizer is None:
-            raise ValueError("stable asset probe requires a quantizer.")
-        store_dir = moss_tts.stable_store_dir(moss_tts.StableQuantizer(quantizer))
-    else:
-        store_dir = moss_tts.Codec(view).value
-    result: dict[str, object] = {
-        "kind": "dataset",
-        "split": split,
-        "view": view,
-        "store_dir": store_dir,
-        "filter": "location_default",
-        **_path_info(moss_tts.dataset_root() / store_dir),
-    }
-    if quantizer is not None:
-        resolved = moss_tts.StableQuantizer(quantizer)
-        result["quantizer"] = resolved.value
-        result["codebook_sizes"] = list(resolved.codebook_sizes)
-    return result
-
-
-def _load_moss(
-    split: str,
-    *,
-    view: str,
-    quantizer: str | None,
-) -> object:
-    from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts
-
-    if view == "waveform":
-        selected = moss_tts.waveform(split=split)
-    elif view == "text":
-        selected = moss_tts.text(split=split)
-    elif view in {"bicodec", "longcat"}:
-        selected = moss_tts.codec(moss_tts.Codec(view), split=split)
-    elif view == "dac":
-        selected = moss_tts.dac(split=split)
-    elif view == "stable":
-        if quantizer is None:
-            raise ValueError("stable asset probe requires a quantizer.")
-        selected = moss_tts.stable(
-            split=split,
-            quantizer=moss_tts.StableQuantizer(quantizer),
-        )
-    elif view == "unicodec":
-        selected = moss_tts.unicodec(split=split)
-    else:
-        raise ValueError(f"unsupported MOSS-TTS asset view: {view!r}.")
-    return selected.load()
 
 
 def _resolve_qwen(split: str, *, codec: str | None) -> dict[str, object]:
@@ -890,24 +817,6 @@ def _register_assets() -> None:
             _sample_dataset,
         ),
     )
-
-    prepared = datasets.group("wmt19_tts").group("prepared")
-    moss = prepared
-    moss.asset("waveform", _moss_probe("waveform"))
-    moss.asset("text", _moss_probe("text"))
-    codecs = moss.group("codec")
-    from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts
-
-    for codec in moss_tts.Codec:
-        if codec is moss_tts.Codec.STABLE:
-            stable = codecs.group("stable")
-            for quantizer in moss_tts.StableQuantizer:
-                stable.asset(
-                    quantizer.value,
-                    _moss_probe("stable", quantizer=quantizer.value),
-                )
-        else:
-            codecs.asset(codec.value, _moss_probe(codec.value))
 
     wmt19 = datasets.group("wmt19")
     qwen = wmt19.group("qwen_tts")

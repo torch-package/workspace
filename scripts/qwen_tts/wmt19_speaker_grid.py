@@ -1,6 +1,6 @@
 """Materialize WMT19 source/target texts with Qwen TTS speaker-grid expansion.
 
-The script expands each WMT19 TTS sample into a flat set of Qwen TTS tasks:
+The script expands each native WMT19 sample into a flat set of Qwen TTS tasks:
 one task per selected text role and speaker id. For the default source/target
 roles and two speakers, 10,000 WMT19 samples become 40,000 generated audio rows.
 
@@ -35,14 +35,13 @@ from scripts.wmt19_tts.io import (
     write_json,
 )
 from scripts.wmt19_tts.io import stage as new_stage
-from scripts.wmt19_tts.store import StoreFactory, resolve_root
 from zhuyin.datasets.qwen_tts_grid import (
     speaker_grid_manifest_path,
     speaker_grid_root,
     speaker_grid_summary_manifest_path,
     speaker_grid_variant,
 )
-from zhuyin.datasets.wmt19._wmt19_tts_store import WMT19_TTS
+from zhuyin.datasets.wmt19 import wmt19
 from zhuyin.env import context
 
 DEFAULT_SPEAKERS = ("vivian", "ryan")
@@ -55,20 +54,19 @@ DEFAULT_WRITE_WORKERS = 2
 DEFAULT_WRITE_PREFETCH = 4
 DEFAULT_COMMIT_SAMPLES = 64
 DEFAULT_AUDIO_FORMAT = "opus"
-DEFAULT_SOURCE_FILTER = "speech_translation_v1"
+DEFAULT_SOURCE_FILTER = wmt19.Filter.DEFAULT
 
 
 @dataclass(frozen=True)
 class SpeakerGridConfig:
     """Resolved speaker-grid materialization options."""
 
-    root: Path
     output_dir: Path
     reports_dir: Path
     manifest_path: Path
     manifest_jsonl_path: Path
     split: str
-    source_filter: str | None
+    source_filter: wmt19.Filter | None
     offset: int
     limit: int
     roles: tuple[Role, ...]
@@ -145,7 +143,7 @@ def write_speaker_grid_store(config: SpeakerGridConfig) -> Stage:
             },
             input_id=(
                 f"wmt19-qwen-speaker-grid-{config.split}-"
-                f"{config.source_filter or 'raw'}-"
+                f"{_filter_name(config.source_filter) or 'raw'}-"
                 f"{config.offset}-{config.limit}-"
                 f"{','.join(role.value for role in config.roles)}-"
                 f"{','.join(config.speaker_ids)}"
@@ -153,7 +151,6 @@ def write_speaker_grid_store(config: SpeakerGridConfig) -> Stage:
             provider_id=f"qwen-tts-speaker-grid-{config.audio_format}",
         ).write(
             dataset_factory=SpeakerGridDatasetFactory(
-                root=config.root,
                 split=config.split,
                 source_filter=config.source_filter,
                 offset=config.offset,
@@ -187,9 +184,8 @@ def write_speaker_grid_store(config: SpeakerGridConfig) -> Stage:
 
 @dataclass(frozen=True)
 class SpeakerGridDatasetFactory:
-    root: Path | None
     split: str
-    source_filter: str | None
+    source_filter: wmt19.Filter | None
     offset: int
     limit: int
     roles: tuple[Role, ...]
@@ -197,17 +193,25 @@ class SpeakerGridDatasetFactory:
 
     def __call__(self) -> SpeakerGridDataset:
         return SpeakerGridDataset(
-            StoreFactory(
-                self.root,
-                self.split,
-                text_only=True,
-                filter=self.source_filter,
-            )(),
+            WMT19TextFactory(self.split, self.source_filter)(),
             offset=self.offset,
             limit=self.limit,
             roles=self.roles,
             speaker_ids=self.speaker_ids,
         )
+
+
+@dataclass(frozen=True)
+class WMT19TextFactory:
+    """Picklable native WMT19 text source for one published filter policy."""
+
+    split: str
+    source_filter: wmt19.Filter | None
+
+    def __call__(self) -> MapStyleABC:
+        if self.source_filter is None:
+            return wmt19.raw(split=self.split)
+        return wmt19.load(split=self.split, filter=self.source_filter)
 
 
 class SpeakerGridDataset:
@@ -300,10 +304,9 @@ def write_manifest(config: SpeakerGridConfig) -> None:
             }
         )
     manifest = {
-        "dataset": WMT19_TTS,
-        "source_dataset": WMT19_TTS,
-        "source_filter": config.source_filter,
-        "root": str(config.root),
+        "dataset": "wmt19",
+        "source_dataset": "wmt19",
+        "source_filter": _filter_name(config.source_filter),
         "split": config.split,
         "offset": config.offset,
         "limit": config.limit,
@@ -330,12 +333,7 @@ def speaker_grid_source_count(config: SpeakerGridConfig) -> int:
 
 
 def speaker_grid_source_indices(config: SpeakerGridConfig) -> tuple[int, ...]:
-    dataset = StoreFactory(
-        config.root,
-        config.split,
-        text_only=True,
-        filter=config.source_filter,
-    )()
+    dataset = WMT19TextFactory(config.split, config.source_filter)()
     available = max(0, len(dataset) - config.offset)
     count = min(config.limit, available)
     return tuple(
@@ -364,7 +362,6 @@ def config_from_args(args: argparse.Namespace) -> SpeakerGridConfig:
         ),
     )
     return SpeakerGridConfig(
-        root=resolve_root(args.root),
         output_dir=output_dir,
         reports_dir=output_dir / "reports",
         manifest_path=speaker_grid_summary_manifest_path(output_dir),
@@ -399,11 +396,10 @@ def config_from_args(args: argparse.Namespace) -> SpeakerGridConfig:
 
 def run_config(config: SpeakerGridConfig) -> dict[str, Any]:
     return {
-        "root": str(config.root),
         "output_dir": str(config.output_dir),
         "manifest_path": str(config.manifest_path),
         "split": config.split,
-        "source_filter": config.source_filter,
+        "source_filter": _filter_name(config.source_filter),
         "offset": config.offset,
         "limit": config.limit,
         "roles": [role.value for role in config.roles],
@@ -446,17 +442,20 @@ def runtime_kwargs(config: SpeakerGridConfig) -> dict[str, object]:
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path)
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--split", default="train")
     source_filter = parser.add_mutually_exclusive_group()
-    source_filter.add_argument("--source-filter", type=_non_empty_str)
+    source_filter.add_argument(
+        "--source-filter",
+        type=wmt19.Filter,
+        choices=tuple(wmt19.Filter),
+    )
     source_filter.add_argument(
         "--raw-source",
         dest="source_filter",
         action="store_const",
         const=None,
-        help="Read the complete WMT19 TTS source store instead of a filtered revision.",
+        help="Read the complete native WMT19 source instead of a published filter policy.",
     )
     parser.add_argument("--offset", type=_non_negative_int_arg, default=0)
     parser.add_argument("--limit", type=_positive_int_arg, default=DEFAULT_LIMIT)
@@ -528,6 +527,10 @@ def _role(value: str) -> Role:
     if role is Role.DEFAULT:
         raise argparse.ArgumentTypeError("default role is reserved for generated flat tasks.")
     return role
+
+
+def _filter_name(value: wmt19.Filter | None) -> str | None:
+    return None if value is None else value.value
 
 
 def _roles(values: tuple[Role, ...]) -> tuple[Role, ...]:

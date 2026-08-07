@@ -47,7 +47,7 @@ Fudan 的可复用环境直接放在共享 `/mnt` 的 `envs/` 下；路径本身
 LOCATION=fudan \
 WORKSPACE_CONDA_ENV=/mnt/<shared-root>/envs/py312-cu124/conda \
 WORKSPACE_ENV_HOME=/mnt/<shared-root>/envs/py312-cu124 \
-jobs/wmt19_tts/codec/stable.sh
+jobs/wmt19_tts/dynamic/moss_longcat_probe.sh --split 'train[:4]'
 ```
 
 - `LOCATION` 描述 location profile，不描述某台服务器。

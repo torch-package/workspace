@@ -43,7 +43,6 @@ from anydataset.types import (
 from zhuyin._compat import StrEnum
 from zhuyin.env import datasets_home
 
-from . import _wmt19_tts_store as moss_tts
 from . import translation_seed, wmt19
 
 STREAMING_S2ST = "streaming_s2st"
@@ -63,9 +62,39 @@ _SUPPORTED_TOY_ROUTES = frozenset(
     }
 )
 
-Codec = moss_tts.Codec
-StableQuantizer = moss_tts.StableQuantizer
-DEFAULT_STABLE_QUANTIZER = moss_tts.DEFAULT_STABLE_QUANTIZER
+_BASE_STORE = "base"
+
+
+class Codec(StrEnum):
+    """Codec views stored by the streaming-S2ST resource."""
+
+    BICODEC = auto()
+    LONGCAT = auto()
+    DAC = auto()
+    STABLE = auto()
+    UNICODEC = auto()
+
+
+class StableQuantizer(StrEnum):
+    """Stable Codec posthoc quantizer views supported by this resource."""
+
+    FSQ_1X46656_400BPS = "1x46656_400bps"
+    FSQ_2X15625_700BPS = "2x15625_700bps"
+    FSQ_4X729_1000BPS = "4x729_1000bps"
+
+    @property
+    def codebook_sizes(self) -> tuple[int, ...]:
+        """Return the stored codebook contract for this quantizer."""
+
+        return _STABLE_CODEBOOK_SIZES[self]
+
+
+_STABLE_CODEBOOK_SIZES = {
+    StableQuantizer.FSQ_1X46656_400BPS: (46_656,),
+    StableQuantizer.FSQ_2X15625_700BPS: (15_625, 15_625),
+    StableQuantizer.FSQ_4X729_1000BPS: (729, 729, 729, 729),
+}
+DEFAULT_STABLE_QUANTIZER = StableQuantizer.FSQ_1X46656_400BPS
 
 
 class AccessState(StrEnum):
@@ -163,12 +192,13 @@ class PlacementRecipe:
 class View:
     """Deferred view over one immutable streaming-S2ST store snapshot."""
 
-    _view: moss_tts.View
+    _path: Path
+    split: str
 
     def load(self) -> MapStyleABC:
         """Open the complete published view without a WMT19 selection."""
 
-        return self._view.filter(None).load()
+        return _store_dataset(self._path, split=self.split)
 
 
 @dataclass(frozen=True)
@@ -587,7 +617,7 @@ def waveform(
 ) -> View:
     """Select the synthesized source/target waveform view."""
 
-    return View(moss_tts.waveform(root=dataset_root(root), split=split))
+    return View(dataset_root(root) / _BASE_STORE, split)
 
 
 def codec(
@@ -598,7 +628,11 @@ def codec(
 ) -> View:
     """Select one synthesized source/target codec view."""
 
-    return View(moss_tts.codec(codec, root=dataset_root(root), split=split))
+    resolved = Codec(codec)
+    return View(
+        dataset_root(root) / _codec_store_dir(resolved, DEFAULT_STABLE_QUANTIZER),
+        split,
+    )
 
 
 def stable(
@@ -609,13 +643,7 @@ def stable(
 ) -> View:
     """Select one posthoc-quantized Stable Codec view."""
 
-    return View(
-        moss_tts.stable(
-            root=dataset_root(root),
-            split=split,
-            quantizer=quantizer,
-        )
-    )
+    return View(dataset_root(root) / _stable_store_dir(quantizer), split)
 
 
 def dataset_root(root: str | PathLike[str] | None = None) -> Path:
@@ -1029,16 +1057,32 @@ def _digest_json(value: object) -> str:
 
 
 def _codec_dataset(name: str, *, root: Path, split: str) -> MapStyleABC:
-    if name == "glm4":
-        from anydataset import AnyDataset
+    return _store_dataset(_codec_path(root, name), split=split)
 
-        return AnyDataset.from_store(root / name, split=split)
-    workspace_codec = "stable" if name == "stable_codec" else name
-    return codec(workspace_codec, root=root, split=split).load()
+
+def _store_dataset(path: Path, *, split: str) -> MapStyleABC:
+    from anydataset import AnyDataset
+
+    return AnyDataset.from_store(path, split=split)
 
 
 def _codec_path(root: Path, name: str) -> Path:
     return root / ("stable" if name == "stable_codec" else name)
+
+
+def _codec_store_dir(
+    codec: Codec,
+    quantizer: StableQuantizer | str,
+) -> str:
+    if codec is Codec.STABLE:
+        return _stable_store_dir(quantizer)
+    return codec.value
+
+
+def _stable_store_dir(
+    quantizer: StableQuantizer | str = DEFAULT_STABLE_QUANTIZER,
+) -> str:
+    return f"stable-{StableQuantizer(quantizer).value}"
 
 
 def _toy_output_audio(codec_name: str, value: int) -> AudioItem:

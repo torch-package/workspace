@@ -44,14 +44,10 @@ Qwen-TTS 大 store 默认放到容量更大的 /mnt/pami201：
 export WMT19_QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets
 ~~~
 
-当前 WMT19 大 root 使用：
-
-~~~text
-/mnt/pami201/zhuyin/datasets/wmt19_tts_chunks_500k_schema3/chunk-000000
-~~~
-
-这个 root 已验证 train 可取 10,000 条样本。/mnt/pami202 容量紧张，只适合代码
-checkout、日志和 debug 输出；不要把正式 Qwen-TTS audio store 写到 /mnt/pami202。
+WMT19 MOSS 动态视图按 `docs/datasets/wmt19.md` 发布到
+`$STATIC_HOME/datasets/wmt19/moss_tts/{waveform,longcat}/<split>`；不要使用已删除 loader 的
+`wmt19_tts/{base,longcat,...}` 目录。/mnt/pami202 容量紧张，只适合代码 checkout、日志和
+debug 输出；不要把正式 Qwen-TTS audio store 写到 /mnt/pami202。
 
 ## Host Scheduling Notes
 

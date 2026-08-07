@@ -25,7 +25,6 @@ from anydataset.types import (
 
 from scripts.qwen_tts import speech as workflow
 from zhuyin.datasets.qwen_tts_grid import speaker_grid_manifest_path
-from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts
 from zhuyin.datasets.wmt19 import qwen_tts as loader
 
 
@@ -37,10 +36,6 @@ def test_wmt19_tts_family_modules_expose_semantic_entrances() -> None:
     assert not hasattr(loader, "SpeakerGridGrid")
     assert not hasattr(loader, "SpeakerGridGridView")
     assert loader.speaker_grid().filter(None).filter_revision is None
-    assert isinstance(moss_tts.waveform(), moss_tts.View)
-    assert moss_tts.text().filter(None).filter_value is None
-    assert isinstance(moss_tts.codec("longcat"), moss_tts.View)
-    assert not hasattr(moss_tts, "dataset")
 
 
 def test_speaker_dataset_factory_assigns_multiple_text_references() -> None:

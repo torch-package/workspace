@@ -22,7 +22,6 @@ from anydataset.types import (
 )
 
 from scripts.streaming_s2st import codec_view
-from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts
 from zhuyin.datasets.wmt19 import streaming_s2st
 
 
@@ -39,19 +38,6 @@ class _Dataset(MapStyleABC):
         return {}
 
 
-class _View:
-    def __init__(self, dataset: MapStyleABC) -> None:
-        self.dataset = dataset
-        self.filters: list[object] = []
-
-    def filter(self, value: object) -> _View:
-        self.filters.append(value)
-        return self
-
-    def load(self) -> MapStyleABC:
-        return self.dataset
-
-
 def test_resource_uses_independent_default_root(monkeypatch) -> None:
     monkeypatch.setenv("STATIC_HOME", "/data/static")
 
@@ -60,16 +46,15 @@ def test_resource_uses_independent_default_root(monkeypatch) -> None:
     )
 
 
-def test_codec_view_loads_complete_bidirectional_store(monkeypatch) -> None:
+def test_codec_view_loads_its_own_canonical_store(monkeypatch) -> None:
     dataset = _Dataset(6)
-    view = _View(dataset)
     calls: list[dict[str, object]] = []
 
-    def codec(value: object, **kwargs: object) -> _View:
-        calls.append({"codec": value, **kwargs})
-        return view
+    def store(path: Path, *, split: str) -> MapStyleABC:
+        calls.append({"path": path, "split": split})
+        return dataset
 
-    monkeypatch.setattr(moss_tts, "codec", codec)
+    monkeypatch.setattr(streaming_s2st, "_store_dataset", store)
 
     loaded = streaming_s2st.codec(
         "longcat",
@@ -79,11 +64,9 @@ def test_codec_view_loads_complete_bidirectional_store(monkeypatch) -> None:
 
     assert loaded is dataset
     assert len(loaded) == 6
-    assert view.filters == [None]
     assert calls == [
         {
-            "codec": "longcat",
-            "root": Path("/data/synthetic"),
+            "path": Path("/data/synthetic/longcat"),
             "split": "dev",
         }
     ]

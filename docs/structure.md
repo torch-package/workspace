@@ -21,7 +21,6 @@ src/zhuyin/
     online.py                    # 廉价在线 reject-replace 安全网与 duration predicate
     wmt19/wmt19.py               # 原生 WMT19 资源、过滤策略和动态链起点
     wmt19/synthesis.py           # source-owned MOSS waveform 派生视图
-    wmt19/_wmt19_tts_store.py    # 历史 prepared-store 私有读取 adapter
     wmt19/streaming_s2st.py      # 双向 teacher 合成 waveform/codec snapshot 入口
     wmt19/translation_seed.py    # WMT19 pair 展开为双向 teacher-translation seed
     wmt19/qwen_tts.py            # prepared Qwen speaker-grid 按 text 聚合读取
@@ -35,13 +34,8 @@ scripts/
     tokenizer_view.py            # Common Voice tokenizer status/finalize 入口
   wmt19_tts/
     dynamic_view.py              # WMT19 MOSS/LongCat 在线视图性能 probe
-    prepare.py                   # WMT19 TTS waveform store 入口
-    codec_view.py                # WMT19 codec view 统一入口：longcat/dac/stable/unicodec
-    bpe.py                       # WMT19 LongCat / Stable Codec BPE 入口
-    filter.py                    # WMT19 过滤任务统一入口：speech/translation/speech-translation
-    codec.py                     # LongCat / DAC / Stable Codec / UniCodec view 生成 workflow
     io.py                        # store 状态和报告 IO
-    store.py                     # 标准 store dataset factory 和脚本 root 解析
+    telemetry.py                 # 动态视图与 WMT19 filter GPU telemetry
   qwen_tts/
     speaker_grid.py              # 独立 Qwen TTS speaker-grid smoke 入口
     wmt19_speaker_grid.py        # WMT19 text × Qwen speaker-grid 物化入口
@@ -54,11 +48,7 @@ jobs/
   env.sh                         # 共享 runtime 环境解析：LOCATION、Python、cache、resource 默认值
   location.sh                    # 按 marker 自动推断 location，优先级 us > hz > fudan
   common_voice/tokenizer/*.sh    # Common Voice tokenizer 物化任务
-  wmt19_tts/base.sh              # WMT19 TTS base store
   wmt19_tts/dynamic/*.sh         # WMT19 source-owned 动态视图 probe
-  wmt19_tts/codec/*.sh           # LongCat / DAC / Stable Codec / UniCodec 视图
-  wmt19_tts/filter/*.sh          # speech / translation / 组合过滤
-  wmt19_tts/bpe/*.sh             # codec BPE 训练任务
   wmt19_tts/qwen_speaker_grid/*.sh # speaker-grid base store 及其派生表示
   qwen_tts/speaker_grid/*.sh     # 独立 Qwen TTS speaker-grid 任务
 docs/
@@ -189,8 +179,8 @@ pair 展开为正反两个独立 sample，只保留 seed 文本和目标语言�
 label。展开后的 map-style 长度严格为原数据集两倍，适合 materializer 以独立 sample index
 持久化两个方向。
 
-双向合成结果由 `streaming_s2st` 资源读取。它使用独立默认 root，不应用历史 prepared-store
-selection；`base`、codec view 和训练 loader 都保持 `translation_seed` 的 `2N` 长度，不再次
+双向合成结果由 `streaming_s2st` 资源读取。它使用独立默认 root，直接打开自己的 canonical
+store；`base`、codec view 和训练 loader 都保持 `translation_seed` 的 `2N` 长度，不再次
 展开方向。LongCat 离线入口为 `python -m scripts.streaming_s2st.codec_view`。
 
 新 WMT19 waveform/token 视图统一从原生 source-owned 资源派生，不再暴露脱离 source 的
@@ -208,9 +198,7 @@ dataset = tokens.filter(token_rule).load(device="cuda:0")
 `synthesize(root=...)` 的 `root` 表示 `wmt19/moss_tts` 资源族目录；waveform 与 tokenizer
 canonical store 是其下互不覆盖的 sibling view。过滤只绑定最终 selection，不改变完整 universe
 的合成、tokenization 或 provider identity。历史 `$STATIC_HOME/datasets/wmt19_tts/{base,longcat,...}`
-是另一套 prepared-store 布局和 payload 契约，只由 workspace 私有 adapter、历史
-`streaming_s2st` 兼容路径和 `scripts/wmt19_tts/` archival workflow 使用；新动态链不会搜索或
-fallback 到这些目录。
+loader、selection 和 workflow 已删除；新动态链不会搜索、迁移或 fallback 到这些目录。
 
 Qwen TTS speaker-grid loader 读取已经按 flat cell 展开的物理 store，
 并返回 source × text × speaker 的逻辑对象；WMT19 source/target 是每个 source
@@ -256,8 +244,8 @@ artifact 名的转换属于 BPE 训练服务，不暴露给普通加载方。这
 
 跨资源资产检查使用 `AssetRegistry` 维护逻辑资产树：分支只表达 namespace，叶子才注册真实
 loader probe。观察入口只遍历树，不扫描函数名，也不进入 `zhuyin.env.context()` 修改当前环境。
-Qwen codec 叶子直接从公开 loader 的枚举展开；历史 WMT19 TTS prepared stores 若继续列入资产
-清单，只表达物理资产与 archival workflow 状态，不再生成公开 `moss_tts` 入口字符串：
+Qwen codec 叶子直接从公开 loader 的枚举展开；已经删除 loader 的历史 WMT19 prepared stores
+不进入资产清单：
 
 ```bash
 python -m scripts.assets.observe
@@ -270,33 +258,24 @@ tokenizer metadata；`resolve` 只检查入口、路径解析及路径存在性�
 样本并只输出结构信息（字段、view、type、length，以及 tensor dtype、shape、device），不展开
 文本、音频或 tensor 内容。每个资产单独捕获并报告 `empty`、`missing`、`unsupported` 或
 `error`，所以一个入口失败不会阻断后续入口。
-`--strict` 会在完整 JSON 输出后，因任意资产未 ready 而返回非零状态。新动态 MOSS/LongCat
-链的生命周期和性能检查使用 `scripts.wmt19_tts.dynamic_view`，不借历史 prepared-store probe
-冒充 source-owned 入口。
+`--strict` 会在完整 JSON 输出后，因任意资产未 ready 而返回非零状态。动态 MOSS/LongCat
+链的生命周期和性能检查使用 `scripts.wmt19_tts.dynamic_view`。
 
 Common Voice tokenizer 的覆盖度查询和完整物化统一通过
 `python -m scripts.common_voice.tokenizer_view status|finalize longcat`。脚本直接构造
 `CommonVoice(...).tokenize("longcat")`，不另设函数式 source 或 tokenizer 兼容入口。
 
-WMT19 TTS 的历史 prepare、codec、filter 和 BPE 规则放在 `scripts.wmt19_tts` 模块组中，并由
-workspace 私有 prepared-store adapter 共享物理布局和读取契约。它们用于存量资产维护与结果
-复现，不构成新的公开 dataset 入口。`src` 的公开边界只提供稳定逻辑对象、路径解析和对象契约，
-不承接数据构建、过滤、模型推理或报告写入规则。
+WMT19 speech 的普通构造和物化直接使用 `WMT19().synthesize(...).tokenize(...)`；
+`scripts.wmt19_tts` 只保留动态链性能 probe 及其轻量 IO/telemetry helper。历史 prepared-store
+prepare、codec、filter 和 BPE workflow 不再保留。
 
 脚本层可以依赖 `anydataset` 和 `anytrain` 的公开接口，也可以依赖 `src` 的公开入口来拿到
-具体逻辑对象。脚本目录尽量与 `src/zhuyin/datasets/` 的资源族对称：WMT19 TTS 相关
-workflow 放在 `scripts.wmt19_tts`，Qwen TTS speaker-grid 相关 workflow 放在
-`scripts.qwen_tts`。与 WMT19 资产布局、report 命名、物化顺序或筛选阈值相关的抽象优先放在
-`scripts.wmt19_tts` 的 helper 模块中，不要反向塞进 `src/zhuyin/datasets/`。
+具体逻辑对象。脚本目录尽量与 `src/zhuyin/datasets/` 的资源族对称：WMT19 动态 probe 放在
+`scripts.wmt19_tts`，Qwen TTS speaker-grid 相关 workflow 放在 `scripts.qwen_tts`。
 
 无法对应单一 `src` 资源族的跨资源 store 维护、schema/metadata 迁移和兼容修补逻辑，统一放在
 `scripts.anydataset_store`。资源族入口不内嵌这类兼容分支；需要修补旧 store 时显式运行对应
 维护模块，让数据迁移和正常构建路径分开。
-
-公开 prepare 脚本按 TTS、codec-view 和 BPE 三件事分开；codec-view 内部再用子命令选择
-LongCat、DAC、Stable Codec 或 UniCodec。同一件事不再保留多个 location-neutral Python
-入口。脚本按资源族分组，job 和文档使用 `python -m scripts.<family>.<entry>` 调用，不保留
-旧根层脚本兼容入口。
 
 公开脚本入口负责：
 
@@ -311,7 +290,7 @@ LongCat、DAC、Stable Codec 或 UniCodec。同一件事不再保留多个 locat
 ## Jobs
 
 job wrapper 按逻辑对象、处理阶段和运行变体组织，例如
-`jobs/wmt19_tts/codec/longcat.sh`。每个路径层级只表达当前位置缺失的信息，不重复父目录，
+`jobs/wmt19_tts/dynamic/moss_longcat_probe.sh`。每个路径层级只表达当前位置缺失的信息，不重复父目录，
 也不镜像 `scripts/` 的完整实现名称。wrapper 从自身路径定位并 source 根
 `jobs/env.sh`，进入项目根目录，只调用一个真实 Python 模块；命令末尾保留 `"$@"`。
 location profile 只定义路径 prefix 和 marker；共享 Python 环境、cache 和 workspace-owned
@@ -322,8 +301,8 @@ Common Voice LongCat tokenizer 使用
 `jobs/common_voice/tokenizer/longcat.sh`，并调用唯一真实入口
 `scripts.common_voice.tokenizer_view finalize longcat`。
 
-WMT19 数据处理脚本统一使用 `--root` 表示数据集根目录。BPE 输出根使用 `--bpe-root`，与
-输入数据集根分开；未传时由 `BPE_CACHE_DIR` 或 workspace 默认路径解析。
+WMT19 动态 probe 的 `--root` 表示隔离的 `wmt19/moss_tts` 资源族目录；不接受旧
+`wmt19_tts/base` prepared-store root。
 
 ## Migration Order
 
@@ -332,8 +311,8 @@ WMT19 数据处理脚本统一使用 `--root` 表示数据集根目录。BPE 输
 1. 合并 `zhuyin.env` 实现，确保公开导入只有一个物理来源。
 2. 移除公开 dataset profile，一次性迁移 WMT19 loader、所有脚本调用和测试。
 3. 一次性迁移 `codec_bpe_path(root=..., artifact=...)`、BPE 训练脚本和测试。
-4. 把 prepare/codec/filter/BPE 纯逻辑整理成 `scripts/` 私有 workflow，删除入口间重复 helper。
-5. 最后整理 job 参数和运行文档，不在接口迁移期间保留静默兼容分支。
+4. 删除历史 prepared-store loader、selection、workflow 和 jobs。
+5. 最后整理 job 参数和运行文档，不保留静默兼容分支。
 
 每一步的完成标准是：公开入口可以导入，默认参数可以构造对象，相关脚本可以执行
 `--help`，测试可以完整收集，Ruff 和目标 Python 版本检查通过。

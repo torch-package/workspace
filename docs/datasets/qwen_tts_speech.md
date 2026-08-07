@@ -92,8 +92,8 @@ anydataset store，避免把 float waveform 直接写盘。`speaker_grid()` 会�
 编解码依赖 `soundfile>=0.13.1`。
 
 WMT19 speaker-grid prepare 入口和正式 job 拥有 source selection、样本范围、speaker 集合、
-音频格式和并行参数。WMT19 源数据过滤发生在生成侧：默认 `--source-filter
-speech_translation_v1`，需要审计完整 raw store 时显式传 `--raw-source`。本文只依赖最终输出
+音频格式和并行参数。WMT19 源数据过滤发生在生成侧：默认 `--source-filter default`，直接使用
+原生 WMT19 的公开 filter policy；需要审计完整 raw source 时显式传 `--raw-source`。本文只依赖最终输出
 是带 `speaker_grid_manifest.jsonl` 的 flat audio store；运行默认和 benchmark 分别以
 `jobs/wmt19_tts/qwen_speaker_grid/base.sh` 与 [`docs/fdu-remote.md`](../fdu-remote.md) 为准。
 
@@ -116,7 +116,7 @@ materializer 的批量 OOM fallback、resume 和 worker 语义本身才适合未
 
 ## Grid Loader
 
-prepared store 的物理样本仍是 flat audio cell。对 WMT19 默认设置来说，10,000 条
+物化 store 的物理样本仍是 flat audio cell。对 WMT19 默认设置来说，10,000 条
 source sample × 2 个 text row（role metadata 为 source/target）× 2 个 speaker
 会物化为 40,000 条 flat audio；这不是
 20,000 条二维数据。workspace 公开 loader 位于 `zhuyin.datasets.wmt19.qwen_tts`；
@@ -128,8 +128,8 @@ source sample × 2 个 text row（role metadata 为 source/target）× 2 个 spe
 
 普通 WMT19 MOSS waveform/token 数据使用公开的 source-owned 链
 `WMT19().synthesize("moss").tokenize(...)`，不暴露 speaker grid。历史
-`$STATIC_HOME/datasets/wmt19_tts` prepared waveform/text/codec stores 只由 workspace 私有
-adapter 和 archival workflows 维护，不作为 Qwen grid loader 的上游公开入口。
+`$STATIC_HOME/datasets/wmt19_tts` prepared waveform/text/codec loader 和 workflow 已删除；
+Qwen prepare 直接读取原生 WMT19 text source。
 
 Qwen grid loader 读取已经物化好的 generated grid，不复用 WMT19 source filter。
 `qwen_tts.speaker_grid(...).filter(None)` 是 no-op；非空 revision 读取该物理 waveform 或

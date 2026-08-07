@@ -100,8 +100,6 @@ def test_speaker_grid_dataset_and_manifest_use_sparse_global_indices(
 
     args = script.parse_args(
         [
-            "--root",
-            str(tmp_path / "wmt19"),
             "--output-dir",
             str(tmp_path / "out"),
             "--offset",
@@ -116,9 +114,9 @@ def test_speaker_grid_dataset_and_manifest_use_sparse_global_indices(
     )
     config = script.config_from_args(args)
     monkeypatch.setattr(
-        script,
-        "StoreFactory",
-        lambda _root, _split, **_kwargs: lambda: dataset,
+        script.WMT19TextFactory,
+        "__call__",
+        lambda _self: dataset,
     )
 
     script.write_manifest(config)
@@ -129,8 +127,6 @@ def test_speaker_grid_dataset_and_manifest_use_sparse_global_indices(
 
 def test_write_manifest_uses_available_source_count(tmp_path: Path, monkeypatch) -> None:
     args = script.parse_args([
-        "--root",
-        str(tmp_path / "wmt19"),
         "--output-dir",
         str(tmp_path / "out"),
         "--offset",
@@ -140,9 +136,9 @@ def test_write_manifest_uses_available_source_count(tmp_path: Path, monkeypatch)
     ])
     config = script.config_from_args(args)
     monkeypatch.setattr(
-        script,
-        "StoreFactory",
-        lambda _root, _split, **_kwargs: lambda: [
+        script.WMT19TextFactory,
+        "__call__",
+        lambda _self: [
             _sample("s0", "t0"),
             _sample("s1", "t1"),
             _sample("s2", "t2"),
@@ -154,7 +150,7 @@ def test_write_manifest_uses_available_source_count(tmp_path: Path, monkeypatch)
     manifest = json.loads(config.manifest_path.read_text(encoding="utf-8"))
     lines = config.manifest_jsonl_path.read_text(encoding="utf-8").splitlines()
     assert manifest["source_count"] == 2
-    assert manifest["source_filter"] == "speech_translation_v1"
+    assert manifest["source_filter"] == "default"
     assert manifest["flat_sample_count"] == 8
     assert len(manifest["entries"]) == 8
     assert len(lines) == 8
@@ -170,7 +166,6 @@ def test_write_speaker_grid_store_materializes_flat_grid_and_manifest(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    root = tmp_path / "wmt19"
     output_dir = tmp_path / "out"
     datasets = [[_sample("s0", "t0"), _sample("s1", "t1")]]
     materializer_calls = []
@@ -190,20 +185,17 @@ def test_write_speaker_grid_store_materializes_flat_grid_and_manifest(
             assert first.views[TextView.SPEAKERS] == "vivian"
             assert first.meta[TextMeta.SOURCE_INDEX] == 1
 
-    def store_factory(root_arg: Path | None, split: str, **kwargs: object):
-        assert root_arg == root
-        assert split == "dev"
-        assert kwargs == {"text_only": True, "filter": "speech_translation_v1"}
-        return lambda: datasets[0]
+    def load_source(factory: script.WMT19TextFactory):
+        assert factory.split == "dev"
+        assert factory.source_filter is script.wmt19.Filter.DEFAULT
+        return datasets[0]
 
     monkeypatch.setattr(script, "is_ready_store", lambda _path: False)
     monkeypatch.setattr(script, "store_sample_count", lambda _path: 1)
-    monkeypatch.setattr(script, "StoreFactory", store_factory)
+    monkeypatch.setattr(script.WMT19TextFactory, "__call__", load_source)
     monkeypatch.setattr(script, "ModalityMaterializer", FakeMaterializer)
     args = script.parse_args(
         [
-            "--root",
-            str(root),
             "--output-dir",
             str(output_dir),
             "--split",
@@ -250,7 +242,7 @@ def test_write_speaker_grid_store_materializes_flat_grid_and_manifest(
     assert materializer_calls[0]["kwargs"]["write_workers"] == 0
     assert materializer_calls[0]["kwargs"]["write_prefetch"] is None
     assert materializer_calls[0]["kwargs"]["input_id"] == (
-        "wmt19-qwen-speaker-grid-dev-speech_translation_v1-1-1-source-vivian"
+        "wmt19-qwen-speaker-grid-dev-default-1-1-source-vivian"
     )
     assert materializer_calls[0]["kwargs"]["provider_id"] == "qwen-tts-speaker-grid-opus"
     provider_factory = write_calls[0]["provider_factory"]
@@ -286,7 +278,7 @@ def test_parse_args_defaults_to_two_roles_and_two_speakers(tmp_path: Path) -> No
 
     assert args.roles == (Role.SOURCE, Role.TARGET)
     assert args.speaker_id == ["vivian", "ryan"]
-    assert args.source_filter == "speech_translation_v1"
+    assert args.source_filter is script.wmt19.Filter.DEFAULT
     assert args.limit == 10_000
     assert args.audio_format == "opus"
     assert args.opus_compression_level == 0.8
@@ -305,8 +297,6 @@ def test_parse_args_defaults_output_dir_from_resource_contract(
     monkeypatch.setenv(SPEAKER_GRID_DATASETS_HOME_ENV, str(tmp_path / "datasets"))
     args = script.parse_args(
         [
-            "--root",
-            str(tmp_path / "wmt19"),
             "--offset",
             "2",
             "--limit",
@@ -336,8 +326,6 @@ def test_parse_args_can_select_raw_source(tmp_path: Path) -> None:
 
 def test_load_options_maps_dtype_to_qwen_loader_dtype(tmp_path: Path) -> None:
     args = script.parse_args([
-        "--root",
-        str(tmp_path / "wmt19"),
         "--output-dir",
         str(tmp_path / "out"),
         "--dtype",

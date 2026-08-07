@@ -28,9 +28,9 @@ The primary run used:
 - summary SHA-256: `f2e8ac8c5d7c8e3b069cfc6ea9e3afc1996eb910f2ff4f92e6d326c5107ede76`;
 - total fresh wall time: 332.11 seconds.
 
-The later removal of the legacy public prepared-store module only privatizes an
-archival adapter. It does not change `WMT19`, MOSS synthesis, tokenization, or
-the measured hot path.
+The historical prepared-store loader and archival workflows were later removed
+entirely. This does not change `WMT19`, MOSS synthesis, tokenization, or the
+measured hot path.
 
 This four-pair run is a real-provider lifecycle and latency probe. It is too
 small, and the GPU was too heavily contested, to be a stable production
