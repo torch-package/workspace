@@ -1,14 +1,26 @@
 from __future__ import annotations
 
+import base64
 import json
 import warnings
+import wave
 from collections.abc import Sequence
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 import torch
-from anydataset.types import AudioItem, AudioMeta, AudioView, Modality, Role
+from anydataset.types import (
+    AudioItem,
+    AudioMeta,
+    AudioView,
+    Modality,
+    Role,
+    TextItem,
+    TextView,
+)
 
 from scripts.assets import observe as observer
 
@@ -439,3 +451,342 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
         "codebook_sizes": [8192],
         "sample_limit": None,
     }
+
+
+def test_asset_preview_is_exact_lazy_and_normalizes_generic_selections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    def describe(selection: observer.Selection) -> dict[str, object]:
+        calls.append(("describe", dict(selection)))
+        return {
+            "kind": "structure",
+            "selectors": [
+                observer._choice_selector("variant", "Variant", ("a", "b")),
+                observer._integer_selector("sample_index", "Sample"),
+            ],
+        }
+
+    def render(selection: observer.Selection) -> dict[str, object]:
+        calls.append(("preview", dict(selection)))
+        return {"kind": "structure", "fields": []}
+
+    registry = observer.AssetRegistry()
+    registry.group("datasets").asset(
+        "example",
+        observer.AssetProbe(
+            "tests.example",
+            lambda _split: {},
+            lambda _split: object(),
+            lambda _asset: {},
+            None,
+            observer.AssetBrowser(describe, render),
+        ),
+    )
+    monkeypatch.setattr(observer, "_ASSETS", registry)
+
+    described = observer.preview("datasets/example", {"variant": "a"})
+
+    assert described["status"] == "ready"
+    assert described["phase"] == "describe"
+    assert described["selection"] == {"variant": "a"}
+    assert described["missing"] == ["sample_index"]
+    assert described["preview"] is None
+    assert calls == [("describe", {"variant": "a"})]
+
+    rendered = observer.preview(
+        "datasets/example",
+        {"variant": "b", "sample_index": "01"},
+    )
+
+    assert rendered["status"] == "ready"
+    assert rendered["phase"] == "preview"
+    assert rendered["selection"] == {"variant": "b", "sample_index": "1"}
+    assert rendered["preview"] == {"kind": "structure", "fields": []}
+    assert calls[-2:] == [
+        ("describe", {"variant": "b", "sample_index": "01"}),
+        ("preview", {"variant": "b", "sample_index": "1"}),
+    ]
+
+
+def test_normal_snapshot_never_invokes_or_serializes_asset_browser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def blocked(_selection: observer.Selection) -> dict[str, object]:
+        raise AssertionError("normal snapshot must not invoke the asset browser")
+
+    registry = observer.AssetRegistry()
+    registry.group("datasets").asset(
+        "example",
+        observer.AssetProbe(
+            "tests.example",
+            lambda _split: {},
+            lambda _split: [object()],
+            observer._inspect_dataset,
+            None,
+            observer.AssetBrowser(blocked, blocked),
+        ),
+    )
+    monkeypatch.setattr(observer, "_ASSETS", registry)
+    monkeypatch.setattr(observer, "_environment", lambda: {"status": "ready"})
+
+    report = observer.observe(level="open")
+
+    assert _assets(report)[0]["status"] == "ready"
+    assert _assets(report)[0]["preview_supported"] is True
+    serialized = json.dumps(report)
+    assert "browser" not in serialized
+    assert '"media"' not in serialized
+
+
+def test_common_voice_preview_decodes_one_file_and_returns_playable_wav(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sample = {
+        (Role.DEFAULT, Modality.AUDIO): AudioItem(
+            views={AudioView.FILE: "/private/common-voice/sample.mp3"},
+            meta={
+                AudioMeta.SPEAKER_ID: "speaker-1",
+                AudioMeta.LABELS: {"up_votes": "2"},
+            },
+        ),
+        (Role.DEFAULT, Modality.TEXT): TextItem(
+            views={TextView.TEXT: "preview sentence"},
+            meta={},
+        ),
+    }
+    head = SimpleNamespace(
+        spec=SimpleNamespace(
+            path="/corpus/cv-corpus-20",
+            load_options={"subdirs": ("en", "zh-CN")},
+        )
+    )
+    calls: list[tuple[Path, str, str]] = []
+
+    def load_language(root: Path, *, language: str, split: str) -> list[object]:
+        calls.append((root, language, split))
+        return [sample]
+
+    monkeypatch.setattr(observer, "_load_common_voice", lambda _split: head)
+    monkeypatch.setattr(observer, "_load_common_voice_language", load_language)
+    monkeypatch.setattr(
+        observer,
+        "_decode_audio_payload",
+        lambda payload: (torch.linspace(-1.0, 1.0, 8).reshape(1, 8), 4),
+    )
+
+    output = observer._preview_common_voice(
+        {"language": "en", "split": "dev", "sample_index": "0"}
+    )
+
+    assert calls == [(Path("/corpus/cv-corpus-20"), "en", "dev")]
+    assert output["kind"] == "audio"
+    assert output["metadata"] == {
+        "language": "en",
+        "split": "dev",
+        "sample_index": 0,
+        "sample_count": 1,
+    }
+    fields = {field["path"]: field for field in cast(list[dict[str, Any]], output["fields"])}
+    assert "default.audio.views.file" not in fields
+    assert fields["default.audio.meta.speaker_id"]["value"] == "speaker-1"
+    assert fields["default.text.views.text"]["value"] == "preview sentence"
+    media = cast(dict[str, Any], output["media"])
+    assert media["shape"] == [1, 8]
+    assert media["duration_seconds"] == 2.0
+    with wave.open(BytesIO(base64.b64decode(media["data"])), "rb") as wav:
+        assert (wav.getnchannels(), wav.getframerate(), wav.getnframes()) == (1, 4, 8)
+
+
+def test_common_voice_browser_describes_language_groups_and_available_splits(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    corpus = tmp_path / "cv-corpus-20"
+    (corpus / "en").mkdir(parents=True)
+    (corpus / "zh-CN").mkdir()
+    (corpus / "en/train.tsv").write_text("path\n", encoding="utf-8")
+    (corpus / "en/dev.tsv").write_text("path\n", encoding="utf-8")
+    head = SimpleNamespace(
+        spec=SimpleNamespace(
+            path=str(corpus),
+            load_options={"subdirs": ("en", "zh-CN")},
+        )
+    )
+    monkeypatch.setattr(observer, "_load_common_voice", lambda _split: head)
+
+    descriptor = observer._describe_common_voice({"language": "en"})
+
+    selectors = {
+        item["key"]: item
+        for item in cast(list[dict[str, Any]], descriptor["selectors"])
+    }
+    assert [option["value"] for option in selectors["language"]["options"]] == [
+        "en",
+        "zh-CN",
+    ]
+    assert [option["value"] for option in selectors["split"]["options"]] == [
+        "train",
+        "dev",
+    ]
+    assert selectors["sample_index"] == {
+        "key": "sample_index",
+        "label": "Sample",
+        "type": "integer",
+        "required": True,
+        "minimum": 0,
+    }
+
+
+def test_audio_preview_is_bounded_by_time_and_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(observer, "_MAX_AUDIO_SECONDS", 1.0)
+    monkeypatch.setattr(observer, "_MAX_AUDIO_BYTES", 100)
+
+    media = observer._audio_media(torch.ones(2, 100), 10)
+
+    assert media["frames"] == 100
+    assert media["preview_frames"] == 10
+    assert media["truncated"] is True
+    assert len(base64.b64decode(cast(str, media["data"]))) <= 100
+
+
+@pytest.mark.parametrize(
+    ("codec", "value", "paths"),
+    (
+        (
+            "longcat",
+            {
+                "semantic": torch.ones(5, 1, dtype=torch.int64),
+                "acoustic": torch.ones(8, 4, dtype=torch.int64),
+            },
+            {
+                "default.audio.views.longcat.semantic": [5, 1],
+                "default.audio.views.longcat.acoustic": [8, 4],
+            },
+        ),
+        (
+            "bicodec",
+            {
+                "semantic": torch.ones(7, 1, dtype=torch.int64),
+                "global": torch.ones(3, 2, dtype=torch.int64),
+            },
+            {
+                "default.audio.views.bicodec.semantic": [7, 1],
+                "default.audio.views.bicodec.global": [3, 2],
+            },
+        ),
+    ),
+)
+def test_qwen_codec_preview_preserves_structured_native_shapes(
+    monkeypatch: pytest.MonkeyPatch,
+    codec: str,
+    value: dict[str, torch.Tensor],
+    paths: dict[str, list[int]],
+) -> None:
+    class Row:
+        source_index = 7
+        role = Role.SOURCE
+
+    sample = {
+        (Role.DEFAULT, Modality.AUDIO): AudioItem(
+            views={AudioView(codec): value},
+            meta={AudioMeta.SPEAKER_ID: "speaker-a"},
+        )
+    }
+    grid = SimpleNamespace(
+        source_indices=(7,),
+        text_roles=(Role.SOURCE,),
+        speaker_ids=("speaker-a",),
+        row_specs=(Row(),),
+        audio_ref=(Role.DEFAULT, Modality.AUDIO),
+        cells=[sample],
+    )
+    monkeypatch.setattr(observer, "_load_qwen", lambda _split, *, codec: grid)
+
+    output = observer._preview_qwen(
+        {
+            "split": "train",
+            "source_index": "7",
+            "text_role": "source",
+            "speaker_id": "speaker-a",
+        },
+        codec=codec,
+    )
+
+    assert output["kind"] == "structure"
+    fields = {field["path"]: field for field in cast(list[dict[str, Any]], output["fields"])}
+    assert {path: fields[path]["shape"] for path in paths} == paths
+
+
+def test_qwen_waveform_preview_encodes_selected_raw_cell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Row:
+        source_index = 3
+        role = Role.TARGET
+
+    sample = {
+        (Role.DEFAULT, Modality.AUDIO): AudioItem(
+            views={AudioView.WAVEFORM: (torch.ones(1, 6), 6)},
+            meta={},
+        )
+    }
+    grid = SimpleNamespace(
+        source_indices=(3,),
+        text_roles=(Role.TARGET,),
+        speaker_ids=("speaker-b",),
+        row_specs=(Row(),),
+        audio_ref=(Role.DEFAULT, Modality.AUDIO),
+        cells=[sample],
+    )
+    monkeypatch.setattr(observer, "_load_qwen", lambda _split, *, codec: grid)
+
+    output = observer._preview_qwen(
+        {
+            "split": "train",
+            "source_index": "3",
+            "text_role": "target",
+            "speaker_id": "speaker-b",
+        },
+        codec=None,
+    )
+
+    assert output["kind"] == "audio"
+    assert cast(dict[str, object], output["media"])["shape"] == [1, 6]
+
+
+def test_preview_cli_uses_repeated_key_value_selections(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    browser = observer.AssetBrowser(
+        lambda _selection: {
+            "kind": "structure",
+            "selectors": [observer._choice_selector("view", "View", ("schema",))],
+        },
+        lambda selection: {
+            "kind": "structure",
+            "fields": [{"path": "selected", "type": "str", "value": selection["view"]}],
+        },
+    )
+    registry = observer.AssetRegistry()
+    registry.group("datasets").asset(
+        "example",
+        observer.AssetProbe(
+            "tests.example",
+            lambda _split: {},
+            lambda _split: object(),
+            lambda _asset: {},
+            None,
+            browser,
+        ),
+    )
+    monkeypatch.setattr(observer, "_ASSETS", registry)
+
+    observer.main(["preview", "datasets/example", "--select", "view=schema"])
+
+    output = json.loads(capsys.readouterr().out)
+    assert output["asset"] == "datasets/example"
+    assert output["selection"] == {"view": "schema"}
+    assert output["preview"]["fields"][0]["value"] == "schema"

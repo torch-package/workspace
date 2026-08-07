@@ -9,27 +9,44 @@ state of the others.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import sys
 import time
 import warnings
-from collections.abc import Callable, Iterable, Mapping, Sequence, Set, Sized
+import wave
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import fields, is_dataclass
 from enum import Enum
 from functools import partial
+from io import BytesIO
+from os import PathLike
 from pathlib import Path
-from typing import NamedTuple, Protocol, cast
+from typing import Any, NamedTuple, Protocol, Union, cast
 
 from zhuyin.tokenizers.codec_bpe import CONFIGS as CODEC_BPE_CONFIGS
 from zhuyin.tokenizers.codec_bpe import CodecBPEConfig
 
 _LEVELS = ("resolve", "open", "sample")
 _MAX_SUMMARY_ITEMS = 12
+_MAX_AUDIO_SECONDS = 15.0
+_MAX_AUDIO_BYTES = 5 * 1024 * 1024
+_COMMON_VOICE_SPLITS = ("train", "dev", "test", "validated", "invalidated", "other")
 
 Resolver = Callable[[str], dict[str, object]]
 Loader = Callable[[str], object]
 Inspector = Callable[[object], dict[str, object]]
 Sampler = Callable[[object, int], object]
+Selection = Mapping[str, str]
+ViewDescriber = Callable[[Selection], dict[str, object]]
+Previewer = Callable[[Selection], dict[str, object]]
+
+
+class AssetBrowser(NamedTuple):
+    """Independent lazy browser owned by one logical asset entrance."""
+
+    describe: ViewDescriber
+    preview: Previewer
 
 
 class AssetProbe(NamedTuple):
@@ -40,6 +57,7 @@ class AssetProbe(NamedTuple):
     load: Loader
     inspect: Inspector
     sample: Sampler | None
+    browser: AssetBrowser | None = None
 
 
 class RegisteredAsset(NamedTuple):
@@ -146,6 +164,17 @@ class AssetRegistry:
             if any(leaf.path[: len(path)] == path for path in selected)
         )
 
+    def get(self, path: str | Sequence[str]) -> RegisteredAsset:
+        """Return the one executable asset at an exact namespace path."""
+
+        resolved = _asset_path(path)
+        node = self._find(resolved)
+        if node is None:
+            raise ValueError(f"unknown asset path {_render_path(resolved)!r}.")
+        if node.probe is None:
+            raise ValueError(f"asset path {_render_path(resolved)!r} is a namespace, not an asset.")
+        return RegisteredAsset(resolved, node.probe)
+
     def _find(self, path: Sequence[str]) -> AssetNode | None:
         node = self._root
         for segment in path:
@@ -203,12 +232,19 @@ class _GridSelection(Protocol):
     def load(self, *, view: object | None = None) -> object: ...
 
 
+class _SpeakerGridRow(Protocol):
+    source_index: int
+    role: object
+
+
 class _SpeakerGridAsset(Protocol):
     shape: Sequence[int]
     source_indices: Sequence[int]
     speaker_ids: Sequence[str]
     text_roles: Sequence[object]
-    cells: Sized
+    row_specs: Sequence[_SpeakerGridRow]
+    audio_ref: tuple[object, object]
+    cells: _MapAsset
 
     def __len__(self) -> int: ...
 
@@ -286,10 +322,75 @@ def observe(
     }
 
 
+def preview(
+    asset: str,
+    selection: Selection | None = None,
+) -> dict[str, object]:
+    """Describe or lazily preview exactly one browser-enabled asset.
+
+    Selection values are strings so the API maps directly onto repeated CLI
+    ``--select KEY=VALUE`` arguments. Missing required selections return a
+    descriptor with ``preview=null``; a complete selection reads exactly one
+    sample through the asset-owned browser.
+    """
+
+    started = time.perf_counter()
+    result: dict[str, object] = {
+        "schema_version": 1,
+        "asset": asset,
+        "status": "ready",
+        "phase": "describe",
+    }
+    caught: list[warnings.WarningMessage]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            requested = _selection(selection)
+            registered = _ASSETS.get(asset)
+            result["asset"] = registered.name
+            result["entry"] = registered.probe.entry
+            browser = registered.probe.browser
+            if browser is None:
+                raise NotImplementedError(
+                    f"asset {registered.name!r} does not define a preview browser."
+                )
+            descriptor = browser.describe(requested)
+            normalized, missing = _validate_browser_selection(descriptor, requested)
+            result["view"] = descriptor
+            result["selection"] = normalized
+            result["missing"] = missing
+            if missing:
+                result["preview"] = None
+            else:
+                result["phase"] = "preview"
+                result["preview"] = browser.preview(normalized)
+        except Exception as error:
+            result["status"] = _error_status(error)
+            result["error"] = {
+                "type": type(error).__name__,
+                "message": str(error),
+            }
+
+    result["warnings"] = [
+        {
+            "category": item.category.__name__,
+            "message": str(item.message),
+        }
+        for item in caught
+    ]
+    result["elapsed_seconds"] = round(time.perf_counter() - started, 6)
+    return result
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Run the asset observer CLI."""
 
-    args = parse_args(argv)
+    values = list(sys.argv[1:] if argv is None else argv)
+    if values and values[0] == "preview":
+        _preview_main(values[1:])
+        return
+
+    args = parse_args(values)
     report = observe(
         selectors=args.only,
         level=args.level,
@@ -304,6 +405,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         and isinstance(summary, Mapping)
         and summary.get("ready") != summary.get("total")
     ):
+        raise SystemExit(1)
+
+
+def _preview_main(argv: Sequence[str]) -> None:
+    args = parse_preview_args(argv)
+    report = preview(args.asset, _selection_mapping(args.select))
+    print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+    if report["status"] != "ready":
         raise SystemExit(1)
 
 
@@ -330,6 +439,25 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def parse_preview_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse the exact-asset lazy preview command."""
+
+    parser = argparse.ArgumentParser(
+        prog="python -m scripts.assets.observe preview",
+        description="Describe or preview exactly one workspace asset.",
+    )
+    parser.add_argument("asset", metavar="ASSET", help="exact registered asset path")
+    parser.add_argument(
+        "--select",
+        action="append",
+        type=_selection_pair,
+        default=[],
+        metavar="KEY=VALUE",
+        help="asset-owned selection; repeat for multiple dimensions",
+    )
+    return parser.parse_args(argv)
+
+
 def _observe_asset(
     registered: RegisteredAsset,
     *,
@@ -342,6 +470,8 @@ def _observe_asset(
     result: dict[str, object] = {
         "name": registered.name,
         "entry": probe.entry,
+        # Capability discovery is metadata-only; opening the browser remains lazy.
+        "preview_supported": probe.browser is not None,
         "status": "ready",
         "phase": "resolve",
     }
@@ -454,6 +584,10 @@ def _qwen_probe(codec: str | None) -> AssetProbe:
         partial(_load_qwen, codec=codec),
         _inspect_qwen,
         partial(_sample_qwen, codec=codec),
+        AssetBrowser(
+            partial(_describe_qwen, codec=codec),
+            partial(_preview_qwen, codec=codec),
+        ),
     )
 
 
@@ -485,6 +619,69 @@ def _inspect_common_voice(dataset: object) -> dict[str, object]:
         "languages": list(languages),
     }
     return result
+
+
+def _describe_common_voice(selection: Selection) -> dict[str, object]:
+    spec = cast(_SpecAsset, _load_common_voice("train")).spec
+    languages = tuple(cast(Sequence[str], spec.load_options.get("subdirs", ())))
+    splits = _COMMON_VOICE_SPLITS
+    language = selection.get("language")
+    if language in languages:
+        root = Path(spec.path) / language
+        available = tuple(split for split in splits if (root / f"{split}.tsv").is_file())
+        if available:
+            splits = available
+    return {
+        "kind": "audio",
+        "selectors": [
+            _choice_selector("language", "Language", languages),
+            _choice_selector("split", "Split", splits),
+            _integer_selector("sample_index", "Sample", minimum=0),
+        ],
+    }
+
+
+def _preview_common_voice(selection: Selection) -> dict[str, object]:
+    from anydataset.types import AudioItem, AudioView, Modality, Role
+
+    language = selection["language"]
+    split = selection["split"]
+    sample_index = _selected_integer(selection["sample_index"], "sample_index")
+    spec = cast(_SpecAsset, _load_common_voice("train")).spec
+    dataset = _load_common_voice_language(Path(spec.path), language=language, split=split)
+    sample_count = len(dataset)
+    if sample_index >= sample_count:
+        raise IndexError(
+            f"sample index {sample_index} is out of range for {sample_count} samples."
+        )
+    sample = cast(Mapping[object, object], dataset[sample_index])
+    audio_ref = (Role.DEFAULT, Modality.AUDIO)
+    audio = sample.get(audio_ref)
+    if not isinstance(audio, AudioItem):
+        raise TypeError("Common Voice sample must contain default audio.")
+    if AudioView.FILE not in audio.views:
+        raise ValueError("Common Voice default audio must contain AudioView.FILE.")
+    waveform, sample_rate = _decode_audio_payload(audio.views[AudioView.FILE])
+    return {
+        "kind": "audio",
+        "metadata": {
+            "language": language,
+            "split": split,
+            "sample_index": sample_index,
+            "sample_count": sample_count,
+        },
+        "fields": _preview_fields(
+            sample,
+            excluded={"default.audio.views.file"},
+        ),
+        "media": _audio_media(waveform, sample_rate),
+    }
+
+
+def _load_common_voice_language(corpus_root: Path, *, language: str, split: str) -> _MapAsset:
+    from zhuyin.datasets.common_voice import CommonVoice
+
+    return cast(_MapAsset, CommonVoice(root=corpus_root / language, split=split).load())
 
 
 def _resolve_qwen(split: str, *, codec: str | None) -> dict[str, object]:
@@ -547,6 +744,85 @@ def _sample_qwen(grid: object, sample_index: int, *, codec: str | None) -> objec
     ).load(view=expected_view)
 
 
+def _describe_qwen(selection: Selection, *, codec: str | None) -> dict[str, object]:
+    split = selection.get("split", "train")
+    if split != "train":
+        split = "train"
+    grid = cast(_SpeakerGridAsset, _load_qwen(split, codec=codec))
+    source_indices = tuple(grid.source_indices)
+    source = _integer_selector("source_index", "Source", minimum=0)
+    if source_indices:
+        source["minimum"] = min(source_indices)
+        source["maximum"] = max(source_indices)
+    return {
+        "kind": "audio" if codec is None else "structure",
+        "selectors": [
+            _choice_selector("split", "Split", ("train",)),
+            source,
+            _choice_selector("text_role", "Text", tuple(grid.text_roles)),
+            _choice_selector("speaker_id", "Speaker", tuple(grid.speaker_ids)),
+        ],
+    }
+
+
+def _preview_qwen(selection: Selection, *, codec: str | None) -> dict[str, object]:
+    from anydataset.types import AudioItem, AudioView
+
+    split = selection["split"]
+    source_index = _selected_integer(selection["source_index"], "source_index")
+    text_role = selection["text_role"]
+    speaker_id = selection["speaker_id"]
+    grid = cast(_SpeakerGridAsset, _load_qwen(split, codec=codec))
+    row_index = next(
+        (
+            index
+            for index, row in enumerate(grid.row_specs)
+            if row.source_index == source_index and str(_enum_value(row.role)) == text_role
+        ),
+        None,
+    )
+    if row_index is None:
+        raise ValueError(
+            f"Qwen TTS grid has no row for source {source_index} and text {text_role!r}."
+        )
+    try:
+        speaker_index = tuple(grid.speaker_ids).index(speaker_id)
+    except ValueError as error:
+        raise ValueError(f"Qwen TTS grid has no speaker {speaker_id!r}.") from error
+    flat_index = row_index * len(grid.speaker_ids) + speaker_index
+    sample = cast(Mapping[object, object], grid.cells[flat_index])
+    audio = sample.get(grid.audio_ref)
+    if not isinstance(audio, AudioItem):
+        raise TypeError(f"Qwen TTS sample must contain audio at {grid.audio_ref!r}.")
+
+    expected = AudioView.WAVEFORM if codec is None else AudioView(codec)
+    if expected not in audio.views:
+        raise ValueError(f"Qwen TTS sample does not contain AudioView.{expected.name}.")
+    metadata = {
+        "split": split,
+        "source_index": source_index,
+        "text_role": text_role,
+        "speaker_id": speaker_id,
+        "flat_index": flat_index,
+    }
+    fields = _preview_fields(sample)
+    if codec is None:
+        waveform, sample_rate = _waveform_pair(audio.views[AudioView.WAVEFORM])
+        return {
+            "kind": "audio",
+            "metadata": metadata,
+            "fields": fields,
+            "media": _audio_media(waveform, sample_rate),
+        }
+
+    _validate_codec_preview(expected, audio.views[expected])
+    return {
+        "kind": "structure",
+        "metadata": metadata,
+        "fields": fields,
+    }
+
+
 def _codec_bpe_probe(config: CodecBPEConfig) -> AssetProbe:
     return AssetProbe(
         "zhuyin.tokenizers.codec_bpe.codec_bpe",
@@ -605,6 +881,227 @@ def _inspect_dataset(dataset: object) -> dict[str, object]:
 
 def _sample_dataset(dataset: object, sample_index: int) -> object:
     return cast(_MapAsset, dataset)[sample_index]
+
+
+def _validate_codec_preview(view: object, value: object) -> None:
+    from anydataset.types import AudioView
+
+    expected = (
+        frozenset({"semantic", "acoustic"})
+        if view is AudioView.LONGCAT
+        else frozenset({"semantic", "global"})
+    )
+    if not isinstance(value, Mapping):
+        raise TypeError(f"AudioView.{cast(AudioView, view).name} must be a structured mapping.")
+    actual = frozenset(value)
+    if actual != expected:
+        fields = ", ".join(sorted(expected))
+        raise ValueError(
+            f"AudioView.{cast(AudioView, view).name} must contain exactly: {fields}."
+        )
+
+
+def _preview_fields(
+    value: object,
+    *,
+    excluded: Set[str] | None = None,
+) -> list[dict[str, object]]:
+    result: list[dict[str, object]] = []
+    _flatten_preview(value, path="", excluded=frozenset(excluded or ()), result=result)
+    return result
+
+
+def _flatten_preview(
+    value: object,
+    *,
+    path: str,
+    excluded: frozenset[str],
+    result: list[dict[str, object]],
+) -> None:
+    if path in excluded:
+        return
+    try:
+        from torch import Tensor
+    except ImportError:
+        Tensor = ()  # type: ignore[assignment,misc]
+    if isinstance(value, Tensor):
+        result.append(
+            {
+                "path": path,
+                "type": "torch.Tensor",
+                "shape": list(value.shape),
+                "dtype": str(value.dtype),
+                "device": str(value.device),
+            }
+        )
+        return
+    if is_dataclass(value) and not isinstance(value, type):
+        for dataclass_field in fields(value):
+            _flatten_preview(
+                getattr(value, dataclass_field.name),
+                path=_join_preview_path(path, dataclass_field.name),
+                excluded=excluded,
+                result=result,
+            )
+        return
+    if isinstance(value, Mapping):
+        if not value:
+            result.append({"path": path, "type": _type_name(value), "value": {}})
+            return
+        for key, item in value.items():
+            _flatten_preview(
+                item,
+                path=_join_preview_path(path, _summary_key(key)),
+                excluded=excluded,
+                result=result,
+            )
+        return
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        if not value:
+            result.append({"path": path, "type": _type_name(value), "value": []})
+            return
+        for index, item in enumerate(value[:_MAX_SUMMARY_ITEMS]):
+            _flatten_preview(
+                item,
+                path=_join_preview_path(path, str(index)),
+                excluded=excluded,
+                result=result,
+            )
+        if len(value) > _MAX_SUMMARY_ITEMS:
+            result.append(
+                {
+                    "path": path,
+                    "type": _type_name(value),
+                    "length": len(value),
+                    "truncated": True,
+                }
+            )
+        return
+    leaf: dict[str, object] = {"path": path, "type": _preview_type(value)}
+    if isinstance(value, Enum):
+        leaf["value"] = value.value
+    elif value is None or isinstance(value, (bool, int, float, str)):
+        leaf["value"] = value
+    elif isinstance(value, Path):
+        leaf["value"] = str(value)
+    elif isinstance(value, (bytes, bytearray, memoryview)):
+        leaf["length"] = len(value)
+    result.append(leaf)
+
+
+def _join_preview_path(parent: str, child: str) -> str:
+    return child if not parent else f"{parent}.{child}"
+
+
+def _preview_type(value: object) -> str:
+    if isinstance(value, Enum):
+        return "enum"
+    if value is None:
+        return "null"
+    if isinstance(value, Path):
+        return "path"
+    return type(value).__name__
+
+
+def _decode_audio_payload(payload: object) -> tuple[object, int]:
+    from anydataset.types import FileBytes
+
+    source: object
+    audio_format: str | None = None
+    if isinstance(payload, FileBytes):
+        source = payload.open()
+        audio_format = payload.suffix.removeprefix(".")
+    elif isinstance(payload, (bytes, bytearray, memoryview)):
+        source = BytesIO(bytes(payload))
+    elif isinstance(payload, (str, PathLike)):
+        path = Path(cast(Union[str, PathLike[str]], payload)).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"audio file does not exist: {path}")
+        source = str(path)
+    else:
+        raise TypeError("AudioView.FILE must contain FileBytes, bytes, or a file path.")
+
+    torchaudio = _torchaudio()
+    options: dict[str, object] = {"channels_first": True}
+    if audio_format is not None:
+        options["format"] = audio_format
+    try:
+        waveform, sample_rate = torchaudio.load(source, **options)
+    except Exception as error:
+        raise ValueError("failed to decode AudioView.FILE for preview.") from error
+    return waveform, int(sample_rate)
+
+
+def _torchaudio() -> Any:
+    try:
+        import torchaudio
+    except ImportError as error:
+        raise ImportError("audio preview requires torchaudio.") from error
+    return torchaudio
+
+
+def _waveform_pair(value: object) -> tuple[object, int]:
+    if (
+        not isinstance(value, Sequence)
+        or isinstance(value, (str, bytes, bytearray))
+        or len(value) != 2
+    ):
+        raise TypeError("AudioView.WAVEFORM must contain (waveform, sample_rate).")
+    sample_rate = value[1]
+    if isinstance(sample_rate, bool) or not isinstance(sample_rate, int) or sample_rate <= 0:
+        raise TypeError("AudioView.WAVEFORM sample_rate must be a positive integer.")
+    return value[0], sample_rate
+
+
+def _audio_media(waveform: object, sample_rate: int) -> dict[str, object]:
+    import torch
+
+    if isinstance(sample_rate, bool) or not isinstance(sample_rate, int) or sample_rate <= 0:
+        raise TypeError("audio preview sample_rate must be a positive integer.")
+    tensor = torch.as_tensor(waveform)
+    source_shape = list(tensor.shape)
+    source_dtype = str(tensor.dtype)
+    while tensor.ndim > 2 and tensor.shape[0] == 1:
+        tensor = tensor[0]
+    if tensor.ndim == 1:
+        tensor = tensor.unsqueeze(0)
+    if tensor.ndim != 2:
+        raise ValueError(
+            "audio preview requires [channel, frame] waveform data after singleton selections."
+        )
+    channels, source_frames = (int(size) for size in tensor.shape)
+    if channels <= 0 or source_frames <= 0:
+        raise ValueError("audio preview waveform must not be empty.")
+    byte_frames = max(1, (_MAX_AUDIO_BYTES - 44) // (channels * 2))
+    time_frames = max(1, int(sample_rate * _MAX_AUDIO_SECONDS))
+    preview_frames = min(source_frames, byte_frames, time_frames)
+    clipped = tensor[:, :preview_frames].detach().to(device="cpu", dtype=torch.float32)
+    clipped = torch.nan_to_num(clipped).clamp(-1.0, 1.0)
+    pcm = (clipped * 32767.0).round().to(torch.int16).transpose(0, 1).contiguous()
+    output = BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setnchannels(channels)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(pcm.numpy().tobytes())
+    payload = output.getvalue()
+    if len(payload) > _MAX_AUDIO_BYTES:
+        raise ValueError("encoded audio preview exceeds its byte limit.")
+    return {
+        "mime_type": "audio/wav",
+        "encoding": "base64",
+        "data": base64.b64encode(payload).decode("ascii"),
+        "sample_rate": sample_rate,
+        "channels": channels,
+        "frames": source_frames,
+        "duration_seconds": round(source_frames / sample_rate, 6),
+        "shape": [channels, source_frames],
+        "source_shape": source_shape,
+        "dtype": source_dtype,
+        "preview_frames": preview_frames,
+        "preview_duration_seconds": round(preview_frames / sample_rate, 6),
+        "truncated": preview_frames < source_frames,
+    }
 
 
 def _path_info(path: Path) -> dict[str, object]:
@@ -763,6 +1260,142 @@ def _error_status(error: Exception) -> str:
     return "error"
 
 
+def _selection(value: Selection | None) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise TypeError("selection must be a string mapping.")
+    result: dict[str, str] = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not key:
+            raise TypeError("selection keys must be non-empty strings.")
+        if not isinstance(item, str) or not item:
+            raise TypeError(f"selection {key!r} must be a non-empty string.")
+        result[key] = item
+    return result
+
+
+def _validate_browser_selection(
+    descriptor: Mapping[str, object],
+    selection: Mapping[str, str],
+) -> tuple[dict[str, str], list[str]]:
+    selectors = descriptor.get("selectors")
+    if isinstance(selectors, (str, bytes)) or not isinstance(selectors, Sequence):
+        raise TypeError("asset browser descriptor must contain a selectors sequence.")
+
+    definitions: dict[str, Mapping[str, object]] = {}
+    for item in selectors:
+        if not isinstance(item, Mapping):
+            raise TypeError("asset browser selectors must be mappings.")
+        key = item.get("key")
+        if not isinstance(key, str) or not key:
+            raise TypeError("asset browser selector keys must be non-empty strings.")
+        if key in definitions:
+            raise ValueError(f"asset browser repeats selector {key!r}.")
+        definitions[key] = item
+
+    unknown = sorted(set(selection).difference(definitions))
+    if unknown:
+        raise ValueError(f"unknown asset selections: {', '.join(unknown)}.")
+
+    normalized: dict[str, str] = {}
+    for key, value in selection.items():
+        definition = definitions[key]
+        kind = definition.get("type")
+        if kind == "integer":
+            integer = _selected_integer(value, key)
+            minimum = definition.get("minimum")
+            maximum = definition.get("maximum")
+            if isinstance(minimum, int) and integer < minimum:
+                raise ValueError(f"selection {key!r} must be at least {minimum}.")
+            if isinstance(maximum, int) and integer > maximum:
+                raise ValueError(f"selection {key!r} must be at most {maximum}.")
+            normalized[key] = str(integer)
+            continue
+        if kind != "choice":
+            raise ValueError(f"asset browser selector {key!r} has unknown type {kind!r}.")
+        options = definition.get("options")
+        if isinstance(options, (str, bytes)) or not isinstance(options, Sequence):
+            raise TypeError(f"choice selector {key!r} must contain an options sequence.")
+        allowed = {
+            option.get("value")
+            for option in options
+            if isinstance(option, Mapping) and isinstance(option.get("value"), str)
+        }
+        if value not in allowed and definition.get("options_truncated") is not True:
+            raise ValueError(f"selection {key!r} has unknown value {value!r}.")
+        normalized[key] = value
+
+    missing = [
+        key
+        for key, definition in definitions.items()
+        if definition.get("required") is True and key not in normalized
+    ]
+    return normalized, missing
+
+
+def _choice_selector(
+    key: str,
+    label: str,
+    values: Sequence[object],
+) -> dict[str, object]:
+    return {
+        "key": key,
+        "label": label,
+        "type": "choice",
+        "required": True,
+        "options": [
+            {"value": str(_enum_value(value)), "label": str(_enum_value(value))}
+            for value in values
+        ],
+    }
+
+
+def _integer_selector(
+    key: str,
+    label: str,
+    *,
+    minimum: int = 0,
+    maximum: int | None = None,
+) -> dict[str, object]:
+    result: dict[str, object] = {
+        "key": key,
+        "label": label,
+        "type": "integer",
+        "required": True,
+        "minimum": minimum,
+    }
+    if maximum is not None:
+        result["maximum"] = maximum
+    return result
+
+
+def _selected_integer(value: str, key: str) -> int:
+    try:
+        result = int(value)
+    except ValueError as error:
+        raise ValueError(f"selection {key!r} must be an integer.") from error
+    if result < 0:
+        raise ValueError(f"selection {key!r} must be non-negative.")
+    return result
+
+
+def _selection_pair(value: str) -> tuple[str, str]:
+    key, separator, item = value.partition("=")
+    if not separator or not key or not item:
+        raise argparse.ArgumentTypeError("selection must use non-empty KEY=VALUE syntax.")
+    return key, item
+
+
+def _selection_mapping(values: Sequence[tuple[str, str]]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for key, value in values:
+        if key in result:
+            raise ValueError(f"selection {key!r} was provided more than once.")
+        result[key] = value
+    return result
+
+
 def _non_negative_int(value: str) -> int:
     try:
         result = int(value)
@@ -793,6 +1426,7 @@ def _register_assets() -> None:
             _load_common_voice,
             _inspect_common_voice,
             _sample_dataset,
+            AssetBrowser(_describe_common_voice, _preview_common_voice),
         ),
     )
     wmt19 = datasets.group("wmt19")

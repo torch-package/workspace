@@ -261,6 +261,31 @@ tokenizer metadata；`resolve` 只检查入口、路径解析及路径存在性�
 `--strict` 会在完整 JSON 输出后，因任意资产未 ready 而返回非零状态。动态 MOSS/LongCat
 链的生命周期和性能检查使用 `scripts.wmt19_tts.dynamic_view`。
 
+需要读取真实样本的前端不复用普通 snapshot，而是调用一个资产自己定义的独立
+`AssetBrowser`。browser 只通过精确资产路径按需执行；通用 API 和 CLI 是：
+
+```python
+preview(asset: str, selection: Mapping[str, str] | None = None) -> dict[str, object]
+```
+
+```bash
+python -m scripts.assets.observe preview datasets/common_voice \
+  --select language=en --select split=train --select sample_index=0
+python -m scripts.assets.observe preview datasets/wmt19/qwen_tts/longcat \
+  --select split=train --select source_index=0 \
+  --select text_role=source --select speaker_id=vivian
+```
+
+schema version 1 的 preview report 包含 `asset`、`entry`、`status`、`phase`、`view`、
+`selection`、`missing` 和 `preview`。`view.selectors` 用 `choice` 或 `integer` 描述通用
+key/value 选择；required selection 未齐时 `preview` 是 `null`，不会读取样本。完整选择只读取
+一个 sample：音频返回带上限的 base64 WAV `media` 和扁平 `fields`；结构视图只返回精确 key
+path、type，以及 tensor 的 shape、dtype 和 device。Common Voice 按 language、split、sample index
+选择并解码 `AudioView.FILE`；Qwen-TTS 按 split、source index、text role、speaker 选择原始 grid
+cell。LongCat 保留 `semantic`、`acoustic` 的各自 shape，BiCodec 保留 `semantic`、`global`。
+普通 `observe()` 从不调用 browser，也从不包含 WAV bytes 或其他样本 payload；它只带有
+`preview_supported` capability marker，供上层在用户点击后延迟请求 descriptor。
+
 Common Voice tokenizer 的覆盖度查询和完整物化统一通过
 `python -m scripts.common_voice.tokenizer_view status|produce longcat`。脚本直接构造
 `CommonVoice(...).tokenize("longcat")`，不另设函数式 source 或 tokenizer 兼容入口。
