@@ -78,12 +78,8 @@ def test_load_uses_default_anydataset_wmt19_quality_filter(
     assert predicate.profile.reject_max_ratio == 20.0
     assert predicate.profile.min_identical_script_chars == 4
 
-    equivalent = predicate(
-        _text_pair("人口达到6.8亿。", "The population reached 680 million.")
-    )
-    mismatch = predicate(
-        _text_pair("价值1.5亿美元。", "It was worth $1.5 trillion.")
-    )
+    equivalent = predicate(_text_pair("人口达到6.8亿。", "The population reached 680 million."))
+    mismatch = predicate(_text_pair("价值1.5亿美元。", "It was worth $1.5 trillion."))
     assert equivalent.label == QualityLabel.ACCEPT
     assert "number_surface_mismatch" in equivalent.metrics["flags"]
     assert mismatch.label == QualityLabel.REJECT

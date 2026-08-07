@@ -72,6 +72,19 @@ class TranslationSeedDataset(MapStyleABC):
         pair_index = flat_index // 2
         return _global_index(self.dataset, pair_index)
 
+    def reference_translation(self, index: int) -> TextItem:
+        """Return the original opposite-side text for diagnostics only.
+
+        This value is intentionally exposed outside :meth:`__getitem__` so a
+        synthesis producer can persist it in an audit sidecar without making
+        the WMT19 reference available to the training collator as a label.
+        """
+
+        flat_index = _index(index, len(self))
+        pair_index, reverse = divmod(flat_index, 2)
+        role = Role.SOURCE if reverse else Role.TARGET
+        return _text(self.dataset[pair_index], role)
+
     def global_index(self, index: int) -> int:
         """Return a direction-aware global index stable across local selections."""
 

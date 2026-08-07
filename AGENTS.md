@@ -34,7 +34,7 @@ from zhuyin import moss_tts
 - `src/` 存加载入口和轻量适配逻辑，只负责提供已经处理好的具体逻辑对象、路径解析和稳定返回契约。
 - `src/zhuyin/datasets/` 存数据集相关入口；新增数据集按对象或任务建子模块。
 - `scripts/` 提供可复用的构建、过滤、格式转换和模型推理 workflow。目录和命名应尽量与 `src/zhuyin/datasets/` 的资源族对称；例如 WMT19 TTS 相关 workflow 放在 `scripts/wmt19_tts/`，Qwen TTS speaker-grid 相关 workflow 放在 `scripts/qwen_tts/`。无法对应单一 `src` 资源族的跨资源 store 维护、schema/metadata 迁移和兼容修补逻辑，统一放进单独的 `scripts/anydataset_store/` 模块，不散落在资源族入口里。WMT19 prepare 入口按 TTS、codec-view、BPE 三件事分开；同一件事只保留一个公开脚本入口，具体动作通过子命令区分。脚本应可传参、模块化并复用 `src` 入口拿到具体对象，不写 location 专属路径、镜像或 GPU 选择逻辑。
-- `jobs/` 存 location-neutral 可提交任务，按逻辑对象、处理阶段和运行变体组织，不镜像 Python 脚本名；location 只定义路径 prefix；`jobs/env.sh` 是唯一共享环境入口，根据 `LOCATION` 激活 conda、定义缓存、镜像和 workspace-owned 资源默认值；GPU 选择、训练 launcher 和项目专属模型路径由具体项目或 job wrapper 持有；shell wrapper 从任意目录深度定位并 source 该入口，只调用一个真实 Python 入口，命令末尾保留 `"$@"`。
+- `jobs/` 存 location-neutral 可提交任务，按逻辑对象、处理阶段和运行变体组织，不镜像 Python 脚本名；location 只定义路径 prefix；`jobs/env.sh` 是唯一共享环境入口，根据 `LOCATION` 激活环境、定义缓存、镜像和 workspace-owned 资源默认值；GPU 分配由调度器或提交命令负责，训练 launcher 和项目专属模型路径由具体项目持有；shell wrapper 从任意目录深度定位并 source 该入口，只调用一个真实 Python 入口，命令末尾保留 `"$@"`。
 - `notebooks/` 存交互式调试，目录和命名尽量与 `src/` 对称。
     1. 不要通过sys.path.insert加载包，而是应该在环境里安装。
 - 大文件、中间输出和临时检查结果不要放进该目录；调试输出统一放到顶层 `debug/`。
@@ -56,4 +56,4 @@ from zhuyin import moss_tts
 - 新增或修改加载入口时，至少用一个轻量脚本、测试或 notebook 验证默认参数能构造目标对象。
 - 涉及 workspace runtime、共享 cache 或 job 环境时，先阅读 `docs/dev-env.md`；涉及本地 Python、代理或跨仓库临时文件约定时，再读顶层 `../docs/dev-env.md`。
 - 涉及 workspace 在复旦的 WMT19/Qwen-TTS runbook、GPU 调参或大 store 路径时，先阅读 `docs/fdu-remote.md`；涉及 SSH、代码同步或跨仓库远程约定时，再读顶层 `../docs/fdu-remote.md`。
-- 远程 job 失败时，wrapper 应尽量保留现场并进入便于调试的 loop，而不是直接清理上下文。
+- 远程 job 默认 fail-fast；是否在失败后保留分配或进入调试 loop，只由目标环境的 `docs/<env>-remote.md` 和明确的调试型 wrapper 约定。

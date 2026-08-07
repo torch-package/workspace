@@ -19,7 +19,7 @@ Common environment:
 | `WORKSPACE_ROOT` | The `workspace/` project root. |
 | `REPOS_ROOT` | Parent directory containing `workspace/`, `third_party`, and experiment repos. |
 | `LOCATION` | Resolved machine profile; when unset, `jobs/location.sh` follows the registry priority `us > hz > fudan`; currently only Fudan has concrete markers/profile defaults. |
-| `WORKSPACE_CONDA_ENV` | Conda environment activated by `jobs/env.sh`; defaults to `py312`. |
+| `WORKSPACE_CONDA_ENV` | Conda environment activated by `jobs/env.sh`; local runs default to `py312`, while Fudan requires a shared `/mnt/.../envs/<family>/conda` prefix. |
 | `STATIC_HOME` | Resolved stable asset root. |
 | `DYNAMIC_HOME` | Resolved training/debug output root. |
 | `PYTHONPATH` | Prepends `workspace/src` and required `third_party` packages. |
@@ -27,10 +27,15 @@ Common environment:
 At Fudan, `STATIC_HOME` and `DYNAMIC_HOME` are shared location roots on `/mnt`,
 not per-server pami201/pami202 homes. Code checkout should also live on `/mnt`,
 with the default shared checkout at `$DYNAMIC_HOME/repos/workspace`. Shared
-runtime environments should differ by capability family (CUDA, Python,
-framework version, and GPU compute capability), not by server hostname. See
+runtime environments should use `py<version>-cu<version>` names, with an
+optional purpose suffix only for a confirmed dependency conflict, not by server hostname. See
 [`docs/dev-env.md`](../docs/dev-env.md) for the shared `/mnt` environment
 contract.
+
+Fudan does not have one implicit default family. Conda jobs must set the full
+`WORKSPACE_CONDA_ENV` prefix. Composed venv jobs set
+`WORKSPACE_SKIP_CONDA_ACTIVATE=1` and an executable shared `WORKSPACE_PYTHON`;
+`jobs/env.sh` derives `WORKSPACE_ENV_HOME` from either runtime path.
 
 Root `jobs/env.sh` is the only shared workspace environment entry. It activates
 the selected conda environment, resolves `LOCATION` through `jobs/location.sh`
@@ -65,6 +70,7 @@ jobs/wmt19_tts/qwen_speaker_grid/longcat.sh
 jobs/wmt19_tts/qwen_speaker_grid/bicodec.sh
 jobs/wmt19/filter/model_v1.sh
 jobs/wmt19/filter/model_v2.sh
+jobs/s2st/producer.sh
 ```
 
 The Common Voice wrapper materializes the native AnyTrain LongCat token contract
@@ -90,6 +96,25 @@ It writes a unique debug-root MOSS waveform store, publishes it, derives and
 publishes the aligned LongCat store, and records online/finalize/ready-access
 timings plus GPU telemetry. Use `--root` for a deliberate isolated run path and
 `--resume` only when continuing that exact probe identity.
+
+The synthetic S2ST wrapper runs exactly one factory per process:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 jobs/s2st/producer.sh translation --batch-size 8
+CUDA_VISIBLE_DEVICES=1,2 jobs/s2st/producer.sh tts
+```
+
+Each visible device becomes one replica, so a consuming project can change the
+translation or TTS throughput by changing that factory's device list. The
+wrapper uses `S2ST_TRANSLATION_PYTHON` or `S2ST_TTS_PYTHON` when set and otherwise
+falls back to `WORKSPACE_PYTHON`; this keeps model-specific environments
+separate without exposing them in the dataset declaration. Factory order and
+exact upstream snapshots are enforced by workspace code. The wrapper does not
+allocate the remaining visible devices or run codec: final S2ST snapshots
+contain waveforms.
+
+`jobs/streaming_s2st/producer.sh` is a deprecated WMT19-specific launcher kept
+only for historical reproduction. New jobs must use `jobs/s2st/producer.sh`.
 
 All workspace jobs source this single `workspace/jobs/env.sh` entry. It owns the
 shared workspace runtime, location roots, and cache defaults. Project-specific

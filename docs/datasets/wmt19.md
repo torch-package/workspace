@@ -116,6 +116,10 @@ sample 的 source text 是待翻译 seed；target text item 只保留目标语�
 不会暴露原平行语料另一侧的文本。翻译 provider 必须生成新的 target text，materializer 因而会
 把两个方向作为两个独立 sample 写入 store，而不是把原 pair 直接当作监督标签。
 
+需要做生成质量审计时，可显式调用 `seeds.reference_translation(index)` 取得该方向对应的原
+WMT19 对侧文本。这个诊断入口独立于 `__getitem__`：reference 不会随 seed sample 进入 store、
+collate 或训练标签；合成 producer 应把它写入独立 sidecar，再与模型生成的 target text 对比。
+
 teacher 生成 source/target waveform 并发布标准 store 后，通过独立的
 `streaming_s2st.waveform(...).load()` / `streaming_s2st.codec(...).load()` 读取；该资源不会
 应用原 `moss_tts` selection，也不会再次展开方向。完整 store 和 codec 契约见

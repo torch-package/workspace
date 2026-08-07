@@ -14,7 +14,58 @@ else
 fi
 export WORKSPACE_ROOT="${WORKSPACE_ROOT:-$(cd -- "$WORKSPACE_JOBS_DIR/.." && pwd)}"
 export REPOS_ROOT="${REPOS_ROOT:-$(cd -- "$WORKSPACE_ROOT/.." && pwd)}"
-export WORKSPACE_CONDA_ENV="${WORKSPACE_CONDA_ENV:-py312}"
+
+workspace_uses_shared_fudan_runtime() {
+  if [[ "${LOCATION:-}" == "fudan" ]]; then
+    if [[ -n "${DYNAMIC_HOME:-}" ]]; then
+      [[ "$DYNAMIC_HOME" == /mnt/* ]]
+      return
+    fi
+    return 0
+  fi
+  if [[ -n "${LOCATION:-}" ]]; then
+    return 1
+  fi
+  if [[ "${DYNAMIC_HOME:-}" == /mnt/* ]]; then
+    return 0
+  fi
+  [[ -d /mnt/pami202/zhuyin/dynamic/envs ]]
+}
+
+WORKSPACE_SHARED_FUDAN_RUNTIME=0
+if workspace_uses_shared_fudan_runtime; then
+  WORKSPACE_SHARED_FUDAN_RUNTIME=1
+  export LOCATION="${LOCATION:-fudan}"
+  if [[ -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
+    if [[ -z "${WORKSPACE_CONDA_ENV:-}" ]]; then
+      echo "Fudan jobs require WORKSPACE_CONDA_ENV=/mnt/.../envs/<family>/conda, or an explicit shared WORKSPACE_PYTHON with WORKSPACE_SKIP_CONDA_ACTIVATE=1" >&2
+      return 2 2>/dev/null || exit 2
+    fi
+    if [[ "$WORKSPACE_CONDA_ENV" != /mnt/*/envs/*/conda ]]; then
+      echo "Fudan WORKSPACE_CONDA_ENV must be a shared /mnt/.../envs/<family>/conda prefix: $WORKSPACE_CONDA_ENV" >&2
+      return 2 2>/dev/null || exit 2
+    fi
+    if [[ -n "${WORKSPACE_PYTHON:-}" ]]; then
+      if [[ ! -x "$WORKSPACE_PYTHON" || "$WORKSPACE_PYTHON" != "$WORKSPACE_CONDA_ENV"/bin/python* ]]; then
+        echo "Fudan WORKSPACE_PYTHON must use the selected shared Conda prefix: $WORKSPACE_CONDA_ENV/bin/python" >&2
+        return 2 2>/dev/null || exit 2
+      fi
+    elif [[ ! -x "$WORKSPACE_CONDA_ENV/bin/python" ]]; then
+      echo "Fudan shared Conda runtime has no executable Python: $WORKSPACE_CONDA_ENV/bin/python" >&2
+      return 2 2>/dev/null || exit 2
+    fi
+  else
+    if [[ -z "${WORKSPACE_PYTHON:-}" || ! -x "$WORKSPACE_PYTHON" ]] || {
+      [[ "$WORKSPACE_PYTHON" != /mnt/*/envs/*/conda/bin/python* ]] &&
+        [[ "$WORKSPACE_PYTHON" != /mnt/*/envs/*/venv/bin/python* ]]
+    }; then
+      echo "Fudan WORKSPACE_SKIP_CONDA_ACTIVATE requires WORKSPACE_PYTHON under /mnt/.../envs/<family>/{conda,venv}/bin" >&2
+      return 2 2>/dev/null || exit 2
+    fi
+  fi
+else
+  export WORKSPACE_CONDA_ENV="${WORKSPACE_CONDA_ENV:-py312}"
+fi
 
 workspace_conda_activate() {
   if [[ "${CONDA_DEFAULT_ENV:-}" == "$WORKSPACE_CONDA_ENV" ]]; then
@@ -55,7 +106,11 @@ if [[ -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
   workspace_conda_activate
 fi
 
-export WORKSPACE_PYTHON="${WORKSPACE_PYTHON:-python}"
+if [[ "$WORKSPACE_SHARED_FUDAN_RUNTIME" == 1 && -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
+  export WORKSPACE_PYTHON="${WORKSPACE_PYTHON:-${WORKSPACE_CONDA_ENV}/bin/python}"
+else
+  export WORKSPACE_PYTHON="${WORKSPACE_PYTHON:-python}"
+fi
 export LOCATION="${LOCATION:-$("$WORKSPACE_JOBS_DIR/location.sh")}"
 
 workspace_export_pythonpath() {
@@ -106,7 +161,18 @@ fi
 
 export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
 export PYTHONUNBUFFERED=1
-export WORKSPACE_ENV_HOME="${WORKSPACE_ENV_HOME:-${DYNAMIC_HOME}/env/${WORKSPACE_CONDA_ENV}}"
+if [[ -z "${WORKSPACE_ENV_HOME:-}" ]]; then
+  if [[ "$WORKSPACE_SHARED_FUDAN_RUNTIME" == 1 ]]; then
+    if [[ -n "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
+      WORKSPACE_RUNTIME_PREFIX="${WORKSPACE_PYTHON%/bin/python*}"
+      export WORKSPACE_ENV_HOME="${WORKSPACE_RUNTIME_PREFIX%/*}"
+    else
+      export WORKSPACE_ENV_HOME="${WORKSPACE_CONDA_ENV%/conda}"
+    fi
+  else
+    export WORKSPACE_ENV_HOME="${DYNAMIC_HOME}/envs/${WORKSPACE_CONDA_ENV}"
+  fi
+fi
 export HF_HOME="${HF_HOME:-${WORKSPACE_ENV_HOME}/huggingface}"
 export HF_HUB_CACHE="${HF_HUB_CACHE:-${HF_HOME}/hub}"
 export HF_DATASETS_CACHE="${HF_DATASETS_CACHE:-${HF_HOME}/datasets}"

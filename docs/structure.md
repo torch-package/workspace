@@ -91,9 +91,9 @@ Fudan 的默认 home 和代码 checkout 都应位于共享 `/mnt` 树下，允�
 这类共享挂载前缀；不要落到单台服务器本地 home。当前代码默认放在 `$DYNAMIC_HOME/repos/workspace`。
 `HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE`、`ANYTRAIN_HOME` 和 `TORCH_HOME` 属于
 runtime/cache 环境，由 `jobs/env.sh` 按 `$WORKSPACE_ENV_HOME` 统一派生，默认跟随
-`$DYNAMIC_HOME/env/$WORKSPACE_CONDA_ENV`，不在具体 job wrapper 中重复定义。
-共享 `/mnt` 环境按 CUDA、Python、框架版本和 GPU capability family 分类，不按服务器名
-分类；完整约定见 [`docs/dev-env.md`](dev-env.md)。
+`$DYNAMIC_HOME/envs/$WORKSPACE_CONDA_ENV`，不在具体 job wrapper 中重复定义。
+共享 `/mnt` 环境默认只按 Python 和 CUDA runtime 分类，明确依赖冲突时才增加用途后缀；
+完整约定见 [`docs/dev-env.md`](dev-env.md)。
 
 环境函数按以下顺序纯解析路径：
 

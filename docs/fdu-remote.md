@@ -73,6 +73,106 @@ checkout、日志和 debug 输出；不要把正式 Qwen-TTS audio store 写到 
 DDP/NCCL 正式任务放到 144。需要利用 144 多张卡时，优先提交多条互相独立的单卡 shard job，而不是
 一个多卡 NCCL job。
 
+## Shared Runtime Inventory
+
+共享环境的命名、激活和维护契约见 [`dev-env.md`](dev-env.md)。canonical family 直接发布在
+`/mnt/pami202/zhuyin/dynamic/envs/`，名称使用 `py<version>-cu<version>[-用途]`，不再包含
+`fudan`、框架版本或 GPU capability。
+
+2026-08-06 已完成 canonical 迁移。Conda shebang、venv 配置、脚本和动态库中的历史 prefix
+均已重定位，旧兼容入口、非便携环境和无 CUDA 维度的旧 cache 已删除。新 job 和文档只使用
+`dynamic/envs/<family>`。
+
+当前主环境：
+
+| Family | Prefix | Runtime | Verified hosts |
+| --- | --- | --- | --- |
+| `py39-cu121` | `/mnt/pami202/zhuyin/dynamic/envs/py39-cu121/conda` | Python 3.9, Torch `2.4.0+cu121`, Stable Codec, flash-attn | `121` A100、`122` RTX 2080 Ti、`144` RTX 4090 |
+| `py312-cu124` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda` | Python 3.12, Torch `2.5.1+cu124`, Transformers 4.51.3, BiCodec, flash-attn | `121` A100、`144` RTX 4090、`145` RTX 4090 D |
+| `py312-cu129` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129/venv` | Python 3.12, Torch `2.9.0+cu129`, TensorFlow 2.20, Transformers 4.57.3, Bicleaner AI 3.6 | `125` RTX 3090、`144` RTX 4090 |
+| `py312-cu129-moss-tts` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda` | Python 3.12, Torch `2.9.0+cu129`, isolated Transformers 5.0.0 MOSS-TTS runtime | `121` A100、`144` RTX 4090 import smoke |
+
+额外的明确隔离入口包括 `py39-cu121-stable-train` 和
+`py312-cu124-bicodec-glm4-debug`。
+
+Streaming S2ST worker 与隔离环境都固定 Transformers 5.0.0；wrapper 在模型加载前校验该版本并
+fail-fast。环境变更前后的 `pip freeze`、安装日志和导入验证记录保存在 family 的
+`maintenance/2026-08-06-transformers-5.0.0/`。
+
+旧 Stable `sm80`/`sm89` 基础环境的包清单和 flash-attn binary 完全一致，新 `py39-cu121`
+统一指向其中一份。旧 BiCodec 环境发生过真实依赖漂移；新 `py312-cu124` 选择包含较新训练依赖和
+Transformers 4.51.3 的版本，并已在 A100、RTX 4090 上交叉验证；Transformers 4.46.2 的旧环境
+已删除。
+
+### WMT19 Filter
+
+WMT19 `model_v2` 过滤使用通用 `py312-cu129`。Bicleaner 和 TensorFlow 可以与该环境中的
+Torch 共存，因此不增加 Bicleaner 用途后缀：
+
+```text
+/mnt/pami202/zhuyin/dynamic/envs/py312-cu129
+```
+
+Runtime 包含 Python 3.12.12、TensorFlow 2.20.0、Bicleaner AI 3.6、`tf_keras 2.20.1`、
+Transformers 4.57.3 和 Hugging Face Hub 0.36.2。family 内固定
+`bitextor/bicleaner-ai-full-en-zh` checkpoint cache；venv 继承隔离的共享 MOSS base 中的
+Python、Torch 和 NVIDIA 用户态库，但由 overlay 提供 Transformers 4 和 Bicleaner 依赖：
+
+```text
+/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda/bin/python
+```
+
+2026-08-06 已在 `125` 的 6 张 RTX 3090（`sm86`）上验证 TensorFlow 能看到全部 GPU，并完成
+单条 Bicleaner GPU 真实推理；同一环境也已在 `144` 验证 Torch 和 TensorFlow 同时看到 GPU。
+激活方式：
+
+```bash
+BASE=/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda
+FAMILY=/mnt/pami202/zhuyin/dynamic/envs/py312-cu129
+NVIDIA_LIBS="$(find "$BASE/lib/python3.12/site-packages/nvidia" \
+  -mindepth 2 -maxdepth 2 -type d -name lib | paste -sd:)"
+
+export LOCATION=fudan
+export WORKSPACE_SKIP_CONDA_ACTIVATE=1
+export WORKSPACE_PYTHON="$FAMILY/venv/bin/python"
+export WORKSPACE_ENV_HOME="$FAMILY"
+export TF_USE_LEGACY_KERAS=1
+export LD_LIBRARY_PATH="$NVIDIA_LIBS:$BASE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+jobs/wmt19/filter/model_v2.sh --devices cuda:0
+```
+
+`TF_USE_LEGACY_KERAS=1` 必须在 Python 启动前设置，否则 Bicleaner generator 会走 Keras 3
+`PyDataset`，与 Transformers legacy TensorFlow model 使用的 `tf_keras` data adapter 冲突。
+
+跨服务器先检查版本和 GPU，再用小 split 走一次真实模型路径：
+
+```bash
+"$WORKSPACE_PYTHON" -c \
+  'import bicleaner_ai, tensorflow as tf, transformers; print(tf.__version__, transformers.__version__, tf.config.list_physical_devices("GPU"))'
+
+jobs/wmt19/filter/model_v2.sh \
+  --split 'train[:16]' \
+  --devices cuda:0 \
+  --batch-size 16 \
+  --no-metrics
+```
+
+如果 GPU 列表为空，先检查 `LD_LIBRARY_PATH` 是否包含 shared base 下的 `nvidia/*/lib`；不要退回
+host-local Python，也不要原地修改已验证的核心 runtime 组合。
+
+共享包缓存：
+
+- PyTorch cu121 / Python 3.9 wheels：`/mnt/pami202/zhuyin/dynamic/envs/wheelhouse/cu121-py39`。
+- PyTorch cu124 / Python 3.12 wheels：`/mnt/pami202/zhuyin/dynamic/envs/wheelhouse/cu124-py312`。
+- pip cache：`/mnt/pami202/zhuyin/dynamic/envs/cache/pip`。
+
+激活时使用完整 prefix，例如：
+
+```bash
+conda activate /mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda
+```
+
 ## Qwen-TTS WMT19 Speaker-Grid Job
 
 生产入口：

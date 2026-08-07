@@ -1,0 +1,1129 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import cast
+
+import anydataset.synthesis.s2st.catalog as s2st_catalog_module
+import pytest
+import torch
+from anydataset.dataset import AnyDataset, MapStyleABC
+from anydataset.synthesis.s2st import (
+    CatalogPublisher,
+    FinalCatalog,
+    FinalCatalogEntry,
+    Growth,
+    LanguageSources,
+    PairIndexRecord,
+    ReferenceAudio,
+    S2STConfig,
+    S2STStage,
+    SourceSlot,
+    SpeakerList,
+    read_pair_index,
+)
+from anydataset.types import (
+    AudioItem,
+    AudioMeta,
+    AudioView,
+    Lang,
+    Modality,
+    Role,
+    Sample,
+    TextItem,
+    TextMeta,
+    TextView,
+)
+
+from scripts.s2st import generation, models, producer
+from scripts.s2st.generation import (
+    FactoryStep,
+    FakeTranslator,
+    FakeTTS,
+    GenerationConfig,
+    GenerationController,
+    StepAction,
+    TranslatorBackend,
+    TTSBackend,
+    config_from_environment,
+)
+from zhuyin.datasets import s2st
+
+_TRANSLATOR_PROFILE: Mapping[str, object] = {
+    "name": "test-translator",
+    "model": "test/translator",
+    "revision": "translator-v1",
+    "runtime": "qwen3-transformers",
+    "language_names": {
+        "zh": "Chinese",
+        "en": "English",
+        "fr": "French",
+        "de": "German",
+    },
+}
+_QWEN_TTS_PROFILE: Mapping[str, object] = {
+    "name": "test-qwen-tts",
+    "model": "test/qwen-tts",
+    "revision": "qwen-tts-v1",
+    "runtime": "qwen3-tts",
+    "voice_mode": "speaker",
+    "language_names": {
+        "zh": "Chinese",
+        "en": "English",
+        "fr": "French",
+        "de": "German",
+    },
+}
+_MOSS_TTS_PROFILE: Mapping[str, object] = {
+    "name": "test-moss-tts",
+    "model": "test/moss-tts",
+    "revision": "moss-tts-v1",
+    "codec_model": "test/moss-codec",
+    "codec_revision": "moss-codec-v1",
+    "runtime": "moss-tts-transformers5",
+    "voice_mode": "reference",
+    "language_names": None,
+}
+
+
+@pytest.fixture(autouse=True)
+def isolated_anydataset_home(
+    clean_workspace_env: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del clean_workspace_env
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
+
+
+class _SourceRows(MapStyleABC):
+    def __init__(self, language: Lang, count: int, *, audio: bool = False) -> None:
+        self.language = language
+        self.count = count
+        self.audio = audio
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __getitem__(self, index: int) -> Sample:
+        if index < 0 or index >= self.count:
+            raise IndexError(index)
+        sample: Sample = {
+            (Role.DEFAULT, Modality.TEXT): TextItem(
+                views={TextView.TEXT: f"{self.language.value}-{index}"},
+                meta={TextMeta.LANG: self.language},
+            )
+        }
+        if self.audio:
+            waveform = torch.full((1, 8), float(index + 1))
+            sample[(Role.DEFAULT, Modality.AUDIO)] = AudioItem(
+                views={AudioView.WAVEFORM: (waveform, 16_000)},
+                meta={AudioMeta.DURATION: waveform.shape[-1] / 16_000},
+            )
+        return sample
+
+
+class _MutableSourceRows(_SourceRows):
+    def __init__(self, language: Lang, count: int) -> None:
+        super().__init__(language, count)
+        self.reads = 0
+        self.available = True
+
+    def __getitem__(self, index: int) -> Sample:
+        if not self.available:
+            raise AssertionError("frozen source input must not be read again")
+        self.reads += 1
+        return super().__getitem__(index)
+
+
+class _WMT19Rows(MapStyleABC):
+    def __init__(self, count: int) -> None:
+        self.count = count
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __getitem__(self, index: int) -> Sample:
+        if index < 0 or index >= self.count:
+            raise IndexError(index)
+        return {
+            (Role.SOURCE, Modality.TEXT): TextItem(
+                views={TextView.TEXT: f"zh-{index}"},
+                meta={TextMeta.LANG: Lang.ZH},
+            ),
+            (Role.TARGET, Modality.TEXT): TextItem(
+                views={TextView.TEXT: f"en-{index}"},
+                meta={TextMeta.LANG: Lang.EN},
+            ),
+        }
+
+
+@dataclass(frozen=True)
+class _TranslationCall:
+    texts: tuple[str, ...]
+    sources: tuple[str, ...]
+    targets: tuple[str, ...]
+
+
+class _RecordingTranslator:
+    def __init__(self, *, fail_on_call: int | None = None) -> None:
+        self.fail_on_call = fail_on_call
+        self.calls: list[_TranslationCall] = []
+
+    def config_hash(self) -> str:
+        return "recording-translator-v1"
+
+    def translate(
+        self,
+        texts: Sequence[str],
+        source_languages: Sequence[str],
+        target_languages: Sequence[str],
+    ) -> list[str]:
+        call = _TranslationCall(
+            tuple(texts),
+            tuple(source_languages),
+            tuple(target_languages),
+        )
+        self.calls.append(call)
+        if self.fail_on_call == len(self.calls):
+            raise RuntimeError("interrupted translation")
+        return [f"{target} translation of {text}" for text, target in zip(texts, target_languages)]
+
+
+@dataclass(frozen=True)
+class _TTSCall:
+    text: str
+    speaker: str | None
+    language: str | None
+    language_set: bool
+    seed_set: bool
+    reference: bool
+
+
+@dataclass(frozen=True)
+class _TTSOutput:
+    waveform: torch.Tensor
+    sample_rate: int
+    duration: float
+
+
+class _RecordingTTS:
+    def __init__(self, *, fail_on_call: int | None = None) -> None:
+        self.fail_on_call = fail_on_call
+        self.calls: list[_TTSCall] = []
+
+    def config_hash(self) -> str:
+        return "recording-tts-v1"
+
+    def synthesize(
+        self,
+        text: str,
+        options: object | None = None,
+        **kwargs: object,
+    ) -> _TTSOutput:
+        fields = cast(frozenset[str], getattr(options, "_set_fields", frozenset()))
+        speaker = getattr(options, "speaker", None)
+        language = getattr(options, "language", None)
+        assert speaker is None or isinstance(speaker, str)
+        assert language is None or isinstance(language, str)
+        call = _TTSCall(
+            text=text,
+            speaker=speaker,
+            language=language,
+            language_set="language" in fields,
+            seed_set="seed" in fields,
+            reference=kwargs.get("reference_audio") is not None,
+        )
+        self.calls.append(call)
+        if self.fail_on_call == len(self.calls):
+            raise RuntimeError("interrupted TTS")
+        digest = hashlib.sha256(
+            f"{text}|{call.speaker}|{call.language}|{call.reference}".encode()
+        ).digest()
+        waveform = torch.full((1, 8), digest[0] / 255)
+        return _TTSOutput(
+            waveform=waveform,
+            sample_rate=16_000,
+            duration=waveform.shape[-1] / 16_000,
+        )
+
+
+def test_fake_backends_publish_complete_source_translation_tts_catalog(
+    tmp_path: Path,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=1),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=2,
+    )
+    controller = GenerationController(config)
+
+    translation, tts = _publish_revision(controller, FakeTranslator(), FakeTTS())
+
+    assert translation.manifest is not None
+    assert tts.manifest is not None
+    assert translation.manifest.stage is S2STStage.TRANSLATION
+    assert tts.manifest.stage is S2STStage.TTS
+    assert tts.manifest.upstream_snapshot_id == translation.manifest.snapshot_id
+    catalog = controller.publisher.load()
+    assert catalog.latest_snapshot_id == tts.manifest.snapshot_id
+    assert catalog.sample_count == 2
+    _records, samples = _entry(controller, 0)
+    for sample in samples:
+        assert (Role.SOURCE, Modality.TEXT) in sample
+        assert (Role.TARGET, Modality.TEXT) in sample
+        assert (Role.SOURCE, Modality.AUDIO) in sample
+        assert (Role.TARGET, Modality.AUDIO) in sample
+
+
+def test_translation_resume_only_recomputes_incomplete_rows(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=2),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=3,
+    )
+    controller = GenerationController(config)
+    translator = _RecordingTranslator(fail_on_call=2)
+
+    with pytest.raises(RuntimeError, match="interrupted translation"):
+        controller.translation_once((translator,), batch_size=1)
+    completed_text = translator.calls[0].texts[0]
+
+    translator.fail_on_call = None
+    step = controller.translation_once((translator,), batch_size=1)
+
+    assert step.action is StepAction.PUBLISHED
+    translated_texts = [text for call in translator.calls for text in call.texts]
+    assert translated_texts.count(completed_text) == 1
+    assert len(translated_texts) == 4
+    assert not (tmp_path / ".generation-staging/translation/00000000").exists()
+
+
+def test_source_resume_reuses_one_frozen_family_input(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = _MutableSourceRows(Lang.EN, 1)
+    languages = (
+        _language(Lang.EN, "en", lambda: rows),
+        _language(Lang.ZH, "zh", lambda: _SourceRows(Lang.ZH, 1)),
+        _language(Lang.FR, "fr", lambda: _SourceRows(Lang.FR, 1)),
+    )
+    config = _config(
+        tmp_path,
+        languages,
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=1,
+    )
+    controller = GenerationController(config)
+    original_save = generation._StageWork.save
+    source_saves = 0
+
+    def interrupted_save(
+        work: generation._StageWork,
+        index: int,
+        sample: Sample,
+    ) -> None:
+        nonlocal source_saves
+        if work.identity["stage"] == S2STStage.SOURCE.value:
+            source_saves += 1
+            if source_saves == 2:
+                raise RuntimeError("source row publication interrupted")
+        original_save(work, index, sample)
+
+    with monkeypatch.context() as context:
+        context.setattr(generation._StageWork, "save", interrupted_save)
+        with pytest.raises(RuntimeError, match="source row publication interrupted"):
+            controller.translation_once((FakeTranslator(),))
+
+    assert rows.reads == 1
+    rows.available = False
+
+    step = controller.translation_once((FakeTranslator(),))
+
+    assert step.action is StepAction.PUBLISHED
+    assert rows.reads == 1
+    snapshot = controller._snapshot(S2STStage.SOURCE, 0)
+    texts: set[str] = set()
+    for sample in snapshot.samples:
+        item = sample[(Role.SOURCE, Modality.TEXT)]
+        assert isinstance(item, TextItem)
+        text = item.views[TextView.TEXT]
+        assert isinstance(text, str)
+        texts.add(text)
+    assert texts == {"en-0"}
+
+
+def test_source_resume_rejects_pre_freeze_stage_work_schema(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = _MutableSourceRows(Lang.EN, 1)
+    languages = (
+        _language(Lang.EN, "en", lambda: rows),
+        _language(Lang.ZH, "zh", lambda: _SourceRows(Lang.ZH, 1)),
+        _language(Lang.FR, "fr", lambda: _SourceRows(Lang.FR, 1)),
+    )
+    controller = GenerationController(
+        _config(
+            tmp_path,
+            languages,
+            voice=SpeakerList(("Vivian",), seed=3),
+            initial=1,
+        )
+    )
+    original_save = generation._StageWork.save
+    source_saves = 0
+
+    def interrupted_save(
+        work: generation._StageWork,
+        index: int,
+        sample: Sample,
+    ) -> None:
+        nonlocal source_saves
+        if work.identity["stage"] == S2STStage.SOURCE.value:
+            source_saves += 1
+            if source_saves == 2:
+                raise RuntimeError("source row publication interrupted")
+        original_save(work, index, sample)
+
+    with monkeypatch.context() as context:
+        context.setattr(generation._StageWork, "save", interrupted_save)
+        with pytest.raises(RuntimeError, match="source row publication interrupted"):
+            controller.translation_once((FakeTranslator(),))
+
+    identity_path = tmp_path / ".generation-staging/source/00000000/identity.json"
+    identity = json.loads(identity_path.read_text(encoding="utf-8"))
+    assert identity["schema"] == "workspace-s2st-stage-work-v2"
+    identity["schema"] = "workspace-s2st-stage-work-v1"
+    identity_path.write_text(
+        json.dumps(identity, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="staged work identity changed"):
+        controller.translation_once((FakeTranslator(),))
+
+
+def test_language_backfill_resume_reuses_frozen_published_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initial_languages = (
+        _language(Lang.EN, "en", lambda: _SourceRows(Lang.EN, 1)),
+        _language(Lang.ZH, "zh", lambda: _SourceRows(Lang.ZH, 1)),
+    )
+    initial = GenerationController(
+        _config(
+            tmp_path,
+            initial_languages,
+            voice=SpeakerList(("Vivian",), seed=3),
+            initial=1,
+        )
+    )
+    _publish_revision(initial, FakeTranslator(), FakeTTS())
+
+    expanded_languages = (
+        *initial_languages,
+        _language(Lang.FR, "fr", lambda: _SourceRows(Lang.FR, 1)),
+        _language(Lang.DE, "de", lambda: _SourceRows(Lang.DE, 1)),
+    )
+    controller = GenerationController(
+        _config(
+            tmp_path,
+            expanded_languages,
+            voice=SpeakerList(("Vivian",), seed=3),
+            initial=1,
+            interval=1,
+        )
+    )
+    original_save = generation._StageWork.save
+    source_saves = 0
+
+    def interrupted_save(
+        work: generation._StageWork,
+        index: int,
+        sample: Sample,
+    ) -> None:
+        nonlocal source_saves
+        if work.identity["stage"] == S2STStage.SOURCE.value:
+            source_saves += 1
+            if source_saves == 2:
+                raise RuntimeError("source backfill interrupted")
+        original_save(work, index, sample)
+
+    with monkeypatch.context() as context:
+        context.setattr(generation._StageWork, "save", interrupted_save)
+        with pytest.raises(RuntimeError, match="source backfill interrupted"):
+            controller.translation_once((FakeTranslator(),))
+
+    def no_historical_read(
+        _root: Path,
+        _publisher: CatalogPublisher,
+        source_keys: set[tuple[str, int]],
+    ) -> dict[tuple[str, int], Sample]:
+        assert source_keys == set()
+        return {}
+
+    monkeypatch.setattr(generation, "_historical_sources", no_historical_read)
+    step = controller.translation_once((FakeTranslator(),))
+
+    assert step.action is StepAction.PUBLISHED
+    snapshot = controller._snapshot(S2STStage.SOURCE, 1)
+    assert len(snapshot.samples) == 2
+    assert all((Role.SOURCE, Modality.AUDIO) in sample for sample in snapshot.samples)
+
+
+def test_tts_resume_reuses_source_waveform_after_target_failure(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=1),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=1,
+    )
+    controller = GenerationController(config)
+    translation = controller.translation_once((FakeTranslator(),))
+    assert translation.action is StepAction.PUBLISHED
+    backend = _RecordingTTS(fail_on_call=2)
+
+    with pytest.raises(RuntimeError, match="interrupted TTS"):
+        controller.tts_once((backend,))
+
+    backend.fail_on_call = None
+    step = controller.tts_once((backend,))
+
+    assert step.action is StepAction.PUBLISHED
+    source_text = "en-0"
+    assert sum(call.text == source_text for call in backend.calls) == 1
+    assert len(backend.calls) == 3
+    assert not (tmp_path / ".generation-staging/tts/00000000").exists()
+
+
+def test_one_family_uses_one_tts_replica_and_synthesizes_source_once(
+    tmp_path: Path,
+) -> None:
+    languages = (
+        _language(Lang.EN, "en", lambda: _SourceRows(Lang.EN, 1)),
+        _language(Lang.ZH, "zh", lambda: _SourceRows(Lang.ZH, 1)),
+        _language(Lang.FR, "fr", lambda: _SourceRows(Lang.FR, 1)),
+    )
+    config = _config(
+        tmp_path,
+        languages,
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=1,
+    )
+    controller = GenerationController(config)
+    translation = controller.translation_once((FakeTranslator(),))
+    assert translation.action is StepAction.PUBLISHED
+    backends = (_RecordingTTS(), _RecordingTTS())
+
+    step = controller.tts_once(backends)
+
+    assert step.action is StepAction.PUBLISHED
+    active = [backend for backend in backends if backend.calls]
+    assert len(active) == 1
+    assert len(active[0].calls) == 3
+    assert sum(call.text == "en-0" for call in active[0].calls) == 1
+
+
+@pytest.mark.parametrize("voice_mode", ["speaker", "reference"])
+def test_language_backfill_reuses_published_source_without_old_factory(
+    tmp_path: Path,
+    voice_mode: str,
+) -> None:
+    audio = voice_mode == "reference"
+    voice = ReferenceAudio() if audio else SpeakerList(("Vivian",), seed=3)
+    tts_profile = _MOSS_TTS_PROFILE if audio else _QWEN_TTS_PROFILE
+    initial_languages = _two_languages(count=1, audio=audio)
+    first = _config(
+        tmp_path,
+        initial_languages,
+        voice=voice,
+        initial=2,
+        interval=8,
+        tts_profile=tts_profile,
+    )
+    controller = GenerationController(first)
+    translator = _RecordingTranslator()
+    tts = _RecordingTTS()
+    _publish_revision(controller, translator, tts)
+    before = _source_waveforms(controller, 0)
+    source_calls = {text: sum(call.text == text for call in tts.calls) for text in ("en-0", "zh-0")}
+
+    def unavailable() -> MapStyleABC:
+        raise AssertionError("published source factories must not be reopened")
+
+    expanded_languages = (
+        _language(Lang.EN, "en", unavailable, audio=audio),
+        _language(Lang.ZH, "zh", unavailable, audio=audio),
+        _language(
+            Lang.FR,
+            "fr",
+            lambda: _SourceRows(Lang.FR, 1, audio=audio),
+            audio=audio,
+        ),
+    )
+    expanded = _config(
+        tmp_path,
+        expanded_languages,
+        voice=voice,
+        initial=2,
+        interval=8,
+        tts_profile=tts_profile,
+    )
+    resumed = GenerationController(expanded)
+
+    _publish_revision(resumed, translator, tts)
+
+    after = _source_waveforms(resumed, 1)
+    assert set(after) == set(before)
+    for key, waveform in after.items():
+        assert torch.equal(waveform, before[key])
+    assert {
+        text: sum(call.text == text for call in tts.calls) for text in source_calls
+    } == source_calls
+    if audio:
+        assert all(not call.language_set for call in tts.calls)
+
+
+def test_historical_source_lookup_uses_catalog_locations_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=2),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=1,
+        interval=1,
+    )
+    controller = GenerationController(config)
+    _publish_revision(controller, FakeTranslator(), FakeTTS())
+    _publish_revision(controller, FakeTranslator(), FakeTTS())
+    catalog = controller.publisher.load()
+    entry = catalog.entries[1]
+    summary = next(
+        summary for summary in entry.index_summary if summary.first_local_index is not None
+    )
+    key = (summary.source_slot, summary.source_row)
+    validated: list[str] = []
+    original_validate = generation.validate_catalog_entry
+
+    def validate(root: Path, value: FinalCatalogEntry) -> None:
+        validated.append(value.snapshot_id)
+        original_validate(root, value)
+
+    def unexpected(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("historical index or waveform payload was scanned")
+
+    monkeypatch.setattr(generation, "validate_catalog_entry", validate)
+    monkeypatch.setattr(generation, "store_digest", unexpected)
+    monkeypatch.setattr(s2st_catalog_module, "read_pair_index", unexpected)
+
+    samples = generation._historical_sources(
+        controller.root,
+        controller.publisher,
+        {key, ("missing", 0)},
+    )
+
+    assert set(samples) == {key}
+    assert validated == [entry.snapshot_id]
+    assert isinstance(samples[key][(Role.SOURCE, Modality.AUDIO)], AudioItem)
+
+
+def test_qwen_generation_uses_model_language_names_without_seed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(s2st.wmt19, "load", lambda **_kwargs: _WMT19Rows(1))
+    resource = s2st.source(root=tmp_path, initial_sources=2, interval_sources=1)
+    environment = resource.generate().factories["translation"].environment
+    config = config_from_environment(environment)
+    controller = GenerationController(config)
+    translator = _RecordingTranslator()
+    tts = _RecordingTTS()
+
+    _publish_revision(controller, translator, tts)
+
+    translated = {pair for call in translator.calls for pair in zip(call.sources, call.targets)}
+    assert translated == {
+        ("Chinese", "English"),
+        ("English", "Chinese"),
+    }
+    assert {call.language for call in tts.calls} == {"Chinese", "English"}
+    assert all(call.language_set for call in tts.calls)
+    assert all(not call.seed_set for call in tts.calls)
+
+
+@pytest.mark.parametrize(
+    ("profile", "message"),
+    [
+        ("translator", "translator profile does not match"),
+        ("tts", "TTS profile does not match"),
+    ],
+)
+def test_generation_environment_rejects_tampered_model_profile(
+    tmp_path: Path,
+    profile: str,
+    message: str,
+) -> None:
+    resource = s2st.source(root=tmp_path)
+    environment = dict(resource.generate().factories["translation"].environment)
+    payload = json.loads(environment["S2ST_CONFIG_JSON"])
+    payload[profile]["revision"] = "tampered"
+    environment["S2ST_CONFIG_JSON"] = json.dumps(payload)
+
+    with pytest.raises(ValueError, match=message):
+        config_from_environment(environment)
+
+
+def test_full_moss_profile_controls_lineage_not_declared_language_subset(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    languages = _covost_languages()
+    resource = s2st.source(
+        root=tmp_path / "first",
+        tts="moss-tts-v1.5",
+        languages=languages,
+    )
+    expanded = s2st.source(
+        root=tmp_path / "expanded",
+        tts="moss-tts-v1.5",
+        languages={
+            **languages,
+            "fr": [
+                {
+                    "name": "fr",
+                    "dataset": "covost2",
+                    "options": {"source_lang": "fr", "target_lang": "en"},
+                }
+            ],
+        },
+    )
+
+    assert expanded.lineage_id == resource.lineage_id
+
+    environment = dict(resource.generate().factories["translation"].environment)
+    payload = json.loads(environment["S2ST_CONFIG_JSON"])
+    payload["tts"]["codec_revision"] = "tampered"
+    environment["S2ST_CONFIG_JSON"] = json.dumps(payload)
+    with pytest.raises(ValueError, match="TTS profile does not match"):
+        config_from_environment(environment)
+
+    profile = s2st._TTS["moss-tts-v1.5"]
+    monkeypatch.setitem(profile, "codec_revision", "moss-codec-v2")
+    changed = s2st.source(
+        root=tmp_path / "changed",
+        tts="moss-tts-v1.5",
+        languages=languages,
+    )
+    assert changed.lineage_id != resource.lineage_id
+
+
+def test_tts_recovery_cleans_stage_work_after_commit_before_catalog_publish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=1),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=1,
+    )
+    controller = GenerationController(config)
+    translation = controller.translation_once((FakeTranslator(),))
+    assert translation.action is StepAction.PUBLISHED
+
+    def interrupted_publish(
+        _publisher: CatalogPublisher,
+        _manifest: object,
+        _records: object,
+    ) -> object:
+        raise RuntimeError("catalog publication interrupted")
+
+    with monkeypatch.context() as context:
+        context.setattr(CatalogPublisher, "publish", interrupted_publish)
+        with pytest.raises(RuntimeError, match="catalog publication interrupted"):
+            controller.tts_once((FakeTTS(),))
+
+    work = tmp_path / ".generation-staging/tts/00000000"
+    assert work.exists()
+
+    recovered = controller.tts_once((FakeTTS(),))
+
+    assert recovered.action is StepAction.RECOVERED
+    assert controller.publisher.load().sample_count == 1
+    assert not work.exists()
+
+
+def test_tts_stage_work_pins_current_catalog_snapshot(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=2),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=1,
+        interval=1,
+    )
+    controller = GenerationController(config)
+    _publish_revision(controller, FakeTranslator(), FakeTTS())
+    previous = controller.publisher.load().latest_snapshot_id
+    translation = controller.translation_once((FakeTranslator(),))
+    assert translation.action is StepAction.PUBLISHED
+
+    with pytest.raises(RuntimeError, match="interrupted TTS"):
+        controller.tts_once((_RecordingTTS(fail_on_call=1),))
+
+    identity = json.loads(
+        (tmp_path / ".generation-staging/tts/00000001/identity.json").read_text(encoding="utf-8")
+    )
+    assert identity["previous_snapshot_id"] == previous
+
+
+def test_tts_rejects_catalog_sealed_while_stage_is_running(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=2),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=1,
+        interval=1,
+    )
+    controller = GenerationController(config)
+    _publish_revision(controller, FakeTranslator(), FakeTTS())
+    translation = controller.translation_once((FakeTranslator(),))
+    assert translation.action is StepAction.PUBLISHED
+    backend = _RecordingTTS()
+    synthesize = backend.synthesize
+
+    def seal_then_synthesize(
+        text: str,
+        options: object | None = None,
+        **kwargs: object,
+    ) -> _TTSOutput:
+        if not backend.calls:
+            controller.publisher.seal()
+        return synthesize(text, options, **kwargs)
+
+    monkeypatch.setattr(backend, "synthesize", seal_then_synthesize)
+
+    with pytest.raises(RuntimeError, match="sealed while the TTS stage was running"):
+        controller.tts_once((backend,))
+
+    assert not (tmp_path / "snapshots/tts/00000001").exists()
+
+
+def test_tts_rejects_catalog_changed_while_stage_is_running(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=2),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=1,
+        interval=1,
+    )
+    controller = GenerationController(config)
+    _publish_revision(controller, FakeTranslator(), FakeTTS())
+    translation = controller.translation_once((FakeTranslator(),))
+    assert translation.action is StepAction.PUBLISHED
+    backend = _RecordingTTS()
+    real_load = controller.publisher.load
+
+    def changed_load() -> FinalCatalog:
+        catalog = real_load()
+        if not backend.calls:
+            return catalog
+        latest = replace(catalog.entries[-1], snapshot_id="concurrent-snapshot")
+        return FinalCatalog(lineage_id=catalog.lineage_id, entries=(latest,))
+
+    monkeypatch.setattr(controller.publisher, "load", changed_load)
+
+    with pytest.raises(RuntimeError, match="catalog changed while the TTS stage"):
+        controller.tts_once((backend,))
+
+    assert not (tmp_path / "snapshots/tts/00000001").exists()
+
+
+def test_sealed_producer_fails_before_loading_backends(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=1),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=1,
+    )
+    controller = GenerationController(config)
+    _publish_revision(controller, FakeTranslator(), FakeTTS())
+    controller.publisher.seal()
+    monkeypatch.setattr(producer, "config_from_environment", lambda _environment: config)
+
+    def unexpected_load(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("sealed producers must not load model backends")
+
+    monkeypatch.setattr(producer, "load_backends", unexpected_load)
+
+    with pytest.raises(RuntimeError, match="sealed"):
+        producer.run(
+            "translation",
+            environment={
+                "S2ST_FACTORY": "translation",
+                "CUDA_VISIBLE_DEVICES": "7",
+            },
+            once=True,
+        )
+
+
+def test_producer_uses_one_replica_per_visible_device_and_forwards_batch_size(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=3),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=5,
+    )
+    backends = (_RecordingTranslator(), _RecordingTranslator(), _RecordingTranslator())
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(producer, "config_from_environment", lambda _environment: config)
+
+    def load_backends(
+        factory: str,
+        loaded_config: GenerationConfig,
+        devices: Sequence[str],
+    ) -> tuple[_RecordingTranslator, ...]:
+        captured.update(
+            factory=factory,
+            config=loaded_config,
+            devices=tuple(devices),
+        )
+        return backends
+
+    monkeypatch.setattr(producer, "load_backends", load_backends)
+
+    result = producer.run(
+        "translation",
+        environment={
+            "S2ST_FACTORY": "translation",
+            "CUDA_VISIBLE_DEVICES": "7,3,9",
+        },
+        once=True,
+        batch_size=2,
+    )
+
+    assert result == 0
+    assert captured == {
+        "factory": "translation",
+        "config": config,
+        "devices": ("cuda:0", "cuda:1", "cuda:2"),
+    }
+    assert all(backend.calls for backend in backends)
+    assert sum(len(call.texts) for backend in backends for call in backend.calls) == 5
+    assert all(len(call.texts) <= 2 for backend in backends for call in backend.calls)
+
+
+@pytest.mark.parametrize(
+    ("voice", "expected_speakers"),
+    [
+        (SpeakerList(("Vivian", "Ryan"), seed=3), ("Vivian", "Ryan")),
+        (ReferenceAudio(), None),
+    ],
+)
+def test_tts_factory_preflights_every_replica_with_configured_voice(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    voice: SpeakerList | ReferenceAudio,
+    expected_speakers: tuple[str, ...] | None,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=1, audio=isinstance(voice, ReferenceAudio)),
+        voice=voice,
+        initial=1,
+        tts_profile=(_MOSS_TTS_PROFILE if isinstance(voice, ReferenceAudio) else _QWEN_TTS_PROFILE),
+    )
+    calls: list[tuple[str, tuple[str, ...] | None]] = []
+
+    def load_tts(
+        _profile: Mapping[str, object],
+        device: str,
+        *,
+        speaker_ids: Sequence[str] | None,
+    ) -> FakeTTS:
+        calls.append((device, None if speaker_ids is None else tuple(speaker_ids)))
+        return FakeTTS()
+
+    monkeypatch.setattr(models, "load_tts", load_tts)
+
+    backends = producer.load_backends(
+        "tts",
+        config,
+        ("cuda:0", "cuda:1", "cuda:2"),
+    )
+
+    assert len(backends) == 3
+    assert calls == [
+        ("cuda:0", expected_speakers),
+        ("cuda:1", expected_speakers),
+        ("cuda:2", expected_speakers),
+    ]
+
+
+def test_producer_rejects_test_only_fake_backend_switch() -> None:
+    with pytest.raises(ValueError, match="fake backends are test-only"):
+        producer.run(
+            "translation",
+            environment={
+                "S2ST_FACTORY": "translation",
+                "S2ST_FAKE_BACKEND": "1",
+                "CUDA_VISIBLE_DEVICES": "0",
+            },
+            once=True,
+        )
+
+
+@pytest.mark.parametrize("visible", (None, "", "   "))
+def test_producer_requires_explicit_visible_devices(visible: str | None) -> None:
+    environment = {} if visible is None else {"CUDA_VISIBLE_DEVICES": visible}
+    with pytest.raises(RuntimeError, match="explicit non-empty CUDA_VISIBLE_DEVICES"):
+        producer.replica_devices(environment)
+
+
+def _config(
+    root: Path,
+    languages: tuple[LanguageSources, ...],
+    *,
+    voice: SpeakerList | ReferenceAudio,
+    initial: int,
+    interval: int = 2,
+    tts_profile: Mapping[str, object] = _QWEN_TTS_PROFILE,
+) -> GenerationConfig:
+    dataset = S2STConfig(
+        name="test-s2st",
+        languages=languages,
+        translator_id="test-translator-v1",
+        tts_id=("test-moss-tts-v1" if isinstance(voice, ReferenceAudio) else "test-qwen-tts-v1"),
+        voice=voice,
+        growth=Growth(initial, interval),
+    )
+    return GenerationConfig(
+        root=root.resolve(),
+        dataset=dataset,
+        translator=dict(_TRANSLATOR_PROFILE),
+        tts=dict(tts_profile),
+    )
+
+
+def _two_languages(
+    *,
+    count: int,
+    audio: bool = False,
+) -> tuple[LanguageSources, ...]:
+    return (
+        _language(
+            Lang.EN,
+            "en",
+            lambda: _SourceRows(Lang.EN, count, audio=audio),
+            audio=audio,
+        ),
+        _language(
+            Lang.ZH,
+            "zh",
+            lambda: _SourceRows(Lang.ZH, count, audio=audio),
+            audio=audio,
+        ),
+    )
+
+
+def _covost_languages() -> dict[str, list[dict[str, object]]]:
+    return {
+        "zh": [
+            {
+                "name": "zh",
+                "dataset": "covost2",
+                "options": {"source_lang": "zh", "target_lang": "en"},
+            }
+        ],
+        "en": [
+            {
+                "name": "en",
+                "dataset": "covost2",
+                "options": {"source_lang": "en", "target_lang": "zh"},
+            }
+        ],
+    }
+
+
+def _language(
+    language: Lang,
+    name: str,
+    factory: Callable[[], MapStyleABC],
+    *,
+    audio: bool = False,
+) -> LanguageSources:
+    return LanguageSources(
+        language=language,
+        sources=(
+            SourceSlot(
+                name=name,
+                dataset_id=f"dataset-{name}",
+                dataset=factory,
+                audio=(Role.DEFAULT, Modality.AUDIO) if audio else None,
+            ),
+        ),
+    )
+
+
+def _publish_revision(
+    controller: GenerationController,
+    translator: TranslatorBackend,
+    tts: TTSBackend,
+) -> tuple[FactoryStep, FactoryStep]:
+    translation = controller.translation_once((translator,), batch_size=2)
+    assert translation.action is StepAction.PUBLISHED
+    synthesized = controller.tts_once((tts,))
+    assert synthesized.action is StepAction.PUBLISHED
+    return translation, synthesized
+
+
+def _entry(
+    controller: GenerationController,
+    index: int,
+) -> tuple[tuple[PairIndexRecord, ...], tuple[Sample, ...]]:
+    entry = controller.publisher.load().entries[index]
+    records = read_pair_index(controller.root, entry)
+    dataset = AnyDataset.from_store(controller.root / entry.store_path)
+    try:
+        samples = tuple(dataset[row] for row in range(len(dataset)))
+    finally:
+        prepared = dataset.dataset
+        close = getattr(prepared, "close", None)
+        if callable(close):
+            close()
+    return records, samples
+
+
+def _source_waveforms(
+    controller: GenerationController,
+    index: int,
+) -> dict[tuple[str, int], torch.Tensor]:
+    records, samples = _entry(controller, index)
+    result: dict[tuple[str, int], torch.Tensor] = {}
+    for record, sample in zip(records, samples):
+        item = sample[(Role.SOURCE, Modality.AUDIO)]
+        assert isinstance(item, AudioItem)
+        waveform, _sample_rate = item.views[AudioView.WAVEFORM]
+        result[(record.source_slot, record.source_row)] = waveform.clone()
+    return result

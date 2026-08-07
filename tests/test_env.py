@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +17,39 @@ def _mock_existing_paths(
     paths: set[str],
 ) -> None:
     monkeypatch.setattr(Path, "exists", lambda path: str(path) in paths)
+
+
+def _jobs_environment(**overrides: str) -> dict[str, str]:
+    environment = os.environ.copy()
+    for name in (
+        "LOCATION",
+        "STATIC_HOME",
+        "DYNAMIC_HOME",
+        "WORKSPACE_CONDA_ENV",
+        "WORKSPACE_ENV_HOME",
+        "WORKSPACE_PYTHON",
+        "WORKSPACE_SKIP_CONDA_ACTIVATE",
+        "CONDA_DEFAULT_ENV",
+    ):
+        environment.pop(name, None)
+    environment.update(overrides)
+    return environment
+
+
+def _run_jobs_env(environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    root = Path(__file__).parents[1]
+    command = (
+        'source "$1"; '
+        'printf "%s\\n" "$WORKSPACE_CONDA_ENV" "$WORKSPACE_ENV_HOME" "$WORKSPACE_PYTHON"'
+    )
+    return subprocess.run(
+        ["bash", "-c", command, "workspace-env-test", str(root / "jobs" / "env.sh")],
+        cwd=root,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
 
 
 def test_location_defaults_to_fudan_when_mnt_exists(
@@ -371,10 +406,70 @@ def test_jobs_env_excludes_downstream_project_and_device_defaults() -> None:
 def test_jobs_env_centralizes_environment_cache_homes() -> None:
     source = (Path(__file__).parents[1] / "jobs" / "env.sh").read_text()
 
-    assert 'export WORKSPACE_ENV_HOME="${WORKSPACE_ENV_HOME:-${DYNAMIC_HOME}/env/${WORKSPACE_CONDA_ENV}}"' in source
+    assert 'WORKSPACE_ENV_HOME="${DYNAMIC_HOME}/envs/${WORKSPACE_CONDA_ENV}"' in source
+    assert 'WORKSPACE_ENV_HOME="${WORKSPACE_CONDA_ENV%/conda}"' in source
+    assert 'WORKSPACE_RUNTIME_PREFIX="${WORKSPACE_PYTHON%/bin/python*}"' in source
+    assert 'WORKSPACE_ENV_HOME="${WORKSPACE_RUNTIME_PREFIX%/*}"' in source
     assert 'export HF_HOME="${HF_HOME:-${WORKSPACE_ENV_HOME}/huggingface}"' in source
     assert 'export ANYDATASET_HOME="${ANYDATASET_HOME:-${STATIC_HOME}/anydataset}"' in source
     assert 'export ANYTRAIN_HOME="${ANYTRAIN_HOME:-${WORKSPACE_ENV_HOME}/anytrain}"' in source
     assert 'export TORCH_HOME="${TORCH_HOME:-${WORKSPACE_ENV_HOME}/torch}"' in source
     assert "/mnt/pami201/zhuyin/datasets/wmt19_tts_chunks_500k" in source
     assert "/mnt/pami201/zhuyin/datasets" in source
+
+
+def test_jobs_env_keeps_local_py312_default() -> None:
+    root = Path(__file__).parents[1]
+    result = _run_jobs_env(
+        _jobs_environment(
+            LOCATION="us",
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
+            WORKSPACE_PYTHON=sys.executable,
+        )
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "py312",
+        "/private/tmp/workspace-dynamic/envs/py312",
+        sys.executable,
+    ]
+
+
+def test_jobs_env_requires_explicit_shared_fudan_runtime() -> None:
+    root = Path(__file__).parents[1]
+    result = _run_jobs_env(
+        _jobs_environment(
+            LOCATION="fudan",
+            STATIC_HOME="/mnt/shared/static",
+            DYNAMIC_HOME="/mnt/shared/dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+        )
+    )
+
+    assert result.returncode == 2
+    assert "Fudan jobs require WORKSPACE_CONDA_ENV=/mnt/.../envs/<family>/conda" in result.stderr
+
+
+def test_jobs_env_rejects_host_local_python_for_shared_conda_runtime() -> None:
+    root = Path(__file__).parents[1]
+    prefix = "/mnt/shared/dynamic/envs/py312-cu129/conda"
+    result = _run_jobs_env(
+        _jobs_environment(
+            LOCATION="fudan",
+            STATIC_HOME="/mnt/shared/static",
+            DYNAMIC_HOME="/mnt/shared/dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_CONDA_ENV=prefix,
+            WORKSPACE_PYTHON=sys.executable,
+        )
+    )
+
+    assert result.returncode == 2
+    assert f"Fudan WORKSPACE_PYTHON must use the selected shared Conda prefix: {prefix}/bin/python" in result.stderr

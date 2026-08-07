@@ -43,6 +43,10 @@ def test_bidirectional_seed_dataset_doubles_pairs_without_exposing_reference_tar
     assert _language(dataset[1], Role.SOURCE) is Lang.EN
     assert TextView.TEXT not in dataset[1][Role.TARGET, Modality.TEXT].views
     assert _language(dataset[1], Role.TARGET) is Lang.ZH
+    assert dataset.reference_translation(0).views[TextView.TEXT] == "hello"
+    assert dataset.reference_translation(1).views[TextView.TEXT] == "你好"
+    assert dataset.reference_translation(2).views[TextView.TEXT] == "goodbye"
+    assert dataset.reference_translation(3).views[TextView.TEXT] == "再见"
     assert _text(dataset[-1], Role.SOURCE) == "goodbye"
     assert dataset.source_index(0) == 11
     assert dataset.source_index(1) == 11
@@ -112,6 +116,10 @@ def test_bidirectional_seed_dataset_rejects_invalid_pair_contract() -> None:
         dataset[False]
     with pytest.raises(IndexError, match="out of range"):
         dataset[2]
+    with pytest.raises(TypeError, match="index must be an integer"):
+        dataset.reference_translation(False)
+    with pytest.raises(IndexError, match="out of range"):
+        dataset.reference_translation(2)
 
 
 def _pair(source: str, target: str) -> Sample:
