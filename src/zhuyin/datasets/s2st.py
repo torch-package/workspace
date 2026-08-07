@@ -59,7 +59,7 @@ DATASET_NAME = "s2st"
 GENERATION_SCHEMA = "workspace-s2st-generation-v1"
 DEFAULT_TRANSLATOR = "qwen3-0.6b"
 DEFAULT_TTS = "qwen3-customvoice"
-DEFAULT_SPEAKERS = ("Vivian", "Ryan")
+DEFAULT_SPEAKERS = ("vivian", "ryan")
 _SOURCE_BINDING_SCHEMA = "workspace-s2st-source-binding-v1"
 
 _TRANSLATOR_LANGUAGE_NAMES = {

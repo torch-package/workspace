@@ -35,6 +35,7 @@ def test_default_source_uses_wmt19_only_as_two_monolingual_slots(
     )
     assert all(slot.audio is None for slot in resource.config.slots)
     assert isinstance(resource.config.voice, SpeakerList)
+    assert s2st.DEFAULT_SPEAKERS == ("vivian", "ryan")
     assert resource.config.voice.speakers == s2st.DEFAULT_SPEAKERS
 
 

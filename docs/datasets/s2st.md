@@ -17,7 +17,7 @@ resource = source(
     },
     translator="qwen3-0.6b",
     tts="qwen3-customvoice",
-    speaker_list=["Vivian", "Ryan"],
+    speaker_list=["vivian", "ryan"],
     initial_sources=8,
     interval_sources=256,
 )
