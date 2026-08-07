@@ -1148,6 +1148,24 @@ def test_producer_rejects_factory_specific_unknown_options() -> None:
         producer._batch_size("tts", {"batch_size": 2}, None)
 
 
+def test_producer_initializes_cuda_before_resetting_peak_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "init", lambda: calls.append("init"))
+    monkeypatch.setattr(
+        torch.cuda,
+        "reset_peak_memory_stats",
+        lambda index: calls.append(f"reset:{index}"),
+    )
+
+    producer._reset_peak_memory()
+
+    assert calls == ["init", "reset:0", "reset:1"]
+
+
 def test_tts_factory_option_validation_is_explicit(tmp_path: Path) -> None:
     resource = s2st.source(root=tmp_path)
     environment = resource.generate().factories["translation"].environment

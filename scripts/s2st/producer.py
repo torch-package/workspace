@@ -232,6 +232,7 @@ def _reset_peak_memory() -> None:
         return
     if not torch.cuda.is_available():
         return
+    torch.cuda.init()
     for index in range(torch.cuda.device_count()):
         torch.cuda.reset_peak_memory_stats(index)
 
