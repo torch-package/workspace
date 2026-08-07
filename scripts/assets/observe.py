@@ -488,7 +488,7 @@ def _inspect_common_voice(dataset: object) -> dict[str, object]:
 
 
 def _resolve_qwen(split: str, *, codec: str | None) -> dict[str, object]:
-    from zhuyin.datasets.qwen_tts_grid import (
+    from zhuyin.datasets.wmt19.qwen_tts import (
         speaker_grid_manifest_path,
         speaker_grid_resource,
         speaker_grid_root,
@@ -501,7 +501,6 @@ def _resolve_qwen(split: str, *, codec: str | None) -> dict[str, object]:
         "kind": "speaker_grid",
         "split": split,
         "view": resource.name,
-        "root_env": resource.root_env,
         "manifest_path": str(speaker_grid_manifest_path(root)),
         "summary_manifest_path": str(speaker_grid_summary_manifest_path(root)),
         **_path_info(root),

@@ -21,7 +21,7 @@ from anydataset.store.reader import StoreDataset, read_store_dataset, read_store
 from anydataset.types import AudioItem, AudioView, Modality, Sample
 from torch import Tensor
 
-from zhuyin.datasets.qwen_tts_grid import (
+from zhuyin.datasets.wmt19.qwen_tts import (
     SPEAKER_GRID_MANIFEST_NAME,
     SPEAKER_GRID_SUMMARY_MANIFEST_NAME,
     load_speaker_grid_manifest,

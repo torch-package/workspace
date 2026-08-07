@@ -10,9 +10,9 @@ Consumer defaults should point only at **Published** assets.
 | Asset | Path | Status | Consumer contract |
 |---|---|---|---|
 | LongCat BPE | `/mnt/pami202/zhuyin/bpe/longcat` | `vocab_1k`, `vocab_10k`, `vocab_100k` artifacts present | `codec_bpe_path(root=...)` with LongCat artifact names |
-| Qwen-TTS speaker grid | `/mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_speaker_grid/train_0_10000` | ready, manifest present | `qwen_tts.speaker_grid()` waveform variant |
-| Qwen-TTS BiCodec speaker grid | `/mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_speaker_grid_bicodec/train_0_10000` | ready, manifest present | `qwen_tts.speaker_grid(codec="bicodec")` |
-| Qwen-TTS LongCat speaker grid | `/mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_speaker_grid_longcat/train_0_10000` | ready, manifest present | `qwen_tts.speaker_grid(codec="longcat")` |
+| Qwen-TTS speaker grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000` | ready, manifest present | `qwen_tts.speaker_grid()` waveform variant |
+| Qwen-TTS BiCodec speaker grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/codec/bicodec/train_0_10000` | ready, manifest present | `qwen_tts.speaker_grid(codec="bicodec")` |
+| Qwen-TTS LongCat speaker grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/codec/longcat/train_0_10000` | ready, manifest present | `qwen_tts.speaker_grid(codec="longcat")` |
 
 ## Staging
 

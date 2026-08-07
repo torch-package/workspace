@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from anydataset.types import Role
 
-from scripts.qwen_tts import speaker_grid
+from scripts.wmt19.qwen_tts import speaker_grid
 
 
 def test_parser_does_not_resolve_default_root_when_output_dirs_are_supplied(

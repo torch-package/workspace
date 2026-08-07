@@ -9,8 +9,8 @@ from anydataset.store import DatasetWriter
 from anydataset.store.reader import read_store_dataset
 from anydataset.types import Lang, Modality, Role, TextItem, TextMeta, TextView
 
-from scripts.qwen_tts import migrate_speaker_grid_lang as migration
-from zhuyin.datasets.qwen_tts_grid import speaker_grid_manifest_path
+from scripts.wmt19.qwen_tts import migrate_speaker_grid_lang as migration
+from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_manifest_path
 
 
 @pytest.fixture(autouse=True)

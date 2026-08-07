@@ -8,7 +8,7 @@ SMOKE_ROOT="${QWEN_TTS_SPEAKER_GRID_SMOKE_ROOT:-${DYNAMIC_HOME}/debug/qwen_tts_s
 
 cd "$WORKSPACE_ROOT"
 
-"$WORKSPACE_PYTHON" -m scripts.qwen_tts.speaker_grid \
+"$WORKSPACE_PYTHON" -m scripts.wmt19.qwen_tts.speaker_grid \
   --output-dir "${SMOKE_ROOT}/store" \
   --export-dir "${SMOKE_ROOT}/wavs" \
   --speaker-id vivian \

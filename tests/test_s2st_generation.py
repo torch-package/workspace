@@ -20,6 +20,7 @@ from anydataset.synthesis.s2st import (
     PairIndexRecord,
     ReferenceAudio,
     S2STConfig,
+    S2STDataset,
     S2STStage,
     SourceSlot,
     SpeakerList,
@@ -193,6 +194,32 @@ class _RecordingTranslator:
         return [f"{target} translation of {text}" for text, target in zip(texts, target_languages)]
 
 
+class _SourceVisibleTranslator(FakeTranslator):
+    def __init__(self, root: Path, lineage_id: str) -> None:
+        self.root = root
+        self.lineage_id = lineage_id
+
+    def translate(
+        self,
+        texts: Sequence[str],
+        source_languages: Sequence[str],
+        target_languages: Sequence[str],
+    ) -> list[str]:
+        with S2STDataset(
+            self.root,
+            self.lineage_id,
+            stage=S2STStage.SOURCE,
+        ) as source:
+            assert len(source) == len(texts)
+        with pytest.raises(FileNotFoundError):
+            S2STDataset(
+                self.root,
+                self.lineage_id,
+                stage=S2STStage.TRANSLATION,
+            )
+        return super().translate(texts, source_languages, target_languages)
+
+
 @dataclass(frozen=True)
 class _TTSCall:
     text: str
@@ -278,6 +305,39 @@ def test_fake_backends_publish_complete_source_translation_tts_catalog(
         assert (Role.TARGET, Modality.TEXT) in sample
         assert (Role.SOURCE, Modality.AUDIO) in sample
         assert (Role.TARGET, Modality.AUDIO) in sample
+
+
+def test_source_catalog_is_visible_before_translation_finishes(
+    tmp_path: Path,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=1),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=2,
+    )
+    controller = GenerationController(config)
+    translator = _SourceVisibleTranslator(tmp_path, config.lineage_id)
+
+    step = controller.translation_once((translator,), batch_size=2)
+
+    assert step.action is StepAction.PUBLISHED
+    assert controller.publishers[S2STStage.SOURCE].load().snapshot_count == 1
+    assert controller.publishers[S2STStage.TRANSLATION].load().snapshot_count == 1
+    with S2STDataset(
+        tmp_path,
+        config.lineage_id,
+        stage=S2STStage.SOURCE,
+    ) as source:
+        assert len(source) == 2
+    with S2STDataset(
+        tmp_path,
+        config.lineage_id,
+        stage=S2STStage.TRANSLATION,
+    ) as translation:
+        assert len(translation) == 2
+    with pytest.raises(FileNotFoundError):
+        S2STDataset(tmp_path, config.lineage_id, stage=S2STStage.TTS)
 
 
 def test_translation_resume_only_recomputes_incomplete_rows(tmp_path: Path) -> None:
@@ -881,7 +941,6 @@ def test_sealed_producer_fails_before_loading_backends(
                 "S2ST_FACTORY": "translation",
                 "CUDA_VISIBLE_DEVICES": "7",
             },
-            once=True,
         )
 
 
@@ -919,7 +978,6 @@ def test_producer_uses_one_replica_per_visible_device_and_forwards_batch_size(
             "S2ST_FACTORY": "translation",
             "CUDA_VISIBLE_DEVICES": "7,3,9",
         },
-        once=True,
         batch_size=2,
     )
 
@@ -990,7 +1048,6 @@ def test_producer_rejects_test_only_fake_backend_switch() -> None:
                 "S2ST_FAKE_BACKEND": "1",
                 "CUDA_VISIBLE_DEVICES": "0",
             },
-            once=True,
         )
 
 

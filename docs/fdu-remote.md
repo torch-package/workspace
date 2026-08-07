@@ -41,7 +41,7 @@ promoting staging stores into canonical roots.
 Qwen-TTS 大 store 默认放到容量更大的 /mnt/pami201：
 
 ~~~bash
-export WMT19_QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets
+export QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets
 ~~~
 
 WMT19 MOSS 动态视图按 `docs/datasets/wmt19.md` 发布到
@@ -176,14 +176,14 @@ conda activate /mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda
 ~~~bash
 LOCATION=fudan \
 CUDA_VISIBLE_DEVICES=3 \
-WMT19_QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets \
-WMT19_QWEN_TTS_SPEAKER_GRID_ROOT=/mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_speaker_grid/train_0_10000_fa2_bs32_nw4_121 \
-WMT19_QWEN_TTS_BATCH_SIZE=32 \
-WMT19_QWEN_TTS_NUM_WORKERS=4 \
-WMT19_QWEN_TTS_WRITE_WORKERS=2 \
-WMT19_QWEN_TTS_WRITE_PREFETCH=4 \
-WMT19_QWEN_TTS_COMMIT_SAMPLES=64 \
-jobs/wmt19_tts/qwen_speaker_grid/base.sh \
+QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets \
+QWEN_TTS_SPEAKER_GRID_ROOT=/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000_fa2_bs32_nw4_121 \
+QWEN_TTS_BATCH_SIZE=32 \
+QWEN_TTS_NUM_WORKERS=4 \
+QWEN_TTS_WRITE_WORKERS=2 \
+QWEN_TTS_WRITE_PREFETCH=4 \
+QWEN_TTS_COMMIT_SAMPLES=64 \
+jobs/wmt19/qwen_tts/speaker_grid/base.sh \
   --attn-implementation flash_attention_2
 ~~~
 
@@ -284,7 +284,7 @@ audio_format=opus
 正式 store 的 resume 状态在 hidden path 下，例如：
 
 ~~~text
-/mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_speaker_grid/.train_0_10000_fa2_bs32_nw4_121.resume
+/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume
 ~~~
 
 materializer 会校验 resume metadata；不匹配时会把旧 resume quarantine 成
@@ -306,9 +306,9 @@ materializer 会校验 resume metadata；不匹配时会把旧 resume quarantine
 
 ~~~bash
 ssh -o IPQoS=none -o BatchMode=yes -o ConnectTimeout=30 121 'bash -lc '\''
-pgrep -af "prepare_wmt19_qwen_tts_speaker_grid.py|qwen_speaker_grid/base.sh" || true
+pgrep -af "prepare_qwen_tts_speaker_grid.py|wmt19/qwen_tts/speaker_grid/base.sh" || true
 tail -100 /mnt/pami202/zhuyin/dynamic/debug/qwen_tts_jobs/*.log
-wc -l /mnt/pami201/zhuyin/datasets/wmt19_qwen_tts_speaker_grid/.train_0_10000_fa2_bs32_nw4_121.resume/fragments/.completed-indexes.jsonl 2>/dev/null || true
+wc -l /mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume/fragments/.completed-indexes.jsonl 2>/dev/null || true
 nvidia-smi -i 3
 '\'''
 ~~~

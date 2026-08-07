@@ -50,7 +50,7 @@ jobs/
   common_voice/tokenizer/*.sh    # Common Voice tokenizer 物化任务
   s2st/producer.sh               # 通用 synthetic S2ST factory wrapper
   wmt19_tts/dynamic/*.sh         # WMT19 source-owned 动态视图 probe
-  wmt19_tts/qwen_speaker_grid/*.sh # speaker-grid base store 及其派生表示
+  wmt19/qwen_tts/speaker_grid/*.sh # speaker-grid base store 及其派生表示
   qwen_tts/speaker_grid/*.sh     # 独立 Qwen TTS speaker-grid 任务
 docs/
   datasets/                      # 公开数据集契约
@@ -173,9 +173,14 @@ prepared MOSS-TTS dataset 入口：
 from zhuyin.datasets.wmt19 import WMT19
 
 source = WMT19(split="train")
-speech = source.filter(text_rule).synthesize("moss")
-tokens = speech.filter(speech_rule).tokenize("longcat")
-tokens.filter(token_rule).produce(device="cuda:0")
+speech_all = source.synthesize("moss")
+text_rule.bind(dataset_factory=source.load).produce(device="cpu")
+speech_all.produce(device="cuda:0")
+speech_rule.bind(dataset_factory=speech_all.load).produce(device="cpu")
+speech = source.filter(text_rule).synthesize("moss").filter(speech_rule)
+tokens = speech.tokenize("longcat")
+tokens.produce(device="cuda:0")
+token_rule.bind(dataset_factory=speech_all.tokenize("longcat").load).produce()
 dataset = tokens.filter(token_rule).load()
 ```
 
@@ -203,7 +208,7 @@ source index 和 role，不接受调用方重复传入 speaker ids。返回的 `
 waveform 和 codec view 返回相同 grid 类型，差异只在可读取的 `AudioItem.views`。
 
 通用 speaker assignment 属于 `anydataset.dataset`；Qwen 物化组合位于
-`scripts.qwen_tts.speech`。完整契约见
+`scripts.wmt19.qwen_tts.speech`。完整契约见
 [docs/datasets/qwen_tts_speech.md](datasets/qwen_tts_speech.md)。
 
 ### Tokenizer Artifacts
@@ -266,7 +271,7 @@ prepare、codec、filter 和 BPE workflow 不再保留。
 
 脚本层可以依赖 `anydataset` 和 `anytrain` 的公开接口，也可以依赖 `src` 的公开入口来拿到
 具体逻辑对象。脚本目录尽量与 `src/zhuyin/datasets/` 的资源族对称：WMT19 动态 probe 放在
-`scripts.wmt19_tts`，Qwen TTS speaker-grid 相关 workflow 放在 `scripts.qwen_tts`。
+`scripts.wmt19_tts`，Qwen TTS speaker-grid 相关 workflow 放在 `scripts.wmt19.qwen_tts`。
 
 无法对应单一 `src` 资源族的跨资源 store 维护、schema/metadata 迁移和兼容修补逻辑，统一放在
 `scripts.anydataset_store`。资源族入口不内嵌这类兼容分支；需要修补旧 store 时显式运行对应

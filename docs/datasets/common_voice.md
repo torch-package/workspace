@@ -46,22 +46,19 @@ Common Voice 的 `client_id` 已由 anydataset preset 收进 default audio 的
 
 ## Filter and tokenizer views
 
-每一层 `filter()` 都只决定最终返回哪些样本；过滤器会在线扫描该阶段的完整 universe，
+每一层 `filter()` 都只决定最终返回哪些样本；显式 decision producer 扫描该阶段的完整 universe，
 `tokenize()` 也始终覆盖完整的输入 universe。因此一对一转换前后的 `sample_id` 和 index
 对齐不会被过滤打断。
 
 ```python
 from zhuyin.datasets.common_voice import CommonVoice
 
-tokens = (
-    CommonVoice(root="/data/common_voice", split="train")
-    .filter(audio_rule)
-    .tokenize("longcat")
-    .filter(token_rule)
-)
-
+source = CommonVoice(root="/data/common_voice", split="train")
+audio_rule.bind(dataset_factory=source.load).produce(device="cpu")
+tokens = source.filter(audio_rule).tokenize("longcat")
 tokens.produce(device="cuda:0", snapshot_samples=1024)
-with tokens.load() as dataset:
+token_rule.bind(dataset_factory=source.tokenize("longcat").load).produce(device="cpu")
+with tokens.filter(token_rule).load() as dataset:
     sample = dataset[0]
 ```
 
@@ -78,8 +75,12 @@ ordered selection intersection 只在返回样本时应用。
 
 不存在逐 sample 或逐 batch 的物理/在线混合命中。partial staging 不作为数据集读取；在线路径
 不会执行 tokenizer provider。训练任务在每个 epoch 重新调用 `load()`，即可获得当时 catalog
-记录的 `0..latest snapshot` 固定逻辑前缀；已打开的数据集不会在 epoch 内变长，也不需要先检查
-入口是否更新。
+记录的 `0..latest snapshot` 固定逻辑前缀；已打开的数据集不会在 epoch 内变长。
+
+`status()` 是可选的只读覆盖检查。每次 `produce()` 最多新增一个 snapshot，完整生产任务在脚本或
+调度器中显式重复调用。filter 同样按输入 snapshot 产生一一对应的 decision；没有已发布 decision
+时，带 filter 的 `load()` 直接报缺失，不会隐式执行 predicate。默认选择 `accept`，其他标签由
+`DecisionView.select(...)` 在读取边界选择。
 
 只有独立的 `produce()` 任务持有 producer lock、选择 device、加载 tokenizer 并写入 staging。
 consumer 和 producer 只通过相同物理 root 下的 catalog 与 immutable delta stores 通信；consumer

@@ -2,8 +2,10 @@
 
 The public :func:`source` entrance unifies three capabilities:
 
-* :meth:`Source.access` opens the current append-only final catalog, including
-  an empty live facade while the first snapshot is still being generated.
+* :meth:`Source.load` rebuilds the complete dataset from every incremental final
+  snapshot published at the time of the call.
+* :meth:`Source.status` reports the currently published snapshots without loading
+  translation or TTS models.
 * :meth:`Source.generate` describes the workspace-owned translation and TTS
   factories without choosing devices or exposing their dependency graph.
 * :meth:`Source.toy` returns deterministic waveform samples with the same
@@ -19,9 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from contextlib import suppress
 from dataclasses import dataclass
-from enum import auto
 from os import PathLike
 from pathlib import Path
 from types import MappingProxyType
@@ -32,18 +32,22 @@ from anydataset.dataset import MapStyleABC
 from anydataset.synthesis.s2st import (
     Growth,
     LanguageSources,
-    LiveS2STDataset,
     ReferenceAudio,
     S2STConfig,
+    S2STDataset,
     S2STLayout,
+    S2STStage,
+    S2STStatus,
     S2STView,
     SourceSlot,
     SpeakerList,
     ToyS2STDataset,
 )
+from anydataset.synthesis.s2st import (
+    status as s2st_status,
+)
 from anydataset.types import Modality, Reference, Role, Schema
 
-from zhuyin._compat import StrEnum
 from zhuyin.env import datasets_home
 
 from . import covost2
@@ -163,26 +167,6 @@ _TTS = {
 }
 
 
-class AccessState(StrEnum):
-    """Availability of the final catalog for route planning."""
-
-    READY = auto()
-    MISSING = auto()
-    INVALID = auto()
-
-
-class AccessError(RuntimeError):
-    """Base error for an unavailable S2ST access route."""
-
-
-class MissingAccessError(AccessError):
-    """The first final snapshot has not been published yet."""
-
-
-class InvalidAccessError(AccessError):
-    """The published catalog or one of its immutable stores is invalid."""
-
-
 @dataclass(frozen=True)
 class DatasetSource:
     """One stable source slot backed by a workspace dataset binding.
@@ -250,31 +234,6 @@ class Generation:
 
 
 @dataclass(frozen=True)
-class Access:
-    """A probed live final dataset and its typed availability state."""
-
-    source: Source
-    state: AccessState
-    detail: str
-    dataset: LiveS2STDataset | None
-    sealed: bool
-
-    def require(self) -> Access:
-        if self.state is AccessState.READY:
-            return self
-        if self.state is AccessState.MISSING:
-            raise MissingAccessError(self.detail)
-        raise InvalidAccessError(self.detail)
-
-    def load(self) -> LiveS2STDataset:
-        """Return the same live facade for ready and not-yet-initialized data."""
-
-        if self.state is AccessState.INVALID or self.dataset is None:
-            raise InvalidAccessError(self.detail)
-        return self.dataset
-
-
-@dataclass(frozen=True)
 class Toy:
     """Deterministic waveform entrance used only for bounded model perf."""
 
@@ -292,7 +251,7 @@ class Toy:
 
 @dataclass(frozen=True)
 class Source:
-    """Unified access, generation and toy capability for one S2ST lineage."""
+    """Full catalog loading, producer descriptors and toy data for one lineage."""
 
     root: Path
     config: S2STConfig
@@ -303,53 +262,37 @@ class Source:
     toy_sources: int
     toy_frames: int
     toy_sample_rate: int
-    poll_seconds: float
-    status_seconds: float
 
     @property
     def lineage_id(self) -> str:
         return self.config.lineage_id
 
-    def access(self) -> Access:
-        dataset = LiveS2STDataset(
+    def load(
+        self,
+        *,
+        stage: S2STStage | str = S2STStage.TTS,
+    ) -> S2STDataset:
+        """Load one stage dataset from its first increment through latest."""
+
+        resolved = S2STStage(stage)
+        return S2STDataset(
             self.root,
             self.lineage_id,
+            stage=resolved,
             view=self.view,
-            poll_seconds=self.poll_seconds,
-            status_seconds=self.status_seconds,
         )
-        try:
-            dataset.refresh()
-        except Exception as error:
-            with suppress(Exception):
-                dataset.close()
-            return Access(
-                source=self,
-                state=AccessState.INVALID,
-                detail=(
-                    f"invalid S2ST catalog at {self.root}: "
-                    f"{type(error).__name__}: {error}"
-                ),
-                dataset=None,
-                sealed=False,
-            )
-        if dataset.snapshot_id is None:
-            return Access(
-                source=self,
-                state=AccessState.MISSING,
-                detail=f"S2ST lineage {self.lineage_id} has no final snapshot yet.",
-                dataset=dataset,
-                sealed=dataset.sealed,
-            )
-        return Access(
-            source=self,
-            state=AccessState.READY,
-            detail=(
-                f"S2ST snapshot {dataset.snapshot_id} is available with "
-                f"{dataset.sample_count} selected samples."
-            ),
-            dataset=dataset,
-            sealed=dataset.sealed,
+
+    def status(
+        self,
+        *,
+        stage: S2STStage | str = S2STStage.TTS,
+    ) -> S2STStatus:
+        """Validate and summarize one stage's published snapshots."""
+
+        return s2st_status(
+            self.root,
+            self.lineage_id,
+            stage=S2STStage(stage),
         )
 
     def toy(self) -> Toy:
@@ -425,8 +368,6 @@ def source(
     toy_sources: int | None = None,
     toy_frames: int = 8,
     toy_sample_rate: int = 16000,
-    poll_seconds: float = 5.0,
-    status_seconds: float = 60.0,
 ) -> Source:
     """Build one S2ST resource from ordered language source slots.
 
@@ -488,8 +429,6 @@ def source(
     _positive_int("toy_sources", resolved_toy_sources)
     _positive_int("toy_frames", toy_frames)
     _positive_int("toy_sample_rate", toy_sample_rate)
-    _positive_float("poll_seconds", poll_seconds)
-    _positive_float("status_seconds", status_seconds)
     resolved_root = (
         Path(root).expanduser().resolve()
         if root is not None
@@ -505,8 +444,6 @@ def source(
         toy_sources=resolved_toy_sources,
         toy_frames=toy_frames,
         toy_sample_rate=toy_sample_rate,
-        poll_seconds=float(poll_seconds),
-        status_seconds=float(status_seconds),
     )
 
 
@@ -859,23 +796,11 @@ def _positive_int(name: str, value: object) -> int:
     return value
 
 
-def _positive_float(name: str, value: object) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"{name} must be numeric.")
-    resolved = float(value)
-    if resolved <= 0:
-        raise ValueError(f"{name} must be positive.")
-    return resolved
-
-
 def _workspace_root() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
 __all__ = [
-    "Access",
-    "AccessError",
-    "AccessState",
     "DATASET_NAME",
     "DEFAULT_SPEAKERS",
     "DEFAULT_TRANSLATOR",
@@ -883,8 +808,6 @@ __all__ = [
     "DatasetSource",
     "Factory",
     "Generation",
-    "InvalidAccessError",
-    "MissingAccessError",
     "Source",
     "Toy",
     "dataset_root",

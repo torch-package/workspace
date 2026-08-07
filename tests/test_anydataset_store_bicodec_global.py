@@ -21,7 +21,7 @@ from anydataset.types import (
 )
 
 from scripts.anydataset_store import bicodec_global as migration
-from zhuyin.datasets.qwen_tts_grid import (
+from zhuyin.datasets.wmt19.qwen_tts import (
     speaker_grid_manifest_path,
     speaker_grid_summary_manifest_path,
 )

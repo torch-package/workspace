@@ -1,9 +1,9 @@
-"""Compose immutable workspace resources with AnyDataset live selections.
+"""Compose immutable workspace resources with snapshot decision selections.
 
 The helpers in this module keep filter execution separate from physical
-transform factories. Every rule scans the complete current universe through
-``FilterRule.open()``; the returned ``SelectionView`` only accumulates ordered
-selection intersections and owns the live filter runs through its lifecycle.
+transform factories. Every rule binds to the complete fixed input prefix
+through ``FilterRule.bind()``; loading only joins already published decisions
+and accumulates ordered selection intersections at the returned boundary.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ class FilterBinding:
 
 @dataclass(frozen=True)
 class OpenedDatasetFactory:
-    """Narrow single-process factory for the next live filter stage."""
+    """Narrow single-process factory for the next decision stage."""
 
     dataset: MapStyleABC
 
@@ -43,7 +43,7 @@ class OpenedDatasetFactory:
 
 @dataclass(frozen=True)
 class FilteredFactory:
-    """Open a base universe and attach live full-universe filter runs."""
+    """Open a base universe and attach fixed published decision prefixes."""
 
     dataset_factory: DatasetFactory
     filters: tuple[FilterBinding, ...]
@@ -53,11 +53,11 @@ class FilteredFactory:
         if not isinstance(dataset, MapStyleABC):
             raise TypeError("filtered workspace resources require a map-style dataset.")
         for binding in self.filters:
-            run = binding.rule.open(
+            decisions = binding.rule.bind(
                 dataset_factory=OpenedDatasetFactory(dataset),
                 labels=binding.labels,
             )
-            dataset = run.dataset
+            dataset = decisions.load()
         return dataset
 
 

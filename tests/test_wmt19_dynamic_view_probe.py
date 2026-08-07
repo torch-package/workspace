@@ -90,8 +90,8 @@ class _TokenView:
 
     def produce(self, **_options: Any) -> MaterializationStatus:
         self._events.append("token_produce")
-        self._state.completed = self._state.expected
-        self._state.finalized = True
+        self._state.completed = min(self._state.expected, self._state.completed + 1)
+        self._state.finalized = self._state.completed == self._state.expected
         self._state.output_dir.mkdir(parents=True, exist_ok=True)
         (self._state.output_dir / ".ready").write_text("ready", encoding="utf-8")
         return self._state.status()
@@ -122,8 +122,8 @@ class _SpeechView:
 
     def produce(self, **_options: Any) -> MaterializationStatus:
         self._events.append("speech_produce")
-        self._state.completed = self._state.expected
-        self._state.finalized = True
+        self._state.completed = min(self._state.expected, self._state.completed + 1)
+        self._state.finalized = self._state.completed == self._state.expected
         self._state.output_dir.mkdir(parents=True, exist_ok=True)
         (self._state.output_dir / ".ready").write_text("ready", encoding="utf-8")
         return self._state.status()
@@ -203,6 +203,8 @@ def test_run_probe_covers_producer_and_ready_paths(
         "longcat_ready_access",
     ]
     assert events.index("speech_produce") < events.index("token_produce")
+    assert events.count("speech_produce") == 2
+    assert events.count("token_produce") == 2
     assert events.count("speech_load:True") == 1
     assert events.count("token_load:True") == 1
 

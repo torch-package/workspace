@@ -1,7 +1,7 @@
 """Inspect or produce snapshot-backed Common Voice tokenizer views.
 
-``status`` and dataset loading are read-only. ``produce`` is the explicit task
-that loads the tokenizer model and appends immutable snapshot segments.
+``status`` and dataset loading are read-only. Each ``produce`` invocation loads
+the tokenizer model and appends at most one immutable snapshot.
 """
 
 from __future__ import annotations

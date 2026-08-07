@@ -10,7 +10,7 @@ import pytest
 import torch
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample, Source, Spec
 
-from scripts.qwen_tts import bpe as script
+from scripts.wmt19.qwen_tts import bpe as script
 
 
 class FakeDataset(Sequence[Sample]):

@@ -22,9 +22,9 @@ from anydataset.types import (
     TextView,
 )
 
-from scripts.qwen_tts import speaker_grid_selection as workflow
-from zhuyin.datasets import _qwen_tts_grid_selection as artifact
-from zhuyin.datasets.qwen_tts_grid import speaker_grid_manifest_path
+from scripts.wmt19.qwen_tts import speaker_grid_selection as workflow
+from zhuyin.datasets.wmt19 import _qwen_tts_selection as artifact
+from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_manifest_path
 from zhuyin.datasets.wmt19 import qwen_tts
 
 _REVISION = "max-duration-v1"
@@ -255,7 +255,7 @@ def _write_grid_store(
         )
         for (source_index, role, speaker_id), duration in zip(entries, durations)
     ]
-    DatasetWriter(root, dataset_id="qwen_tts_grid_unit", split="train").write(samples)
+    DatasetWriter(root, dataset_id="wmt19.qwen_tts.selection.unit", split="train").write(samples)
     lines = [
         json.dumps(
             {

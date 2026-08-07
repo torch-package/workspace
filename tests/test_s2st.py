@@ -87,30 +87,31 @@ def test_reference_tts_requires_audio_sources_and_covost2_provides_them(
     assert all(slot.audio == (Role.SOURCE, Modality.AUDIO) for slot in resource.config.slots)
 
 
-def test_missing_access_returns_the_live_facade_needed_by_generation(
+def test_missing_status_and_load_are_read_only(
     tmp_path: Path,
 ) -> None:
-    resource = s2st.source(root=tmp_path, poll_seconds=0.01, status_seconds=0.01)
-    access = resource.access()
+    resource = s2st.source(root=tmp_path)
+    status = resource.status()
 
-    assert access.state is s2st.AccessState.MISSING
-    assert access.load() is access.dataset
-    assert access.sealed is False
-    with pytest.raises(s2st.MissingAccessError):
-        access.require()
-    access.load().close()
+    assert status.missing
+    assert status.snapshot_count == 0
+    assert status.sample_count == 0
+    assert status.sealed is False
+    with pytest.raises(FileNotFoundError):
+        resource.load()
 
 
-def test_corrupt_catalog_is_invalid_instead_of_falling_back_to_toy(
+def test_corrupt_catalog_fails_instead_of_falling_back_to_toy(
     tmp_path: Path,
 ) -> None:
     (tmp_path / "catalog.json").write_text("not json", encoding="utf-8")
 
-    access = s2st.source(root=tmp_path).access()
+    resource = s2st.source(root=tmp_path)
 
-    assert access.state is s2st.AccessState.INVALID
-    with pytest.raises(s2st.InvalidAccessError):
-        access.load()
+    with pytest.raises(ValueError):
+        resource.status()
+    with pytest.raises(ValueError):
+        resource.load()
 
 
 def test_generate_exposes_only_translation_and_tts_factories(tmp_path: Path) -> None:

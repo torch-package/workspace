@@ -26,7 +26,7 @@ from anydataset.dataset import MapStyleABC
 from anydataset.store import ModalityMaterializer
 from anydataset.types import Lang, Modality, Role, Sample, TextItem, TextMeta, TextReq, TextView
 
-from scripts.qwen_tts.speech import QWEN_AUDIO_FORMATS, QwenProviderFactory
+from scripts.wmt19.qwen_tts.speech import QWEN_AUDIO_FORMATS, QwenProviderFactory
 from scripts.wmt19_tts.io import (
     Stage,
     is_ready_store,
@@ -35,7 +35,7 @@ from scripts.wmt19_tts.io import (
     write_json,
 )
 from scripts.wmt19_tts.io import stage as new_stage
-from zhuyin.datasets.qwen_tts_grid import (
+from zhuyin.datasets.wmt19.qwen_tts import (
     speaker_grid_manifest_path,
     speaker_grid_root,
     speaker_grid_summary_manifest_path,
@@ -112,7 +112,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         }
         config.reports_dir.mkdir(parents=True, exist_ok=True)
         write_json(
-            config.reports_dir / "prepare_wmt19_qwen_tts_speaker_grid_summary.json",
+            config.reports_dir / "prepare_wmt19/qwen_tts/speaker_grid/waveform_summary.json",
             summary,
         )
         print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))

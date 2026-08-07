@@ -179,11 +179,11 @@ class _CommonVoiceResourceFactory:
         rule = self.source.filter_rule
         if rule is None:
             return raw_factory()
-        run = rule.open(
+        decisions = rule.bind(
             dataset_factory=raw_factory,
             labels=self.source.filter_labels,
         )
-        return run.dataset
+        return decisions.load()
 
 
 class _Root(NamedTuple):

@@ -9,9 +9,9 @@ import torch
 from anydataset.types import AudioView, Modality, Role, TextMeta, TextView
 from anytrain.audio.codec import SemanticGlobalCodec, SemanticGlobalCodes
 
-from scripts.qwen_tts import codec_view as script
-from zhuyin.datasets.qwen_tts_grid import (
-    SPEAKER_GRID_DATASETS_HOME_ENV,
+from scripts.wmt19.qwen_tts import codec_view as script
+from zhuyin.datasets.wmt19 import _qwen_tts_resource as resource
+from zhuyin.datasets.wmt19.qwen_tts import (
     speaker_grid_manifest_path,
 )
 from zhuyin.datasets.wmt19 import qwen_tts
@@ -257,7 +257,7 @@ def test_codec_view_parser_defaults_roots_from_resource_contract(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv(SPEAKER_GRID_DATASETS_HOME_ENV, str(tmp_path / "datasets"))
+    monkeypatch.setattr(resource, "datasets_home", lambda: tmp_path / "datasets")
 
     args = script.parse_args(
         [
@@ -273,12 +273,12 @@ def test_codec_view_parser_defaults_roots_from_resource_contract(
     assert args.input_root is None
     assert args.output_root is None
     assert config.input_root == (
-        tmp_path / "datasets" / "wmt19_qwen_tts_speaker_grid" / "train_2_3"
+        tmp_path / "datasets" / "wmt19/qwen_tts/speaker_grid/waveform" / "train_2_3"
     )
     assert config.output_root == (
         tmp_path
         / "datasets"
-        / "wmt19_qwen_tts_speaker_grid_longcat"
+        / "wmt19/qwen_tts/speaker_grid/codec/longcat"
         / "train_2_3"
     )
 

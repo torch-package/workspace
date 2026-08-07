@@ -17,8 +17,8 @@ from anydataset.dataset.speaker import SpeakerAudioGrid
 from anydataset.store.manifest.schema import SampleManifestEntry
 from anydataset.types import AudioMeta
 
-from zhuyin.datasets import _qwen_tts_grid_selection as artifact
-from zhuyin.datasets.qwen_tts_grid import speaker_grid_root
+from zhuyin.datasets.wmt19 import _qwen_tts_selection as artifact
+from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_root
 from zhuyin.datasets.wmt19 import qwen_tts
 
 

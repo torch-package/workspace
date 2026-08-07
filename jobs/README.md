@@ -3,7 +3,7 @@
 `scripts/` contains the location-neutral Python entry points. WMT19 speech uses
 the source-owned `WMT19().synthesize(...).tokenize(...)` chain; the retained
 `scripts.wmt19_tts.dynamic_view` entry only benchmarks that lifecycle. The Qwen
-speaker-grid BiCodec semantic stream uses `scripts.qwen_tts.bpe`. Common Voice tokenizer status/producer operations use
+speaker-grid BiCodec semantic stream uses `scripts.wmt19.qwen_tts.bpe`. Common Voice tokenizer status/producer operations use
 `scripts.common_voice.tokenizer_view`. Jobs select subcommands where needed and
 supply concrete launch defaults. `jobs/` contains location-neutral shell
 launchers grouped by logical resource, processing stage, and launch variant.
@@ -51,10 +51,10 @@ Implemented wrappers:
 jobs/common_voice/tokenizer/longcat.sh
 jobs/wmt19_tts/dynamic/moss_longcat_probe.sh
 jobs/wmt19_tts/bpe/bicodec.sh
-jobs/qwen_tts/speaker_grid/smoke.sh
-jobs/wmt19_tts/qwen_speaker_grid/base.sh
-jobs/wmt19_tts/qwen_speaker_grid/longcat.sh
-jobs/wmt19_tts/qwen_speaker_grid/bicodec.sh
+jobs/wmt19/qwen_tts/speaker_grid/smoke.sh
+jobs/wmt19/qwen_tts/speaker_grid/base.sh
+jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
+jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
 jobs/wmt19/filter/model_v1.sh
 jobs/wmt19/filter/model_v2.sh
 jobs/s2st/producer.sh
@@ -123,24 +123,24 @@ exports grouped wav files under
 `$DYNAMIC_HOME/debug/qwen_tts_speaker_grid_smoke/wavs`:
 
 ```bash
-jobs/qwen_tts/speaker_grid/smoke.sh
+jobs/wmt19/qwen_tts/speaker_grid/smoke.sh
 ```
 
 WMT19 Qwen speaker-grid preparation expands each selected WMT19 sample into
 source/target roles across two Qwen speakers. The default wrapper writes
 10,000 WMT19 samples as 40,000 flat generated-audio rows in Ogg/Opus plus a
 role/speaker manifest. At Fudan, `jobs/env.sh` defaults
-`WMT19_QWEN_TTS_DATASETS_HOME` to `/mnt/pami201/zhuyin/datasets`; other
+`QWEN_TTS_DATASETS_HOME` to `/mnt/pami201/zhuyin/datasets`; other
 locations use `$STATIC_HOME/datasets`. The Qwen speaker-grid resource contract
-in `zhuyin.datasets.qwen_tts_grid` owns the default store suffixes, variant
+in `zhuyin.datasets.wmt19.qwen_tts` owns the default store suffixes, variant
 and manifest filenames. The wrapper writes under
-`$WMT19_QWEN_TTS_DATASETS_HOME/wmt19_qwen_tts_speaker_grid/train_0_10000`
-unless `WMT19_QWEN_TTS_SPEAKER_GRID_ROOT` overrides it. The production
+`$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000`
+unless `QWEN_TTS_SPEAKER_GRID_ROOT` overrides it. The production
 wrapper defaults are tuned for Fudan A100 40GB runs; keep the concrete
 GPU/batch benchmark notes in [`docs/fdu-remote.md`](../docs/fdu-remote.md):
 
 ```bash
-jobs/wmt19_tts/qwen_speaker_grid/base.sh
+jobs/wmt19/qwen_tts/speaker_grid/base.sh
 ```
 
 The derived LongCat and BiCodec stores preserve the complete flat grid and copy
@@ -148,6 +148,6 @@ the same role/speaker manifest. They are loaded through the same row/column/full
 grid interface as waveform; only the selected `AudioView` changes:
 
 ```bash
-jobs/wmt19_tts/qwen_speaker_grid/longcat.sh
-jobs/wmt19_tts/qwen_speaker_grid/bicodec.sh
+jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
+jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
 ```

@@ -23,8 +23,8 @@ from anydataset.types import (
     TextView,
 )
 
-from scripts.qwen_tts import speech as workflow
-from zhuyin.datasets.qwen_tts_grid import speaker_grid_manifest_path
+from scripts.wmt19.qwen_tts import speech as workflow
+from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_manifest_path
 from zhuyin.datasets.wmt19 import qwen_tts as loader
 
 

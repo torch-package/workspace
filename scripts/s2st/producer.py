@@ -1,4 +1,4 @@
-"""Long-lived entry point for one workspace S2ST generation factory."""
+"""Run one bounded workspace S2ST snapshot producer step."""
 
 from __future__ import annotations
 
@@ -84,9 +84,6 @@ def run(
     factory: str,
     *,
     environment: Mapping[str, str],
-    once: bool = False,
-    poll_seconds: float = 5.0,
-    status_seconds: float = 60.0,
     batch_size: int = 8,
 ) -> int:
     if "S2ST_FAKE_BACKEND" in environment:
@@ -105,13 +102,10 @@ def run(
     devices = replica_devices(environment)
     backends = load_backends(factory, config, devices)
     try:
-        controller.run(
+        controller.produce(
             factory,
             backends,
-            poll_seconds=poll_seconds,
-            status_seconds=status_seconds,
             translation_batch_size=batch_size,
-            once=once,
         )
     finally:
         _close(backends)
@@ -121,9 +115,6 @@ def run(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("factory", choices=("translation", "tts"))
-    parser.add_argument("--once", action="store_true")
-    parser.add_argument("--poll-seconds", type=float, default=5.0)
-    parser.add_argument("--status-seconds", type=float, default=60.0)
     parser.add_argument(
         "--batch-size",
         type=int,
@@ -138,9 +129,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     return run(
         args.factory,
         environment=os.environ,
-        once=args.once,
-        poll_seconds=args.poll_seconds,
-        status_seconds=args.status_seconds,
         batch_size=args.batch_size,
     )
 

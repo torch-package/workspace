@@ -1,7 +1,7 @@
 """Derive paired MOSS speech and audio-token views from native WMT19.
 
 ``MossSynthesis`` is an immutable logical resource owned by one :class:`WMT19`
-source.  Source and speech filters are live selections only: paired waveform
+source.  Source and speech filters are decision selections only: paired waveform
 synthesis and later tokenization always cover their complete current universe,
 while the returned dataset applies the ordered intersection at its boundary.
 
@@ -118,7 +118,7 @@ class MossSynthesis:
         write_workers: int = 1,
         write_prefetch: int | None = None,
     ) -> MaterializationStatus:
-        """Run the explicit MOSS producer and publish immutable waveform deltas."""
+        """Run one explicit MOSS step and publish at most one waveform snapshot."""
 
         provider = self._provider_factory()
         return self._materializer(
@@ -143,7 +143,7 @@ class MossSynthesis:
         *,
         labels: FilterLabel | Sequence[FilterLabel] | None = None,
     ) -> MossSynthesis:
-        """Append one asynchronous full-waveform-universe filter selection."""
+        """Append one snapshot-backed full-waveform decision selection."""
 
         return replace(self, filters=self.filters + (bind_filter(rule, labels),))
 

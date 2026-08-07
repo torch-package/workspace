@@ -70,7 +70,7 @@ class Filter(StrEnum):
 class WMT19:
     """Immutable native WMT19 resource for dynamic derived-view chains.
 
-    ``filter()`` only appends a live selection over the native text universe.
+    ``filter()`` only appends a decision selection over the native text universe.
     ``synthesize()`` owns the physical transform independently, so changing a
     selection never changes the MOSS waveform store or provider identity.
     """
@@ -107,12 +107,12 @@ class WMT19:
         *,
         labels: FilterLabel | Sequence[FilterLabel] | None = None,
     ) -> WMT19:
-        """Append one asynchronous full-universe text filter selection."""
+        """Append one snapshot-backed full-universe text decision selection."""
 
         return replace(self, filters=self.filters + (bind_filter(rule, labels),))
 
     def load(self) -> MapStyleABC:
-        """Open the native text universe with all bound live selections."""
+        """Open the native text universe with published decision selections."""
 
         factory = self._selection_factory()
         return self._dataset_factory()() if factory is None else factory()

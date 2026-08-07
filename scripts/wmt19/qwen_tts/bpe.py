@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, cast
 import torch
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample
 
-from zhuyin.datasets.qwen_tts_grid import (
+from zhuyin.datasets.wmt19.qwen_tts import (
     SPEAKER_GRID_DEFAULT_VARIANT,
     speaker_grid_root,
 )

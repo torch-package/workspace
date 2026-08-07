@@ -22,7 +22,8 @@ resource = source(
     interval_sources=256,
 )
 
-access = resource.access()
+status = resource.status()
+dataset = resource.load()
 generation = resource.generate()
 toy = resource.toy()
 ```
@@ -60,17 +61,17 @@ One TTS model synthesizes source and target audio for every family.
 Codec is intentionally absent from generation. Final snapshots publish
 waveforms, and the consuming runtime encodes them online.
 
-## Access, generation and toy
+## Load, status, generation and toy
 
-`access()` reports `ready`, `missing`, or `invalid`:
-
-- Ready returns a `LiveS2STDataset` over the current final catalog. An unsealed
-  ready prefix can be trained immediately while generation continues.
-- Missing means no first final snapshot exists. `load()` still returns the same
-  empty live facade so a multi-device training run can wait for the first
-  publication.
-- Invalid means a catalog, index, or immutable store failed validation. It
-  never falls back to toy or generation.
+Every final snapshot is an incremental delta. `load()` validates the final
+catalog and reads every snapshot from the first delta through the current latest
+delta to assemble the complete dataset. The returned object's length and
+snapshot set never change; call `load()` again at an epoch boundary to rebuild
+from the first snapshot and include newly published deltas. If no first final
+snapshot exists it raises `FileNotFoundError`. Catalog, index, lineage, or
+immutable-store corruption also fails directly and never falls back to toy or
+generation. `status()` provides a read-only `missing` / published-snapshot
+preflight when a caller needs it.
 
 `generate()` is a pure descriptor. It exposes exactly two factory names,
 `translation` and `tts`; their dependency order remains workspace-owned code.
@@ -78,15 +79,18 @@ The descriptor does not allocate devices for the consuming runtime, require a
 fixed card count, publish codec stages, or expose a dependency graph. A
 downstream training project may assign one or more devices to either factory;
 each process loads one model replica per visible device.
+Each factory command executes one bounded step, publishes at most one
+incremental snapshot, and exits. A scheduler that intends to advance more
+revisions starts the command again explicitly; there is no polling or background
+refresh loop in the dataset or producer.
 
 `toy()` builds deterministic waveform pairs without loading translation or TTS
 models. It is used only when no first snapshot exists and the run has a single
 visible device, so model and online-codec performance are still measured.
 
 The two factories publish structured progress independently. Their logs name
-the current revision, exact upstream snapshot, dependency/backpressure wait
-time, stage elapsed time, completed rows and published snapshot. Only the final TTS
-catalog is visible to training.
+the current revision, exact upstream snapshot, stage elapsed time, completed
+rows and published snapshot. Only the final TTS catalog is visible to training.
 
 ## Production identity and catalog integrity
 
@@ -106,7 +110,7 @@ hashes the complete new store once. Historical stores are then validated by
 their bound filesystem-tree identity without rereading waveform bytes, and
 catalog summaries locate an old family's first waveform without scanning
 historical pair indexes. Any ordinary mutation, replacement, deletion or mode
-change makes `access()` invalid and never falls back to toy or generation.
+change makes `load()` fail validation and never falls back to toy or generation.
 
 ## Dataset growth and views
 
@@ -124,8 +128,8 @@ cannot be removed, renamed or reordered. This ordering and all append-only
 snapshot identity rules are implemented by `anydataset.synthesis.s2st`.
 
 A revision with no immediately available work is idle, not complete: it does
-not seal the lineage, and `access()` keeps exposing the latest final catalog.
-Only an explicit sealed state stops further publication.
+not seal the lineage, and `load()` still rebuilds the complete dataset from all
+published deltas. Only an explicit sealed state stops further publication.
 
 The entrance accepts pair/source layouts and source-language, target-language,
 source-slot, speaker and schema filters. These produce views over the same

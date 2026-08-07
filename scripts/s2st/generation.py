@@ -3,13 +3,13 @@
 The control plane in this module owns the fixed stage order
 ``source@r -> translation@r -> tts@r``.  Source planning and source-row
 freezing run on CPU inside the translation factory.  The two externally
-placeable, long-lived factories remain only ``translation`` and ``tts``.
+placeable producer steps remain only ``translation`` and ``tts``.
 
 Every stage publishes an immutable standalone anydataset store.  Translation
 and TTS snapshots point at an exact upstream snapshot through
 ``SnapshotManifest``; only complete TTS stores are appended to the final
-catalog.  Training code therefore sees only the live final catalog and never
-needs to inspect this module or the generation dependency chain.
+catalog. Training code therefore reloads every published delta from the start
+and never needs to inspect this module or the generation dependency chain.
 """
 
 from __future__ import annotations
@@ -506,11 +506,16 @@ class GenerationController:
         self.config = config
         self.root = config.root
         self.lock_timeout = float(lock_timeout)
-        self.publisher = CatalogPublisher(
-            self.root,
-            config.lineage_id,
-            lock_timeout=lock_timeout,
-        )
+        self.publishers = {
+            stage: CatalogPublisher(
+                self.root,
+                config.lineage_id,
+                stage=stage,
+                lock_timeout=lock_timeout,
+            )
+            for stage in S2STStage
+        }
+        self.publisher = self.publishers[S2STStage.TTS]
 
     def require_open(self) -> None:
         """Reject producer startup before any heavyweight backend is loaded."""
@@ -532,6 +537,14 @@ class GenerationController:
                 raise RuntimeError("S2ST final catalog is sealed; generation is stopped.")
             self._cleanup_committed_work(S2STStage.SOURCE)
             self._cleanup_committed_work(S2STStage.TRANSLATION)
+            for stage in (S2STStage.SOURCE, S2STStage.TRANSLATION):
+                recovered = self._recover_catalog(stage)
+                if recovered is not None:
+                    return FactoryStep(
+                        factory="translation",
+                        action=StepAction.RECOVERED,
+                        manifest=recovered,
+                    )
             translated_revision = self._latest_revision(S2STStage.TRANSLATION)
             tts_revision = self._latest_revision(S2STStage.TTS)
             catalog_revision = -1 if not catalog.entries else catalog.entries[-1].revision
@@ -594,6 +607,10 @@ class GenerationController:
                 records=source_snapshot.records,
                 state=None,
             )
+            self.publishers[S2STStage.TRANSLATION].publish(
+                manifest,
+                source_snapshot.records,
+            )
             work.cleanup()
             _stage_completed(manifest, started, replicas=len(values))
             return FactoryStep(
@@ -610,7 +627,7 @@ class GenerationController:
                 raise RuntimeError("S2ST final catalog is sealed; generation is stopped.")
             pinned_catalog_id = catalog.latest_snapshot_id
             self._cleanup_committed_work(S2STStage.TTS)
-            recovered = self._recover_catalog()
+            recovered = self._recover_catalog(S2STStage.TTS)
             if recovered is not None:
                 return FactoryStep(
                     factory="tts",
@@ -695,64 +712,34 @@ class GenerationController:
                 manifest=manifest,
             )
 
-    def run(
+    def produce(
         self,
         factory: str,
         backends: Sequence[TranslatorBackend] | Sequence[TTSBackend],
         *,
-        poll_seconds: float = 5.0,
-        status_seconds: float = 60.0,
         translation_batch_size: int = 8,
-        once: bool = False,
-        stop_requested: Callable[[], bool] | None = None,
     ) -> FactoryStep:
+        """Execute one bounded factory step and publish at most one snapshot."""
+
         if factory not in {"translation", "tts"}:
             raise ValueError("factory must be translation or tts.")
-        _positive_float("poll_seconds", poll_seconds)
-        _positive_float("status_seconds", status_seconds)
         _positive_int("translation_batch_size", translation_batch_size)
-        if stop_requested is not None and not callable(stop_requested):
-            raise TypeError("stop_requested must be callable or None.")
-
-        waiting_for: str | None = None
-        waiting_started = time.monotonic()
-        next_status = waiting_started
-        while True:
-            if factory == "translation":
-                step = self.translation_once(
-                    cast(Sequence[TranslatorBackend], backends),
-                    batch_size=translation_batch_size,
-                )
-            else:
-                step = self.tts_once(cast(Sequence[TTSBackend], backends))
-            if step.action in {StepAction.PUBLISHED, StepAction.RECOVERED}:
-                waiting_for = None
-                if once:
-                    return step
-                continue
-
-            now = time.monotonic()
-            if step.waiting_for != waiting_for:
-                waiting_for = step.waiting_for
-                waiting_started = now
-                next_status = now
-            if now >= next_status:
-                _event(
-                    "s2st.stage.waiting",
-                    factory=factory,
-                    stage=(S2STStage.SOURCE.value if step.action is StepAction.IDLE else factory),
-                    waiting_for=waiting_for,
-                    wait_seconds=now - waiting_started,
-                )
-                next_status = now + status_seconds
-            if once or (stop_requested is not None and stop_requested()):
-                return step
-            time.sleep(poll_seconds)
+        if factory == "translation":
+            return self.translation_once(
+                cast(Sequence[TranslatorBackend], backends),
+                batch_size=translation_batch_size,
+            )
+        return self.tts_once(cast(Sequence[TTSBackend], backends))
 
     def _source(self, revision: int) -> _Snapshot | None:
         latest_revision = self._latest_revision(S2STStage.SOURCE)
         if latest_revision >= revision:
-            return self._snapshot(S2STStage.SOURCE, revision)
+            snapshot = self._snapshot(S2STStage.SOURCE, revision)
+            self.publishers[S2STStage.SOURCE].publish(
+                snapshot.manifest,
+                snapshot.records,
+            )
+            return snapshot
         if latest_revision != revision - 1:
             raise ValueError(
                 "source snapshots must advance one revision at a time: "
@@ -877,6 +864,7 @@ class GenerationController:
             phase=plan.phase.value,
             previous_coverage=(() if previous is None else previous.manifest.coverage),
         )
+        self.publishers[S2STStage.SOURCE].publish(manifest, records)
         work.cleanup()
         _stage_completed(
             manifest,
@@ -886,23 +874,29 @@ class GenerationController:
         )
         return self._snapshot(S2STStage.SOURCE, revision)
 
-    def _recover_catalog(self) -> SnapshotManifest | None:
-        catalog = self.publisher.load()
+    def _recover_catalog(self, stage: S2STStage) -> SnapshotManifest | None:
+        publisher = self.publishers[stage]
+        catalog = publisher.load()
         catalog_revision = -1 if not catalog.entries else catalog.entries[-1].revision
-        tts_revision = self._latest_revision(S2STStage.TTS)
-        if catalog_revision > tts_revision:
-            raise ValueError("final catalog refers to a missing TTS snapshot.")
-        if catalog_revision == tts_revision:
+        stage_revision = self._latest_revision(stage)
+        if catalog_revision > stage_revision:
+            raise ValueError(
+                f"{stage.value} catalog refers to a missing stage snapshot."
+            )
+        if catalog_revision == stage_revision:
             if catalog_revision >= 0:
-                snapshot = self._snapshot(S2STStage.TTS, catalog_revision)
+                snapshot = self._snapshot(stage, catalog_revision)
                 if catalog.latest_snapshot_id != snapshot.manifest.snapshot_id:
-                    raise ValueError("final catalog latest id does not match TTS snapshot.")
+                    raise ValueError(
+                        f"{stage.value} catalog latest id does not match its snapshot."
+                    )
             return None
         revision = catalog_revision + 1
-        snapshot = self._snapshot(S2STStage.TTS, revision)
-        self.publisher.publish(snapshot.manifest, snapshot.records)
+        snapshot = self._snapshot(stage, revision)
+        publisher.publish(snapshot.manifest, snapshot.records)
         _event(
             "s2st.catalog.recovered",
+            stage=stage.value,
             revision=revision,
             snapshot_id=snapshot.manifest.snapshot_id,
             added_samples=snapshot.manifest.added_pairs,

@@ -25,13 +25,19 @@ from anydataset.types import (
 )
 
 from zhuyin._compat import StrEnum
-from zhuyin.datasets._qwen_tts_grid_selection import apply as _apply_selection
-from zhuyin.datasets.qwen_tts_grid import (
+from zhuyin.datasets.wmt19._qwen_tts_resource import (
     SPEAKER_GRID_DEFAULT_VARIANT,
-    SPEAKER_GRID_ROOT_ENV,
+    SPEAKER_GRID_MANIFEST_NAME,
+    SPEAKER_GRID_SUMMARY_MANIFEST_NAME,
+    copy_speaker_grid_manifest,
     load_speaker_grid_manifest,
+    speaker_grid_manifest_path,
+    speaker_grid_resource,
     speaker_grid_root,
+    speaker_grid_summary_manifest_path,
+    speaker_grid_variant,
 )
+from zhuyin.datasets.wmt19._qwen_tts_selection import apply as _apply_selection
 
 DEFAULT_VARIANT = SPEAKER_GRID_DEFAULT_VARIANT
 
@@ -272,7 +278,16 @@ def _torchaudio() -> Any:
 __all__ = [
     "DEFAULT_VARIANT",
     "Codec",
-    "SPEAKER_GRID_ROOT_ENV",
+    "SPEAKER_GRID_DEFAULT_VARIANT",
+    "SPEAKER_GRID_MANIFEST_NAME",
+    "SPEAKER_GRID_SUMMARY_MANIFEST_NAME",
     "SpeakerGridView",
+    "copy_speaker_grid_manifest",
+    "load_speaker_grid_manifest",
     "speaker_grid",
+    "speaker_grid_manifest_path",
+    "speaker_grid_resource",
+    "speaker_grid_root",
+    "speaker_grid_summary_manifest_path",
+    "speaker_grid_variant",
 ]

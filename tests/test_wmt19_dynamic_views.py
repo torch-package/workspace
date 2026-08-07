@@ -312,7 +312,7 @@ def test_wmt19_token_input_identity_is_static_and_execution_independent(
     )
 
 
-def test_wmt19_live_filter_scans_the_complete_native_universe(
+def test_wmt19_decision_filter_scans_the_complete_native_universe(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -330,7 +330,14 @@ def test_wmt19_live_filter_scans_the_complete_native_universe(
         content_id="wmt19-source-full-universe-v1",
     )
 
-    dataset = cast(Any, wmt19_module.WMT19().filter(rule, labels=True).load())
+    source = wmt19_module.WMT19()
+    status = rule.bind(dataset_factory=source.load).produce(
+        device="cpu",
+        write_workers=0,
+    )
+    assert status.complete
+
+    dataset = cast(Any, source.filter(rule, labels=True).load())
     try:
         assert [_sample_value(sample) for sample in dataset] == [0, 2]
     finally:
@@ -377,7 +384,15 @@ def test_source_and_post_synthesis_filters_each_scan_the_complete_universe(
         .filter(speech_rule, labels=True)
     )
 
+    source_status = source_rule.bind(
+        dataset_factory=wmt19_module.WMT19().load,
+    ).produce(device="cpu", write_workers=0)
+    assert source_status.complete
     resource.produce(write_workers=0)
+    speech_status = speech_rule.bind(
+        dataset_factory=resource._complete_factory(),
+    ).produce(device="cpu", write_workers=0)
+    assert speech_status.complete
     dataset = cast(Any, resource.load())
     try:
         assert [_sample_value(sample) for sample in dataset] == [2]
@@ -512,7 +527,15 @@ def test_complete_filtered_chain_materializes_every_stage_before_returning_inter
         .tokenize("longcat")
     )
 
+    source_status = source_rule.bind(
+        dataset_factory=wmt19_module.WMT19().load,
+    ).produce(device="cpu", write_workers=0)
+    assert source_status.complete
     view.source.produce(write_workers=0)
+    speech_status = speech_rule.bind(
+        dataset_factory=view.source._complete_factory(),
+    ).produce(device="cpu", write_workers=0)
+    assert speech_status.complete
     view.produce(write_workers=0)
     dataset = cast(Any, view.load())
     try:
@@ -582,8 +605,16 @@ def test_token_filter_scans_complete_token_universe_and_only_changes_returned_se
     filtered = unfiltered.filter(token_rule, labels=True)
 
     assert filtered._binding() == unfiltered._binding()
+    source_status = source_rule.bind(
+        dataset_factory=wmt19_module.WMT19().load,
+    ).produce(device="cpu", write_workers=0)
+    assert source_status.complete
     unfiltered.source.produce(write_workers=0)
     unfiltered.produce(write_workers=0)
+    token_status = token_rule.bind(
+        dataset_factory=unfiltered.load,
+    ).produce(device="cpu", write_workers=0)
+    assert token_status.complete
     dataset = cast(Any, filtered.load())
     try:
         assert len(dataset) == 1

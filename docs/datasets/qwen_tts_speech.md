@@ -4,9 +4,9 @@ Qwen TTS speech 由四层独立能力组合：
 
 1. `anydataset.dataset` 给任意 map-style canonical dataset 的一个或多个 text item 增加
    `TextView.SPEAKERS`。
-2. `scripts.qwen_tts.speech` 选择参与 TTS 的 text references，并使用
+2. `scripts.wmt19.qwen_tts.speech` 选择参与 TTS 的 text references，并使用
    `QwenTTSProvider` 和 `ModalityMaterializer` 生成同 role audio。
-3. `scripts.qwen_tts.codec_view` 从 prepared waveform store 物化完整 grid 的
+3. `scripts.wmt19.qwen_tts.codec_view` 从 prepared waveform store 物化完整 grid 的
    codec audio view。
 4. `zhuyin.datasets.wmt19.qwen_tts` 用同一个 grid 接口读取 waveform 或 codec store。
 
@@ -22,7 +22,7 @@ text 指定 speaker：
 ```python
 from anydataset.dataset import SpeakerAssignment
 from anydataset.types import Modality, Role
-from scripts.qwen_tts.speech import materialize_qwen_tts_speech
+from scripts.wmt19.qwen_tts.speech import materialize_qwen_tts_speech
 
 materialize_qwen_tts_speech(
     text_dataset_factory=text_dataset_factory,
@@ -49,7 +49,7 @@ text reference 不生成 audio。
 需要为每条 text 生成完整 speaker 集合时，使用 Qwen speaker-grid Cartesian workflow：
 
 ```python
-from scripts.qwen_tts.speech import materialize_qwen_tts_speaker_grid
+from scripts.wmt19.qwen_tts.speech import materialize_qwen_tts_speaker_grid
 
 materialize_qwen_tts_speaker_grid(
     text_dataset_factory=text_dataset_factory,
@@ -77,7 +77,7 @@ workspace loader 只校验物理 store 中的 `TextMeta.LANG` 已存在且属于
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src \
-python -m scripts.qwen_tts.migrate_speaker_grid_lang /data/qwen_tts_speaker_grid
+python -m scripts.wmt19.qwen_tts.migrate_speaker_grid_lang /data/qwen_tts_speaker_grid
 ```
 
 正式修改前可先加 `--dry-run` 查看待更新数量；默认会备份
@@ -95,13 +95,13 @@ WMT19 speaker-grid prepare 入口和正式 job 拥有 source selection、样本�
 音频格式和并行参数。WMT19 源数据过滤发生在生成侧：默认 `--source-filter default`，直接使用
 原生 WMT19 的公开 filter policy；需要审计完整 raw source 时显式传 `--raw-source`。本文只依赖最终输出
 是带 `speaker_grid_manifest.jsonl` 的 flat audio store；运行默认和 benchmark 分别以
-`jobs/wmt19_tts/qwen_speaker_grid/base.sh` 与 [`docs/fdu-remote.md`](../fdu-remote.md) 为准。
+`jobs/wmt19/qwen_tts/speaker_grid/base.sh` 与 [`docs/fdu-remote.md`](../fdu-remote.md) 为准。
 
 路径、env 名、默认 variant 和 manifest 文件名由内部 contract
-`zhuyin.datasets.qwen_tts_grid` 统一持有。解析优先使用各 view 的
-`WMT19_QWEN_TTS_SPEAKER_GRID*_ROOT`；没有显式 root 时，使用
-`$WMT19_QWEN_TTS_DATASETS_HOME/wmt19_qwen_tts_speaker_grid*/train_0_10000`，再回退到
-`datasets_home()`。Fudan 的 `jobs/env.sh` 默认把 `WMT19_QWEN_TTS_DATASETS_HOME` 设为
+`zhuyin.datasets.wmt19.qwen_tts` 统一持有。解析优先使用各 view 的
+`QWEN_TTS_SPEAKER_GRID*_ROOT`；没有显式 root 时，使用
+`$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/speaker_grid/waveform*/train_0_10000`，再回退到
+`datasets_home()`。Fudan 的 `jobs/env.sh` 默认把 `QWEN_TTS_DATASETS_HOME` 设为
 `/mnt/pami201/zhuyin/datasets`；其他 location 默认使用 `$STATIC_HOME/datasets`。
 
 ## Fudan Production Notes
@@ -146,7 +146,7 @@ counts、异常 flat cell、role、speaker 和 duration 写入 artifact 的 chec
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src \
-python -m scripts.qwen_tts.speaker_grid_selection \
+python -m scripts.wmt19.qwen_tts.speaker_grid_selection \
   --root /data/qwen-grid \
   --revision max_duration_v1 \
   --max-duration-seconds "$MAX_DURATION_SECONDS"
@@ -206,7 +206,7 @@ flat_index=3, source_index=0, role=target, speaker=ryan
 Smoke 入口会生成 2 条文本 × 2 个 speaker，写入 default-role manifest，并导出 grouped wav：
 
 ```text
-jobs/qwen_tts/speaker_grid/smoke.sh
+jobs/wmt19/qwen_tts/speaker_grid/smoke.sh
 ```
 
 ## Codec Views
@@ -217,17 +217,17 @@ codec 是同一逻辑 speaker grid 的另一个 audio view，不是独立 fixed-
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
-python -m scripts.qwen_tts.codec_view \
+python -m scripts.wmt19.qwen_tts.codec_view \
   --codec bicodec \
-  --input-root /data/wmt19_qwen_tts_speaker_grid/train_0_10000 \
-  --output-root /data/wmt19_qwen_tts_speaker_grid_bicodec/train_0_10000
+  --input-root /data/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000 \
+  --output-root /data/wmt19/qwen_tts/speaker_grid/codec/bicodec/train_0_10000
 ```
 
 正式 LongCat 和 BiCodec job 使用同一入口：
 
 ```text
-jobs/wmt19_tts/qwen_speaker_grid/bicodec.sh
-jobs/wmt19_tts/qwen_speaker_grid/longcat.sh
+jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
+jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
 ```
 
 waveform 和 codec 都使用同一个 source × text × speaker grid：

@@ -1,9 +1,8 @@
-"""Own the resource contract for prepared Qwen TTS speaker grids."""
+"""Own physical resources for ``zhuyin.datasets.wmt19.qwen_tts``."""
 
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from os import PathLike
@@ -17,41 +16,32 @@ from zhuyin.env import datasets_home
 
 SPEAKER_GRID_MANIFEST_NAME = "speaker_grid_manifest.jsonl"
 SPEAKER_GRID_SUMMARY_MANIFEST_NAME = "speaker_grid_manifest.json"
-SPEAKER_GRID_DATASETS_HOME_ENV = "WMT19_QWEN_TTS_DATASETS_HOME"
-SPEAKER_GRID_ROOT_ENV = "WMT19_QWEN_TTS_SPEAKER_GRID_ROOT"
-SPEAKER_GRID_ROOT_DIR = "wmt19_qwen_tts_speaker_grid"
 SPEAKER_GRID_DEFAULT_SPLIT = "train"
 SPEAKER_GRID_DEFAULT_OFFSET = 0
 SPEAKER_GRID_DEFAULT_LIMIT = 10_000
 SPEAKER_GRID_DEFAULT_VARIANT = "train_0_10000"
-SPEAKER_GRID_CODEC_ROOT_ENVS = {
-    "bicodec": "WMT19_QWEN_TTS_SPEAKER_GRID_BICODEC_ROOT",
-    "longcat": "WMT19_QWEN_TTS_SPEAKER_GRID_LONGCAT_ROOT",
-}
+QWEN_TTS_RESOURCE_DIR = Path("wmt19") / "qwen_tts"
 _FIELDS = frozenset({"flat_index", "source_index", "role", "speaker_id"})
 
 
 @dataclass(frozen=True)
 class SpeakerGridResource:
-    """Path and environment contract for one physical speaker-grid store."""
+    """Relative path contract for one physical speaker-grid store."""
 
     name: str
-    store_dir: str
-    root_env: str
+    relative_dir: Path
 
 
 _WAVEFORM_RESOURCE = SpeakerGridResource(
     name="waveform",
-    store_dir=SPEAKER_GRID_ROOT_DIR,
-    root_env=SPEAKER_GRID_ROOT_ENV,
+    relative_dir=Path("speaker_grid") / "waveform",
 )
 _CODEC_RESOURCES = {
     name: SpeakerGridResource(
         name=name,
-        store_dir=f"{SPEAKER_GRID_ROOT_DIR}_{name}",
-        root_env=env,
+        relative_dir=Path("speaker_grid") / "codec" / name,
     )
-    for name, env in SPEAKER_GRID_CODEC_ROOT_ENVS.items()
+    for name in ("bicodec", "longcat")
 }
 
 
@@ -86,14 +76,9 @@ def speaker_grid_variant(
 
 
 def speaker_grid_datasets_root() -> Path:
-    """Resolve the shared Qwen TTS datasets root."""
+    """Resolve the canonical ``wmt19/qwen_tts`` datasets root."""
 
-    value = os.environ.get(SPEAKER_GRID_DATASETS_HOME_ENV)
-    if value is None:
-        return datasets_home()
-    if not value:
-        raise ValueError(f"{SPEAKER_GRID_DATASETS_HOME_ENV} must not be empty.")
-    return Path(value).expanduser()
+    return datasets_home() / QWEN_TTS_RESOURCE_DIR
 
 
 def speaker_grid_root(
@@ -107,12 +92,7 @@ def speaker_grid_root(
     if root is not None:
         return Path(root).expanduser()
     resource = speaker_grid_resource(codec)
-    value = os.environ.get(resource.root_env)
-    if value is not None:
-        if not value:
-            raise ValueError(f"{resource.root_env} must not be empty.")
-        return Path(value).expanduser()
-    return speaker_grid_datasets_root() / resource.store_dir / _non_empty_value(
+    return speaker_grid_datasets_root() / resource.relative_dir / _non_empty_value(
         variant,
         name="variant",
     )
@@ -277,15 +257,12 @@ def _positive_int(value: object, *, name: str) -> int:
 
 
 __all__ = [
-    "SPEAKER_GRID_CODEC_ROOT_ENVS",
-    "SPEAKER_GRID_DATASETS_HOME_ENV",
+    "QWEN_TTS_RESOURCE_DIR",
     "SPEAKER_GRID_DEFAULT_LIMIT",
     "SPEAKER_GRID_DEFAULT_OFFSET",
     "SPEAKER_GRID_DEFAULT_SPLIT",
     "SPEAKER_GRID_DEFAULT_VARIANT",
     "SPEAKER_GRID_MANIFEST_NAME",
-    "SPEAKER_GRID_ROOT_DIR",
-    "SPEAKER_GRID_ROOT_ENV",
     "SPEAKER_GRID_SUMMARY_MANIFEST_NAME",
     "SpeakerGridResource",
     "copy_speaker_grid_manifest",

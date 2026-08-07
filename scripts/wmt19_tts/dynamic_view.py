@@ -68,19 +68,20 @@ def run_probe(config: ProbeConfig) -> dict[str, object]:
     }
     stages = _stages(summary)
 
-    speech_status, status_seconds = _timed_status(speech.status)
+    speech_status, status_elapsed = _timed_status(speech.status)
     stages.append(
         {
             "name": "waveform_preflight_status",
-            "seconds": status_seconds,
+            "seconds": status_elapsed,
             "status": _status_payload(speech_status),
         }
     )
     _validate_initial_status("waveform", speech_status, resume=config.resume)
     if not speech_status.finalized:
         stages.append(
-            _produce_stage(
+            _produce_until_finalized(
                 "waveform_produce",
+                speech_status,
                 lambda: speech.produce(
                     device=config.device,
                     snapshot_samples=config.commit_samples,
@@ -102,19 +103,20 @@ def run_probe(config: ProbeConfig) -> dict[str, object]:
     )
 
     tokens = speech.tokenize("longcat")
-    token_status, status_seconds = _timed_status(tokens.status)
+    token_status, status_elapsed = _timed_status(tokens.status)
     stages.append(
         {
             "name": "longcat_preflight_status",
-            "seconds": status_seconds,
+            "seconds": status_elapsed,
             "status": _status_payload(token_status),
         }
     )
     _validate_initial_status("longcat", token_status, resume=config.resume)
     if not token_status.finalized:
         stages.append(
-            _produce_stage(
+            _produce_until_finalized(
                 "longcat_produce",
+                token_status,
                 lambda: tokens.produce(
                     device=config.device,
                     snapshot_samples=config.commit_samples,
@@ -147,11 +149,26 @@ def run_probe(config: ProbeConfig) -> dict[str, object]:
     return summary
 
 
-def _produce_stage(name: str, produce: Callable[[], MaterializationStatus]) -> dict[str, object]:
+def _produce_until_finalized(
+    name: str,
+    initial: MaterializationStatus,
+    produce: Callable[[], MaterializationStatus],
+) -> dict[str, object]:
     started = time.perf_counter()
-    status = produce()
+    status = initial
+    calls = 0
+    while not status.finalized:
+        previous = status.completed
+        status = produce()
+        calls += 1
+        if not status.finalized and status.completed <= previous:
+            raise RuntimeError(
+                f"{name} producer made no progress: completed={status.completed}, "
+                f"expected={status.expected}."
+            )
     return {
         "name": name,
+        "produce_calls": calls,
         "status": _status_payload(status),
         "seconds": time.perf_counter() - started,
     }

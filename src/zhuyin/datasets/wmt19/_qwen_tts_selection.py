@@ -1,4 +1,4 @@
-"""Read immutable source selections for one physical Qwen TTS speaker grid."""
+"""Read immutable source selections for one WMT19 Qwen-TTS speaker grid."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from anydataset.dataset import IndexSelection, MapStyleABC
 from anydataset.dataset.speaker import SpeakerAudioGrid
 from anydataset.store.reader import read_store_manifest
 
-from zhuyin.datasets.qwen_tts_grid import (
+from zhuyin.datasets.wmt19._qwen_tts_resource import (
     SPEAKER_GRID_MANIFEST_NAME,
     load_speaker_grid_manifest,
     speaker_grid_manifest_path,

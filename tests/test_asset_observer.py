@@ -426,7 +426,7 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
     assets = {asset["name"]: asset for asset in _assets(report)}
     assert all(asset["status"] == "missing" for asset in assets.values())
     assert assets["datasets/wmt19/qwen_tts/longcat"]["path"] == str(
-        tmp_path / "static/datasets/wmt19_qwen_tts_speaker_grid_longcat/train_0_10000"
+        tmp_path / "static/datasets/wmt19/qwen_tts/speaker_grid/codec/longcat/train_0_10000"
     )
     tokenizer = assets[f"audio_tokenizers/longcat/bpe/{DEFAULT_CONFIG.name}"]
     assert tokenizer["path"] == str(

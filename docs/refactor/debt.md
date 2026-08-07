@@ -27,7 +27,7 @@
 - 动态脚本导入已替换为 package import；`tests` / `scripts` / `src` 中未发现 `sys.path.insert` 或 `spec_from_file_location`。
 - `scripts/` 业务 workflow 已不再接收或修改 `argparse.Namespace`；Namespace 只保留在 `parse_args()` 与 `config_from_args()` 这类 CLI adapter 边界。
 - R003 已通过新 speaker-grid store 契约收口：materialization 写入 `TextMeta.LANG`，loader 使用 `parse_fn` 校验语言 metadata 并解码文件音频，不再手写 dataset wrapper 或调用 `_shuffle`。
-- R004 已通过 `zhuyin.datasets.qwen_tts_grid` resource contract 收口：loader、prepare / codec / migration 脚本和 jobs wrapper 共用同一组 env/root/variant/manifest 规则。
+- R004 已通过 `zhuyin.datasets.wmt19.qwen_tts` resource contract 收口：loader、prepare / codec / migration 脚本和 jobs wrapper 共用同一组 env/root/variant/manifest 规则。
 - Fudan 资产发布边界已记录在 `docs/fdu-assets.md`；历史 prepared-store 资产不再属于 workspace loader 或 workflow 契约。
 
 ## Debt Index

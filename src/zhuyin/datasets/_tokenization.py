@@ -4,7 +4,7 @@ This private module defines the workspace boundary between dataset-specific
 resources and :class:`anydataset.store.ViewMaterializer`. A source exposes one
 ``_tokenization_binding()`` hook that returns the complete immutable contract
 for one tokenizer. ``TokenizedView`` owns only the logical source and tokenizer
-name. Consumer loads are read-only; only an explicit producer operation imports
+name. Consumer loads are read-only. Only an explicit producer operation imports
 AnyTrain, constructs the tokenizer model and publishes immutable snapshots.
 
 Dataset and provider factories stored in a binding must be frozen, top-level,
@@ -356,7 +356,7 @@ class TokenizedView(Generic[SourceT]):
         write_workers: int = 1,
         write_prefetch: int | None = None,
     ) -> MaterializationStatus:
-        """Run the explicit tokenizer producer and publish immutable deltas."""
+        """Run one explicit tokenizer step and publish at most one snapshot."""
 
         binding = self._binding()
         return self._materializer(

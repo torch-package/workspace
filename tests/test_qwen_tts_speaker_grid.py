@@ -7,9 +7,9 @@ from typing import cast
 from anydataset.dataset import IndexSelection, MapStyleABC
 from anydataset.types import Lang, Modality, Role, TextItem, TextMeta, TextView
 
-from scripts.qwen_tts import wmt19_speaker_grid as script
-from zhuyin.datasets.qwen_tts_grid import (
-    SPEAKER_GRID_DATASETS_HOME_ENV,
+from scripts.wmt19.qwen_tts import wmt19_speaker_grid as script
+from zhuyin.datasets.wmt19 import _qwen_tts_resource as resource
+from zhuyin.datasets.wmt19.qwen_tts import (
     speaker_grid_manifest_path,
     speaker_grid_summary_manifest_path,
 )
@@ -294,7 +294,7 @@ def test_parse_args_defaults_output_dir_from_resource_contract(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv(SPEAKER_GRID_DATASETS_HOME_ENV, str(tmp_path / "datasets"))
+    monkeypatch.setattr(resource, "datasets_home", lambda: tmp_path / "datasets")
     args = script.parse_args(
         [
             "--offset",
@@ -306,7 +306,7 @@ def test_parse_args_defaults_output_dir_from_resource_contract(
     config = script.config_from_args(args)
 
     expected = (
-        tmp_path / "datasets" / "wmt19_qwen_tts_speaker_grid" / "train_2_3"
+        tmp_path / "datasets" / "wmt19/qwen_tts/speaker_grid/waveform" / "train_2_3"
     )
     assert args.output_dir is None
     assert config.output_dir == expected
