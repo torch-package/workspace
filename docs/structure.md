@@ -209,7 +209,7 @@ waveform 和 codec view 返回相同 grid 类型，差异只在可读取的 `Aud
 
 通用 speaker assignment 属于 `anydataset.dataset`；Qwen 物化组合位于
 `scripts.wmt19.qwen_tts.speech`。完整契约见
-[docs/datasets/qwen_tts_speech.md](datasets/qwen_tts_speech.md)。
+[docs/datasets/wmt19/qwen_tts.md](datasets/wmt19/qwen_tts.md)。
 
 ### Tokenizer Artifacts
 

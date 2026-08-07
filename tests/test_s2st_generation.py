@@ -322,8 +322,8 @@ def test_source_catalog_is_visible_before_translation_finishes(
     step = controller.translation_once((translator,), batch_size=2)
 
     assert step.action is StepAction.PUBLISHED
-    assert controller.publishers[S2STStage.SOURCE].load().snapshot_count == 1
-    assert controller.publishers[S2STStage.TRANSLATION].load().snapshot_count == 1
+    assert len(controller.publishers[S2STStage.SOURCE].load().entries) == 1
+    assert len(controller.publishers[S2STStage.TRANSLATION].load().entries) == 1
     with S2STDataset(
         tmp_path,
         config.lineage_id,

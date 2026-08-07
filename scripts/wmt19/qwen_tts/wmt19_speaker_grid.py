@@ -35,13 +35,13 @@ from scripts.wmt19_tts.io import (
     write_json,
 )
 from scripts.wmt19_tts.io import stage as new_stage
+from zhuyin.datasets.wmt19 import wmt19
 from zhuyin.datasets.wmt19.qwen_tts import (
     speaker_grid_manifest_path,
     speaker_grid_root,
     speaker_grid_summary_manifest_path,
     speaker_grid_variant,
 )
-from zhuyin.datasets.wmt19 import wmt19
 from zhuyin.env import context
 
 DEFAULT_SPEAKERS = ("vivian", "ryan")

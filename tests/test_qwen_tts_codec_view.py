@@ -11,10 +11,10 @@ from anytrain.audio.codec import SemanticGlobalCodec, SemanticGlobalCodes
 
 from scripts.wmt19.qwen_tts import codec_view as script
 from zhuyin.datasets.wmt19 import _qwen_tts_resource as resource
+from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.datasets.wmt19.qwen_tts import (
     speaker_grid_manifest_path,
 )
-from zhuyin.datasets.wmt19 import qwen_tts
 
 
 def test_bicodec_provider_writes_structured_audio_view() -> None:

@@ -15,8 +15,8 @@ import torch
 from anydataset.types import Modality, Role, Sample, TextItem, TextView
 
 from scripts.wmt19.qwen_tts.speech import QWEN_AUDIO_FORMATS, materialize_qwen_tts_speaker_grid
-from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_manifest_path
 from zhuyin.datasets.wmt19 import qwen_tts
+from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_manifest_path
 from zhuyin.env import context, dynamic_home
 
 DEFAULT_TEXTS = (

@@ -2,8 +2,9 @@
 
 The public :func:`source` entrance unifies three capabilities:
 
-* :meth:`Source.load` rebuilds the complete dataset from every incremental final
-  snapshot published at the time of the call.
+* :meth:`Source.load` returns one expanding dataset object backed by every
+  incremental final snapshot published so far; anydataset refreshes it as the
+  shared catalog grows.
 * :meth:`Source.status` reports the currently published snapshots without loading
   translation or TTS models.
 * :meth:`Source.generate` describes the workspace-owned translation and TTS
@@ -272,7 +273,7 @@ class Source:
         *,
         stage: S2STStage | str = S2STStage.TTS,
     ) -> S2STDataset:
-        """Load one stage dataset from its first increment through latest."""
+        """Return the expanding stage dataset, requiring its first snapshot."""
 
         resolved = S2STStage(stage)
         return S2STDataset(

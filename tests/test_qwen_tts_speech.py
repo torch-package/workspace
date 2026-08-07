@@ -24,8 +24,8 @@ from anydataset.types import (
 )
 
 from scripts.wmt19.qwen_tts import speech as workflow
-from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_manifest_path
 from zhuyin.datasets.wmt19 import qwen_tts as loader
+from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_manifest_path
 
 
 def test_wmt19_tts_family_modules_expose_semantic_entrances() -> None:

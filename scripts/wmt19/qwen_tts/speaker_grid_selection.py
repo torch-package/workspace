@@ -18,8 +18,8 @@ from anydataset.store.manifest.schema import SampleManifestEntry
 from anydataset.types import AudioMeta
 
 from zhuyin.datasets.wmt19 import _qwen_tts_selection as artifact
-from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_root
 from zhuyin.datasets.wmt19 import qwen_tts
+from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_root
 
 
 @dataclass(frozen=True)

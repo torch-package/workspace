@@ -20,13 +20,13 @@ from anydataset.types import AudioView, Modality, Role, TextMeta, TextReq, TextV
 from anytrain.audio.codec import SemanticGlobalCodes, load_frame, load_semantic_global
 from torch import Tensor, nn
 
+from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.datasets.wmt19.qwen_tts import (
     SPEAKER_GRID_DEFAULT_VARIANT,
     copy_speaker_grid_manifest,
     load_speaker_grid_manifest,
     speaker_grid_root,
 )
-from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.env import context
 
 if TYPE_CHECKING:

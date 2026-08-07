@@ -21,11 +21,11 @@ from typing import TYPE_CHECKING, Any, cast
 import torch
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample
 
+from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.datasets.wmt19.qwen_tts import (
     SPEAKER_GRID_DEFAULT_VARIANT,
     speaker_grid_root,
 )
-from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.env import context
 from zhuyin.tokenizers._codec_bpe_artifact import (
     DEFAULT_MAX_TOKEN_LENGTH,

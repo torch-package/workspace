@@ -24,8 +24,8 @@ from anydataset.types import (
 
 from scripts.wmt19.qwen_tts import speaker_grid_selection as workflow
 from zhuyin.datasets.wmt19 import _qwen_tts_selection as artifact
-from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_manifest_path
 from zhuyin.datasets.wmt19 import qwen_tts
+from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_manifest_path
 
 _REVISION = "max-duration-v1"
 
