@@ -9,15 +9,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import torch
 from anydataset.dataset.collate import Batch
 from anydataset.provider.abc import AudioProvider
-from anydataset.provider.codec import CodecProvider
+from anydataset.provider.codec import AudioTokenizerProvider
 from anydataset.store import ViewMaterializer
 from anydataset.types import AudioView, Modality, Role, TextMeta, TextReq, TextView
-from anytrain.audio.codec import SemanticGlobalCodes, load_frame, load_semantic_global
+from anytrain.audio.tokenizer import AudioTokenizer, load_audio_tokenizer
 from torch import Tensor, nn
 
 from zhuyin.datasets.wmt19 import qwen_tts
@@ -28,9 +28,6 @@ from zhuyin.datasets.wmt19.qwen_tts import (
     speaker_grid_root,
 )
 from zhuyin.env import context
-
-if TYPE_CHECKING:
-    from anytrain.audio.codec import SemanticGlobalCodec
 
 
 @dataclass(frozen=True)
@@ -227,38 +224,39 @@ class StoreDatasetFactory:
 
 
 @dataclass(frozen=True)
-class FrameCodecFactory:
+class AudioTokenizerFactory:
     codec: str
     output: AudioView
 
-    def __call__(self, device: str) -> CodecProvider:
-        return CodecProvider(load_frame(self.codec, device=device), self.output)
+    def __call__(self, device: str) -> AudioTokenizerProvider:
+        return AudioTokenizerProvider(load_audio_tokenizer(self.codec, device=device), self.output)
 
 
 @dataclass(frozen=True)
 class BiCodecFactory:
     def __call__(self, device: str) -> BiCodecProvider:
-        return BiCodecProvider(load_semantic_global("bicodec", device=device))
+        return BiCodecProvider(load_audio_tokenizer("bicodec", device=device))
 
 
 class BiCodecProvider(nn.Module, AudioProvider):
     output = AudioView.BICODEC
 
-    def __init__(self, codec: SemanticGlobalCodec) -> None:
+    def __init__(self, tokenizer: AudioTokenizer) -> None:
         super().__init__()
-        self.codec = codec
-        if isinstance(codec, nn.Module):
-            nn.Module.eval(codec)
+        self.tokenizer = tokenizer
+        if isinstance(tokenizer, nn.Module):
+            nn.Module.eval(tokenizer)
 
     @torch.inference_mode()
     def forward(self, views: Mapping[AudioView, Any]) -> dict[str, Tensor]:
         waveform, sample_rate = self._batch(views)
-        semantic, global_codes = _codes(self.codec.tokenize(waveform, sample_rate))
+        codes = self.tokenizer.tokenize(waveform, sample_rate)
+        semantic, global_codes = codes["semantic"], codes["global"]
         if semantic.shape[0] != 1 or global_codes.shape[0] != 1:
             raise ValueError("single-sample BiCodec provider expects one codec result.")
         return {
-            "semantic": self._tensor(semantic[0]),
-            "global": self._tensor(global_codes[0]),
+            "semantic": self._tensor(semantic[0]).unsqueeze(-1),
+            "global": self._tensor(global_codes[0]).unsqueeze(-1),
         }
 
     @torch.inference_mode()
@@ -268,7 +266,8 @@ class BiCodecProvider(nn.Module, AudioProvider):
             raise ValueError("Qwen BiCodec materialization expects one audio reference.")
         waveform, sample_rates, waveform_lengths = self._waveform_batch(batch, refs[0])
         sample_rate = _sample_rate(sample_rates)
-        semantic, global_codes = _codes(self.codec.tokenize(waveform, sample_rate))
+        codes = self.tokenizer.tokenize(waveform, sample_rate)
+        semantic, global_codes = codes["semantic"], codes["global"]
         if (
             semantic.shape[0] != waveform.shape[0]
             or global_codes.shape[0] != waveform.shape[0]
@@ -281,8 +280,8 @@ class BiCodecProvider(nn.Module, AudioProvider):
         )
         return tuple(
             {
-                "semantic": self._tensor(semantic[index, : int(length.item())]),
-                "global": self._tensor(global_codes[index]),
+                "semantic": self._tensor(semantic[index, : int(length.item())]).unsqueeze(-1),
+                "global": self._tensor(global_codes[index]).unsqueeze(-1),
             }
             for index, length in enumerate(semantic_lengths)
         )
@@ -297,9 +296,9 @@ def flat_text_schema() -> dict[tuple[Role, Modality], TextReq]:
     }
 
 
-def _provider_factory(codec: qwen_tts.Codec) -> FrameCodecFactory | BiCodecFactory:
+def _provider_factory(codec: qwen_tts.Codec) -> AudioTokenizerFactory | BiCodecFactory:
     if codec is qwen_tts.Codec.LONGCAT:
-        return FrameCodecFactory("longcat", AudioView.LONGCAT)
+        return AudioTokenizerFactory("longcat", AudioView.LONGCAT)
     if codec is qwen_tts.Codec.BICODEC:
         return BiCodecFactory()
     raise ValueError(f"unsupported Qwen codec: {codec!r}.")
@@ -326,26 +325,6 @@ def _codec_audio_view(codec: qwen_tts.Codec) -> AudioView:
     if codec is qwen_tts.Codec.BICODEC:
         return AudioView.BICODEC
     raise ValueError(f"unsupported Qwen codec: {codec!r}.")
-
-
-def _codes(value: object) -> tuple[Tensor, Tensor]:
-    if not isinstance(value, SemanticGlobalCodes):
-        raise TypeError("BiCodec tokenize() must return SemanticGlobalCodes.")
-    semantic = _batched_units(value.semantic, name="semantic")
-    global_codes = _batched_units(value.global_codes, name="global")
-    return semantic, global_codes
-
-
-def _batched_units(value: object, *, name: str) -> Tensor:
-    if not isinstance(value, Tensor):
-        raise TypeError(f"{name} units must be a Tensor.")
-    if value.ndim != 3 or value.shape[1] < 1 or value.shape[2] < 1:
-        raise ValueError(f"{name} units must have shape [batch, unit, codebook].")
-    if value.dtype == torch.bool or value.is_floating_point() or value.is_complex():
-        raise TypeError(f"{name} units must contain integer ids.")
-    if bool((value < 0).any()):
-        raise ValueError(f"{name} units must not contain negative ids.")
-    return value
 
 
 def _sample_rate(values: Tensor) -> int:

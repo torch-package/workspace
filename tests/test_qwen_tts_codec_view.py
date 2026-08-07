@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import cast
 
 import pytest
 import torch
 from anydataset.types import AudioView, Modality, Role, TextMeta, TextView
-from anytrain.audio.codec import SemanticGlobalCodec, SemanticGlobalCodes
 
 from scripts.wmt19.qwen_tts import codec_view as script
 from zhuyin.datasets.wmt19 import _qwen_tts_resource as resource
@@ -17,17 +15,19 @@ from zhuyin.datasets.wmt19.qwen_tts import (
 )
 
 
-def test_bicodec_provider_writes_structured_audio_view() -> None:
-    class FakeCodec:
-        def tokenize(self, audio: torch.Tensor, sample_rate: int) -> SemanticGlobalCodes:
+def test_bicodec_provider_writes_named_audio_view() -> None:
+    class FakeTokenizer:
+        code_spec = object()
+
+        def tokenize(self, audio: torch.Tensor, sample_rate: int) -> dict[str, torch.Tensor]:
             assert audio.shape == (1, 1, 4)
             assert sample_rate == 16_000
-            return SemanticGlobalCodes(
-                semantic=torch.tensor([[[1], [2]]]),
-                global_codes=torch.tensor([[[3], [4], [5]]]),
-            )
+            return {
+                "semantic": torch.tensor([[1, 2]]),
+                "global": torch.tensor([[3, 4, 5]]),
+            }
 
-    provider = script.BiCodecProvider(cast(SemanticGlobalCodec, FakeCodec()))
+    provider = script.BiCodecProvider(FakeTokenizer())
 
     value = provider({AudioView.WAVEFORM: (torch.ones(1, 4), 16_000)})
 
