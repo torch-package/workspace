@@ -19,9 +19,9 @@ src/zhuyin/
     covost2.py                    # 自动下载的 canonical S2TT 验证入口
     libritts.py                   # 自动下载的 canonical TTS 验证入口
     online.py                    # 廉价在线 reject-replace 安全网与 duration predicate
+    s2st.py                      # 持续增长的多源 synthetic S2ST 资源
     wmt19/wmt19.py               # 原生 WMT19 资源、过滤策略和动态链起点
     wmt19/synthesis.py           # source-owned MOSS waveform 派生视图
-    wmt19/streaming_s2st.py      # 双向 teacher 合成 waveform/codec snapshot 入口
     wmt19/translation_seed.py    # WMT19 pair 展开为双向 teacher-translation seed
     wmt19/qwen_tts.py            # prepared Qwen speaker-grid 按 text 聚合读取
   tokenizers/
@@ -32,6 +32,8 @@ scripts/
     observe.py                   # 逐项访问所有公开资产 loader 并输出结构化状态
   common_voice/
     tokenizer_view.py            # Common Voice tokenizer status/finalize 入口
+  s2st/
+    producer.py                  # 通用 synthetic S2ST translation/TTS producer
   wmt19_tts/
     dynamic_view.py              # WMT19 MOSS/LongCat 在线视图性能 probe
     io.py                        # store 状态和报告 IO
@@ -48,6 +50,7 @@ jobs/
   env.sh                         # 共享 runtime 环境解析：LOCATION、Python、cache、resource 默认值
   location.sh                    # 按 marker 自动推断 location，优先级 us > hz > fudan
   common_voice/tokenizer/*.sh    # Common Voice tokenizer 物化任务
+  s2st/producer.sh               # 通用 synthetic S2ST factory wrapper
   wmt19_tts/dynamic/*.sh         # WMT19 source-owned 动态视图 probe
   wmt19_tts/qwen_speaker_grid/*.sh # speaker-grid base store 及其派生表示
   qwen_tts/speaker_grid/*.sh     # 独立 Qwen TTS speaker-grid 任务
@@ -179,10 +182,6 @@ pair 展开为正反两个独立 sample，只保留 seed 文本和目标语言�
 label。展开后的 map-style 长度严格为原数据集两倍，适合 materializer 以独立 sample index
 持久化两个方向。
 
-双向合成结果由 `streaming_s2st` 资源读取。它使用独立默认 root，直接打开自己的 canonical
-store；`base`、codec view 和训练 loader 都保持 `translation_seed` 的 `2N` 长度，不再次
-展开方向。LongCat 离线入口为 `python -m scripts.streaming_s2st.codec_view`。
-
 新 WMT19 waveform/token 视图统一从原生 source-owned 资源派生，不再暴露脱离 source 的
 prepared MOSS-TTS dataset 入口：
 
@@ -199,6 +198,10 @@ dataset = tokens.filter(token_rule).load(device="cuda:0")
 canonical store 是其下互不覆盖的 sibling view。过滤只绑定最终 selection，不改变完整 universe
 的合成、tokenization 或 provider identity。历史 `$STATIC_HOME/datasets/wmt19_tts/{base,longcat,...}`
 loader、selection 和 workflow 已删除；新动态链不会搜索、迁移或 fallback 到这些目录。
+
+持续增长的多源 synthetic S2ST 由 `zhuyin.datasets.s2st`、`scripts.s2st` 和
+`jobs/s2st/producer.sh` 提供。它拥有独立 lineage；WMT19 只作为可选 source binding，不形成第二套
+WMT19 speech loader。
 
 Qwen TTS speaker-grid loader 读取已经按 flat cell 展开的物理 store，
 并返回 source × text × speaker 的逻辑对象；WMT19 source/target 是每个 source

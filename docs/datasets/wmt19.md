@@ -121,10 +121,10 @@ sample 的 source text 是待翻译 seed；target text item 只保留目标语�
 WMT19 对侧文本。这个诊断入口独立于 `__getitem__`：reference 不会随 seed sample 进入 store、
 collate 或训练标签；合成 producer 应把它写入独立 sidecar，再与模型生成的 target text 对比。
 
-teacher 生成 source/target waveform 并发布标准 store 后，通过独立的
-`streaming_s2st.waveform(...).load()` / `streaming_s2st.codec(...).load()` 读取；该资源直接
-打开自己的 canonical store，不应用 WMT19 selection，也不会再次展开方向。完整 store 和 codec 契约见
-[`streaming_s2st.md`](streaming_s2st.md)。
+`translation_seed` 只提供生成 seed 和审计 reference，不定义另一套 WMT19 speech store 或
+dataset 入口。WMT19 waveform/token 数据只通过 source-owned
+`WMT19().synthesize(...).tokenize(...)` 链访问。持续增长的多源 synthetic S2ST 使用
+[`zhuyin.datasets.s2st`](s2st.md)；其中 WMT19 只是一种可选 text source。
 
 `wmt19.load()` 默认读取 `AnyDataset.preset(Preset.WMT19)` 的 zh-en `train` split，
 应用 anydataset 的 `TranslationQuality.from_preset(Preset.WMT19, zh, en)`，并只保留

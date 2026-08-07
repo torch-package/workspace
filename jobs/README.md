@@ -100,9 +100,6 @@ exact upstream snapshots are enforced by workspace code. The wrapper does not
 allocate the remaining visible devices or run codec: final S2ST snapshots
 contain waveforms.
 
-`jobs/streaming_s2st/producer.sh` is a deprecated WMT19-specific launcher kept
-only for historical reproduction. New jobs must use `jobs/s2st/producer.sh`.
-
 All workspace jobs source this single `workspace/jobs/env.sh` entry. It owns the
 shared workspace runtime, location roots, and cache defaults. Project-specific
 roots, dependency paths, model discovery, dataset overrides, and GPU selection

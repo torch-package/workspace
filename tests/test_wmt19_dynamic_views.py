@@ -30,14 +30,14 @@ from zhuyin.datasets.wmt19 import wmt19 as wmt19_module
 from zhuyin.datasets.wmt19._moss import token_schema
 
 
-def test_legacy_prepared_moss_tts_module_is_removed() -> None:
+def test_legacy_wmt19_speech_modules_are_removed() -> None:
     import zhuyin.datasets.wmt19 as wmt19_package
 
     assert importlib.util.find_spec("zhuyin.datasets.wmt19.moss_tts") is None
     assert importlib.util.find_spec("zhuyin.datasets.wmt19._wmt19_tts_store") is None
+    assert importlib.util.find_spec("zhuyin.datasets.wmt19.streaming_s2st") is None
+    assert importlib.util.find_spec("scripts.streaming_s2st") is None
     assert wmt19_package.__all__ == ["WMT19"]
-    assert not hasattr(wmt19_package, "moss_tts")
-    importlib.import_module("zhuyin.datasets.wmt19.streaming_s2st")
     assert not hasattr(wmt19_package, "moss_tts")
 
 

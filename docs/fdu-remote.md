@@ -91,8 +91,8 @@ DDP/NCCL 正式任务放到 144。需要利用 144 多张卡时，优先提交�
 额外的明确隔离入口包括 `py39-cu121-stable-train` 和
 `py312-cu124-bicodec-glm4-debug`。
 
-Streaming S2ST worker 与隔离环境都固定 Transformers 5.0.0；wrapper 在模型加载前校验该版本并
-fail-fast。环境变更前后的 `pip freeze`、安装日志和导入验证记录保存在 family 的
+WMT19 动态链和通用 synthetic S2ST 的 MOSS backend 使用该隔离 Transformers 5.0.0 runtime。
+环境变更前后的 `pip freeze`、安装日志和导入验证记录保存在 family 的
 `maintenance/2026-08-06-transformers-5.0.0/`。
 
 旧 Stable `sm80`/`sm89` 基础环境的包清单和 flash-attn binary 完全一致，新 `py39-cu121`
