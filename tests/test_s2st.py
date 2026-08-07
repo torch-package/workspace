@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 from anydataset import Lang
-from anydataset.synthesis.s2st import ReferenceAudio, S2STLayout, SpeakerList
+from anydataset.synthesis.s2st import (
+    ReferenceAudio,
+    S2STLayout,
+    S2STStage,
+    SpeakerList,
+)
 from anydataset.types import AudioItem, AudioMeta, Modality, Role
 
 from zhuyin.datasets import s2st
@@ -99,6 +104,17 @@ def test_missing_status_and_load_are_read_only(
     assert status.sealed is False
     with pytest.raises(FileNotFoundError):
         resource.load()
+
+
+def test_stage_load_and_status_select_independent_catalogs(tmp_path: Path) -> None:
+    resource = s2st.source(root=tmp_path)
+
+    assert resource.status().stage is S2STStage.TTS
+    assert resource.status(stage="source").stage is S2STStage.SOURCE
+    for stage in S2STStage:
+        assert resource.status(stage=stage).stage is stage
+        with pytest.raises(FileNotFoundError):
+            resource.load(stage=stage)
 
 
 def test_corrupt_catalog_fails_instead_of_falling_back_to_toy(

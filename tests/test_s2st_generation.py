@@ -30,8 +30,10 @@ from anydataset.types import (
     AudioItem,
     AudioMeta,
     AudioView,
+    Item,
     Lang,
     Modality,
+    Reference,
     Role,
     Sample,
     TextItem,
@@ -112,7 +114,7 @@ class _SourceRows(MapStyleABC):
     def __getitem__(self, index: int) -> Sample:
         if index < 0 or index >= self.count:
             raise IndexError(index)
-        sample: Sample = {
+        sample: dict[Reference, Item] = {
             (Role.DEFAULT, Modality.TEXT): TextItem(
                 views={TextView.TEXT: f"{self.language.value}-{index}"},
                 meta={TextMeta.LANG: self.language},

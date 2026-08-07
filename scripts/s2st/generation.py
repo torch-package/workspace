@@ -7,9 +7,10 @@ placeable producer steps remain only ``translation`` and ``tts``.
 
 Every stage publishes an immutable standalone anydataset store.  Translation
 and TTS snapshots point at an exact upstream snapshot through
-``SnapshotManifest``; only complete TTS stores are appended to the final
-catalog. Training code therefore reloads every published delta from the start
-and never needs to inspect this module or the generation dependency chain.
+``SnapshotManifest``; source, translation, and TTS stores are appended to
+separate stage catalogs as soon as each stage commits. Consumers therefore
+reload every published delta for one selected stage from the start and never
+need to inspect this module or the generation dependency chain.
 """
 
 from __future__ import annotations

@@ -2,9 +2,10 @@
 
 The public :func:`source` entrance unifies three capabilities:
 
-* :meth:`Source.load` returns one expanding dataset object backed by every
-  incremental final snapshot published so far; anydataset refreshes it as the
-  shared catalog grows.
+* :meth:`Source.load` loads every incremental snapshot in one stage catalog
+  from the beginning through the catalog state visible at construction. The
+  returned map-style dataset can synchronously refresh at a later DataLoader
+  planning boundary; it never polls in the background.
 * :meth:`Source.status` reports the currently published snapshots without loading
   translation or TTS models.
 * :meth:`Source.generate` describes the workspace-owned translation and TTS
@@ -273,7 +274,7 @@ class Source:
         *,
         stage: S2STStage | str = S2STStage.TTS,
     ) -> S2STDataset:
-        """Return the expanding stage dataset, requiring its first snapshot."""
+        """Load one stage catalog, requiring its first snapshot."""
 
         resolved = S2STStage(stage)
         return S2STDataset(

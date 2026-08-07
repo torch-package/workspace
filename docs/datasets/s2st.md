@@ -22,8 +22,10 @@ resource = source(
     interval_sources=256,
 )
 
-status = resource.status()
-dataset = resource.load()
+tts_status = resource.status()
+tts_dataset = resource.load()
+source_dataset = resource.load(stage="source")
+translation_dataset = resource.load(stage="translation")
 generation = resource.generate()
 toy = resource.toy()
 ```
@@ -63,15 +65,43 @@ waveforms, and the consuming runtime encodes them online.
 
 ## Load, status, generation and toy
 
-Every final snapshot is an incremental delta. `load()` validates the final
-catalog and reads every snapshot from the first delta through the current latest
-delta to assemble the complete dataset. The returned object's length and
-snapshot set never change; call `load()` again at an epoch boundary to rebuild
-from the first snapshot and include newly published deltas. If no first final
-snapshot exists it raises `FileNotFoundError`. Catalog, index, lineage, or
-immutable-store corruption also fails directly and never falls back to toy or
-generation. `status()` provides a read-only `missing` / published-snapshot
-preflight when a caller needs it.
+Each logical stage owns an independently published catalog:
+
+```text
+source@r -> translation@r -> tts@r
+
+root/catalogs/source.json
+root/catalogs/translation.json
+root/catalog.json              # tts, kept as the default consumer path
+```
+
+`load(stage=...)` validates the selected catalog and reads every incremental
+snapshot from its first delta through the latest delta visible at construction.
+The returned map-style dataset does not poll or run a background refresh task.
+At a new DataLoader planning cycle it synchronously validates the append-only
+successor and rebuilds the selected stage from its first snapshot; the active
+cycle keeps its already planned index set fixed. Calling `load()` again also
+constructs a fresh object from the first snapshot. The default stage is `tts`,
+so ordinary training continues to use `resource.load()` without naming a stage.
+Producer workflows and diagnostics can read an upstream stage immediately after
+it publishes:
+
+```python
+resource.load(stage="source")
+resource.load(stage="translation")
+resource.load(stage="tts")
+```
+
+`status(stage=...)` follows the same stage selection and also defaults to `tts`.
+If the selected stage has no first snapshot, `load()` raises `FileNotFoundError`;
+another stage being available does not change that result. Catalog, index,
+lineage, or immutable-store corruption fails directly and never falls back to
+toy or generation.
+
+The catalog plus its immutable snapshot stores is already the complete logical
+dataset format. S2ST does not require a compact or merge pass; a downstream that
+specifically requires one physical store can run an explicit generic anydataset
+materialization workflow.
 
 `generate()` is a pure descriptor. It exposes exactly two factory names,
 `translation` and `tts`; their dependency order remains workspace-owned code.
@@ -82,7 +112,8 @@ each process loads one model replica per visible device.
 Each factory command executes one bounded step, publishes at most one
 incremental snapshot, and exits. A scheduler that intends to advance more
 revisions starts the command again explicitly; there is no polling or background
-refresh loop in the dataset or producer.
+producer loop. Dataset refresh is a synchronous catalog check at a consumer
+planning boundary, not a long-running service.
 
 `toy()` builds deterministic waveform pairs without loading translation or TTS
 models. It is used only when no first snapshot exists and the run has a single
@@ -90,7 +121,9 @@ visible device, so model and online-codec performance are still measured.
 
 The two factories publish structured progress independently. Their logs name
 the current revision, exact upstream snapshot, stage elapsed time, completed
-rows and published snapshot. Only the final TTS catalog is visible to training.
+rows and published snapshot. Source planning publishes the source catalog before
+translation starts, translation publishes its own catalog before TTS, and each
+stage can be loaded independently. Training reads TTS by default.
 
 ## Production identity and catalog integrity
 
@@ -104,9 +137,9 @@ semantic inference options. Execution placement such as `device` or
 still report one identical backend identity. Dtype and attention/runtime
 options that can change generated values remain part of that identity.
 
-The final catalog accepts only its current schema; older layouts do not enter
-through a silent compatibility path. Publishing a new TTS delta reads and
-hashes the complete new store once. Historical stores are then validated by
+Each stage catalog accepts only its current schema; older layouts do not enter
+through a silent compatibility path. Publishing a new delta reads and hashes
+the complete new store once. Historical stores are then validated by
 their bound filesystem-tree identity without rereading waveform bytes, and
 catalog summaries locate an old family's first waveform without scanning
 historical pair indexes. Any ordinary mutation, replacement, deletion or mode
