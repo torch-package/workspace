@@ -84,9 +84,11 @@ snapshot，再把本地 snapshot 路径交给 AnyTrain；显式 `codec_model_pat
 动态入口的 split 同时是 canonical store leaf，只接受单个相对 Hugging Face split expression。
 `train[:100]` 这类 slice 合法；绝对路径、`.`、`..`、正反斜杠路径会直接拒绝。
 
-旧的 `moss_tts.waveform()` / `moss_tts.codec()` 仍用于读取历史 prepared store。历史
-`longcat` 是完整 frame tensor 契约；新的 `.tokenize("longcat")` 是 AnyTrain native
-semantic/acoustic mapping，二者不会静默复用同一物理 slot。
+历史 `$STATIC_HOME/datasets/wmt19_tts/{base,longcat,...}` prepared store 不再提供公开
+dataset 入口，只由 workspace 私有 adapter、历史 `streaming_s2st` 兼容路径和
+`scripts/wmt19_tts/` archival workflow 维护。历史 `longcat` 是完整 frame tensor 契约；新的
+`.tokenize("longcat")` 是 AnyTrain native semantic/acoustic mapping，二者不会静默复用物理
+slot，也不会互相 fallback。
 
 原生 WMT19 文本对入口位于 `zhuyin.datasets.wmt19.wmt19`，与准备后的
 `wmt19_tts` 物理 store 分开：
@@ -122,7 +124,7 @@ collate 或训练标签；合成 producer 应把它写入独立 sidecar，再与
 
 teacher 生成 source/target waveform 并发布标准 store 后，通过独立的
 `streaming_s2st.waveform(...).load()` / `streaming_s2st.codec(...).load()` 读取；该资源不会
-应用原 `moss_tts` selection，也不会再次展开方向。完整 store 和 codec 契约见
+应用历史 prepared-store selection，也不会再次展开方向。完整 store 和 codec 契约见
 [`streaming_s2st.md`](streaming_s2st.md)。
 
 `wmt19.load()` 默认读取 `AnyDataset.preset(Preset.WMT19)` 的 zh-en `train` split，

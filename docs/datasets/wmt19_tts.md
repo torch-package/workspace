@@ -1,147 +1,49 @@
-# WMT19 TTS
+# WMT19 TTS Prepared Stores（archival）
 
-WMT19/MOSS-TTS 的公开入口位于 `zhuyin.datasets.wmt19.moss_tts`。入口先选择
-waveform、text 或 codec view，再通过 `.filter(...)` 绑定 WMT19 source 过滤规则，最后
-`.load()` 打开逻辑对象。物理来源由 loader 私有选择，不改变 logical sample 契约。
-
-目标公开接口：
+本文记录历史 `$STATIC_HOME/datasets/wmt19_tts` prepared-store 布局，以及维护这些资产的
+`scripts/wmt19_tts/` workflow。它不再定义公开 dataset loader；新代码从原生 WMT19 source
+构造 waveform 和 tokenizer view：
 
 ```python
-from zhuyin.datasets.online import max_duration, reject_replace
-from zhuyin.datasets.wmt19 import moss_tts
+from zhuyin.datasets.wmt19 import WMT19
 
-# offline revision 名由 location / 调用方显式传入，不是 loader 预置常量
-tts = moss_tts.waveform().filter("speech_translation_v1").load()
-bicodec = moss_tts.codec(moss_tts.Codec.BICODEC).filter("speech_translation_v1").load()
-longcat = moss_tts.codec(moss_tts.Codec.LONGCAT).filter("speech_translation_v1").load()
-dac = moss_tts.dac().filter("speech_translation_v1").load()
-stable = moss_tts.stable().filter("speech_translation_v1").load()
-unicodec = moss_tts.unicodec().filter("speech_translation_v1").load()
-store = moss_tts.waveform(root=moss_tts.dataset_root()).filter("speech_translation_v1").load()
-bounded = moss_tts.waveform().filter(("speech_translation_v1", max_duration(20.0))).load()
-explicit = reject_replace(
-    moss_tts.waveform().filter("speech_translation_v1").load(),
-    max_duration(20.0),
-    name="wmt19_duration_le_20s",
-)
+speech = WMT19(split="train").synthesize("moss")
+tokens = speech.tokenize("longcat")
 ```
 
-参数规则：
+完整动态链、filter selection 和在线物化契约见 [`wmt19.md`](wmt19.md)。历史 prepared stores
+只由 workspace 私有 adapter、已弃用的 `streaming_s2st` 兼容路径和 archival workflows 使用；
+不要从应用代码导入独立的 prepared MOSS-TTS dataset 模块，也不要让新动态链 fallback 到旧目录。
 
-- 显式传 `root`：读取该根目录下的标准 store。
-- `root=None`：目前只实现 Fudan 默认来源，读取标准 store。
-- 其他 location 不保留 dataset source 目录；启用时单独补齐 source 实现和测试。
-- 非 Fudan location 临时读取已有标准 store 时传 `root=...`。
-- `.filter(...)` 是统一过滤入口。省略时用当前 location 的默认规则（Fudan →
-  `"speech_translation_v1"`）；未配置规则的 location 会 `RuntimeWarning` 点名该
-  location。显式 `.filter(None)` 只用于审计/构建完整 store。
+两套资产的物理与逻辑契约不同：
 
-`root` 始终指 WMT19 TTS 数据集根目录，其下包含 `base/`、`bicodec/`、`longcat/`、`dac/`、
-`stable-1x46656_400bps/` 等视图，不指向具体 view 目录。Stable Codec 视图的
-目录名始终包含 quantizer preset。
+- 新动态链使用 `wmt19/moss_tts/{waveform,<tokenizer>}/<split>` sibling views，并绑定原生
+  WMT19 source、provider identity 和稳定 sample alignment。
+- 历史 prepared store 使用 `wmt19_tts/{base,bicodec,longcat,dac,stable-*,unicodec}`；其中
+  `base` 保存 source/target 文本与 FLAC，codec siblings 使用历史完整-frame payload。
 
-BiCodec 视图统一使用 structured store schema：`{"semantic": Tensor, "global": Tensor}`。
-`global` 是 fixed-length speaker/style slots，不是 frame-aligned acoustic stream。loader
-只接受这两个精确字段，不在运行时把旧 `acoustic` 字段改名。
+`--root` 在 archival scripts 中始终表示上述历史 `wmt19_tts` 数据集根，不是具体 view 目录。
+默认路径由 workspace 环境解析；脚本本身不写入 `HF_HOME`、`BPE_CACHE_DIR` 或模型 cache 变量。
 
-旧 store 必须写到新目录显式迁移；输入不会被原地修改，绑定旧 snapshot 的 WMT19/Qwen
-selection 也不会复制，迁移后需要重新发布：
+BiCodec prepared view 使用 structured store schema：`{"semantic": Tensor, "global": Tensor}`。
+`global` 是 fixed-length speaker/style slots，不是 frame-aligned acoustic stream。私有 adapter
+只接受这两个精确字段，不在读取时把旧 `acoustic` 字段静默改名。旧 store 必须显式迁移到新目录：
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src \
 python -m scripts.anydataset_store.bicodec_global /data/old-bicodec /data/new-bicodec
 ```
 
-## filter：offline 名与 online callable
-
-过滤只有一个链式步骤 `.filter(...)`。离线/在线靠**值的类型**区分，不靠参数名：
-
-| 值 | 类型 | 职责 | 例子 |
-|---|---|---|---|
-| offline 名 | `str` | 已发布质量分区，改 `__len__` | `"speech_translation_v1"` |
-| online predicate | `callable` | 低拒绝率 CPU 安全网，替换不丢弃 | `max_duration(20.0)` |
-| 序列 | `Sequence` | 按序应用；至多一个 offline 名 | `("speech_translation_v1", max_duration(20.0))` |
-| `None`（显式） | — | 完整 store，跳过 location 默认 | 构建 / 审计 |
-| 省略 `filter` | — | location 默认；未配置则 warning 点名 location | Fudan → `"speech_translation_v1"` |
-
-主力质量筛选仍走 `scripts.wmt19_tts.filter` 物化 indices（目录仍叫
-`selections/`）。在线过滤只读已物化 `Sample` 上的廉价 meta（例如
-`AudioMeta.DURATION`），缺 meta 直接报错，不静默解码 waveform。拒绝率显著高于约
-5% 时应做成新 offline revision，而不是加大 online buffer。
-
-```python
-from zhuyin.datasets.online import max_duration, reject_replace
-from zhuyin.datasets.wmt19 import moss_tts
-
-train = moss_tts.waveform().filter(("speech_translation_v1", max_duration(20.0))).load()
-
-train = reject_replace(
-    moss_tts.waveform().filter("speech_translation_v1").load(),
-    max_duration(20.0),
-    name="wmt19_duration_le_20s",
-)
-```
-
-默认 TTS 入口：
-
-
-```text
-LOCATION=fudan  store://$STATIC_HOME/datasets/wmt19_tts/base:train
-```
-
-对应 workspace 入口：
-
-```python
-from zhuyin.datasets.wmt19 import moss_tts
-
-dataset = moss_tts.waveform().filter("speech_translation_v1").load()
-store = moss_tts.waveform(root=moss_tts.dataset_root()).filter("speech_translation_v1").load()
-temporary = moss_tts.waveform(root="/data/wmt19_tts", split="dev").filter("speech_translation_v1").load()
-```
-
-默认 LongCat codec 视图：
-
-```text
-LOCATION=fudan  store://$STATIC_HOME/datasets/wmt19_tts/longcat:train
-```
-
-对应 workspace 入口：
-
-```python
-from zhuyin.datasets.wmt19 import moss_tts
-
-bicodec = moss_tts.codec(moss_tts.Codec.BICODEC).load()
-longcat = moss_tts.codec(moss_tts.Codec.LONGCAT).load()
-dac = moss_tts.dac().load()
-stable = moss_tts.stable().load()
-unicodec = moss_tts.unicodec().load()
-store_longcat = moss_tts.codec(moss_tts.Codec.LONGCAT, root=moss_tts.dataset_root()).load()
-```
-
-交互式检查入口：
-
-```text
-workspace/notebooks/datasets/wmt19_tts.ipynb
-```
-
-这个 notebook 会加载默认数据集、打印长度，并按 index 取具体 sample，检查 source/target
-两侧 audio 的 `AudioView.LONGCAT` `[frame, codebook]` shape，并用 LongCat decoder
-还原 source/target 波形供试听。
-
-标准 store 需要默认路径且 `STATIC_HOME` 未设置时，`static_home()` 使用 Fudan
-默认值并发 warning；`LOCATION` 缺失时会按 Fudan marker 探测，探测不到时仍回退
-到 Fudan。路径解析不修改进程环境。
-
-加载入口本身不写入第三方缓存变量。`HF_HOME`、`BPE_CACHE_DIR` 或
-`ANYTRAIN_WHISPER_ROOT` 由具体脚本按需读取或由调用环境显式设置。临时使用其他标准 store
-根目录时传 `root=...`。
+质量筛选由 `scripts.wmt19_tts.filter` 扫描完整 prepared store，并把 immutable selected indices
+发布到 `selections/`。这些 selection 只服务历史 store 与复现实验，不进入新
+`WMT19().synthesize().tokenize()` 的 transform identity 或 selection 链。
 
 ## Store schema
 
 标准 `base/` 和 codec view 只接受 provenance-capable 的 anydataset store schema v3。
 filter cache identity 依赖 store provenance；schema v2 缺少 provenance，不能作为
 speech / translation / speech-translation filter 的输入，也不通过 `legacy_policy="allow"`
-绕过。loader 遇到 v1/v2 会明确报错，不在读取、过滤或训练过程中自动迁移，也不回退到旧
+绕过。私有 adapter 遇到 v1/v2 会明确报错，不在读取、过滤或训练过程中自动迁移，也不回退到旧
 schema。这样不会把长时间复制、半成品发布或不完整 cache identity 隐藏在数据读取副作用里。
 
 存量 v1 store 可以使用 anydataset 的离线迁移入口生成独立 v3 副本：
@@ -155,11 +57,11 @@ python -m anydataset.store.maintenance migrate \
   "$ROOT/base" "$STAGING/base"
 ```
 
-迁移期间冻结源 store 的 writer，并预留至少一份源 store 的额外空间。迁移完成后，在 staging
-root 下只读引用对应 codec view，用 `moss_tts.waveform(root=...).load()` 和 `moss_tts.codec(..., root=...).load()`
+迁移期间冻结源 store 的 writer，并预留至少一份源 store 的额外空间。迁移完成后，通过
+archival workflow 使用 workspace 私有 adapter 只读打开 staging root 下的 base/codec views，
 验收 manifest、sample count、provenance 和真实 payload。验收通过后在同一文件系统内将原
-`base/` 改名为回滚副本，再把 v3 目录改名为稳定的 `base/`；默认入口和 filter smoke 复验通过前
-不要删除回滚副本。
+`base/` 改名为回滚副本，再把 v3 目录改名为稳定的 `base/`；prepared-store 与 filter smoke
+复验通过前不要删除回滚副本。
 
 schema v2 不能安全补迁到 v3：缺失的 provenance 无法从 payload 反推出可信来源。遇到 v2 时
 应重新运行 prepare 物化 v3 store，而不是补兼容逻辑或静默放行 legacy 输入。
@@ -175,8 +77,8 @@ python -m scripts.wmt19_tts.prepare
 
 默认输出到 `$STATIC_HOME/datasets/wmt19_tts`。其中 `base` 是 source/target 文本和
 FLAC 音频文件载荷的 TTS store；报告放在 `reports/` 下。物理 store 使用
-`AudioView.FILE: FileBytes(..., ".flac")`，`moss_tts.waveform()` 以 bytes mode 读取并在
-内存中解码成训练侧的 `AudioView.WAVEFORM`，不会建立 extracted-file cache。生成时以完整
+`AudioView.FILE: FileBytes(..., ".flac")`，私有 adapter 以 bytes mode 读取并在内存中解码成
+`AudioView.WAVEFORM`，不会建立 extracted-file cache。生成时以完整
 sample 为发布单元：
 脚本会先生成同一条样本的 source audio，再立刻把它作为 target 的 MOSS reference
 生成 target audio，最后写出包含 source/target 文本与音频的 paired sample。target
@@ -283,8 +185,8 @@ workspace 不读取其私有 resume 文件。
 
 ## 准备 LongCat
 
-LongCat 编码脚本消费 `base`，写出供 `moss_tts.codec(moss_tts.Codec.LONGCAT).load()` 读取的
-`longcat` store。标准 store 的 codes 直接使用 anytrain codec 契约定义的
+LongCat 编码脚本消费 `base`，写出 archival workflow 可读取的 `longcat` sibling store。
+标准 store 的 codes 直接使用 anytrain codec 契约定义的
 `[frame, codebook]` 整数 Tensor。旧的 dict 格式标准 store 不再兼容，需要重新物化：
 
 ```bash
@@ -300,8 +202,8 @@ jobs/wmt19_tts/codec/longcat.sh
 
 ## 准备 DAC
 
-DAC 脚本消费 `base`，写出供 `moss_tts.dac().load()` 读取的 `dac` store。该 store 保留
-source/target 文本及语言信息，codes 使用统一的 `[frame, codebook]` 布局。默认使用官方
+DAC 脚本消费 `base`，写出 `dac` sibling store。该 store 由私有 prepared-store adapter 读取，
+保留 source/target 文本及语言信息，codes 使用统一的 `[frame, codebook]` 布局。默认使用官方
 `44khz` / `8kbps` checkpoint；`n_quantizers` 在物化前固定，store 内始终保存完整、有序的
 已配置码本。
 
@@ -320,8 +222,8 @@ jobs/wmt19_tts/codec/dac.sh
 ## 准备 Stable Codec
 
 Stable Codec 脚本消费 `base`，默认使用 posthoc FSQ preset
-`1x46656_400bps`，写出供 `moss_tts.stable().load()` 读取的
-`stable-1x46656_400bps` store。该 store 保留 source/target 文本及语言信息，
+`1x46656_400bps`，写出 `stable-1x46656_400bps` sibling store。该 store 保留 source/target
+文本及语言信息，
 并增加 `AudioView.STABLE`；它不依赖 location 专用 export。
 
 ```bash
@@ -337,17 +239,11 @@ python -m scripts.wmt19_tts.codec_view stable \
   --posthoc-bottleneck 2x15625_700bps
 ```
 
-对应的非默认视图通过具名 loader 选择：
-
-```python
-from zhuyin.datasets.wmt19 import moss_tts
-stable_700bps = moss_tts.stable(
-    quantizer=moss_tts.StableQuantizer.FSQ_2X15625_700BPS,
-).load()
-```
+非默认 quantizer 仍通过上述显式 workflow 参数选择；普通应用代码不导入 prepared-store
+adapter，也不把该历史 sibling view 接到新动态链。
 
 旧 `stable/` 目录使用训练期 native FSQ `17^6 = 24,137,569`，它有量化约束，但没有
-应用目标 posthoc preset。新 prepare 的 ready 检查和 loader 不会复用该产物；需要
+应用目标 posthoc preset。当前 prepare ready 检查和私有 adapter 不会复用该产物；需要
 用新 preset 重新物化。summary 文件同样包含 store identity，默认为
 `reports/prepare_stable-1x46656_400bps_summary.json`。
 
@@ -359,8 +255,8 @@ jobs/wmt19_tts/codec/stable.sh
 
 ## 准备 UniCodec
 
-UniCodec 脚本消费 `base`，写出供 `moss_tts.unicodec().load()` 读取的 `unicodec` store。
-该 store 保留 source/target 文本及语言信息，codes 使用统一的
+UniCodec 脚本消费 `base`，写出 `unicodec` sibling store。该 store 由私有 prepared-store
+adapter 读取，保留 source/target 文本及语言信息，codes 使用统一的
 `[frame, codebook]` 布局；speech 默认使用 domain `0` 和 bandwidth id `0`。
 
 ```bash
@@ -451,7 +347,7 @@ GPU 采样默认每 5 秒调用一次 `nvidia-smi`，可用 `--gpu-sample-interv
 `stages[].gpu.power_draw_w.mean` 等利用率字段；如果 `gpu.available=false`，
 说明当前环境没有有效利用率日志，应先修运行环境或采样代码再发布 revision。
 
-过滤脚本默认只写 anydataset filter cache 和报告；这还不是 loader 可默认读取的
+过滤脚本默认只写 anydataset filter cache 和报告；这还不是 prepared-store consumer 可读取的
 offline revision。审计 `summary.json` 里的 counts、metrics 和 `final.cache_path` 后，再从
 这个 ready cache 显式发布最终 selected indices：
 
@@ -475,9 +371,9 @@ policy 和最终 indices checksum；同名 revision 已存在但内容不同会�
 
 LongCat 训练契约和 speech-to-speech 保持一致：source 和 target 两侧 audio 都包含
 `AudioView.LONGCAT`，逻辑值统一为 `[frame, codebook]` Tensor，第 0 个 codebook 是
-semantic code，其余 codebook 是 acoustic code。标准 store 的旧物理 dict 在 loader
-边界不再转换，需要重新物化为 anytrain 统一 Tensor；需要文本或 waveform 时使用
-`moss_tts.waveform().load()` 或 `moss_tts.text().load()`。
+semantic code，其余 codebook 是 acoustic code。标准 store 的旧物理 dict 在私有 adapter
+边界不再转换，需要重新物化为 anytrain 统一 Tensor；archival workflow 需要文本或 waveform
+时通过同一个私有 prepared-store adapter 读取 `base`。
 
 ## LongCat BPE
 
@@ -494,8 +390,8 @@ python -m scripts.wmt19_tts.bpe
 jobs/wmt19_tts/bpe/longcat.sh
 ```
 
-脚本默认从 `moss_tts.codec(moss_tts.Codec.LONGCAT, split="train").load()` 读取 source 和 target 两侧
-完整 LongCat codes，并使用第 0 个 semantic codebook 训练 `anytrain.tokenizer.CodecBPE`
+脚本默认通过私有 prepared-store adapter 从 `longcat/train` 读取 source 和 target 两侧完整
+LongCat codes，并使用第 0 个 semantic codebook 训练 `anytrain.tokenizer.CodecBPE`
 的 100k vocab。训练参数中
 `vocab_size`、`min_frequency`、`show_progress` 和
 `max_token_length` 对齐 `tokenizers.trainers.BpeTrainer`。输出根目录优先使用

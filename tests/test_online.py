@@ -12,7 +12,7 @@ from anydataset.dataset import MapStyleABC
 from anydataset.types import AudioItem, AudioMeta, AudioView, Modality, Role, Sample
 
 from zhuyin.datasets import online
-from zhuyin.datasets.wmt19 import moss_tts as module
+from zhuyin.datasets.wmt19 import _wmt19_tts_store as module
 
 
 class _Dataset(MapStyleABC):

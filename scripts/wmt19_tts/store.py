@@ -9,7 +9,7 @@ from typing import Union, cast
 from anydataset.dataset import AnyDataset
 from anydataset.filter import FilterPredicate
 
-from zhuyin.datasets.wmt19.moss_tts import dataset_root, text, waveform
+from zhuyin.datasets.wmt19._wmt19_tts_store import dataset_root, text, waveform
 
 _FilterStep = Union[str, FilterPredicate]
 Filter = Union[_FilterStep, Sequence[_FilterStep], None]

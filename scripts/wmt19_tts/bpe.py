@@ -21,7 +21,7 @@ import torch
 from anydataset.dataset import MapStyleABC
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample
 
-from zhuyin.datasets.wmt19 import moss_tts
+from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts
 from zhuyin.env import context
 from zhuyin.tokenizers._codec_bpe_artifact import (
     DEFAULT_CODEBOOK_SIZES,

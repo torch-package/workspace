@@ -22,7 +22,7 @@ from scripts.wmt19_tts.codec import (
 )
 from scripts.wmt19_tts.io import Stage, write_json
 from scripts.wmt19_tts.store import resolve_root
-from zhuyin.datasets.wmt19.moss_tts import (
+from zhuyin.datasets.wmt19._wmt19_tts_store import (
     DEFAULT_STABLE_QUANTIZER,
     StableQuantizer,
 )

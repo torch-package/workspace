@@ -22,7 +22,8 @@ from anydataset.types import (
 )
 
 from scripts.streaming_s2st import codec_view
-from zhuyin.datasets.wmt19 import moss_tts, streaming_s2st
+from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts
+from zhuyin.datasets.wmt19 import streaming_s2st
 
 
 class _Dataset(MapStyleABC):

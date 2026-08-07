@@ -126,10 +126,10 @@ source sample × 2 个 text row（role metadata 为 source/target）× 2 个 spe
 - `qwen_tts.speaker_grid(codec=None).load()`：waveform view，shape 是 `source × text × speaker`。
 - `qwen_tts.speaker_grid(codec=...).load()`：codec view，同样是 `source × text × speaker`。
 
-普通 WMT19 MOSS-TTS waveform/text/codec 入口位于
-`zhuyin.datasets.wmt19.moss_tts`，使用 `moss_tts.waveform().filter(...).load()`、
-`moss_tts.text().filter(...).load()` 和 `moss_tts.codec(...).filter(...).load()`，不暴露
-speaker grid。
+普通 WMT19 MOSS waveform/token 数据使用公开的 source-owned 链
+`WMT19().synthesize("moss").tokenize(...)`，不暴露 speaker grid。历史
+`$STATIC_HOME/datasets/wmt19_tts` prepared waveform/text/codec stores 只由 workspace 私有
+adapter 和 archival workflows 维护，不作为 Qwen grid loader 的上游公开入口。
 
 Qwen grid loader 读取已经物化好的 generated grid，不复用 WMT19 source filter。
 `qwen_tts.speaker_grid(...).filter(None)` 是 no-op；非空 revision 读取该物理 waveform 或

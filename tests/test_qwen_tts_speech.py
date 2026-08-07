@@ -25,7 +25,7 @@ from anydataset.types import (
 
 from scripts.qwen_tts import speech as workflow
 from zhuyin.datasets.qwen_tts_grid import speaker_grid_manifest_path
-from zhuyin.datasets.wmt19 import moss_tts
+from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts
 from zhuyin.datasets.wmt19 import qwen_tts as loader
 
 

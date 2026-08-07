@@ -7,7 +7,7 @@ from anydataset.types import AudioView, Modality, Role, TextMeta, TextView
 
 from scripts.wmt19_tts import codec as service
 from scripts.wmt19_tts import store
-from zhuyin.datasets.wmt19 import moss_tts
+from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts
 
 
 class _LoadedView:

@@ -17,12 +17,17 @@
 
 ```python
 # Do
-from zhuyin.datasets.wmt19 import moss_tts
+from zhuyin.datasets.wmt19 import WMT19
 
 # Don't
-from zhuyin.datasets import moss_tts
-from zhuyin import moss_tts
+from zhuyin.datasets import WMT19
+from zhuyin import WMT19
 ```
+
+- WMT19 的公开派生入口由 `WMT19().synthesize(...).tokenize(...)` 表达 source、合成和
+  tokenizer view 的对齐关系。历史 `$STATIC_HOME/datasets/wmt19_tts` prepared store 只由
+  workspace 私有 adapter 和 `scripts/wmt19_tts/` archival workflow 维护，不重新暴露独立的
+  `moss_tts` dataset 入口。
 
 - 新增入口时，优先打磨函数签名和返回类型；不要让调用方依赖内部目录结构、临时文件名或第三方对象的隐式副作用。
 - 对外入口要明确失败原因。缺少数据、环境变量错误、远程资源不可用时直接抛出清晰异常，不用兼容逻辑静默降级。

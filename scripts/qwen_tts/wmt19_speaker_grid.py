@@ -42,7 +42,7 @@ from zhuyin.datasets.qwen_tts_grid import (
     speaker_grid_summary_manifest_path,
     speaker_grid_variant,
 )
-from zhuyin.datasets.wmt19.moss_tts import WMT19_TTS
+from zhuyin.datasets.wmt19._wmt19_tts_store import WMT19_TTS
 from zhuyin.env import context
 
 DEFAULT_SPEAKERS = ("vivian", "ryan")

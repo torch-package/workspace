@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 from dataclasses import FrozenInstanceError, dataclass
 from pathlib import Path
 from threading import Lock
@@ -27,6 +28,16 @@ from zhuyin.datasets import _tokenization as tokenization_module
 from zhuyin.datasets.wmt19 import synthesis as synthesis_module
 from zhuyin.datasets.wmt19 import wmt19 as wmt19_module
 from zhuyin.datasets.wmt19._moss import token_schema
+
+
+def test_legacy_prepared_moss_tts_module_is_removed() -> None:
+    import zhuyin.datasets.wmt19 as wmt19_package
+
+    assert importlib.util.find_spec("zhuyin.datasets.wmt19.moss_tts") is None
+    assert wmt19_package.__all__ == ["WMT19"]
+    assert not hasattr(wmt19_package, "moss_tts")
+    importlib.import_module("zhuyin.datasets.wmt19.streaming_s2st")
+    assert not hasattr(wmt19_package, "moss_tts")
 
 
 class _TextDataset(MapStyleABC):

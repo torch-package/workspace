@@ -31,7 +31,7 @@ from scripts.wmt19_tts.io import (
     store_sample_count,
 )
 from scripts.wmt19_tts.store import StoreFactory
-from zhuyin.datasets.wmt19.moss_tts import (
+from zhuyin.datasets.wmt19._wmt19_tts_store import (
     DEFAULT_STABLE_QUANTIZER,
     StableQuantizer,
     stable_store_dir,

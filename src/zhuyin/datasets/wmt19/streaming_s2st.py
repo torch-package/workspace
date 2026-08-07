@@ -43,7 +43,8 @@ from anydataset.types import (
 from zhuyin._compat import StrEnum
 from zhuyin.env import datasets_home
 
-from . import moss_tts, translation_seed, wmt19
+from . import _wmt19_tts_store as moss_tts
+from . import translation_seed, wmt19
 
 STREAMING_S2ST = "streaming_s2st"
 SOURCE_IDENTITY_SCHEMA = "workspace-streaming-s2st-source-v1"

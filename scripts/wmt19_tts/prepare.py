@@ -59,8 +59,8 @@ from scripts.wmt19_tts.storage import (
 )
 from scripts.wmt19_tts.store import resolve_root
 from scripts.wmt19_tts.telemetry import GpuTelemetry, gpu_monitor, summarize_gpu_csv
-from zhuyin.datasets.wmt19 import moss_tts as moss_tts_dataset
-from zhuyin.datasets.wmt19.moss_tts import WMT19_TTS
+from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts_dataset
+from zhuyin.datasets.wmt19._wmt19_tts_store import WMT19_TTS
 from zhuyin.env import context, static_home
 
 TTS_STORE_DIR = "base"

@@ -445,12 +445,8 @@ def _environment() -> dict[str, object]:
 
 
 def _moss_probe(view: str, *, quantizer: str | None = None) -> AssetProbe:
-    if view in {"bicodec", "longcat"}:
-        entry = f"zhuyin.datasets.wmt19.moss_tts.codec(Codec.{view.upper()})"
-    elif view == "stable":
-        entry = f"zhuyin.datasets.wmt19.moss_tts.stable(quantizer={quantizer!r})"
-    else:
-        entry = f"zhuyin.datasets.wmt19.moss_tts.{view}"
+    detail = view if quantizer is None else f"{view}:{quantizer}"
+    entry = f"workspace private prepared WMT19 TTS store ({detail})"
     return AssetProbe(
         entry,
         partial(_resolve_moss, view=view, quantizer=quantizer),
@@ -537,7 +533,7 @@ def _resolve_moss(
     view: str,
     quantizer: str | None,
 ) -> dict[str, object]:
-    from zhuyin.datasets.wmt19 import moss_tts
+    from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts
 
     if view in {"waveform", "text"}:
         store_dir = "base"
@@ -568,7 +564,7 @@ def _load_moss(
     view: str,
     quantizer: str | None,
 ) -> object:
-    from zhuyin.datasets.wmt19 import moss_tts
+    from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts
 
     if view == "waveform":
         selected = moss_tts.waveform(split=split)
@@ -895,12 +891,12 @@ def _register_assets() -> None:
         ),
     )
 
-    wmt19 = datasets.group("wmt19")
-    moss = wmt19.group("moss_tts")
+    prepared = datasets.group("wmt19_tts").group("prepared")
+    moss = prepared
     moss.asset("waveform", _moss_probe("waveform"))
     moss.asset("text", _moss_probe("text"))
     codecs = moss.group("codec")
-    from zhuyin.datasets.wmt19 import moss_tts
+    from zhuyin.datasets.wmt19 import _wmt19_tts_store as moss_tts
 
     for codec in moss_tts.Codec:
         if codec is moss_tts.Codec.STABLE:
@@ -913,6 +909,7 @@ def _register_assets() -> None:
         else:
             codecs.asset(codec.value, _moss_probe(codec.value))
 
+    wmt19 = datasets.group("wmt19")
     qwen = wmt19.group("qwen_tts")
     qwen.asset("waveform", _qwen_probe(None))
     qwen_codecs = qwen.group("codec")

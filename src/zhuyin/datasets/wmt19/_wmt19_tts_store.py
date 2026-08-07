@@ -1,15 +1,14 @@
-"""Select prepared WMT19 MOSS-TTS waveform, text and codec views.
+"""Internal adapter for historical prepared WMT19 TTS stores.
 
-This module owns the original WMT19/MOSS-TTS prepared stores under the WMT19
-dataset namespace. Public calls follow the resource.view(...).filter(...).load()
-order: choose a MOSS-TTS view, optionally bind a WMT19 source filter, then open
-the logical dataset. The returned object is an anydataset map-style dataset.
+The public source-owned entrance is :class:`zhuyin.datasets.wmt19.WMT19` and its
+``synthesize()`` / ``tokenize()`` chain. This private module keeps the original
+``wmt19_tts/{base,codec...}`` reader available only to archival workflows and
+historical dataset entrances that still reproduce those physical stores.
 
-Passing root always reads a prepared standard store root containing base/ and
-optional codec sibling directories such as longcat/ or
-stable-1x46656_400bps/. Without an explicit root, the loader chooses a private
-physical source registered for the current location; Fudan uses the standard
-store under datasets_home().
+Passing root reads a prepared standard store root containing base/ and optional
+codec sibling directories such as longcat/ or stable-1x46656_400bps/. Without an
+explicit root, the loader chooses a private physical source registered for the
+current location; Fudan uses the standard store under datasets_home().
 """
 
 from __future__ import annotations
@@ -259,7 +258,7 @@ def waveform(
 
     return View(
         _config=_ViewConfig(
-            loader="moss_tts.waveform",
+            loader="prepared_wmt19_tts.waveform",
             store_dir=_TTS_STORE_DIR,
             transforms=_waveform_transforms(),
             file_mode="bytes",
@@ -278,7 +277,7 @@ def text(
 
     return View(
         _config=_ViewConfig(
-            loader="moss_tts.text",
+            loader="prepared_wmt19_tts.text",
             store_dir=_TTS_STORE_DIR,
             views=_TEXT_VIEWS,
         ),
@@ -298,7 +297,7 @@ def codec(
     config = _codec_view_config(Codec(codec), DEFAULT_STABLE_QUANTIZER)
     return View(
         _config=_ViewConfig(
-            loader="moss_tts.codec",
+            loader="prepared_wmt19_tts.codec",
             store_dir=config.store_dir,
             transforms=config.transforms,
         ),
@@ -318,7 +317,7 @@ def stable(
     config = _codec_view_config(Codec.STABLE, quantizer)
     return View(
         _config=_ViewConfig(
-            loader="moss_tts.stable",
+            loader="prepared_wmt19_tts.stable",
             store_dir=config.store_dir,
             transforms=config.transforms,
         ),

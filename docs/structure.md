@@ -19,10 +19,12 @@ src/zhuyin/
     covost2.py                    # 自动下载的 canonical S2TT 验证入口
     libritts.py                   # 自动下载的 canonical TTS 验证入口
     online.py                    # 廉价在线 reject-replace 安全网与 duration predicate
+    wmt19/wmt19.py               # 原生 WMT19 资源、过滤策略和动态链起点
+    wmt19/synthesis.py           # source-owned MOSS waveform 派生视图
+    wmt19/_wmt19_tts_store.py    # 历史 prepared-store 私有读取 adapter
     wmt19/streaming_s2st.py      # 双向 teacher 合成 waveform/codec snapshot 入口
     wmt19/translation_seed.py    # WMT19 pair 展开为双向 teacher-translation seed
-    wmt19/moss_tts.py           # WMT19 MOSS-TTS waveform/text/codec 链式入口
-    wmt19/qwen_tts.py           # prepared Qwen speaker-grid 按 text 聚合读取
+    wmt19/qwen_tts.py            # prepared Qwen speaker-grid 按 text 聚合读取
   tokenizers/
     _codec_bpe_artifact.py       # BPE 训练默认值和 artifact 命名
     codec_bpe.py                 # tokenizer artifact 定位与加载
@@ -187,37 +189,28 @@ pair 展开为正反两个独立 sample，只保留 seed 文本和目标语言�
 label。展开后的 map-style 长度严格为原数据集两倍，适合 materializer 以独立 sample index
 持久化两个方向。
 
-双向合成结果由 `streaming_s2st` 资源读取。它使用独立默认 root，不应用 `moss_tts` 的旧
+双向合成结果由 `streaming_s2st` 资源读取。它使用独立默认 root，不应用历史 prepared-store
 selection；`base`、codec view 和训练 loader 都保持 `translation_seed` 的 `2N` 长度，不再次
 展开方向。LongCat 离线入口为 `python -m scripts.streaming_s2st.codec_view`。
 
-WMT19 TTS 的公开入口不暴露物理 profile。资源族挂在
-`zhuyin.datasets.wmt19` 下，公开调用顺序是 `resource.view(...).filter(...).load()`：
+新 WMT19 waveform/token 视图统一从原生 source-owned 资源派生，不再暴露脱离 source 的
+prepared MOSS-TTS dataset 入口：
 
 ```python
-from zhuyin.datasets.wmt19 import moss_tts, qwen_tts
+from zhuyin.datasets.wmt19 import WMT19
 
-moss_tts.waveform(root=None, split="train").filter("speech_translation_v1").load()
-moss_tts.text(root=None, split="train").filter("speech_translation_v1").load()
-moss_tts.codec(moss_tts.Codec.LONGCAT, root=None, split="train").filter("speech_translation_v1").load()
+source = WMT19(split="train")
+speech = source.filter(text_rule).synthesize("moss")
+tokens = speech.filter(speech_rule).tokenize("longcat")
+dataset = tokens.filter(token_rule).load(device="cuda:0")
 ```
 
-参数规则：
-
-- 显式 `root` 始终读取标准 store。
-- `root=None` 时，loader 根据当前 location 私有选择物理 source；Fudan 默认 source 读取标准 store。
-- 其他 location 不保留 dataset source 目录；需要启用时在具体 loader 内注册 source 实现并补齐测试。
-- 非默认 source location 临时读取已有标准 store 时，显式传 `root=...`。
-- `.filter(...)` 是统一过滤入口：`str` 为 offline revision 名，`callable` 为 online
-  predicate，序列按序组合。省略 `.filter(...)` 时使用当前 location 的默认规则（Fudan 为
-  已发布的 `speech_translation_v1`）；location 未配置规则时 warning 并点名该
-  location，然后读原始 store。显式 `.filter(None)` 只用于审计/构建完整 store。通用
-  online predicate 见 `zhuyin.datasets.online`。
-
-`root` 始终表示标准 WMT19 TTS 数据集根目录，其下包含 `base/`、`longcat/`、`dac/`、
-`stable-1x46656_400bps/` 等逻辑视图。Stable Codec 的目录名包含 posthoc
-quantizer preset；旧 `stable/` native-FSQ store 不在公开 loader 的兼容范围内。`root` 不表示
-具体 view 目录，也不覆盖 location 默认 source registry。
+`synthesize(root=...)` 的 `root` 表示 `wmt19/moss_tts` 资源族目录；waveform 与 tokenizer
+canonical store 是其下互不覆盖的 sibling view。过滤只绑定最终 selection，不改变完整 universe
+的合成、tokenization 或 provider identity。历史 `$STATIC_HOME/datasets/wmt19_tts/{base,longcat,...}`
+是另一套 prepared-store 布局和 payload 契约，只由 workspace 私有 adapter、历史
+`streaming_s2st` 兼容路径和 `scripts/wmt19_tts/` archival workflow 使用；新动态链不会搜索或
+fallback 到这些目录。
 
 Qwen TTS speaker-grid loader 读取已经按 flat cell 展开的物理 store，
 并返回 source × text × speaker 的逻辑对象；WMT19 source/target 是每个 source
@@ -263,13 +256,12 @@ artifact 名的转换属于 BPE 训练服务，不暴露给普通加载方。这
 
 跨资源资产检查使用 `AssetRegistry` 维护逻辑资产树：分支只表达 namespace，叶子才注册真实
 loader probe。观察入口只遍历树，不扫描函数名，也不进入 `zhuyin.env.context()` 修改当前环境。
-MOSS codec、Stable quantizer 和 Qwen codec 叶子直接从对应 loader 的枚举展开，因此新增枚举
-成员会自动进入对应分支：
+Qwen codec 叶子直接从公开 loader 的枚举展开；历史 WMT19 TTS prepared stores 若继续列入资产
+清单，只表达物理资产与 archival workflow 状态，不再生成公开 `moss_tts` 入口字符串：
 
 ```bash
 python -m scripts.assets.observe
 python -m scripts.assets.observe --level sample --only datasets/wmt19/qwen_tts/codec/longcat
-python -m scripts.assets.observe --level resolve --only datasets/wmt19/moss_tts/codec
 python -m scripts.assets.observe --strict
 ```
 
@@ -278,15 +270,18 @@ tokenizer metadata；`resolve` 只检查入口、路径解析及路径存在性�
 样本并只输出结构信息（字段、view、type、length，以及 tensor dtype、shape、device），不展开
 文本、音频或 tensor 内容。每个资产单独捕获并报告 `empty`、`missing`、`unsupported` 或
 `error`，所以一个入口失败不会阻断后续入口。
-MOSS-TTS 检查沿用 location 默认 filter，不通过 `.filter(None)` 把未发布 selection 隐藏成
-成功。`--strict` 会在完整 JSON 输出后，因任意资产未 ready 而返回非零状态。
+`--strict` 会在完整 JSON 输出后，因任意资产未 ready 而返回非零状态。新动态 MOSS/LongCat
+链的生命周期和性能检查使用 `scripts.wmt19_tts.dynamic_view`，不借历史 prepared-store probe
+冒充 source-owned 入口。
 
 Common Voice tokenizer 的覆盖度查询和完整物化统一通过
 `python -m scripts.common_voice.tokenizer_view status|finalize longcat`。脚本直接构造
 `CommonVoice(...).tokenize("longcat")`，不另设函数式 source 或 tokenizer 兼容入口。
 
-WMT19 TTS 的 prepare、codec、filter 和 BPE 规则放在 `scripts.wmt19_tts` 模块组中。`src`
-只提供稳定 loader、路径解析和对象契约，不承接数据构建、过滤、模型推理或报告写入规则。
+WMT19 TTS 的历史 prepare、codec、filter 和 BPE 规则放在 `scripts.wmt19_tts` 模块组中，并由
+workspace 私有 prepared-store adapter 共享物理布局和读取契约。它们用于存量资产维护与结果
+复现，不构成新的公开 dataset 入口。`src` 的公开边界只提供稳定逻辑对象、路径解析和对象契约，
+不承接数据构建、过滤、模型推理或报告写入规则。
 
 脚本层可以依赖 `anydataset` 和 `anytrain` 的公开接口，也可以依赖 `src` 的公开入口来拿到
 具体逻辑对象。脚本目录尽量与 `src/zhuyin/datasets/` 的资源族对称：WMT19 TTS 相关

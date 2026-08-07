@@ -24,7 +24,7 @@ from anydataset.types import (
 )
 
 from zhuyin import env
-from zhuyin.datasets.wmt19 import moss_tts as module
+from zhuyin.datasets.wmt19 import _wmt19_tts_store as module
 
 
 class BuiltDataset:
