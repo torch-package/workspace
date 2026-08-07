@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from zhuyin import audio_tokenizers
 from zhuyin.tokenizers import codec_bpe
 from zhuyin.tokenizers._codec_bpe_artifact import (
     CONFIGS,
@@ -74,6 +75,28 @@ def test_registered_bpe_configs_cover_the_prepared_vocab_sizes() -> None:
         "vocab_10k_minfreq_0_maxlen_none_codes_8192",
         "vocab_1k_minfreq_0_maxlen_none_codes_8192",
     )
+
+
+def test_public_audio_tokenizer_bpe_loads_the_named_parameter_artifact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loaded: list[Path] = []
+    tokenizer = object()
+    monkeypatch.setattr(
+        codec_bpe,
+        "codec_bpe",
+        lambda path: loaded.append(Path(path)) or tokenizer,
+    )
+
+    result = audio_tokenizers.bpe("longcat", vocab_size=10_000, root="/cache")
+
+    assert result is tokenizer
+    assert loaded == [Path("/cache/longcat/vocab_10k_minfreq_0_maxlen_none_codes_8192")]
+
+
+def test_public_audio_tokenizer_bpe_rejects_unknown_codec() -> None:
+    with pytest.raises(ValueError, match="available codecs: longcat"):
+        audio_tokenizers.bpe("unknown")
 
 
 def test_longcat_bpe_path_respects_explicit_root_and_artifact() -> None:

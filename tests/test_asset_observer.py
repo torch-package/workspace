@@ -58,6 +58,47 @@ def test_asset_registry_is_complete_and_stable() -> None:
     assert tuple(asset.name for asset in observer._ASSETS.select("audio_tokenizers")) == tuple(
         f"audio_tokenizers/longcat/bpe/{config.name}" for config in CONFIGS
     )
+    assert {
+        asset.probe.entry for asset in observer._ASSETS.select("audio_tokenizers")
+    } == {'zhuyin.audio_tokenizers.bpe("longcat")'}
+
+
+def test_codec_bpe_probe_loads_through_public_audio_tokenizer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from zhuyin import audio_tokenizers
+    from zhuyin.tokenizers._codec_bpe_artifact import CodecBPEConfig
+
+    calls: list[tuple[str, dict[str, object]]] = []
+    tokenizer = object()
+
+    def load(codec: str, **parameters: object) -> object:
+        calls.append((codec, parameters))
+        return tokenizer
+
+    monkeypatch.setattr(audio_tokenizers, "bpe", load)
+    config = CodecBPEConfig(
+        vocab_size=8192,
+        min_frequency=2,
+        max_token_length=32,
+        sample_limit=1000,
+    )
+
+    result = observer._load_codec_bpe("train", config=config)
+
+    assert result is tokenizer
+    assert calls == [
+        (
+            "longcat",
+            {
+                "vocab_size": 8192,
+                "min_frequency": 2,
+                "max_token_length": 32,
+                "codebook_sizes": (8192,),
+                "sample_limit": 1000,
+            },
+        )
+    ]
 
 
 def test_asset_registry_walks_namespaces_in_stable_dfs_order() -> None:

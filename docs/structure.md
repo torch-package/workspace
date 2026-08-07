@@ -8,6 +8,7 @@
 ```text
 src/zhuyin/
   env.py                         # 机器 profile、workspace root 和临时环境上下文
+  audio_tokenizers.py            # 已发布 audio tokenizer artifact 的公共加载入口
   _locations/
     fudan.py                     # 复旦机器默认 homes 和 marker
     hz.py                        # 杭州 no-implement 占位；启用时单独补 profile 和测试
@@ -213,29 +214,31 @@ waveform 和 codec view 返回相同 grid 类型，差异只在可读取的 `Aud
 
 ### Tokenizer Artifacts
 
-artifact 定位和对象加载分成两个明确入口：
+普通调用方只通过顶层公共入口选择 codec 和 BPE 参数：
 
 ```python
-codec_bpe_path(*, root=None, artifact=DEFAULT_ARTIFACT) -> Path
-codec_bpe(path) -> CodecBPE
+from zhuyin import audio_tokenizers
+
+tokenizer = audio_tokenizers.bpe("longcat")
 ```
 
-`codec_bpe_path()` 的 root 按以下顺序解析：
+`audio_tokenizers.bpe()` 的默认参数选择已发布的 `100k` LongCat BPE；`vocab_size`、
+`min_frequency`、`max_token_length`、`codebook_sizes` 和 `sample_limit` 可以显式选择其他
+已物化配置。它内部通过 `codec_bpe_path()` 定位 artifact，再由 `codec_bpe(path)` 加载对象。
+底层 root 按以下顺序解析：
 
 1. 显式 `root`。
 2. `$BPE_CACHE_DIR`。
 3. `static_home() / "bpe"`。
 
-`codec_bpe()` 只加载调用方给出的准确 artifact 路径，不再次解释训练参数或环境变量。
-`artifact` 是 artifact root 下的稳定相对路径。vocab size、codebook size 和 trainer 参数到
-artifact 名的转换属于 BPE 训练服务，不暴露给普通加载方。这样训练配置和对象加载不会形成
-两套重叠参数入口。
+`codec_bpe()` 只加载公共入口解析出的准确 artifact 路径，不再次解释参数或环境变量；
+`codec_bpe_path()` 和 artifact 命名属于内部实现，不作为普通调用方入口。
 
 资产树把 tokenizer 的模态和配置分层表达为
 `audio_tokenizers/longcat/bpe/<parameter-name>`。`bpe` 可以注册多个
 `CodecBPEConfig`；最后一级仅由 vocab、frequency、token length、codebook 和 sample limit
-参数生成。目前发布的 vocab 配置包括 `100k`、`10k` 和 `1k`，所有配置仍共用同一个
-`codec_bpe(path)` 加载入口。
+参数生成。目前发布的 vocab 配置包括 `100k`、`10k` 和 `1k`，所有配置共用
+`zhuyin.audio_tokenizers.bpe("longcat")` 入口。
 
 ## Script Workflows
 

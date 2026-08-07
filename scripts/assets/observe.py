@@ -825,7 +825,7 @@ def _preview_qwen(selection: Selection, *, codec: str | None) -> dict[str, objec
 
 def _codec_bpe_probe(config: CodecBPEConfig) -> AssetProbe:
     return AssetProbe(
-        "zhuyin.tokenizers.codec_bpe.codec_bpe",
+        f'zhuyin.audio_tokenizers.bpe("{config.codec_name}")',
         partial(_resolve_codec_bpe, config=config),
         partial(_load_codec_bpe, config=config),
         _inspect_codec_bpe,
@@ -858,9 +858,16 @@ def _resolve_codec_bpe(split: str, *, config: CodecBPEConfig) -> dict[str, objec
 
 def _load_codec_bpe(split: str, *, config: CodecBPEConfig) -> object:
     del split
-    from zhuyin.tokenizers.codec_bpe import codec_bpe, codec_bpe_path
+    from zhuyin import audio_tokenizers
 
-    return codec_bpe(codec_bpe_path(artifact=config.path))
+    return audio_tokenizers.bpe(
+        config.codec_name,
+        vocab_size=config.vocab_size,
+        min_frequency=config.min_frequency,
+        max_token_length=config.max_token_length,
+        codebook_sizes=config.codebook_sizes,
+        sample_limit=config.sample_limit,
+    )
 
 
 def _inspect_codec_bpe(tokenizer: object) -> dict[str, object]:
