@@ -234,7 +234,7 @@ def test_moss_provider_factory_loads_backend_only_when_called(
     assert kwargs["codec_model"] == str(tmp_path / "codec")
     assert kwargs["cache_dir"] == str(tmp_path / "cache")
     assert kwargs["device"] == "cuda:3"
-    assert kwargs["revision"] == DEFAULT_MODEL_REVISION
+    assert kwargs["revision"] is None
     assert kwargs["dtype"] == "auto"
     assert kwargs["attn_implementation"] == "sdpa"
     assert kwargs["reference_role"] is None
@@ -289,7 +289,7 @@ def test_moss_provider_factory_resolves_remote_artifacts_to_pinned_snapshots(
         "local_files_only": True,
     }
     assert calls[2]["codec_model"] == str(codec_snapshot)
-    assert calls[2]["revision"] == DEFAULT_MODEL_REVISION
+    assert calls[2]["revision"] is None
 
 
 def test_moss_schema_helpers_cover_both_roles() -> None:

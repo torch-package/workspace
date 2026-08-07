@@ -185,7 +185,10 @@ class MossProviderFactory:
         }
         if self.cache_dir is not None:
             load_options["cache_dir"] = str(Path(self.cache_dir).expanduser())
-        load_options["revision"] = self.revision
+        # The snapshot path already binds the revision. MOSS's custom processor
+        # forwards a non-None revision into ProcessorMixin, which Transformers 5
+        # rejects as an unexpected constructor argument.
+        load_options["revision"] = None
         if self.dtype is not None:
             load_options["dtype"] = self.dtype
         if self.attn_implementation is not None:
