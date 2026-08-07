@@ -60,8 +60,10 @@ class MossProviderFactory:
     artifact identities. Optional ``*_path`` values may point at
     location-specific snapshots without changing provider identity; callers are
     responsible for ensuring those snapshots contain the declared artifacts.
-    Without ``codec_model_path``, provider construction resolves the codec repo
-    to its pinned snapshot before handing it to AnyTrain.
+    Without explicit ``*_path`` values, provider construction resolves both
+    repos to their pinned snapshots before handing them to AnyTrain. MOSS's
+    remote processor requires a concrete model directory after its custom code
+    is loaded, so passing the logical model id through is not sufficient.
     """
 
     reference_seconds: float | None = None
@@ -173,8 +175,10 @@ class MossProviderFactory:
             **{name: value for name, value in option_values.items() if value is not None}
         )
         runtime_kwargs = None if self.do_sample is None else {"do_sample": self.do_sample}
+        model_source = self._model_source()
+        codec_source = self._codec_source()
         load_options: dict[str, Any] = {
-            "codec_model": self._codec_source(),
+            "codec_model": codec_source,
             "device": device,
             "local_files_only": self.local_files_only,
             "trust_remote_code": self.trust_remote_code,
@@ -187,7 +191,7 @@ class MossProviderFactory:
         if self.attn_implementation is not None:
             load_options["attn_implementation"] = self.attn_implementation
         provider = MossTTSProvider(
-            _source(self.model, self.model_path),
+            model_source,
             options=options,
             reference_role=None,
             runtime_kwargs=runtime_kwargs,
@@ -198,18 +202,26 @@ class MossProviderFactory:
             reference_seconds=self.reference_seconds,
         )
 
+    def _model_source(self) -> str:
+        if self.model_path is not None:
+            return str(Path(self.model_path).expanduser())
+        return self._snapshot_source(self.model, self.revision)
+
     def _codec_source(self) -> str:
         if self.codec_model_path is not None:
             return str(Path(self.codec_model_path).expanduser())
+        return self._snapshot_source(self.codec_model, self.codec_revision)
+
+    def _snapshot_source(self, repo_id: str, revision: str) -> str:
         try:
             from huggingface_hub import snapshot_download
         except ImportError as exc:
             raise ImportError(
-                "Resolving the pinned MOSS audio-tokenizer snapshot requires `huggingface-hub`."
+                "Resolving pinned MOSS snapshots requires `huggingface-hub`."
             ) from exc
         return snapshot_download(
-            repo_id=self.codec_model,
-            revision=self.codec_revision,
+            repo_id=repo_id,
+            revision=revision,
             cache_dir=(None if self.cache_dir is None else str(Path(self.cache_dir).expanduser())),
             local_files_only=self.local_files_only,
         )
@@ -360,12 +372,6 @@ def _waveform(item: AudioItem) -> tuple[Any, int]:
     if sample_rate <= 0:
         raise ValueError("MOSS waveform sample rate must be positive.")
     return waveform, sample_rate
-
-
-def _source(logical: str, physical: str | PathLike[str] | None) -> str:
-    if physical is None:
-        return logical
-    return str(Path(physical).expanduser())
 
 
 def _non_empty(name: str, value: str) -> None:

@@ -243,7 +243,7 @@ def test_moss_provider_factory_loads_backend_only_when_called(
     assert kwargs["options"].max_new_tokens == 128
 
 
-def test_moss_provider_factory_resolves_remote_codec_to_pinned_snapshot(
+def test_moss_provider_factory_resolves_remote_artifacts_to_pinned_snapshots(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -251,7 +251,8 @@ def test_moss_provider_factory_resolves_remote_codec_to_pinned_snapshot(
     import huggingface_hub
 
     calls: list[dict[str, Any]] = []
-    resolved = tmp_path / "codec-snapshot"
+    model_snapshot = tmp_path / "model-snapshot"
+    codec_snapshot = tmp_path / "codec-snapshot"
 
     class FakeMossTTSProvider:
         def __init__(self, _model: str, **kwargs: Any) -> None:
@@ -265,7 +266,8 @@ def test_moss_provider_factory_resolves_remote_codec_to_pinned_snapshot(
     monkeypatch.setattr(
         huggingface_hub,
         "snapshot_download",
-        lambda **kwargs: calls.append(kwargs) or str(resolved),
+        lambda **kwargs: calls.append(kwargs)
+        or str(model_snapshot if kwargs["repo_id"] == DEFAULT_MODEL else codec_snapshot),
     )
     factory = MossProviderFactory(
         cache_dir=tmp_path / "cache",
@@ -275,13 +277,19 @@ def test_moss_provider_factory_resolves_remote_codec_to_pinned_snapshot(
     factory("cpu")
 
     assert calls[0] == {
+        "repo_id": DEFAULT_MODEL,
+        "revision": DEFAULT_MODEL_REVISION,
+        "cache_dir": str(tmp_path / "cache"),
+        "local_files_only": True,
+    }
+    assert calls[1] == {
         "repo_id": DEFAULT_CODEC_MODEL,
         "revision": DEFAULT_CODEC_REVISION,
         "cache_dir": str(tmp_path / "cache"),
         "local_files_only": True,
     }
-    assert calls[1]["codec_model"] == str(resolved)
-    assert calls[1]["revision"] == DEFAULT_MODEL_REVISION
+    assert calls[2]["codec_model"] == str(codec_snapshot)
+    assert calls[2]["revision"] == DEFAULT_MODEL_REVISION
 
 
 def test_moss_schema_helpers_cover_both_roles() -> None:
