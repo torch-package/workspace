@@ -226,6 +226,12 @@ codec_bpe(path) -> CodecBPE
 artifact 名的转换属于 BPE 训练服务，不暴露给普通加载方。这样训练配置和对象加载不会形成
 两套重叠参数入口。
 
+资产树把 tokenizer 的模态和配置分层表达为
+`audio_tokenizers/longcat/bpe/<parameter-name>`。`bpe` 可以注册多个
+`CodecBPEConfig`；最后一级仅由 vocab、frequency、token length、codebook 和 sample limit
+参数生成。目前发布的 vocab 配置包括 `100k`、`10k` 和 `1k`，所有配置仍共用同一个
+`codec_bpe(path)` 加载入口。
+
 ## Script Workflows
 
 ### Asset Observer
@@ -238,6 +244,7 @@ artifact 名的转换属于 BPE 训练服务，不暴露给普通加载方。这
 ```bash
 python -m scripts.assets.observe
 python -m scripts.assets.observe --level sample --only datasets/wmt19/qwen_tts/longcat
+python -m scripts.assets.observe --only audio_tokenizers/longcat/bpe
 python -m scripts.assets.observe --strict
 ```
 

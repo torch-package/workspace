@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_CODEC_NAME = "longcat"
@@ -9,6 +10,38 @@ DEFAULT_VOCAB_SIZE = 100_000
 DEFAULT_MIN_FREQUENCY = 0
 DEFAULT_MAX_TOKEN_LENGTH = None
 DEFAULT_CODEBOOK_SIZES = (8192,)
+
+
+@dataclass(frozen=True)
+class CodecBPEConfig:
+    """Parameters that identify one prepared CodecBPE artifact."""
+
+    codec_name: str = DEFAULT_CODEC_NAME
+    vocab_size: int = DEFAULT_VOCAB_SIZE
+    min_frequency: int = DEFAULT_MIN_FREQUENCY
+    max_token_length: int | None = DEFAULT_MAX_TOKEN_LENGTH
+    codebook_sizes: tuple[int, ...] = DEFAULT_CODEBOOK_SIZES
+    sample_limit: int | None = None
+
+    @property
+    def name(self) -> str:
+        """Return the parameter-only leaf name used in logical asset trees."""
+
+        name = artifact_name(
+            vocab_size=self.vocab_size,
+            min_frequency=self.min_frequency,
+            max_token_length=self.max_token_length,
+            codebook_sizes=self.codebook_sizes,
+        )
+        if self.sample_limit is None:
+            return name
+        return f"{name}_samples_{self.sample_limit}"
+
+    @property
+    def path(self) -> Path:
+        """Return the artifact path relative to the configured BPE root."""
+
+        return Path(self.codec_name) / self.name
 
 
 def artifact_name(
@@ -37,15 +70,20 @@ def artifact_path(
 ) -> Path:
     """Return the artifact path relative to the BPE root."""
 
-    path = Path(codec_name) / artifact_name(
+    config = CodecBPEConfig(
+        codec_name=codec_name,
         vocab_size=vocab_size,
         min_frequency=min_frequency,
         max_token_length=max_token_length,
         codebook_sizes=codebook_sizes,
+        sample_limit=sample_limit,
     )
-    if sample_limit is None:
-        return path
-    return path.with_name(f"{path.name}_samples_{sample_limit}")
+    return config.path
 
 
-DEFAULT_ARTIFACT = artifact_path()
+DEFAULT_CONFIG = CodecBPEConfig()
+CONFIGS = tuple(
+    CodecBPEConfig(vocab_size=vocab_size)
+    for vocab_size in (DEFAULT_VOCAB_SIZE, 10_000, 1_000)
+)
+DEFAULT_ARTIFACT = DEFAULT_CONFIG.path

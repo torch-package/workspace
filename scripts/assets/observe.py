@@ -20,6 +20,9 @@ from functools import partial
 from pathlib import Path
 from typing import NamedTuple, Protocol, cast
 
+from zhuyin.tokenizers.codec_bpe import CONFIGS as CODEC_BPE_CONFIGS
+from zhuyin.tokenizers.codec_bpe import CodecBPEConfig
+
 _LEVELS = ("resolve", "open", "sample")
 _MAX_SUMMARY_ITEMS = 12
 
@@ -545,14 +548,31 @@ def _sample_qwen(grid: object, sample_index: int, *, codec: str | None) -> objec
     ).load(view=expected_view)
 
 
-def _resolve_codec_bpe(split: str) -> dict[str, object]:
+def _codec_bpe_probe(config: CodecBPEConfig) -> AssetProbe:
+    return AssetProbe(
+        "zhuyin.tokenizers.codec_bpe.codec_bpe",
+        partial(_resolve_codec_bpe, config=config),
+        partial(_load_codec_bpe, config=config),
+        _inspect_codec_bpe,
+        None,
+    )
+
+
+def _resolve_codec_bpe(split: str, *, config: CodecBPEConfig) -> dict[str, object]:
     del split
     from zhuyin.tokenizers.codec_bpe import codec_bpe_path
 
-    path = codec_bpe_path()
+    path = codec_bpe_path(artifact=config.path)
     state = path / "codec_bpe.json"
     result = {
         "kind": "tokenizer",
+        "parameters": {
+            "vocab_size": config.vocab_size,
+            "min_frequency": config.min_frequency,
+            "max_token_length": config.max_token_length,
+            "codebook_sizes": list(config.codebook_sizes),
+            "sample_limit": config.sample_limit,
+        },
         "artifact_file": str(state),
         **_path_info(path),
     }
@@ -561,11 +581,11 @@ def _resolve_codec_bpe(split: str) -> dict[str, object]:
     return result
 
 
-def _load_codec_bpe(split: str) -> object:
+def _load_codec_bpe(split: str, *, config: CodecBPEConfig) -> object:
     del split
     from zhuyin.tokenizers.codec_bpe import codec_bpe, codec_bpe_path
 
-    return codec_bpe(codec_bpe_path())
+    return codec_bpe(codec_bpe_path(artifact=config.path))
 
 
 def _inspect_codec_bpe(tokenizer: object) -> dict[str, object]:
@@ -784,16 +804,9 @@ def _register_assets() -> None:
     for codec in qwen_tts.Codec:
         qwen.asset(codec.value, _qwen_probe(codec.value))
 
-    _ASSETS.group("tokenizers").group("codec_bpe").asset(
-        "longcat",
-        AssetProbe(
-            "zhuyin.tokenizers.codec_bpe.codec_bpe",
-            _resolve_codec_bpe,
-            _load_codec_bpe,
-            _inspect_codec_bpe,
-            None,
-        ),
-    )
+    bpe = _ASSETS.group("audio_tokenizers").group("longcat").group("bpe")
+    for config in CODEC_BPE_CONFIGS:
+        bpe.asset(config.name, _codec_bpe_probe(config))
 
 
 _register_assets()

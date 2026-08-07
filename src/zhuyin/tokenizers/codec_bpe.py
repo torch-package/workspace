@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 from zhuyin.env import static_home
 
-from ._codec_bpe_artifact import DEFAULT_ARTIFACT
+from ._codec_bpe_artifact import CONFIGS, DEFAULT_ARTIFACT, CodecBPEConfig
 
 if TYPE_CHECKING:
     from anytrain.audio.bpe import CodecBPE
@@ -53,3 +53,6 @@ def _root(root: str | PathLike[str] | None) -> Path:
     if not value:
         raise ValueError(f"{BPE_CACHE_DIR_ENV} must not be empty.")
     return Path(value).expanduser()
+
+
+__all__ = ["CONFIGS", "CodecBPEConfig", "codec_bpe", "codec_bpe_path"]

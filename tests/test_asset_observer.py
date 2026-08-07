@@ -29,6 +29,7 @@ def _probe(entry: str = "asset") -> observer.AssetProbe:
 
 def test_asset_registry_is_complete_and_stable() -> None:
     from zhuyin.datasets.wmt19 import qwen_tts
+    from zhuyin.tokenizers._codec_bpe_artifact import CONFIGS
 
     assets = observer._ASSETS.assets()
     names = tuple(asset.name for asset in assets)
@@ -38,12 +39,12 @@ def test_asset_registry_is_complete_and_stable() -> None:
         "datasets/common_voice",
         "datasets/wmt19/qwen_tts",
         *qwen_views,
-        "tokenizers/codec_bpe/longcat",
+        *(f"audio_tokenizers/longcat/bpe/{config.name}" for config in CONFIGS),
     )
     assert len(names) == len(set(names))
     assert len(observer._ASSETS.select("datasets")) == 1 + 1 + len(qwen_tts.Codec)
-    assert tuple(asset.name for asset in observer._ASSETS.select("tokenizers")) == (
-        "tokenizers/codec_bpe/longcat",
+    assert tuple(asset.name for asset in observer._ASSETS.select("audio_tokenizers")) == tuple(
+        f"audio_tokenizers/longcat/bpe/{config.name}" for config in CONFIGS
     )
 
 
@@ -408,6 +409,8 @@ def test_cli_prints_complete_json_before_strict_exit(
 
 
 def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from zhuyin.tokenizers._codec_bpe_artifact import DEFAULT_CONFIG
+
     monkeypatch.setenv("LOCATION", "fudan")
     monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
     monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
@@ -415,7 +418,7 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
     report = observer.observe(
         selectors=(
             "datasets/wmt19/qwen_tts/longcat",
-            "tokenizers/codec_bpe/longcat",
+            f"audio_tokenizers/longcat/bpe/{DEFAULT_CONFIG.name}",
         ),
         level="resolve",
     )
@@ -425,6 +428,14 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
     assert assets["datasets/wmt19/qwen_tts/longcat"]["path"] == str(
         tmp_path / "static/datasets/wmt19_qwen_tts_speaker_grid_longcat/train_0_10000"
     )
-    assert assets["tokenizers/codec_bpe/longcat"]["path"] == str(
+    tokenizer = assets[f"audio_tokenizers/longcat/bpe/{DEFAULT_CONFIG.name}"]
+    assert tokenizer["path"] == str(
         tmp_path / "static/bpe/longcat/vocab_100k_minfreq_0_maxlen_none_codes_8192"
     )
+    assert tokenizer["parameters"] == {
+        "vocab_size": 100_000,
+        "min_frequency": 0,
+        "max_token_length": None,
+        "codebook_sizes": [8192],
+        "sample_limit": None,
+    }

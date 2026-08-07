@@ -5,7 +5,12 @@ from pathlib import Path
 import pytest
 
 from zhuyin.tokenizers import codec_bpe
-from zhuyin.tokenizers._codec_bpe_artifact import artifact_name, artifact_path
+from zhuyin.tokenizers._codec_bpe_artifact import (
+    CONFIGS,
+    CodecBPEConfig,
+    artifact_name,
+    artifact_path,
+)
 
 
 def test_longcat_bpe_path_uses_static_bpe_root(monkeypatch) -> None:
@@ -45,6 +50,29 @@ def test_artifact_name_includes_non_default_bpe_trainer_params() -> None:
             codebook_sizes=(8192,),
         )
         == "vocab_8192_minfreq_2_maxlen_32_codes_8192"
+    )
+
+
+def test_bpe_config_exposes_parameter_leaf_and_relative_artifact_path() -> None:
+    config = CodecBPEConfig(
+        vocab_size=8192,
+        min_frequency=2,
+        max_token_length=32,
+        sample_limit=1000,
+    )
+
+    assert config.name == "vocab_8192_minfreq_2_maxlen_32_codes_8192_samples_1000"
+    assert config.path == Path(
+        "longcat/vocab_8192_minfreq_2_maxlen_32_codes_8192_samples_1000"
+    )
+
+
+def test_registered_bpe_configs_cover_the_prepared_vocab_sizes() -> None:
+    assert tuple(config.vocab_size for config in CONFIGS) == (100_000, 10_000, 1_000)
+    assert tuple(config.name for config in CONFIGS) == (
+        "vocab_100k_minfreq_0_maxlen_none_codes_8192",
+        "vocab_10k_minfreq_0_maxlen_none_codes_8192",
+        "vocab_1k_minfreq_0_maxlen_none_codes_8192",
     )
 
 
