@@ -23,6 +23,21 @@ class CodecBPEConfig:
     codebook_sizes: tuple[int, ...] = DEFAULT_CODEBOOK_SIZES
     sample_limit: int | None = None
 
+    def __post_init__(self) -> None:
+        _path_segment("codec_name", self.codec_name)
+        _integer("vocab_size", self.vocab_size, minimum=1)
+        _integer("min_frequency", self.min_frequency, minimum=0)
+        if self.max_token_length is not None:
+            _integer("max_token_length", self.max_token_length, minimum=1)
+        if not isinstance(self.codebook_sizes, tuple):
+            raise TypeError("codebook_sizes must be a tuple of positive integers.")
+        if not self.codebook_sizes:
+            raise ValueError("codebook_sizes must not be empty.")
+        for size in self.codebook_sizes:
+            _integer("codebook_sizes item", size, minimum=1)
+        if self.sample_limit is not None:
+            _integer("sample_limit", self.sample_limit, minimum=1)
+
     @property
     def name(self) -> str:
         """Return the parameter-only leaf name used in logical asset trees."""
@@ -79,6 +94,20 @@ def artifact_path(
         sample_limit=sample_limit,
     )
     return config.path
+
+
+def _path_segment(name: str, value: object) -> None:
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string.")
+    if not value or value in {".", ".."} or "/" in value or "\\" in value or "\0" in value:
+        raise ValueError(f"{name} must be one non-empty path segment.")
+
+
+def _integer(name: str, value: object, *, minimum: int) -> None:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise TypeError(f"{name} must be an integer.")
+    if value < minimum:
+        raise ValueError(f"{name} must be at least {minimum}.")
 
 
 DEFAULT_CONFIG = CodecBPEConfig()

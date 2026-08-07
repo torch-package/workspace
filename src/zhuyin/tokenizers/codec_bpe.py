@@ -30,8 +30,8 @@ def codec_bpe_path(
     """Resolve one prepared codec BPE artifact path."""
 
     relative = Path(artifact)
-    if relative.is_absolute():
-        raise ValueError("artifact must be relative to the BPE root.")
+    if relative == Path(".") or relative.is_absolute() or ".." in relative.parts:
+        raise ValueError("artifact must be a non-empty relative path within the BPE root.")
     return _root(root) / relative
 
 

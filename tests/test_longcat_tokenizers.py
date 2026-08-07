@@ -99,6 +99,31 @@ def test_public_audio_tokenizer_bpe_rejects_unknown_codec() -> None:
         audio_tokenizers.bpe("unknown")
 
 
+@pytest.mark.parametrize("codec_name", ("", ".", "..", "longcat/escape", "longcat\\escape"))
+def test_bpe_config_rejects_unsafe_codec_path_segment(codec_name: str) -> None:
+    with pytest.raises(ValueError, match="path segment"):
+        CodecBPEConfig(codec_name=codec_name)
+
+
+@pytest.mark.parametrize(
+    ("parameters", "message"),
+    (
+        ({"vocab_size": 0}, "vocab_size"),
+        ({"min_frequency": -1}, "min_frequency"),
+        ({"max_token_length": 0}, "max_token_length"),
+        ({"codebook_sizes": ()}, "codebook_sizes"),
+        ({"codebook_sizes": (8192, 0)}, "codebook_sizes item"),
+        ({"sample_limit": 0}, "sample_limit"),
+    ),
+)
+def test_bpe_config_rejects_invalid_parameters(
+    parameters: dict[str, object],
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        CodecBPEConfig(**parameters)  # type: ignore[arg-type]
+
+
 def test_longcat_bpe_path_respects_explicit_root_and_artifact() -> None:
     artifact = artifact_path(
         vocab_size=8192,
@@ -114,3 +139,8 @@ def test_longcat_bpe_path_respects_explicit_root_and_artifact() -> None:
 def test_longcat_bpe_path_rejects_absolute_artifact() -> None:
     with pytest.raises(ValueError, match="relative"):
         codec_bpe.codec_bpe_path(root="/cache", artifact="/artifact")
+
+
+def test_longcat_bpe_path_rejects_parent_traversal() -> None:
+    with pytest.raises(ValueError, match="within the BPE root"):
+        codec_bpe.codec_bpe_path(root="/cache", artifact="longcat/../../artifact")

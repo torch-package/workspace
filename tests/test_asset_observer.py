@@ -101,6 +101,39 @@ def test_codec_bpe_probe_loads_through_public_audio_tokenizer(
     ]
 
 
+def test_codec_bpe_probe_resolves_through_shared_audio_tokenizer_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import zhuyin._audio_tokenizers as audio_tokenizer_binding
+    from zhuyin.tokenizers._codec_bpe_artifact import CodecBPEConfig
+
+    calls: list[tuple[str, dict[str, object]]] = []
+    path = Path("/cache/longcat/bpe")
+
+    def resolve(codec: str, **parameters: object) -> Path:
+        calls.append((codec, parameters))
+        return path
+
+    monkeypatch.setattr(audio_tokenizer_binding, "bpe_path", resolve)
+    config = CodecBPEConfig(vocab_size=10_000)
+
+    result = observer._resolve_codec_bpe("train", config=config)
+
+    assert result["path"] == str(path)
+    assert calls == [
+        (
+            "longcat",
+            {
+                "vocab_size": 10_000,
+                "min_frequency": 0,
+                "max_token_length": None,
+                "codebook_sizes": (8192,),
+                "sample_limit": None,
+            },
+        )
+    ]
+
+
 def test_asset_registry_walks_namespaces_in_stable_dfs_order() -> None:
     registry = observer.AssetRegistry()
     datasets = registry.group("datasets")

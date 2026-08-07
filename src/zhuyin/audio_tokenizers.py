@@ -5,20 +5,17 @@ from __future__ import annotations
 from os import PathLike
 from typing import TYPE_CHECKING
 
+from . import _audio_tokenizers
 from .tokenizers import codec_bpe as _codec_bpe
 from .tokenizers._codec_bpe_artifact import (
-    CONFIGS,
     DEFAULT_CODEBOOK_SIZES,
     DEFAULT_MAX_TOKEN_LENGTH,
     DEFAULT_MIN_FREQUENCY,
     DEFAULT_VOCAB_SIZE,
-    CodecBPEConfig,
 )
 
 if TYPE_CHECKING:
     from anytrain.audio.bpe import CodecBPE
-
-_CODECS = frozenset(config.codec_name for config in CONFIGS)
 
 
 def bpe(
@@ -33,23 +30,15 @@ def bpe(
 ) -> CodecBPE:
     """Load one prepared BPE artifact for a named audio tokenizer codec."""
 
-    if not isinstance(codec, str):
-        raise TypeError("Audio tokenizer codec must be a string.")
-    if codec not in _CODECS:
-        available = ", ".join(sorted(_CODECS))
-        raise ValueError(
-            f"Unsupported audio tokenizer codec {codec!r}; available codecs: {available}."
-        )
-
-    config = CodecBPEConfig(
-        codec_name=codec,
+    path = _audio_tokenizers.bpe_path(
+        codec,
         vocab_size=vocab_size,
         min_frequency=min_frequency,
         max_token_length=max_token_length,
         codebook_sizes=codebook_sizes,
         sample_limit=sample_limit,
+        root=root,
     )
-    path = _codec_bpe.codec_bpe_path(root=root, artifact=config.path)
     return _codec_bpe.codec_bpe(path)
 
 

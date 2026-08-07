@@ -9,6 +9,7 @@
 src/zhuyin/
   env.py                         # 机器 profile、workspace root 和临时环境上下文
   audio_tokenizers.py            # 已发布 audio tokenizer artifact 的公共加载入口
+  _audio_tokenizers.py           # 公共 loader 与 observer 共用的无加载路径解析
   _locations/
     fudan.py                     # 复旦机器默认 homes 和 marker
     hz.py                        # 杭州 no-implement 占位；启用时单独补 profile 和测试
