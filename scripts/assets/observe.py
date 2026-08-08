@@ -32,7 +32,7 @@ _MAX_SUMMARY_ITEMS = 12
 _MAX_AUDIO_SECONDS = 15.0
 _MAX_AUDIO_BYTES = 5 * 1024 * 1024
 _COMMON_VOICE_SPLITS = ("train", "dev", "test", "validated", "invalidated", "other")
-_WMT19_SPLITS = ("train", "validation", "test")
+_WMT19_SPLITS = ("train[:64]", "train", "validation", "test")
 
 Resolver = Callable[[str], dict[str, object]]
 Loader = Callable[[str], object]

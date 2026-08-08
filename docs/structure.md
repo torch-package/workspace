@@ -287,7 +287,8 @@ schema version 1 的 preview report 包含 `asset`、`entry`、`status`、`phase
 key/value 选择；required selection 未齐时 `preview` 是 `null`，不会读取样本。完整选择只读取
 一个 sample：音频返回带上限的 base64 WAV `media` 和扁平 `fields`；结构视图只返回精确 key
 path、type，以及 tensor 的 shape、dtype 和 device。Common Voice 按 language、split、sample index
-选择并解码 `AudioView.FILE`；原生 WMT19 按 split、sample index 展示 source/target 文本 pair，
+选择并解码 `AudioView.FILE`；原生 WMT19 默认使用有界的 `train[:64]`，并按 split、sample index
+展示 source/target 文本 pair，
 不运行任何 filter；Qwen-TTS 按 split、source index、text role、speaker 选择原始 grid cell。
 LongCat 保留 `semantic`、`acoustic` 的各自 shape，BiCodec 保留 `semantic`、`global`。
 普通 `observe()` 从不调用 browser，也从不包含 WAV bytes 或其他样本 payload；它只带有

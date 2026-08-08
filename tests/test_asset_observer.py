@@ -759,6 +759,10 @@ def test_wmt19_browser_accepts_snapshot_split_and_previews_text_roles(
 
     monkeypatch.setattr(observer, "_load_wmt19", load)
 
+    default_descriptor = observer._describe_wmt19({})
+    default_split = cast(list[dict[str, Any]], default_descriptor["selectors"])[0]
+    assert default_split["options"][0]["value"] == "train[:64]"
+
     descriptor = observer._describe_wmt19({"split": "train[:64]"})
     split = cast(list[dict[str, Any]], descriptor["selectors"])[0]
     assert [option["value"] for option in split["options"]] == [
