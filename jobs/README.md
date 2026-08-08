@@ -92,7 +92,7 @@ choosing a production ratio:
 S2ST_FACTORY_OPTIONS_JSON='{"batch_size":16}' \
 S2ST_NUM_WORKERS=2 \
 CUDA_VISIBLE_DEVICES=0 jobs/s2st/producer.sh translation
-S2ST_FACTORY_OPTIONS_JSON='{"max_new_tokens":96,"temperature":0.7}' \
+S2ST_FACTORY_OPTIONS_JSON='{"batch_size":128,"max_new_tokens":96,"temperature":0.7}' \
 S2ST_NUM_WORKERS=2 \
 CUDA_VISIBLE_DEVICES=1,2,3 jobs/s2st/producer.sh tts
 ```
@@ -100,9 +100,12 @@ CUDA_VISIBLE_DEVICES=1,2,3 jobs/s2st/producer.sh tts
 Each visible device becomes one spawned process with one model replica and a
 disjoint physical-snapshot partition. `S2ST_NUM_WORKERS` sets the DataLoader
 worker count inside every device process; tune it independently for translation
-and TTS. Final snapshot assembly starts only after the device processes release
-their models and uses one owning writer process. A consuming project can change
-factory throughput by changing that factory's device list and worker count. The
+and TTS. TTS `batch_size` controls source and target waveform batches and
+defaults to 128; a CUDA OOM recursively splits the batch into ordered halves
+after clearing the CUDA cache. Final snapshot assembly starts only after the
+device processes release their models and uses one owning writer process. A
+consuming project can change factory throughput by changing that factory's
+device list, batch size and worker count. The
 wrapper uses `S2ST_TRANSLATION_PYTHON` or `S2ST_TTS_PYTHON` when set and otherwise
 falls back to `WORKSPACE_PYTHON`; this keeps model-specific environments
 separate without exposing them in the dataset declaration.

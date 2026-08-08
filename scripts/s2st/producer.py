@@ -28,6 +28,7 @@ from .generation import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_DEFAULT_TTS_BATCH_SIZE = 128
 
 Backend = TranslatorBackend | TTSBackend
 BackendLoader = Callable[
@@ -398,7 +399,10 @@ def run(
     resolved_batch_size = _batch_size(factory, options, batch_size)
     num_workers = _num_workers(environment)
     config = (
-        config_from_environment(environment, tts_options=options)
+        config_from_environment(
+            environment,
+            tts_options={name: value for name, value in options.items() if name != "batch_size"},
+        )
         if factory == "tts"
         else config_from_environment(environment)
     )
@@ -440,6 +444,7 @@ def run(
                 pool.backends,
             ),
             translation_batch_size=resolved_batch_size,
+            tts_batch_size=resolved_batch_size,
             num_workers=num_workers,
             translation_runner=(
                 pool.run_translation if factory == "translation" else None
@@ -468,6 +473,7 @@ def run(
             physical_devices=physical_devices,
             devices=devices,
             options=options,
+            batch_size=resolved_batch_size,
             num_workers=num_workers,
             started=started,
             load_elapsed=load_elapsed,
@@ -488,7 +494,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--batch-size",
         type=int,
         default=None,
-        help="Override the translation batch size from the factory spec.",
+        help="Override the selected factory batch size.",
     )
     args = parser.parse_args(argv)
     logging.basicConfig(
@@ -524,11 +530,12 @@ def _batch_size(
     override: int | None,
 ) -> int:
     if factory == "tts":
+        value = options.get("batch_size", _DEFAULT_TTS_BATCH_SIZE)
         if override is not None:
-            raise ValueError("--batch-size is only supported by the translation factory.")
-        if "batch_size" in options:
-            raise ValueError("TTS factory options do not support batch_size yet.")
-        return 8
+            value = override
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError("TTS batch_size must be a positive integer.")
+        return value
     unknown = set(options) - {"batch_size"}
     if unknown:
         names = ", ".join(sorted(unknown))
@@ -578,6 +585,7 @@ def _write_profile(
     physical_devices: Sequence[str],
     devices: Sequence[str],
     options: Mapping[str, object],
+    batch_size: int,
     num_workers: int,
     started: float,
     load_elapsed: float | None,
@@ -594,6 +602,7 @@ def _write_profile(
         "devices": list(physical_devices),
         "local_devices": list(devices),
         "options": dict(options),
+        "batch_size": batch_size,
         "num_workers": num_workers,
         "elapsed_seconds": time.monotonic() - started,
         "load_elapsed_seconds": load_elapsed,

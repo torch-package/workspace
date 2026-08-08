@@ -82,6 +82,61 @@ The original close path sometimes missed a queued final profile message when a
 worker exited before `is_alive()` was checked. Commit `f9c7917` receives every
 close response that was requested, and the second run reported all three GPUs.
 
+Increasing `max_new_tokens` does not fill the card for one-sample synthesis.
+One-source S2ST probes at `96`, `256` and `512` tokens reported respectively
+`4.292GB`, `4.317GB` and `4.285GB` peak allocated memory. Generation terminates
+before those larger caps matter, so this is not a useful placement lever.
+
+## Batched Qwen backend probe
+
+A direct Qwen CustomVoice probe then kept the S2ST runtime settings
+`max_new_tokens=96` and `temperature=0.7`, alternated the configured `vivian`
+and `ryan` speakers over representative Chinese and English texts, and swept
+the backend's native text batch API on one shared A100. GPU2 already contained
+about `6.1GiB` of unrelated allocations. The model was loaded once per sweep;
+the table excludes load time. Warm loads took about 25 seconds, while one
+additional high-batch sweep spent 453 seconds blocked on cold NAS reads.
+
+| Batch | Seconds | Sample/s | Peak allocated GiB | Peak reserved GiB | Observed card GiB |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 11.56 | 0.0865 | 4.05 | 4.11 | 10.74 |
+| 2 | 12.73 | 0.1571 | 4.19 | 4.33 | 10.96 |
+| 4 | 17.09 | 0.2340 | 4.78 | 5.47 | 12.10 |
+| 8 | 16.91 | 0.4730 | 5.65 | 7.04 | 13.67 |
+| 16 | 16.65 | 0.9610 | 7.18 | 10.10 | 16.73 |
+| 24 | 17.76 | 1.3510 | 9.15 | 13.84 | 20.47 |
+| 32 | 17.96 | 1.7821 | 10.90 | 17.76 | 24.40 |
+| 40 | 19.44 | 2.0576 | 12.64 | 21.45 | 28.08 |
+| 48 | 18.80 | 2.5527 | 14.39 | 24.85 | 31.48 |
+| 56 | 18.65 | 3.0021 | 16.14 | 28.30 | 34.93 |
+| 64 | 19.06 | 3.3580 | 17.89 | 31.32 | 37.95 |
+| 72 | 19.69 | 3.6567 | 19.64 | 31.47 | 34.28 |
+| 80 | 20.76 | 3.8528 | 21.39 | 30.44 | 36.91 |
+| 88 | 20.33 | 4.3278 | 23.14 | 32.66 | 33.83 |
+| 96 | 21.19 | 4.5295 | 24.89 | 32.08 | 34.89 |
+| 104 | 20.84 | 4.9904 | 26.63 | 31.40 | 38.03 |
+| 112 | 22.66 | 4.9426 | 21.08 | 32.29 | 32.82 |
+| 120 | 22.67 | 5.2925 | 22.30 | 31.11 | 31.79 |
+| 144 | 25.36 | 5.6782 | 25.98 | 32.22 | 34.82 |
+| 168 | 24.05 | 6.9858 | 29.66 | 31.80 | 38.43 |
+| 192 | 24.98 | — | 27.10 | 31.96 | OOM |
+
+`Observed card GiB` is a post-generation `nvidia-smi` reading and includes the
+unrelated allocations; it is not a continuously sampled peak. Batch 64 reached
+`38,858MiB` total card occupancy, while a live sample during the high-batch
+sweep reached 96% SM utilization. Batch 168 remained valid and produced
+`80.8x` the batch-1 sample throughput, although batching efficiency was about
+48% of ideal linear scaling. Batch 192 OOMed under the existing shared
+allocation (the two unrelated processes used about `6.1GiB`); it is not proof
+that a clean A100 cannot run batch 192.
+
+This proves that native TTS batching, not DataLoader workers or token caps, is
+the primary remaining S2ST throughput lever. The workspace producer now batches
+both source and target synthesis and recursively splits OOM batches; the
+pair-rate numbers earlier in this document remain the pre-batching process
+scaling baseline. An end-to-end post-batching pair-rate probe is still required
+before changing the three-GPU allocation recommendation.
+
 ## Factory balance and snapshot size
 
 The uncontended translation model worker processed 32 pairs in `9.72s`, or

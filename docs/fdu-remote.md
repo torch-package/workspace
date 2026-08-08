@@ -192,6 +192,13 @@ early-publication increment. Full configuration, limitations and per-worker
 evidence are in
 [`006-s2st-factory-process-scaling.md`](experiments/results/006-s2st-factory-process-scaling.md).
 
+The S2ST TTS producer now defaults to `batch_size=128` and recursively splits
+source or target waveform batches on CUDA OOM while preserving row order. A
+direct fixed-text backend probe reached batch 168 on a shared A100 before batch
+192 OOMed under about 6.1 GiB of unrelated allocations. Treat 128 as the
+production starting point; 168 is a tuning ceiling for this workload, not a
+portable default across GPU sizes or text-length distributions.
+
 ## Qwen-TTS WMT19 Speaker-Grid Job
 
 生产入口：

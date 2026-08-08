@@ -268,19 +268,40 @@ class _RecordingTTS:
         fields = cast(frozenset[str], getattr(options, "_set_fields", frozenset()))
         speaker = getattr(options, "speaker", None)
         language = getattr(options, "language", None)
-        max_new_tokens = getattr(options, "max_new_tokens", None)
-        temperature = getattr(options, "temperature", None)
         assert speaker is None or isinstance(speaker, str)
         assert language is None or isinstance(language, str)
-        call = _TTSCall(
-            text=text,
+        return self._record(
+            text,
             speaker=speaker,
             language=language,
             language_set="language" in fields,
             seed_set="seed" in fields,
+            max_new_tokens=getattr(options, "max_new_tokens", None),
+            temperature=getattr(options, "temperature", None),
+            reference=kwargs.get("reference_audio") is not None,
+        )
+
+    def _record(
+        self,
+        text: str,
+        *,
+        speaker: str | None,
+        language: str | None,
+        language_set: bool,
+        seed_set: bool,
+        max_new_tokens: int | None,
+        temperature: float | None,
+        reference: bool,
+    ) -> _TTSOutput:
+        call = _TTSCall(
+            text=text,
+            speaker=speaker,
+            language=language,
+            language_set=language_set,
+            seed_set=seed_set,
             max_new_tokens=max_new_tokens,
             temperature=temperature,
-            reference=kwargs.get("reference_audio") is not None,
+            reference=reference,
         )
         self.calls.append(call)
         if self.fail_on_call == len(self.calls):
@@ -294,6 +315,39 @@ class _RecordingTTS:
             sample_rate=16_000,
             duration=waveform.shape[-1] / 16_000,
         )
+
+
+class _BatchRecordingTTS(_RecordingTTS):
+    def __init__(self, *, oom_above: int | None = None) -> None:
+        super().__init__()
+        self.oom_above = oom_above
+        self.batch_sizes: list[int] = []
+
+    def synthesize_custom_voice(
+        self,
+        texts: Sequence[str],
+        *,
+        speakers: Sequence[str],
+        languages: Sequence[str],
+        options: object | None = None,
+    ) -> list[_TTSOutput]:
+        self.batch_sizes.append(len(texts))
+        if self.oom_above is not None and len(texts) > self.oom_above:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        fields = cast(frozenset[str], getattr(options, "_set_fields", frozenset()))
+        return [
+            self._record(
+                text,
+                speaker=speaker,
+                language=language,
+                language_set=True,
+                seed_set="seed" in fields,
+                max_new_tokens=getattr(options, "max_new_tokens", None),
+                temperature=getattr(options, "temperature", None),
+                reference=False,
+            )
+            for text, speaker, language in zip(texts, speakers, languages, strict=True)
+        ]
 
 
 def _recording_backend_loader(
@@ -628,6 +682,44 @@ def test_one_family_uses_one_tts_replica_and_synthesizes_source_once(
     assert len(active) == 1
     assert len(active[0].calls) == 3
     assert sum(call.text == "en-0" for call in active[0].calls) == 1
+
+
+def test_tts_batches_source_and_target_synthesis(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=4),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=4,
+    )
+    controller = GenerationController(config)
+    translation = controller.translation_once((FakeTranslator(),))
+    assert translation.action is StepAction.PUBLISHED
+    backend = _BatchRecordingTTS()
+
+    step = controller.tts_once((backend,), batch_size=4)
+
+    assert step.action is StepAction.PUBLISHED
+    assert backend.batch_sizes == [4, 4]
+    assert len(backend.calls) == 8
+
+
+def test_tts_batch_oom_recursively_splits_source_and_target(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=4),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=4,
+    )
+    controller = GenerationController(config)
+    translation = controller.translation_once((FakeTranslator(),))
+    assert translation.action is StepAction.PUBLISHED
+    backend = _BatchRecordingTTS(oom_above=2)
+
+    step = controller.tts_once((backend,), batch_size=4)
+
+    assert step.action is StepAction.PUBLISHED
+    assert backend.batch_sizes == [4, 2, 2, 4, 2, 2]
+    assert len(backend.calls) == 8
 
 
 @pytest.mark.parametrize("voice_mode", ["speaker", "reference"])
@@ -1246,8 +1338,11 @@ def test_producer_requires_explicit_visible_devices(visible: str | None) -> None
 def test_producer_rejects_factory_specific_unknown_options() -> None:
     with pytest.raises(ValueError, match="unsupported translation factory options"):
         producer._batch_size("translation", {"temperature": 0.7}, None)
-    with pytest.raises(ValueError, match="do not support batch_size"):
-        producer._batch_size("tts", {"batch_size": 2}, None)
+    assert producer._batch_size("tts", {}, None) == 128
+    assert producer._batch_size("tts", {"batch_size": 192}, None) == 192
+    assert producer._batch_size("tts", {"batch_size": 192}, 64) == 64
+    with pytest.raises(ValueError, match="positive integer"):
+        producer._batch_size("tts", {"batch_size": 0}, None)
 
 
 def test_producer_selects_worker_device_before_resetting_peak_memory(

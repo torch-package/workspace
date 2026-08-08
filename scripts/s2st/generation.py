@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Protocol, TypeVar, cast
 
 import torch
+from anydataset._runtime.oom import iter_resilient_batch_outputs
 from anydataset.cache import FileLock
 from anydataset.dataset import AnyDataset, MapStyleABC
 from anydataset.synthesis.s2st import (
@@ -102,7 +103,7 @@ class TTSBackend(Protocol):
 
     def synthesize(
         self,
-        text: str,
+        text: str | Sequence[str],
         options: object | None = None,
         **kwargs: object,
     ) -> object: ...
@@ -462,7 +463,25 @@ class TTSPartition:
     indexes: tuple[int, ...]
     work: _StageWork
     provider_id: str
+    batch_size: int
     num_workers: int
+
+
+@dataclass(frozen=True)
+class _TTSRequest:
+    text: str
+    language: str
+    speaker: str | None
+    reference: AudioItem | None
+
+
+@dataclass(frozen=True)
+class _SourceAudioPlan:
+    key: tuple[str, int]
+    request: _TTSRequest
+    directory: Path
+    identity: Mapping[str, object]
+    lock_path: Path
 
 
 TranslationRunner = Callable[[Sequence[TranslationPartition]], None]
@@ -724,10 +743,12 @@ class GenerationController:
         self,
         backends: Sequence[TTSBackend],
         *,
+        batch_size: int = 1,
         num_workers: int = 0,
         runner: TTSRunner | None = None,
     ) -> FactoryStep:
         values = _backends("tts", backends)
+        _positive_int("TTS batch_size", batch_size)
         _non_negative_int("TTS num_workers", num_workers)
         with self._factory_lock("tts"):
             catalog = self.publisher.load()
@@ -761,6 +782,7 @@ class GenerationController:
                 revision=revision,
                 upstream_snapshot_id=parent.manifest.snapshot_id,
                 replicas=len(values),
+                batch_size=batch_size,
             )
             provider_id = _backend_provider_id(
                 self.config.provider_id(S2STStage.TTS),
@@ -779,6 +801,7 @@ class GenerationController:
                 config=self.config,
                 provider_id=provider_id,
                 replicas=len(values),
+                batch_size=batch_size,
                 num_workers=num_workers,
             )
             if runner is None:
@@ -825,6 +848,7 @@ class GenerationController:
         backends: Sequence[TranslatorBackend] | Sequence[TTSBackend],
         *,
         translation_batch_size: int = 8,
+        tts_batch_size: int = 1,
         num_workers: int = 0,
         translation_runner: TranslationRunner | None = None,
         tts_runner: TTSRunner | None = None,
@@ -834,6 +858,7 @@ class GenerationController:
         if factory not in {"translation", "tts"}:
             raise ValueError("factory must be translation or tts.")
         _positive_int("translation_batch_size", translation_batch_size)
+        _positive_int("tts_batch_size", tts_batch_size)
         _non_negative_int("num_workers", num_workers)
         if factory == "translation":
             return self.translation_once(
@@ -844,6 +869,7 @@ class GenerationController:
             )
         return self.tts_once(
             cast(Sequence[TTSBackend], backends),
+            batch_size=tts_batch_size,
             num_workers=num_workers,
             runner=tts_runner,
         )
@@ -1453,6 +1479,7 @@ def _tts_partitions(
     config: GenerationConfig,
     provider_id: str,
     replicas: int,
+    batch_size: int,
     num_workers: int,
 ) -> tuple[TTSPartition, ...]:
     pending = work.pending(len(snapshot.records))
@@ -1471,6 +1498,7 @@ def _tts_partitions(
             indexes=tuple(indexes),
             work=work,
             provider_id=provider_id,
+            batch_size=batch_size,
             num_workers=num_workers,
         )
         for indexes in partitions
@@ -1523,8 +1551,7 @@ def execute_tts_partition(
         return
     voice = task.config.dataset.voice
     source_keys = {
-        (task.records[index].source_slot, task.records[index].source_row)
-        for index in task.indexes
+        (task.records[index].source_slot, task.records[index].source_row) for index in task.indexes
     }
     new_source_keys = {
         (record.source_slot, record.source_row)
@@ -1541,69 +1568,84 @@ def execute_tts_partition(
         publisher,
         source_keys - new_source_keys,
     )
-    historical = {
-        key: _audio(sample, Role.SOURCE) for key, sample in historical_samples.items()
-    }
+    historical = {key: _audio(sample, Role.SOURCE) for key, sample in historical_samples.items()}
     for batch in _sample_batches(
         task.store,
         len(task.records),
         task.indexes,
-        batch_size=1,
+        batch_size=task.batch_size,
         num_workers=task.num_workers,
     ):
-        index, loaded = batch[0]
-        record = task.records[index]
-        sample = dict(loaded)
-        source_text = _text(sample, Role.SOURCE)
-        target_text = _text(sample, Role.TARGET)
+        rows = tuple(
+            (
+                index,
+                task.records[index],
+                dict(loaded),
+                _text(loaded, Role.SOURCE),
+                _text(loaded, Role.TARGET),
+            )
+            for index, loaded in batch
+        )
         if isinstance(voice, SpeakerList):
-            if record.speaker_id is None:
-                raise ValueError("speaker-list rows require a persisted speaker id.")
-            source_audio = _speaker_source_audio(
+            source_audios = _speaker_source_audios(
                 root=task.config.root,
                 backend=backend,
                 config=task.config,
                 provider_id=task.provider_id,
                 lineage_id=task.config.lineage_id,
-                record=record,
-                text=source_text,
-                historical=historical.get((record.source_slot, record.source_row)),
-                require_historical=(
-                    (record.source_slot, record.source_row) not in new_source_keys
-                ),
+                rows=tuple((record, source_text) for _, record, _, source_text, _ in rows),
+                historical=historical,
+                new_source_keys=new_source_keys,
                 options=task.config.tts_options,
             )
-            target_audio = _synthesize_audio(
-                backend,
-                target_text,
-                config=task.config,
-                language=record.target_language,
-                speaker=record.speaker_id,
-                reference=None,
-                options=task.config.tts_options,
+            requests = tuple(
+                _TTSRequest(
+                    text=target_text,
+                    language=record.target_language,
+                    speaker=_speaker_id(record),
+                    reference=None,
+                )
+                for _, record, _, _, target_text in rows
             )
         else:
-            source_key = (record.source_slot, record.source_row)
-            source_audio = historical.get(source_key)
-            if source_audio is None:
-                if source_key not in new_source_keys:
-                    raise ValueError(
-                        "published reference waveform is missing for "
-                        f"backfill family: {source_key}."
+            source_audios = {}
+            requests_list: list[_TTSRequest] = []
+            for _, record, sample, _, target_text in rows:
+                source_key = (record.source_slot, record.source_row)
+                source_audio = historical.get(source_key)
+                if source_audio is None:
+                    if source_key not in new_source_keys:
+                        raise ValueError(
+                            "published reference waveform is missing for "
+                            f"backfill family: {source_key}."
+                        )
+                    source_audio = _audio(sample, Role.SOURCE)
+                source_audios[source_key] = source_audio
+                requests_list.append(
+                    _TTSRequest(
+                        text=target_text,
+                        language=record.target_language,
+                        speaker=None,
+                        reference=source_audio,
                     )
-                source_audio = _audio(sample, Role.SOURCE)
-            target_audio = _synthesize_audio(
-                backend,
-                target_text,
-                config=task.config,
-                language=record.target_language,
-                speaker=None,
-                reference=source_audio,
-                options=task.config.tts_options,
-            )
-        sample[(Role.SOURCE, Modality.AUDIO)] = source_audio
-        sample[(Role.TARGET, Modality.AUDIO)] = target_audio
-        task.work.save(index, sample)
+                )
+            requests = tuple(requests_list)
+        target_audios = _resilient_tts_audios(
+            backend,
+            requests,
+            config=task.config,
+            options=task.config.tts_options,
+            operation="target",
+        )
+        for (index, record, sample, _, _), target_audio in zip(
+            rows,
+            target_audios,
+            strict=True,
+        ):
+            source_audio = source_audios[(record.source_slot, record.source_row)]
+            sample[(Role.SOURCE, Modality.AUDIO)] = source_audio
+            sample[(Role.TARGET, Modality.AUDIO)] = target_audio
+            task.work.save(index, sample)
 
 
 Backend = TypeVar("Backend")
@@ -1672,15 +1714,14 @@ def _synthesize_audio(
     reference: AudioItem | None,
     options: Mapping[str, object],
 ) -> AudioItem:
-    from anytrain.tts import TTSOptions, WaveformReference
+    from anytrain.tts import WaveformReference
 
-    language_name = config.tts_language(language)
-    values = dict(options)
-    if speaker is not None:
-        values["speaker"] = speaker
-    if language_name is not None:
-        values["language"] = language_name
-    resolved = cast(Any, TTSOptions)(**values)
+    resolved = _resolved_tts_options(
+        config,
+        language=language,
+        speaker=speaker,
+        options=options,
+    )
     kwargs: dict[str, object] = {}
     if reference is not None:
         waveform, sample_rate = _waveform(reference)
@@ -1688,6 +1729,159 @@ def _synthesize_audio(
     output = backend.synthesize(text, resolved, **kwargs)
     if isinstance(output, Sequence):
         raise TypeError("single-text TTS synthesis must return one TTSOutput.")
+    return _audio_output(output, speaker=speaker)
+
+
+def _resilient_tts_audios(
+    backend: TTSBackend,
+    requests: Sequence[_TTSRequest],
+    *,
+    config: GenerationConfig,
+    options: Mapping[str, object],
+    operation: str,
+) -> tuple[AudioItem, ...]:
+    def on_oom(batch_size: int, left_size: int, right_size: int) -> None:
+        _LOGGER.warning(
+            "s2st.tts.oom_split %s",
+            json.dumps(
+                {
+                    "batch_size": batch_size,
+                    "left_size": left_size,
+                    "operation": operation,
+                    "right_size": right_size,
+                },
+                sort_keys=True,
+            ),
+        )
+
+    outputs = tuple(
+        iter_resilient_batch_outputs(
+            requests,
+            lambda batch: _synthesize_audio_batch(
+                backend,
+                batch,
+                config=config,
+                options=options,
+            ),
+            on_oom=on_oom,
+        )
+    )
+    if len(outputs) != len(requests):
+        raise ValueError("TTS batch output count does not match its input batch.")
+    return outputs
+
+
+def _synthesize_audio_batch(
+    backend: TTSBackend,
+    requests: Sequence[_TTSRequest],
+    *,
+    config: GenerationConfig,
+    options: Mapping[str, object],
+) -> tuple[AudioItem, ...]:
+    from anytrain.tts import TTSOptions, WaveformReference
+
+    if not requests:
+        return ()
+    if len(requests) == 1:
+        request = requests[0]
+        return (
+            _synthesize_audio(
+                backend,
+                request.text,
+                config=config,
+                language=request.language,
+                speaker=request.speaker,
+                reference=request.reference,
+                options=options,
+            ),
+        )
+
+    texts = [request.text for request in requests]
+    speakers = [request.speaker for request in requests]
+    if all(speaker is not None for speaker in speakers):
+        synthesize_custom_voice = getattr(backend, "synthesize_custom_voice", None)
+        if not callable(synthesize_custom_voice):
+            return tuple(
+                _synthesize_audio(
+                    backend,
+                    request.text,
+                    config=config,
+                    language=request.language,
+                    speaker=request.speaker,
+                    reference=request.reference,
+                    options=options,
+                )
+                for request in requests
+            )
+        languages = [config.tts_language(request.language) for request in requests]
+        if any(language is None for language in languages):
+            raise ValueError("speaker-conditioned TTS batches require model languages.")
+        outputs = synthesize_custom_voice(
+            texts,
+            speakers=cast(list[str], speakers),
+            languages=cast(list[str], languages),
+            options=cast(Any, TTSOptions)(**dict(options)),
+        )
+    elif all(speaker is None for speaker in speakers):
+        language_names = [config.tts_language(request.language) for request in requests]
+        if len(set(language_names)) > 1:
+            return tuple(
+                _synthesize_audio(
+                    backend,
+                    request.text,
+                    config=config,
+                    language=request.language,
+                    speaker=None,
+                    reference=request.reference,
+                    options=options,
+                )
+                for request in requests
+            )
+        values = dict(options)
+        if language_names[0] is not None:
+            values["language"] = language_names[0]
+        references = []
+        for request in requests:
+            if request.reference is None:
+                raise ValueError("reference-conditioned TTS batches require reference audio.")
+            waveform, sample_rate = _waveform(request.reference)
+            references.append(WaveformReference(waveform, sample_rate))
+        outputs = backend.synthesize(
+            texts,
+            cast(Any, TTSOptions)(**values),
+            reference_audios=references,
+        )
+    else:
+        raise ValueError("TTS batches cannot mix speaker and reference conditioning.")
+    if isinstance(outputs, (str, bytes)) or not isinstance(outputs, Sequence):
+        raise TypeError("batched TTS synthesis must return a sequence.")
+    if len(outputs) != len(requests):
+        raise ValueError("batched TTS synthesis output count mismatch.")
+    return tuple(
+        _audio_output(output, speaker=request.speaker)
+        for request, output in zip(requests, outputs, strict=True)
+    )
+
+
+def _resolved_tts_options(
+    config: GenerationConfig,
+    *,
+    language: str,
+    speaker: str | None,
+    options: Mapping[str, object],
+) -> object:
+    from anytrain.tts import TTSOptions
+
+    values = dict(options)
+    if speaker is not None:
+        values["speaker"] = speaker
+    language_name = config.tts_language(language)
+    if language_name is not None:
+        values["language"] = language_name
+    return cast(Any, TTSOptions)(**values)
+
+
+def _audio_output(output: object, *, speaker: str | None) -> AudioItem:
     waveform = getattr(output, "waveform", None)
     sample_rate = getattr(output, "sample_rate", None)
     duration = getattr(output, "duration", None)
@@ -1706,21 +1900,81 @@ def _synthesize_audio(
     )
 
 
-def _speaker_source_audio(
+def _speaker_source_audios(
     *,
     root: Path,
     backend: TTSBackend,
     config: GenerationConfig,
     provider_id: str,
     lineage_id: str,
+    rows: Sequence[tuple[PairIndexRecord, str]],
+    historical: Mapping[tuple[str, int], AudioItem],
+    new_source_keys: set[tuple[str, int]],
+    options: Mapping[str, object],
+) -> dict[tuple[str, int], AudioItem]:
+    resolved: dict[tuple[str, int], AudioItem] = {}
+    pending: list[_SourceAudioPlan] = []
+    seen: set[tuple[str, int]] = set()
+    for record, text in rows:
+        source_key = (record.source_slot, record.source_row)
+        if source_key in seen:
+            continue
+        seen.add(source_key)
+        plan = _source_audio_plan(
+            root=root,
+            config=config,
+            provider_id=provider_id,
+            lineage_id=lineage_id,
+            record=record,
+            text=text,
+        )
+        published = historical.get(source_key)
+        with FileLock(plan.lock_path, wait_timeout=3600.0):
+            if source_key not in new_source_keys and published is None:
+                raise ValueError(
+                    f"published source waveform is missing for backfill family: {source_key}."
+                )
+            cached = _read_source_audio(plan.directory, plan.identity)
+            if published is not None:
+                if cached is not None and not _same_waveform(cached, published):
+                    raise ValueError(
+                        "cached source waveform differs from the published family source."
+                    )
+                if cached is None:
+                    _write_source_audio(plan.directory, plan.identity, published)
+                resolved[source_key] = published
+            elif cached is not None:
+                resolved[source_key] = cached
+            else:
+                pending.append(plan)
+
+    generated = _resilient_tts_audios(
+        backend,
+        tuple(plan.request for plan in pending),
+        config=config,
+        options=options,
+        operation="source",
+    )
+    for plan, audio in zip(pending, generated, strict=True):
+        with FileLock(plan.lock_path, wait_timeout=3600.0):
+            cached = _read_source_audio(plan.directory, plan.identity)
+            if cached is None:
+                _write_source_audio(plan.directory, plan.identity, audio)
+                cached = audio
+            resolved[plan.key] = cached
+    return resolved
+
+
+def _source_audio_plan(
+    *,
+    root: Path,
+    config: GenerationConfig,
+    provider_id: str,
+    lineage_id: str,
     record: PairIndexRecord,
     text: str,
-    historical: AudioItem | None,
-    require_historical: bool,
-    options: Mapping[str, object],
-) -> AudioItem:
-    if record.speaker_id is None:
-        raise ValueError("speaker source audio requires speaker_id.")
+) -> _SourceAudioPlan:
+    speaker = _speaker_id(record)
     source_id = f"{record.source_slot}:{record.source_row}"
     key = hashlib.sha256(source_id.encode()).hexdigest()
     directory = root / "source-audio" / key
@@ -1731,39 +1985,27 @@ def _speaker_source_audio(
         "source_slot": record.source_slot,
         "source_row": record.source_row,
         "source_language": record.source_language,
-        "speaker_id": record.speaker_id,
+        "speaker_id": speaker,
         "text_digest": hashlib.sha256(text.encode()).hexdigest(),
     }
-    lock = FileLock(
-        root / _LOCK_ROOT / "source-audio" / f"{key}.lock",
-        wait_timeout=3600.0,
-    )
-    with lock:
-        if require_historical and historical is None:
-            raise ValueError(
-                f"published source waveform is missing for backfill family: {source_id}."
-            )
-        if historical is not None:
-            cached = _read_source_audio(directory, identity)
-            if cached is not None and not _same_waveform(cached, historical):
-                raise ValueError("cached source waveform differs from the published family source.")
-            if cached is None:
-                _write_source_audio(directory, identity, historical)
-            return historical
-        cached = _read_source_audio(directory, identity)
-        if cached is not None:
-            return cached
-        audio = _synthesize_audio(
-            backend,
-            text,
-            config=config,
+    return _SourceAudioPlan(
+        key=(record.source_slot, record.source_row),
+        request=_TTSRequest(
+            text=text,
             language=record.source_language,
-            speaker=record.speaker_id,
+            speaker=speaker,
             reference=None,
-            options=options,
-        )
-        _write_source_audio(directory, identity, audio)
-        return audio
+        ),
+        directory=directory,
+        identity=identity,
+        lock_path=root / _LOCK_ROOT / "source-audio" / f"{key}.lock",
+    )
+
+
+def _speaker_id(record: PairIndexRecord) -> str:
+    if record.speaker_id is None:
+        raise ValueError("speaker-list rows require a persisted speaker id.")
+    return record.speaker_id
 
 
 def _read_source_audio(
