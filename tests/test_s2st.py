@@ -161,10 +161,12 @@ def test_generate_keeps_factory_placement_options_and_profiles_independent(
         translation=s2st.FactorySpec(
             devices=("0", "1"),
             options={"batch_size": 16},
+            num_workers=2,
         ),
         tts=s2st.FactorySpec(
             devices=("2", "3"),
             options={"max_new_tokens": 96, "temperature": 0.7},
+            num_workers=4,
         ),
     )
 
@@ -174,6 +176,8 @@ def test_generate_keeps_factory_placement_options_and_profiles_independent(
     assert tts.spec.devices == ("2", "3")
     assert translation.environment["CUDA_VISIBLE_DEVICES"] == "0,1"
     assert tts.environment["CUDA_VISIBLE_DEVICES"] == "2,3"
+    assert translation.environment["S2ST_NUM_WORKERS"] == "2"
+    assert tts.environment["S2ST_NUM_WORKERS"] == "4"
     assert json.loads(translation.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
         "batch_size": 16
     }
@@ -196,6 +200,8 @@ def test_factory_spec_rejects_invalid_placement_or_options() -> None:
         s2st.FactorySpec(devices=("",))
     with pytest.raises(TypeError, match="JSON serializable"):
         s2st.FactorySpec(options={"bad": object()})
+    with pytest.raises(ValueError, match="non-negative"):
+        s2st.FactorySpec(num_workers=-1)
 
 
 def test_toy_uses_all_slots_and_keeps_one_speaker_per_family(tmp_path: Path) -> None:

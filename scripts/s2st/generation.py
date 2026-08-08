@@ -22,7 +22,7 @@ import os
 import shutil
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import auto
@@ -37,7 +37,6 @@ from anydataset.synthesis.s2st import (
     CatalogPublisher,
     FinalCatalogEntry,
     PairIndexRecord,
-    ReferenceAudio,
     S2STConfig,
     S2STStage,
     S2STState,
@@ -66,6 +65,7 @@ from anydataset.types import (
     TextMeta,
     TextView,
 )
+from torch.utils.data import DataLoader, Dataset, Sampler
 
 from zhuyin._compat import StrEnum
 from zhuyin.datasets.s2st import GENERATION_SCHEMA, Source, source
@@ -222,8 +222,16 @@ class FactoryStep:
 class _Snapshot:
     manifest: SnapshotManifest
     records: tuple[PairIndexRecord, ...]
-    samples: tuple[Sample, ...]
+    store: Path
     state: S2STState | None
+
+    @property
+    def samples(self) -> tuple[Sample, ...]:
+        dataset = AnyDataset.from_store(self.store)
+        try:
+            return tuple(dataset[index] for index in range(len(dataset)))
+        finally:
+            _close_dataset(dataset)
 
 
 class _Rows(MapStyleABC):
@@ -250,6 +258,46 @@ class _WorkRows(MapStyleABC):
         if sample is None:
             raise ValueError(f"S2ST staged row {index} is incomplete.")
         return sample
+
+
+@dataclass
+class _PhysicalRows(Dataset[tuple[int, Sample]]):
+    store: Path
+    count: int
+    _dataset: AnyDataset | None = field(default=None, init=False, repr=False)
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __getitem__(self, index: int) -> tuple[int, Sample]:
+        if index < 0 or index >= self.count:
+            raise IndexError(index)
+        return index, self.dataset[index]
+
+    @property
+    def dataset(self) -> AnyDataset:
+        if self._dataset is None:
+            self._dataset = AnyDataset.from_store(self.store)
+        return self._dataset
+
+    def close(self) -> None:
+        if self._dataset is not None:
+            _close_dataset(self._dataset)
+            self._dataset = None
+
+    def __getstate__(self) -> dict[str, object]:
+        return {"store": self.store, "count": self.count, "_dataset": None}
+
+
+@dataclass(frozen=True)
+class _IndexSampler(Sampler[int]):
+    indexes: tuple[int, ...]
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(self.indexes)
+
+    def __len__(self) -> int:
+        return len(self.indexes)
 
 
 class _StageWork:
@@ -380,6 +428,45 @@ class _StageWork:
         os.replace(valid[0], final)
         for candidate in valid[1:]:
             shutil.rmtree(candidate)
+
+
+@dataclass(frozen=True)
+class _WorkRowsFactory:
+    work: _StageWork
+    count: int
+
+    def __call__(self) -> MapStyleABC:
+        return _WorkRows(self.work, self.count)
+
+
+@dataclass(frozen=True)
+class TranslationPartition:
+    """One device worker's translation rows from an immutable source store."""
+
+    config: GenerationConfig
+    store: Path
+    records: tuple[PairIndexRecord, ...]
+    indexes: tuple[int, ...]
+    work: _StageWork
+    batch_size: int
+    num_workers: int
+
+
+@dataclass(frozen=True)
+class TTSPartition:
+    """One device worker's TTS rows from an immutable translation store."""
+
+    config: GenerationConfig
+    store: Path
+    records: tuple[PairIndexRecord, ...]
+    indexes: tuple[int, ...]
+    work: _StageWork
+    provider_id: str
+    num_workers: int
+
+
+TranslationRunner = Callable[[Sequence[TranslationPartition]], None]
+TTSRunner = Callable[[Sequence[TTSPartition]], None]
 
 
 class _FrozenSources:
@@ -533,9 +620,12 @@ class GenerationController:
         backends: Sequence[TranslatorBackend],
         *,
         batch_size: int = 8,
+        num_workers: int = 0,
+        runner: TranslationRunner | None = None,
     ) -> FactoryStep:
         values = _backends("translation", backends)
         _positive_int("translation batch_size", batch_size)
+        _non_negative_int("translation num_workers", num_workers)
         with self._factory_lock("translation"):
             catalog = self.publisher.load()
             if catalog.sealed:
@@ -567,7 +657,7 @@ class GenerationController:
                 )
 
             revision = translated_revision + 1
-            source_snapshot = self._source(revision)
+            source_snapshot = self._source(revision, num_workers=num_workers)
             if source_snapshot is None:
                 return FactoryStep(
                     factory="translation",
@@ -584,24 +674,29 @@ class GenerationController:
                 replicas=len(values),
                 batch_size=batch_size,
             )
+            provider_id = _backend_provider_id(
+                self.config.provider_id(S2STStage.TRANSLATION),
+                values,
+            )
             work = self._work(
                 S2STStage.TRANSLATION,
                 source_snapshot.manifest,
                 source_snapshot.records,
-                provider_id=_backend_provider_id(
-                    self.config.provider_id(S2STStage.TRANSLATION),
-                    values,
-                ),
+                provider_id=provider_id,
                 extra={"batch_size": batch_size},
             )
-            _translate(
-                values,
-                source_snapshot.samples,
-                source_snapshot.records,
+            tasks = _translation_partitions(
+                source_snapshot,
+                work,
                 config=self.config,
-                work=work,
+                replicas=len(values),
                 batch_size=batch_size,
+                num_workers=num_workers,
             )
+            if runner is None:
+                _parallel(values, tasks, execute_translation_partition)
+            else:
+                runner(tasks)
             samples = work.dataset(len(source_snapshot.records))
             previous = self._latest(S2STStage.TRANSLATION)
             manifest = self._commit(
@@ -611,6 +706,7 @@ class GenerationController:
                 samples=samples,
                 records=source_snapshot.records,
                 state=None,
+                num_workers=num_workers,
             )
             self.publishers[S2STStage.TRANSLATION].publish(
                 manifest,
@@ -624,8 +720,15 @@ class GenerationController:
                 manifest=manifest,
             )
 
-    def tts_once(self, backends: Sequence[TTSBackend]) -> FactoryStep:
+    def tts_once(
+        self,
+        backends: Sequence[TTSBackend],
+        *,
+        num_workers: int = 0,
+        runner: TTSRunner | None = None,
+    ) -> FactoryStep:
         values = _backends("tts", backends)
+        _non_negative_int("TTS num_workers", num_workers)
         with self._factory_lock("tts"):
             catalog = self.publisher.load()
             if catalog.sealed:
@@ -659,32 +762,29 @@ class GenerationController:
                 upstream_snapshot_id=parent.manifest.snapshot_id,
                 replicas=len(values),
             )
+            provider_id = _backend_provider_id(
+                self.config.provider_id(S2STStage.TTS),
+                values,
+            )
             work = self._work(
                 S2STStage.TTS,
                 parent.manifest,
                 parent.records,
-                provider_id=_backend_provider_id(
-                    self.config.provider_id(S2STStage.TTS),
-                    values,
-                ),
+                provider_id=provider_id,
                 previous_snapshot_id=pinned_catalog_id,
             )
-            _synthesize(
-                values,
-                parent.samples,
-                parent.records,
+            tasks = _tts_partitions(
+                parent,
+                work,
                 config=self.config,
-                voice=self.config.dataset.voice,
-                lineage_id=self.config.lineage_id,
-                root=self.root,
-                publisher=self.publisher,
-                provider_id=_backend_provider_id(
-                    self.config.provider_id(S2STStage.TTS),
-                    values,
-                ),
-                options=self.config.tts_options,
-                work=work,
+                provider_id=provider_id,
+                replicas=len(values),
+                num_workers=num_workers,
             )
+            if runner is None:
+                _parallel(values, tasks, execute_tts_partition)
+            else:
+                runner(tasks)
             samples = work.dataset(len(parent.records))
             catalog = self.publisher.load()
             if catalog.sealed:
@@ -701,6 +801,7 @@ class GenerationController:
                 samples=samples,
                 records=parent.records,
                 state=None,
+                num_workers=num_workers,
             )
             self.publisher.publish(manifest, parent.records)
             work.cleanup()
@@ -724,20 +825,30 @@ class GenerationController:
         backends: Sequence[TranslatorBackend] | Sequence[TTSBackend],
         *,
         translation_batch_size: int = 8,
+        num_workers: int = 0,
+        translation_runner: TranslationRunner | None = None,
+        tts_runner: TTSRunner | None = None,
     ) -> FactoryStep:
         """Execute one bounded factory step and publish at most one snapshot."""
 
         if factory not in {"translation", "tts"}:
             raise ValueError("factory must be translation or tts.")
         _positive_int("translation_batch_size", translation_batch_size)
+        _non_negative_int("num_workers", num_workers)
         if factory == "translation":
             return self.translation_once(
                 cast(Sequence[TranslatorBackend], backends),
                 batch_size=translation_batch_size,
+                num_workers=num_workers,
+                runner=translation_runner,
             )
-        return self.tts_once(cast(Sequence[TTSBackend], backends))
+        return self.tts_once(
+            cast(Sequence[TTSBackend], backends),
+            num_workers=num_workers,
+            runner=tts_runner,
+        )
 
-    def _source(self, revision: int) -> _Snapshot | None:
+    def _source(self, revision: int, *, num_workers: int) -> _Snapshot | None:
         latest_revision = self._latest_revision(S2STStage.SOURCE)
         if latest_revision >= revision:
             snapshot = self._snapshot(S2STStage.SOURCE, revision)
@@ -869,6 +980,7 @@ class GenerationController:
             state=plan.state,
             phase=plan.phase.value,
             previous_coverage=(() if previous is None else previous.manifest.coverage),
+            num_workers=num_workers,
         )
         self.publishers[S2STStage.SOURCE].publish(manifest, records)
         work.cleanup()
@@ -955,8 +1067,10 @@ class GenerationController:
         state: S2STState | None,
         phase: str | None = None,
         previous_coverage: Sequence[tuple[str, int]] | None = None,
+        num_workers: int = 0,
     ) -> SnapshotManifest:
         values = tuple(records)
+        _non_negative_int("snapshot num_workers", num_workers)
         if not values or len(values) != len(samples):
             raise ValueError("stage samples and pair records must have the same non-zero count.")
         if upstream is None:
@@ -1008,11 +1122,18 @@ class GenerationController:
         try:
             store = staging / "store"
             dataset = samples if isinstance(samples, MapStyleABC) else _Rows(samples)
+            dataset_factory = (
+                _WorkRowsFactory(dataset.work, len(dataset))
+                if isinstance(dataset, _WorkRows) and num_workers > 0
+                else None
+            )
             dataset.write(
                 store,
                 dataset_id=(f"s2st-{stage.value}-{self.config.lineage_id[:12]}-{revision:08d}"),
                 split="generation",
+                num_shards=max(1, num_workers),
                 num_workers=0,
+                dataset_factory=dataset_factory,
             )
             _write_records(store / _PAIRS_FILE, values)
             if state is not None:
@@ -1082,7 +1203,6 @@ class GenerationController:
         try:
             if len(dataset) != len(records):
                 raise ValueError("stage store sample count does not match pair records.")
-            samples = tuple(dataset[index] for index in range(len(dataset)))
         finally:
             _close_dataset(dataset)
         state = _read_state(store / _STATE_FILE) if stage is S2STStage.SOURCE else None
@@ -1105,7 +1225,7 @@ class GenerationController:
             validate_upstream(manifest, parent.manifest)
             if records != parent.records:
                 raise ValueError("tts pair records differ from translation snapshot.")
-        return _Snapshot(manifest, records, samples, state)
+        return _Snapshot(manifest, records, store, state)
 
     def _latest(self, stage: S2STStage) -> _Snapshot | None:
         revision = self._latest_revision(stage)
@@ -1302,160 +1422,237 @@ def config_from_environment(
     )
 
 
-def _translate(
-    backends: Sequence[TranslatorBackend],
-    samples: Sequence[Sample],
-    records: Sequence[PairIndexRecord],
+def _translation_partitions(
+    snapshot: _Snapshot,
+    work: _StageWork,
     *,
     config: GenerationConfig,
-    work: _StageWork,
+    replicas: int,
     batch_size: int,
-) -> None:
-    pending = work.pending(len(records))
-
-    def worker(
-        backend: TranslatorBackend,
-        indexes: tuple[int, ...],
-    ) -> None:
-        for offset in range(0, len(indexes), batch_size):
-            batch = indexes[offset : offset + batch_size]
-            texts = [_text(samples[index], Role.SOURCE) for index in batch]
-            sources = [
-                config.translator_language(records[index].source_language) for index in batch
-            ]
-            targets = [
-                config.translator_language(records[index].target_language) for index in batch
-            ]
-            outputs = backend.translate(texts, sources, targets)
-            if len(outputs) != len(batch):
-                raise ValueError("translation output count does not match its input batch.")
-            for index, translated in zip(batch, outputs):
-                if not isinstance(translated, str) or not translated.strip():
-                    raise ValueError("translation outputs must be non-empty strings.")
-                sample = dict(samples[index])
-                sample[(Role.TARGET, Modality.TEXT)] = TextItem(
-                    views={TextView.TEXT: translated},
-                    meta={TextMeta.LANG: Lang(records[index].target_language)},
-                )
-                work.save(index, sample)
-
-    _parallel(backends, _partitions(pending, len(backends)), worker)
+    num_workers: int,
+) -> tuple[TranslationPartition, ...]:
+    pending = work.pending(len(snapshot.records))
+    return tuple(
+        TranslationPartition(
+            config=config,
+            store=snapshot.store,
+            records=snapshot.records,
+            indexes=indexes,
+            work=work,
+            batch_size=batch_size,
+            num_workers=num_workers,
+        )
+        for indexes in _partitions(pending, replicas)
+    )
 
 
-def _synthesize(
-    backends: Sequence[TTSBackend],
-    samples: Sequence[Sample],
-    records: Sequence[PairIndexRecord],
+def _tts_partitions(
+    snapshot: _Snapshot,
+    work: _StageWork,
     *,
     config: GenerationConfig,
-    voice: SpeakerList | ReferenceAudio,
-    lineage_id: str,
-    root: Path,
-    publisher: CatalogPublisher,
     provider_id: str,
-    options: Mapping[str, object],
-    work: _StageWork,
+    replicas: int,
+    num_workers: int,
+) -> tuple[TTSPartition, ...]:
+    pending = work.pending(len(snapshot.records))
+    groups: dict[tuple[str, int], list[int]] = {}
+    for index in pending:
+        record = snapshot.records[index]
+        groups.setdefault((record.source_slot, record.source_row), []).append(index)
+    partitions: list[list[int]] = [[] for _replica in range(replicas)]
+    for group_index, indexes in enumerate(groups.values()):
+        partitions[group_index % replicas].extend(indexes)
+    return tuple(
+        TTSPartition(
+            config=config,
+            store=snapshot.store,
+            records=snapshot.records,
+            indexes=tuple(indexes),
+            work=work,
+            provider_id=provider_id,
+            num_workers=num_workers,
+        )
+        for indexes in partitions
+    )
+
+
+def execute_translation_partition(
+    backend: TranslatorBackend,
+    task: TranslationPartition,
 ) -> None:
-    pending = work.pending(len(records))
-    source_keys = {(records[index].source_slot, records[index].source_row) for index in pending}
-    new_source_keys = {
-        (record.source_slot, record.source_row) for record in records if record.first_for_source
+    if not task.indexes:
+        return
+    for batch in _sample_batches(
+        task.store,
+        len(task.records),
+        task.indexes,
+        batch_size=task.batch_size,
+        num_workers=task.num_workers,
+    ):
+        indexes = tuple(index for index, _sample in batch)
+        samples = tuple(sample for _index, sample in batch)
+        texts = [_text(sample, Role.SOURCE) for sample in samples]
+        sources = [
+            task.config.translator_language(task.records[index].source_language)
+            for index in indexes
+        ]
+        targets = [
+            task.config.translator_language(task.records[index].target_language)
+            for index in indexes
+        ]
+        outputs = backend.translate(texts, sources, targets)
+        if len(outputs) != len(indexes):
+            raise ValueError("translation output count does not match its input batch.")
+        for index, sample, translated in zip(indexes, samples, outputs):
+            if not isinstance(translated, str) or not translated.strip():
+                raise ValueError("translation outputs must be non-empty strings.")
+            result = dict(sample)
+            result[(Role.TARGET, Modality.TEXT)] = TextItem(
+                views={TextView.TEXT: translated},
+                meta={TextMeta.LANG: Lang(task.records[index].target_language)},
+            )
+            task.work.save(index, result)
+
+
+def execute_tts_partition(
+    backend: TTSBackend,
+    task: TTSPartition,
+) -> None:
+    if not task.indexes:
+        return
+    voice = task.config.dataset.voice
+    source_keys = {
+        (task.records[index].source_slot, task.records[index].source_row)
+        for index in task.indexes
     }
+    new_source_keys = {
+        (record.source_slot, record.source_row)
+        for record in task.records
+        if record.first_for_source
+    }
+    publisher = CatalogPublisher(
+        task.config.root,
+        task.config.lineage_id,
+        stage=S2STStage.TTS,
+    )
     historical_samples = _historical_sources(
-        root,
+        task.config.root,
         publisher,
         source_keys - new_source_keys,
     )
-    historical = {key: _audio(sample, Role.SOURCE) for key, sample in historical_samples.items()}
-
-    def worker(
-        backend: TTSBackend,
-        indexes: tuple[int, ...],
-    ) -> None:
-        for index in indexes:
-            record = records[index]
-            sample = dict(samples[index])
-            source_text = _text(sample, Role.SOURCE)
-            target_text = _text(sample, Role.TARGET)
-            if isinstance(voice, SpeakerList):
-                if record.speaker_id is None:
-                    raise ValueError("speaker-list rows require a persisted speaker id.")
-                source_audio = _speaker_source_audio(
-                    root=root,
-                    backend=backend,
-                    config=config,
-                    provider_id=provider_id,
-                    lineage_id=lineage_id,
-                    record=record,
-                    text=source_text,
-                    historical=historical.get((record.source_slot, record.source_row)),
-                    require_historical=(
-                        (record.source_slot, record.source_row) not in new_source_keys
-                    ),
-                    options=options,
-                )
-                target_audio = _synthesize_audio(
-                    backend,
-                    target_text,
-                    config=config,
-                    language=record.target_language,
-                    speaker=record.speaker_id,
-                    reference=None,
-                    options=options,
-                )
-            else:
-                source_key = (record.source_slot, record.source_row)
-                source_audio = historical.get(source_key)
-                if source_audio is None:
-                    if source_key not in new_source_keys:
-                        raise ValueError(
-                            "published reference waveform is missing for "
-                            f"backfill family: {source_key}."
-                        )
-                    source_audio = _audio(sample, Role.SOURCE)
-                target_audio = _synthesize_audio(
-                    backend,
-                    target_text,
-                    config=config,
-                    language=record.target_language,
-                    speaker=None,
-                    reference=source_audio,
-                    options=options,
-                )
-            sample[(Role.SOURCE, Modality.AUDIO)] = source_audio
-            sample[(Role.TARGET, Modality.AUDIO)] = target_audio
-            work.save(index, sample)
-
-    groups: dict[tuple[str, int], list[int]] = {}
-    for index in pending:
-        record = records[index]
-        groups.setdefault((record.source_slot, record.source_row), []).append(index)
-    partitions: list[list[int]] = [[] for _backend in backends]
-    for group_index, indexes in enumerate(groups.values()):
-        partitions[group_index % len(backends)].extend(indexes)
-    _parallel(
-        backends,
-        tuple(tuple(indexes) for indexes in partitions),
-        worker,
-    )
+    historical = {
+        key: _audio(sample, Role.SOURCE) for key, sample in historical_samples.items()
+    }
+    for batch in _sample_batches(
+        task.store,
+        len(task.records),
+        task.indexes,
+        batch_size=1,
+        num_workers=task.num_workers,
+    ):
+        index, loaded = batch[0]
+        record = task.records[index]
+        sample = dict(loaded)
+        source_text = _text(sample, Role.SOURCE)
+        target_text = _text(sample, Role.TARGET)
+        if isinstance(voice, SpeakerList):
+            if record.speaker_id is None:
+                raise ValueError("speaker-list rows require a persisted speaker id.")
+            source_audio = _speaker_source_audio(
+                root=task.config.root,
+                backend=backend,
+                config=task.config,
+                provider_id=task.provider_id,
+                lineage_id=task.config.lineage_id,
+                record=record,
+                text=source_text,
+                historical=historical.get((record.source_slot, record.source_row)),
+                require_historical=(
+                    (record.source_slot, record.source_row) not in new_source_keys
+                ),
+                options=task.config.tts_options,
+            )
+            target_audio = _synthesize_audio(
+                backend,
+                target_text,
+                config=task.config,
+                language=record.target_language,
+                speaker=record.speaker_id,
+                reference=None,
+                options=task.config.tts_options,
+            )
+        else:
+            source_key = (record.source_slot, record.source_row)
+            source_audio = historical.get(source_key)
+            if source_audio is None:
+                if source_key not in new_source_keys:
+                    raise ValueError(
+                        "published reference waveform is missing for "
+                        f"backfill family: {source_key}."
+                    )
+                source_audio = _audio(sample, Role.SOURCE)
+            target_audio = _synthesize_audio(
+                backend,
+                target_text,
+                config=task.config,
+                language=record.target_language,
+                speaker=None,
+                reference=source_audio,
+                options=task.config.tts_options,
+            )
+        sample[(Role.SOURCE, Modality.AUDIO)] = source_audio
+        sample[(Role.TARGET, Modality.AUDIO)] = target_audio
+        task.work.save(index, sample)
 
 
 Backend = TypeVar("Backend")
+Partition = TypeVar("Partition")
 
 
 def _parallel(
     backends: Sequence[Backend],
-    partitions: Sequence[tuple[int, ...]],
-    worker: Callable[[Backend, tuple[int, ...]], None],
+    partitions: Sequence[Partition],
+    worker: Callable[[Backend, Partition], None],
 ) -> None:
     with ThreadPoolExecutor(max_workers=len(backends)) as executor:
         futures = [
             executor.submit(worker, backend, indexes)
             for backend, indexes in zip(backends, partitions)
-            if indexes
+            if getattr(indexes, "indexes", ())
         ]
         for future in futures:
             future.result()
+
+
+def _sample_batches(
+    store: Path,
+    count: int,
+    indexes: tuple[int, ...],
+    *,
+    batch_size: int,
+    num_workers: int,
+) -> Iterator[tuple[tuple[int, Sample], ...]]:
+    rows = _PhysicalRows(store, count)
+    kwargs: dict[str, object] = {
+        "batch_size": batch_size,
+        "collate_fn": _collate_rows,
+        "num_workers": num_workers,
+        "sampler": _IndexSampler(indexes),
+    }
+    if num_workers > 0:
+        kwargs["multiprocessing_context"] = "spawn"
+    loader = DataLoader(rows, **cast(dict[str, Any], kwargs))
+    try:
+        yield from cast(Iterator[tuple[tuple[int, Sample], ...]], iter(loader))
+    finally:
+        rows.close()
+
+
+def _collate_rows(
+    rows: Sequence[tuple[int, Sample]],
+) -> tuple[tuple[int, Sample], ...]:
+    return tuple(rows)
 
 
 def _partitions(indexes: Sequence[int], replicas: int) -> tuple[tuple[int, ...], ...]:
@@ -2006,6 +2203,14 @@ def _positive_int(name: str, value: object) -> int:
     return value
 
 
+def _non_negative_int(name: str, value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer.")
+    if value < 0:
+        raise ValueError(f"{name} must be non-negative.")
+    return value
+
+
 __all__ = [
     "FactoryStep",
     "FakeTTS",
@@ -2014,6 +2219,10 @@ __all__ = [
     "GenerationController",
     "StepAction",
     "TTSBackend",
+    "TTSPartition",
     "TranslatorBackend",
+    "TranslationPartition",
     "config_from_environment",
+    "execute_translation_partition",
+    "execute_tts_partition",
 ]

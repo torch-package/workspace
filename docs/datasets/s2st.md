@@ -110,18 +110,36 @@ options are independent:
 
 ```python
 generation = resource.generate(
-    translation=FactorySpec(devices=("0",), options={"batch_size": 16}),
+    translation=FactorySpec(
+        devices=("0",),
+        options={"batch_size": 16},
+        num_workers=2,
+    ),
     tts=FactorySpec(
         devices=("1", "2", "3"),
         options={"max_new_tokens": 96, "temperature": 0.7},
+        num_workers=2,
     ),
 )
 ```
 
-The device ids are copied to `CUDA_VISIBLE_DEVICES`; each process loads one
-model replica per visible device. Translation currently accepts only
-`batch_size`; TTS accepts `max_new_tokens`, `temperature`, `top_p`, `seed` and
-JSON-serializable `extra`. Unsupported options fail before model loading.
+The device ids are copied to `CUDA_VISIBLE_DEVICES`. The producer spawns one
+independent process per visible device; each process loads exactly one model
+replica and receives its own upstream row partition. Translation currently
+accepts only `batch_size`; TTS accepts `max_new_tokens`, `temperature`, `top_p`,
+`seed` and JSON-serializable `extra`. Unsupported options fail before model
+loading.
+
+`num_workers` controls physical-store I/O and is independent for the two
+factories. Each device process uses that many DataLoader workers to read its
+immutable upstream snapshot partition. After all device processes finish and
+release their models, the same value controls the number of writer shards used
+to assemble the new snapshot from staged one-row stores. A writer shard decodes
+and writes each waveform in the same process, so waveform tensors do not cross
+a multiprocessing queue. `0` keeps both reads and final assembly in their
+owning process. Placement and worker counts are execution settings and do not
+enter provider or snapshot identity.
+
 The descriptor does not publish codec stages or expose a dependency graph.
 Each factory command executes one bounded step, publishes at most one
 incremental snapshot, and exits. A scheduler that intends to advance more
@@ -131,11 +149,12 @@ planning boundary, not a long-running service.
 
 Every producer invocation appends one JSONL record to
 `<root>/profiles/{translation,tts}.jsonl`. Records include physical and
-process-local device ids, factory options,
-model-load and stage durations, action and snapshot counts, pairs per second,
-peak allocated bytes per physical device, and failure details. Use these
-records to choose the translation/TTS device ratio; do not infer that ratio
-from model parameter counts alone.
+process-local device ids, factory options, `num_workers`, model-load and stage
+durations, action and snapshot counts, pairs per second, peak allocated bytes
+per physical device, and failure details. The `workers` entries report load
+time, stage time, sample count and peak memory for each device process. Use
+these records to choose the translation/TTS device ratio; do not infer that
+ratio from model parameter counts alone.
 
 `toy()` builds deterministic waveform pairs without loading translation or TTS
 models. It is used only when no first snapshot exists and the run has a single

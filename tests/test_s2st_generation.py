@@ -129,6 +129,16 @@ class _SourceRows(MapStyleABC):
         return sample
 
 
+@dataclass(frozen=True)
+class _SourceRowsFactory:
+    language: Lang
+    count: int
+    audio: bool = False
+
+    def __call__(self) -> MapStyleABC:
+        return _SourceRows(self.language, self.count, audio=self.audio)
+
+
 class _MutableSourceRows(_SourceRows):
     def __init__(self, language: Lang, count: int) -> None:
         super().__init__(language, count)
@@ -284,6 +294,26 @@ class _RecordingTTS:
             sample_rate=16_000,
             duration=waveform.shape[-1] / 16_000,
         )
+
+
+def _recording_backend_loader(
+    factory: str,
+    _config: GenerationConfig,
+    devices: Sequence[str],
+) -> tuple[_RecordingTranslator, ...] | tuple[_RecordingTTS, ...]:
+    if len(devices) != 1:
+        raise ValueError("test device workers require one device.")
+    if factory == "translation":
+        return (_RecordingTranslator(),)
+    return (_RecordingTTS(),)
+
+
+def _failed_backend_loader(
+    _factory: str,
+    _config: GenerationConfig,
+    _devices: Sequence[str],
+) -> tuple[_RecordingTranslator, ...]:
+    raise RuntimeError("model load failed")
 
 
 def test_fake_backends_publish_complete_source_translation_tts_catalog(
@@ -991,23 +1021,7 @@ def test_producer_uses_one_replica_per_visible_device_and_forwards_batch_size(
         voice=SpeakerList(("Vivian",), seed=3),
         initial=5,
     )
-    backends = (_RecordingTranslator(), _RecordingTranslator(), _RecordingTranslator())
-    captured: dict[str, object] = {}
     monkeypatch.setattr(producer, "config_from_environment", lambda _environment: config)
-
-    def load_backends(
-        factory: str,
-        loaded_config: GenerationConfig,
-        devices: Sequence[str],
-    ) -> tuple[_RecordingTranslator, ...]:
-        captured.update(
-            factory=factory,
-            config=loaded_config,
-            devices=tuple(devices),
-        )
-        return backends
-
-    monkeypatch.setattr(producer, "load_backends", load_backends)
 
     result = producer.run(
         "translation",
@@ -1015,27 +1029,69 @@ def test_producer_uses_one_replica_per_visible_device_and_forwards_batch_size(
             "S2ST_FACTORY": "translation",
             "CUDA_VISIBLE_DEVICES": "7,3,9",
             "S2ST_FACTORY_OPTIONS_JSON": json.dumps({"batch_size": 2}),
+            "S2ST_NUM_WORKERS": "1",
             "S2ST_PROFILE_PATH": str(tmp_path / "translation-profile.jsonl"),
         },
+        backend_loader=_recording_backend_loader,
     )
 
     assert result == 0
-    assert captured == {
-        "factory": "translation",
-        "config": config,
-        "devices": ("cuda:0", "cuda:1", "cuda:2"),
-    }
-    assert all(backend.calls for backend in backends)
-    assert sum(len(call.texts) for backend in backends for call in backend.calls) == 5
-    assert all(len(call.texts) <= 2 for backend in backends for call in backend.calls)
     profile = json.loads((tmp_path / "translation-profile.jsonl").read_text())
     assert profile["status"] == "completed"
     assert profile["action"] == "published"
     assert profile["devices"] == ["7", "3", "9"]
     assert profile["local_devices"] == ["cuda:0", "cuda:1", "cuda:2"]
     assert profile["options"] == {"batch_size": 2}
+    assert profile["num_workers"] == 1
     assert profile["added_pairs"] == 5
     assert profile["pairs_per_second"] > 0
+    assert [worker["sample_count"] for worker in profile["workers"]] == [2, 2, 1]
+    assert [worker["local_device"] for worker in profile["workers"]] == [
+        "cuda:0",
+        "cuda:1",
+        "cuda:2",
+    ]
+
+
+def test_tts_producer_processes_independent_physical_store_partitions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=3),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=5,
+    )
+    controller = GenerationController(config)
+    translation = controller.translation_once((FakeTranslator(),), batch_size=2)
+    assert translation.action is StepAction.PUBLISHED
+    monkeypatch.setattr(
+        producer,
+        "config_from_environment",
+        lambda _environment, **_kwargs: config,
+    )
+
+    result = producer.run(
+        "tts",
+        environment={
+            "S2ST_FACTORY": "tts",
+            "CUDA_VISIBLE_DEVICES": "7,3,9",
+            "S2ST_FACTORY_OPTIONS_JSON": json.dumps({"max_new_tokens": 96}),
+            "S2ST_NUM_WORKERS": "2",
+            "S2ST_PROFILE_PATH": str(tmp_path / "tts-profile.jsonl"),
+        },
+        backend_loader=_recording_backend_loader,
+    )
+
+    assert result == 0
+    profile = json.loads((tmp_path / "tts-profile.jsonl").read_text())
+    assert profile["status"] == "completed"
+    assert profile["action"] == "published"
+    assert profile["num_workers"] == 2
+    assert profile["added_pairs"] == 5
+    assert [worker["sample_count"] for worker in profile["workers"]] == [2, 2, 1]
+    assert controller.publisher.load().sample_count == 5
 
 
 def test_producer_profiles_backend_load_failure(
@@ -1051,11 +1107,6 @@ def test_producer_profiles_backend_load_failure(
     profile_path = tmp_path / "failed-profile.jsonl"
     monkeypatch.setattr(producer, "config_from_environment", lambda _environment: config)
 
-    def failed_load(*_args: object, **_kwargs: object) -> object:
-        raise RuntimeError("model load failed")
-
-    monkeypatch.setattr(producer, "load_backends", failed_load)
-
     with pytest.raises(RuntimeError, match="model load failed"):
         producer.run(
             "translation",
@@ -1064,6 +1115,7 @@ def test_producer_profiles_backend_load_failure(
                 "CUDA_VISIBLE_DEVICES": "4",
                 "S2ST_PROFILE_PATH": str(profile_path),
             },
+            backend_loader=_failed_backend_loader,
         )
 
     profile = json.loads(profile_path.read_text())
@@ -1072,7 +1124,9 @@ def test_producer_profiles_backend_load_failure(
     assert profile["local_devices"] == ["cuda:0"]
     assert profile["load_elapsed_seconds"] >= 0
     assert profile["step_elapsed_seconds"] is None
-    assert profile["error"] == "RuntimeError: model load failed"
+    assert "S2ST device worker cuda:0 failed: RuntimeError: model load failed" in profile[
+        "error"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1148,22 +1202,21 @@ def test_producer_rejects_factory_specific_unknown_options() -> None:
         producer._batch_size("tts", {"batch_size": 2}, None)
 
 
-def test_producer_initializes_cuda_before_resetting_peak_memory(
+def test_producer_selects_worker_device_before_resetting_peak_memory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[str] = []
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
-    monkeypatch.setattr(torch.cuda, "init", lambda: calls.append("init"))
+    monkeypatch.setattr(torch.cuda, "set_device", lambda device: calls.append(f"set:{device}"))
     monkeypatch.setattr(
         torch.cuda,
         "reset_peak_memory_stats",
         lambda index: calls.append(f"reset:{index}"),
     )
 
-    producer._reset_peak_memory()
+    producer._reset_peak_memory("cuda:1")
 
-    assert calls == ["init", "reset:0", "reset:1"]
+    assert calls == ["set:cuda:1", "reset:cuda:1"]
 
 
 def test_tts_factory_option_validation_is_explicit(tmp_path: Path) -> None:
@@ -1210,13 +1263,13 @@ def _two_languages(
         _language(
             Lang.EN,
             "en",
-            lambda: _SourceRows(Lang.EN, count, audio=audio),
+            _SourceRowsFactory(Lang.EN, count, audio=audio),
             audio=audio,
         ),
         _language(
             Lang.ZH,
             "zh",
-            lambda: _SourceRows(Lang.ZH, count, audio=audio),
+            _SourceRowsFactory(Lang.ZH, count, audio=audio),
             audio=audio,
         ),
     )

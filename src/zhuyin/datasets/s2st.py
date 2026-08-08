@@ -208,6 +208,7 @@ class FactorySpec:
 
     devices: tuple[str, ...] = ()
     options: Mapping[str, object] = field(default_factory=dict)
+    num_workers: int = 0
 
     def __post_init__(self) -> None:
         if not isinstance(self.devices, tuple):
@@ -223,6 +224,12 @@ class FactorySpec:
         for name, value in self.options.items():
             _name("factory option", name)
             _json_value(value, f"factory option {name!r}")
+        if (
+            isinstance(self.num_workers, bool)
+            or not isinstance(self.num_workers, int)
+            or self.num_workers < 0
+        ):
+            raise ValueError("factory num_workers must be a non-negative integer.")
 
 
 @dataclass(frozen=True)
@@ -260,6 +267,7 @@ def _factory(
             sort_keys=True,
             separators=(",", ":"),
         )
+    values["S2ST_NUM_WORKERS"] = str(spec.num_workers)
     values["S2ST_PROFILE_PATH"] = str(
         profile_root / f"{environment['S2ST_FACTORY']}.jsonl"
     )

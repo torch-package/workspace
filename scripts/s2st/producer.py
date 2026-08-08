@@ -5,21 +5,78 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import multiprocessing
 import os
 import time
-from collections.abc import Mapping, Sequence
+import traceback
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from .generation import (
     GenerationConfig,
     GenerationController,
+    TranslationPartition,
     TranslatorBackend,
     TTSBackend,
+    TTSPartition,
     config_from_environment,
+    execute_translation_partition,
+    execute_tts_partition,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+Backend = TranslatorBackend | TTSBackend
+BackendLoader = Callable[
+    [str, GenerationConfig, Sequence[str]],
+    tuple[TranslatorBackend, ...] | tuple[TTSBackend, ...],
+]
+
+
+@dataclass(frozen=True)
+class _WorkerReady:
+    config_hash: str
+    load_elapsed_seconds: float
+
+
+@dataclass(frozen=True)
+class _WorkerDone:
+    sample_count: int
+    elapsed_seconds: float
+
+
+@dataclass(frozen=True)
+class _WorkerClosed:
+    peak_memory_allocated_bytes: int | None
+
+
+@dataclass(frozen=True)
+class _WorkerFailure:
+    error: str
+    traceback: str
+
+
+@dataclass(frozen=True)
+class _BackendIdentity:
+    value: str
+
+    def config_hash(self) -> str:
+        return self.value
+
+
+@dataclass
+class _Worker:
+    physical_device: str
+    local_device: str
+    process: Any
+    connection: Any
+    load_elapsed_seconds: float | None = None
+    stage_elapsed_seconds: float = 0.0
+    sample_count: int = 0
+    peak_memory_allocated_bytes: int | None = None
 
 
 def replica_devices(environment: Mapping[str, str]) -> tuple[str, ...]:
@@ -50,7 +107,7 @@ def load_backends(
     config: GenerationConfig,
     devices: Sequence[str],
 ) -> tuple[TranslatorBackend, ...] | tuple[TTSBackend, ...]:
-    """Load one backend replica per process-local visible device."""
+    """Load exactly one backend replica on each supplied process-local device."""
 
     if factory not in {"translation", "tts"}:
         raise ValueError("factory must be translation or tts.")
@@ -87,11 +144,243 @@ def load_backends(
     return values
 
 
+class _BackendPool:
+    def __init__(
+        self,
+        factory: str,
+        config: GenerationConfig,
+        physical_devices: Sequence[str],
+        local_devices: Sequence[str],
+        *,
+        loader: BackendLoader,
+    ) -> None:
+        if len(physical_devices) != len(local_devices):
+            raise ValueError("physical and local device counts must match.")
+        context = multiprocessing.get_context("spawn")
+        self.workers: list[_Worker] = []
+        self.closed = False
+        try:
+            for physical_device, local_device in zip(physical_devices, local_devices):
+                parent, child = context.Pipe()
+                process = context.Process(
+                    target=_backend_worker,
+                    args=(
+                        child,
+                        factory,
+                        config,
+                        local_device,
+                        loader,
+                    ),
+                    name=f"s2st-{factory}-{physical_device}",
+                    daemon=False,
+                )
+                process.start()
+                child.close()
+                self.workers.append(
+                    _Worker(
+                        physical_device=physical_device,
+                        local_device=local_device,
+                        process=process,
+                        connection=parent,
+                    )
+                )
+            identities: list[_BackendIdentity] = []
+            for worker in self.workers:
+                message = self._receive(worker)
+                if not isinstance(message, _WorkerReady):
+                    raise RuntimeError("S2ST device worker did not report backend readiness.")
+                worker.load_elapsed_seconds = message.load_elapsed_seconds
+                identities.append(_BackendIdentity(message.config_hash))
+            self.backends = tuple(identities)
+        except BaseException:
+            self.terminate()
+            raise
+
+    def run_translation(self, tasks: Sequence[TranslationPartition]) -> None:
+        self._run(tasks, TranslationPartition)
+
+    def run_tts(self, tasks: Sequence[TTSPartition]) -> None:
+        self._run(tasks, TTSPartition)
+
+    def _run(
+        self,
+        tasks: Sequence[TranslationPartition] | Sequence[TTSPartition],
+        expected: type[TranslationPartition] | type[TTSPartition],
+    ) -> None:
+        if len(tasks) != len(self.workers):
+            raise ValueError("S2ST partition count must match device worker count.")
+        for worker, task in zip(self.workers, tasks):
+            if not isinstance(task, expected):
+                raise TypeError("S2ST device worker received the wrong partition type.")
+            worker.connection.send(task)
+        try:
+            for worker in self.workers:
+                message = self._receive(worker)
+                if not isinstance(message, _WorkerDone):
+                    raise RuntimeError("S2ST device worker did not complete its partition.")
+                worker.stage_elapsed_seconds += message.elapsed_seconds
+                worker.sample_count += message.sample_count
+            self.close()
+        except BaseException:
+            self.terminate()
+            raise
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        errors: list[BaseException] = []
+        for worker in self.workers:
+            if worker.process.is_alive():
+                try:
+                    worker.connection.send("close")
+                except (BrokenPipeError, EOFError, OSError) as error:
+                    errors.append(error)
+        for worker in self.workers:
+            if worker.process.is_alive():
+                try:
+                    message = self._receive(worker)
+                    if not isinstance(message, _WorkerClosed):
+                        raise RuntimeError("S2ST device worker did not close cleanly.")
+                    worker.peak_memory_allocated_bytes = (
+                        message.peak_memory_allocated_bytes
+                    )
+                except BaseException as error:
+                    errors.append(error)
+            worker.process.join(timeout=30)
+            if worker.process.is_alive():
+                worker.process.terminate()
+                worker.process.join(timeout=10)
+                errors.append(RuntimeError(f"S2ST device worker {worker.local_device} hung."))
+            worker.connection.close()
+        if errors:
+            raise errors[0]
+
+    def terminate(self) -> None:
+        self.closed = True
+        for worker in self.workers:
+            if worker.process.is_alive():
+                worker.process.terminate()
+        for worker in self.workers:
+            worker.process.join(timeout=10)
+            worker.connection.close()
+
+    def summaries(self) -> list[dict[str, object]]:
+        return [
+            {
+                "device": worker.physical_device,
+                "local_device": worker.local_device,
+                "load_elapsed_seconds": worker.load_elapsed_seconds,
+                "stage_elapsed_seconds": worker.stage_elapsed_seconds,
+                "sample_count": worker.sample_count,
+                "peak_memory_allocated_bytes": worker.peak_memory_allocated_bytes,
+            }
+            for worker in self.workers
+        ]
+
+    @staticmethod
+    def _receive(worker: _Worker, *, timeout: float = 3600.0) -> object:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if worker.connection.poll(0.1):
+                try:
+                    message = worker.connection.recv()
+                except EOFError as error:
+                    raise RuntimeError(
+                        f"S2ST device worker {worker.local_device} closed its pipe."
+                    ) from error
+                if isinstance(message, _WorkerFailure):
+                    raise RuntimeError(
+                        f"S2ST device worker {worker.local_device} failed: "
+                        f"{message.error}\n{message.traceback}"
+                    )
+                return message
+            if not worker.process.is_alive():
+                raise RuntimeError(
+                    f"S2ST device worker {worker.local_device} exited with "
+                    f"code {worker.process.exitcode}."
+                )
+        raise TimeoutError(f"S2ST device worker {worker.local_device} timed out.")
+
+
+def _backend_worker(
+    connection: Any,
+    factory: str,
+    config: GenerationConfig,
+    device: str,
+    loader: BackendLoader,
+) -> None:
+    backend: Backend | None = None
+    try:
+        _reset_peak_memory(device)
+        load_started = time.monotonic()
+        loaded = loader(factory, config, (device,))
+        if len(loaded) != 1:
+            raise ValueError("S2ST device workers require exactly one backend.")
+        backend = loaded[0]
+        config_hash = getattr(backend, "config_hash", None)
+        identity = (
+            config_hash()
+            if callable(config_hash)
+            else f"{type(backend).__module__}.{type(backend).__qualname__}"
+        )
+        if not isinstance(identity, str) or not identity:
+            raise ValueError("backend config_hash() must return a non-empty string.")
+        connection.send(
+            _WorkerReady(
+                config_hash=identity,
+                load_elapsed_seconds=time.monotonic() - load_started,
+            )
+        )
+        while True:
+            message = connection.recv()
+            if message == "close":
+                _close((backend,))
+                backend = None
+                connection.send(
+                    _WorkerClosed(
+                        peak_memory_allocated_bytes=_peak_memory(device),
+                    )
+                )
+                return
+            stage_started = time.monotonic()
+            if isinstance(message, TranslationPartition):
+                if factory != "translation":
+                    raise ValueError("TTS worker received a translation partition.")
+                execute_translation_partition(cast(TranslatorBackend, backend), message)
+            elif isinstance(message, TTSPartition):
+                if factory != "tts":
+                    raise ValueError("translation worker received a TTS partition.")
+                execute_tts_partition(cast(TTSBackend, backend), message)
+            else:
+                raise TypeError("S2ST device worker received an unsupported message.")
+            connection.send(
+                _WorkerDone(
+                    sample_count=len(message.indexes),
+                    elapsed_seconds=time.monotonic() - stage_started,
+                )
+            )
+    except BaseException as error:
+        with suppress(BrokenPipeError, EOFError, OSError):
+            connection.send(
+                _WorkerFailure(
+                    error=f"{type(error).__name__}: {error}",
+                    traceback=traceback.format_exc(),
+                )
+            )
+    finally:
+        if backend is not None:
+            with suppress(Exception):
+                _close((backend,))
+        connection.close()
+
+
 def run(
     factory: str,
     *,
     environment: Mapping[str, str],
     batch_size: int | None = None,
+    backend_loader: BackendLoader | None = None,
 ) -> int:
     if "S2ST_FAKE_BACKEND" in environment:
         raise ValueError(
@@ -105,6 +394,7 @@ def run(
         )
     options = _factory_options(environment)
     resolved_batch_size = _batch_size(factory, options, batch_size)
+    num_workers = _num_workers(environment)
     config = (
         config_from_environment(environment, tts_options=options)
         if factory == "tts"
@@ -122,17 +412,37 @@ def run(
     step = None
     error: BaseException | None = None
     close_error: BaseException | None = None
-    backends: Sequence[object] = ()
+    pool: _BackendPool | None = None
     try:
-        _reset_peak_memory()
         load_started = time.monotonic()
-        backends = load_backends(factory, config, devices)
+        pool = _BackendPool(
+            factory,
+            config,
+            physical_devices,
+            devices,
+            loader=load_backends if backend_loader is None else backend_loader,
+        )
         load_elapsed = time.monotonic() - load_started
+        _event(
+            "s2st.factory.loaded",
+            factory=factory,
+            devices=list(devices),
+            replicas=len(devices),
+            elapsed_seconds=load_elapsed,
+        )
         step_started = time.monotonic()
         step = controller.produce(
             factory,
-            cast(Sequence[TranslatorBackend] | Sequence[TTSBackend], backends),
+            cast(
+                Sequence[TranslatorBackend] | Sequence[TTSBackend],
+                pool.backends,
+            ),
             translation_batch_size=resolved_batch_size,
+            num_workers=num_workers,
+            translation_runner=(
+                pool.run_translation if factory == "translation" else None
+            ),
+            tts_runner=pool.run_tts if factory == "tts" else None,
         )
         step_elapsed = time.monotonic() - step_started
     except BaseException as exc:
@@ -143,9 +453,9 @@ def run(
         error = exc
         raise
     finally:
-        if backends:
+        if pool is not None:
             try:
-                _close(backends)
+                pool.close()
             except BaseException as exc:
                 close_error = exc
                 if error is None:
@@ -156,11 +466,13 @@ def run(
             physical_devices=physical_devices,
             devices=devices,
             options=options,
+            num_workers=num_workers,
             started=started,
             load_elapsed=load_elapsed,
             step_elapsed=step_elapsed,
             step=step,
             error=error,
+            workers=[] if pool is None else pool.summaries(),
         )
         if close_error is not None and error is close_error:
             raise close_error
@@ -225,35 +537,36 @@ def _batch_size(
     return value
 
 
-def _reset_peak_memory() -> None:
+def _num_workers(environment: Mapping[str, str]) -> int:
+    raw = environment.get("S2ST_NUM_WORKERS", "0")
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise ValueError("S2ST_NUM_WORKERS must be a non-negative integer.") from error
+    if value < 0 or str(value) != raw.strip():
+        raise ValueError("S2ST_NUM_WORKERS must be a non-negative integer.")
+    return value
+
+
+def _reset_peak_memory(device: str) -> None:
     try:
         import torch
     except ImportError:
         return
     if not torch.cuda.is_available():
         return
-    torch.cuda.init()
-    for index in range(torch.cuda.device_count()):
-        torch.cuda.reset_peak_memory_stats(index)
+    torch.cuda.set_device(device)
+    torch.cuda.reset_peak_memory_stats(device)
 
 
-def _peak_memory(physical_devices: Sequence[str]) -> dict[str, int]:
+def _peak_memory(device: str) -> int | None:
     try:
         import torch
     except ImportError:
-        return {}
+        return None
     if not torch.cuda.is_available():
-        return {}
-    count = torch.cuda.device_count()
-    if count != len(physical_devices):
-        raise RuntimeError(
-            "torch CUDA device count does not match CUDA_VISIBLE_DEVICES: "
-            f"{count} != {len(physical_devices)}."
-        )
-    return {
-        device: int(torch.cuda.max_memory_allocated(index))
-        for index, device in enumerate(physical_devices)
-    }
+        return None
+    return int(torch.cuda.max_memory_allocated(device))
 
 
 def _write_profile(
@@ -263,11 +576,13 @@ def _write_profile(
     physical_devices: Sequence[str],
     devices: Sequence[str],
     options: Mapping[str, object],
+    num_workers: int,
     started: float,
     load_elapsed: float | None,
     step_elapsed: float | None,
     step: object | None,
     error: BaseException | None,
+    workers: Sequence[Mapping[str, object]],
 ) -> None:
     path_value = environment.get("S2ST_PROFILE_PATH")
     if path_value is None or not path_value.strip():
@@ -277,10 +592,16 @@ def _write_profile(
         "devices": list(physical_devices),
         "local_devices": list(devices),
         "options": dict(options),
+        "num_workers": num_workers,
         "elapsed_seconds": time.monotonic() - started,
         "load_elapsed_seconds": load_elapsed,
         "step_elapsed_seconds": step_elapsed,
-        "peak_memory_allocated_bytes": _peak_memory(physical_devices),
+        "peak_memory_allocated_bytes": {
+            str(worker["device"]): peak
+            for worker in workers
+            if (peak := worker.get("peak_memory_allocated_bytes")) is not None
+        },
+        "workers": list(workers),
         "status": "failed" if error is not None else "completed",
     }
     if step is not None:
