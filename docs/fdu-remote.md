@@ -227,6 +227,31 @@ faster first publication and bounded retries. A 10,000-pair snapshot now
 projects to roughly one hour rather than 28 hours, but store size and owning
 process final assembly remain reasons to prefer smaller publication units.
 
+On a clean RTX 3090 on `125`, use these S2ST starting parameters for the
+canonical Qwen profiles:
+
+~~~text
+translation: batch_size=256, num_workers=0
+tts:         batch_size=80,  num_workers=0, max_new_tokens=96, temperature=0.7
+~~~
+
+The native translation sweep reached `254.49 sample/s` at batch 256 with
+3.48 GiB peak allocated memory. Batch 256 is also the largest useful batch for
+one default 256-source increment on one GPU. The native TTS sweep reached its
+best measured point at batch 88 (`5.00 sample/s`), while batch 96 OOMed during
+speech-tokenizer decode after 23.19 GiB in-use memory. Batch 80 is the production
+recommendation because it leaves room for text and waveform length variance;
+batch 88 is a clean-card tuning ceiling. Recursive OOM splitting must remain
+enabled.
+
+These rates exclude source freezing, store reads and owning-process snapshot
+assembly. The native benchmark cannot select `num_workers`; `0` remains the
+compute-bound Qwen recommendation because the controlled A100 factory sweep
+found no gain at 2 workers. Use 2 only after an end-to-end profile on the target
+root shows physical input reads stalling the model process. Full tables and the
+96-OOM boundary are recorded in
+[`006-s2st-factory-process-scaling.md`](experiments/results/006-s2st-factory-process-scaling.md).
+
 The first 10k longrun attempt at `f37a631` exposed two lifecycle costs that the
 bounded decision design now separates. The old translation invocation first
 completed all `25,984,574` WMT19 lightweight filter decisions in `11,904s`

@@ -274,3 +274,93 @@ This validates shared catalog publication, independent factory/device state,
 and cross-host fixed-prefix reads. It does not claim that a one-shot downstream
 factory polls for upstream growth: callers must rerun or wrap the producer when
 an upstream snapshot becomes available.
+
+## RTX 3090 native batch sweep
+
+On 2026-08-09, the Qwen translation and CustomVoice backends were swept on two
+clean RTX 3090 devices on Fudan `125`. Both used the canonical
+`py312-cu129` runtime and pinned S2ST model profiles. Each point had one warm-up
+call followed by three measured calls; model loading, source freezing, store
+reads and snapshot assembly were excluded. The initial full sweep loaded the
+translator in 54.2 seconds and TTS in 56.5 seconds.
+
+The translation sweep used the native Qwen3 0.6B batch API:
+
+| Batch | Seconds/batch | Sample/s | Peak allocated GiB |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.338 | 2.96 | 1.13 |
+| 2 | 0.337 | 5.93 | 1.14 |
+| 4 | 0.340 | 11.76 | 1.15 |
+| 8 | 0.346 | 23.14 | 1.20 |
+| 16 | 0.347 | 46.11 | 1.26 |
+| 32 | 0.371 | 86.21 | 1.40 |
+| 64 | 0.433 | 147.79 | 1.68 |
+
+A clean-card follow-up used a representative four-sentence English mix and
+extended the useful range. Text mix changed absolute throughput, but the batch
+trend remained monotonic:
+
+| Batch | Seconds/batch | Sample/s | Peak allocated GiB |
+| ---: | ---: | ---: | ---: |
+| 32 | 0.485 | 65.96 | 1.41 |
+| 64 | 0.593 | 107.98 | 1.71 |
+| 96 | 0.640 | 149.89 | 2.00 |
+| 128 | 0.711 | 179.95 | 2.30 |
+| 160 | 0.762 | 210.01 | 2.59 |
+| 192 | 0.821 | 233.98 | 2.89 |
+| 256 | 1.006 | 254.49 | 3.48 |
+
+Batch 256 is the best observed translation point and exactly covers one
+default 256-source increment on a single translation GPU. Larger batches would
+not improve one-step latency for that public growth schedule, so they were not
+tested. Use translation `batch_size=256` on a clean RTX 3090 when a full
+increment is available; smaller early snapshots naturally run at their actual
+row count.
+
+The first TTS sweep used the canonical alternating Chinese/English and
+`vivian`/`ryan` input mix with `max_new_tokens=96` and `temperature=0.7`:
+
+| Batch | Seconds/batch | Sample/s | Peak allocated GiB |
+| ---: | ---: | ---: | ---: |
+| 1 | 9.834 | 0.102 | 4.09 |
+| 2 | 11.534 | 0.173 | 4.29 |
+| 4 | 12.722 | 0.314 | 4.78 |
+| 8 | 13.015 | 0.615 | 5.65 |
+| 16 | 13.868 | 1.154 | 7.40 |
+| 24 | 14.322 | 1.676 | 9.15 |
+| 32 | 13.229 | 2.419 | 10.90 |
+| 40 | 13.534 | 2.956 | 12.64 |
+| 48 | 13.702 | 3.503 | 14.39 |
+| 56 | 13.356 | 4.193 | 16.14 |
+| 64 | 14.750 | 4.339 | 17.89 |
+| 72 | 16.075 | 4.479 | 19.64 |
+| 80 | 16.193 | 4.941 | 16.17 |
+
+The non-monotonic allocated-memory reading at batch 80 was reproduced on a
+fresh process, so a second clean-card sweep extended the range rather than
+extrapolating from that counter. Batch 88 completed three measured calls at
+17.60 seconds/batch and `5.00 sample/s`; batch 96 OOMed in speech-tokenizer
+decode after the process reached 23.19 GiB in-use memory. The producer's
+recursive split fallback handles this class of generation OOM, but steady-state
+operation at the failure boundary adds retry latency.
+
+For the canonical short-text mix, batch 88 is the best observed RTX 3090 TTS
+throughput point. Use `batch_size=80` as the production starting point to leave
+room for longer waveforms and allocator fragmentation; use 88 only for a clean
+card and a controlled text-length distribution. Keep OOM splitting enabled.
+
+This benchmark isolates native model generation. It does not measure
+`num_workers`, which only affects physical upstream reads in the full factory.
+The controlled A100 factory comparison above found no benefit from 2 workers,
+so `num_workers=0` remains the compute-bound Qwen TTS recommendation until an
+RTX 3090 end-to-end reader sweep demonstrates a stall. The cross-host run's
+`num_workers=2` result proves correctness, not a worker-count optimum.
+
+Combining the measured stages gives the current device-specific guidance:
+
+| Stage | Device | Recommended parameters | Evidence boundary |
+| --- | --- | --- | --- |
+| decisions | 121 CPU | `batch_size=1024`, `num_workers=2` | Observed 100k window at 862 sample/s; not a controlled worker sweep |
+| source freeze | 121 CPU/NAS | no model batch parameter | 407.2 seconds for the first 8 cross-host rows; profile separately |
+| translation | 125 RTX 3090 | `batch_size=256`, `num_workers=0` | Best applicable native point, 254.49 sample/s; full snapshot assembly excluded |
+| TTS | 125 RTX 3090 | `batch_size=80`, `num_workers=0` | 88 is the 5.00 sample/s tuning ceiling; 96 OOMed |
