@@ -217,6 +217,19 @@ faster first publication and bounded retries. A 10,000-pair snapshot now
 projects to roughly one hour rather than 28 hours, but store size and owning
 process final assembly remain reasons to prefer smaller publication units.
 
+The first 10k longrun attempt at `f37a631` exposed two lifecycle costs that the
+bounded decision design now separates. The old translation invocation first
+completed all `25,984,574` WMT19 lightweight filter decisions in `11,904s`
+before publishing an 8-pair source snapshot. The model worker then generated
+all 8 translations in `17.79s`, acknowledged backend close, but remained alive
+past the parent's 30-second process join and was incorrectly reported as hung;
+the translation snapshot was therefore not published. New runs must advance
+the CPU `decisions` factory explicitly and may consume each committed decision
+prefix immediately. A model worker that has already sent `_WorkerClosed` may be
+force-reaped after the grace period without failing its completed stage. The
+failed supervisor is no longer active; do not treat its PID file as a running
+allocation.
+
 ## Qwen-TTS WMT19 Speaker-Grid Job
 
 生产入口：

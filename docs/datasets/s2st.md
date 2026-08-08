@@ -1,7 +1,7 @@
 # Synthetic S2ST
 
-`zhuyin.datasets.s2st` is the workspace entrance for a continuously growing
-synthetic speech-to-speech translation dataset. Its lineage pins the dataset
+`zhuyin.datasets.s2st` is the workspace entrance for an append-only synthetic
+speech-to-speech translation dataset. Its lineage pins the dataset
 name, complete translator/TTS profiles, voice mode and speaker seed; ordered
 languages, source slots and the current speaker pool advance through
 append-only declaration revisions. The lineage is not tied to WMT19 or any
@@ -76,13 +76,13 @@ root/catalog.json              # tts, kept as the default consumer path
 ```
 
 `load(stage=...)` validates the selected catalog and reads every incremental
-snapshot from its first delta through the latest delta visible at construction.
-The returned map-style dataset does not poll or run a background refresh task.
-At a new DataLoader planning cycle it synchronously validates the append-only
-successor and rebuilds the selected stage from its first snapshot; the active
-cycle keeps its already planned index set fixed. Calling `load()` again also
-constructs a fresh object from the first snapshot. The default stage is `tts`,
-so ordinary training continues to use `resource.load()` without naming a stage.
+snapshot from its first delta through the committed watermark visible when the
+reader is constructed. The returned map-style dataset does not poll or run a
+background refresh task. Its length and index set stay fixed for its entire
+lifetime; call `load()` again at an explicit workflow boundary to see later
+publications. A stage with no published snapshot is a valid empty, unsealed
+prefix. The default stage is `tts`, so ordinary training continues to use
+`resource.load()` without naming a stage.
 Producer workflows and diagnostics can read an upstream stage immediately after
 it publishes:
 
@@ -93,23 +93,27 @@ resource.load(stage="tts")
 ```
 
 `status(stage=...)` follows the same stage selection and also defaults to `tts`.
-If the selected stage has no first snapshot, `load()` raises `FileNotFoundError`;
-another stage being available does not change that result. Catalog, index,
-lineage, or immutable-store corruption fails directly and never falls back to
-toy or generation.
+Another stage being available does not change the selected stage's prefix.
+Catalog, index, lineage, or immutable-store corruption fails directly and
+never falls back to toy or generation.
 
 The catalog plus its immutable snapshot stores is already the complete logical
 dataset format. S2ST does not require a compact or merge pass; a downstream that
 specifically requires one physical store can run an explicit generic anydataset
 materialization workflow.
 
-`generate()` is a pure descriptor. It exposes exactly two factory names,
-`translation` and `tts`; their dependency order remains workspace-owned code.
+`generate()` is a pure descriptor. It exposes three independently runnable
+factory names: `decisions`, `translation` and `tts`; their dependency order
+remains workspace-owned code.
 Each factory accepts its own `FactorySpec`, so device groups and inference
 options are independent:
 
 ```python
 generation = resource.generate(
+    decisions=FactorySpec(
+        options={"batch_size": 1024},
+        num_workers=2,
+    ),
     translation=FactorySpec(
         devices=("0",),
         options={"batch_size": 16},
@@ -123,18 +127,21 @@ generation = resource.generate(
 )
 ```
 
-The device ids are copied to `CUDA_VISIBLE_DEVICES`. The producer spawns one
-independent process per visible device; each process loads exactly one model
-replica and receives its own upstream row partition. Translation currently
-accepts only `batch_size`; TTS accepts `max_new_tokens`, `temperature`, `top_p`,
-`seed` and JSON-serializable `extra`. Unsupported options fail before model
-loading.
+The device ids are copied to `CUDA_VISIBLE_DEVICES` for model factories;
+`decisions` may omit devices because it does not load a model. The producer
+spawns one independent process per visible model device; each process loads
+exactly one model replica and receives its own upstream row partition.
+Translation currently accepts only `batch_size`; TTS accepts
+`max_new_tokens`, `temperature`, `top_p`, `seed` and JSON-serializable `extra`;
+decision options are the anydataset filter execution options. Unsupported
+options fail before model loading.
 
-`num_workers` controls physical-store I/O and is independent for the two
-factories. Each device process uses that many DataLoader workers to read its
-immutable upstream snapshot partition. After all device processes finish and
+`num_workers` controls physical-store I/O and is independent for all three
+factories. Each model process uses that many DataLoader workers to read its
+immutable upstream snapshot partition; the decision factory forwards the same
+setting to its bounded filter materialization. After model processes finish and
 release their models, final snapshot assembly uses one owning process to decode
-and write the staged one-row stores. Waveform tensors therefore do not cross a
+and write staged one-row stores. Waveform tensors therefore do not cross a
 multiprocessing queue, and NAS-backed stores do not depend on temporary
 parallel-part cleanup. Placement and worker counts are execution settings and
 do not enter provider or snapshot identity.
@@ -143,8 +150,8 @@ The descriptor does not publish codec stages or expose a dependency graph.
 Each factory command executes one bounded step, publishes at most one
 incremental snapshot, and exits. A scheduler that intends to advance more
 revisions starts the command again explicitly; there is no polling or background
-producer loop. Dataset refresh is a synchronous catalog check at a consumer
-planning boundary, not a long-running service.
+producer loop. Consumers reopen the selected stage at an explicit planning
+boundary to observe a newer committed watermark.
 
 Every producer invocation appends one JSONL record to
 `<root>/profiles/{translation,tts}.jsonl`. Records include physical and
@@ -152,18 +159,20 @@ process-local device ids, factory options, `num_workers`, model-load and stage
 durations, action and snapshot counts, pairs per second, peak allocated bytes
 per physical device, and failure details. The `workers` entries report load
 time, stage time, sample count and peak memory for each device process. Use
-these records to choose the translation/TTS device ratio; do not infer that
-ratio from model parameter counts alone.
+these records to tune decision I/O and choose the translation/TTS device ratio;
+do not infer that ratio from model parameter counts alone.
 
 `toy()` builds deterministic waveform pairs without loading translation or TTS
-models. It is used only when no first snapshot exists and the run has a single
-visible device, so model and online-codec performance are still measured.
+models. It is an explicit bounded performance fixture; it is never an implicit
+fallback for a missing or corrupt published stage.
 
-The two factories publish structured progress independently. Their logs name
-the current revision, exact upstream snapshot, stage elapsed time, completed
-rows and published snapshot. Source planning publishes the source catalog before
-translation starts, translation publishes its own catalog before TTS, and each
-stage can be loaded independently. Training reads TTS by default.
+The three factories publish structured progress independently. Decision logs
+report expected, completed and pending decision samples. Translation and TTS
+logs name the current revision, exact upstream snapshot, stage elapsed time,
+completed rows and published snapshot. Decision production publishes its
+committed prefix before translation starts; translation publishes its own
+catalog before TTS, and each stage can be loaded independently. Training reads
+TTS by default.
 
 ## Production identity and catalog integrity
 

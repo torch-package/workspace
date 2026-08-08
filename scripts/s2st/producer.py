@@ -240,6 +240,7 @@ class _BackendPool:
                 closing.append(False)
                 errors.append(error)
         for worker, receive_close in zip(self.workers, closing):
+            acknowledged = False
             if receive_close:
                 try:
                     message = self._receive(worker)
@@ -248,13 +249,30 @@ class _BackendPool:
                     worker.peak_memory_allocated_bytes = (
                         message.peak_memory_allocated_bytes
                     )
+                    acknowledged = True
                 except BaseException as error:
                     errors.append(error)
             worker.process.join(timeout=30)
             if worker.process.is_alive():
                 worker.process.terminate()
                 worker.process.join(timeout=10)
-                errors.append(RuntimeError(f"S2ST device worker {worker.local_device} hung."))
+                if acknowledged:
+                    _event(
+                        "s2st.worker.forced_exit",
+                        device=worker.local_device,
+                        reason="process remained alive after close acknowledgement",
+                    )
+                else:
+                    errors.append(
+                        RuntimeError(f"S2ST device worker {worker.local_device} hung.")
+                    )
+                if worker.process.is_alive():
+                    errors.append(
+                        RuntimeError(
+                            f"S2ST device worker {worker.local_device} "
+                            "survived termination."
+                        )
+                    )
             worker.connection.close()
         if errors:
             raise errors[0]
@@ -408,7 +426,11 @@ def run(
     )
     controller = GenerationController(config)
     controller.require_open()
-    physical_devices = visible_devices(environment)
+    physical_devices = (
+        _optional_visible_devices(environment)
+        if factory == "decisions"
+        else visible_devices(environment)
+    )
     devices = tuple(f"cuda:{index}" for index in range(len(physical_devices)))
     started = time.monotonic()
     load_elapsed: float | None = None
@@ -420,37 +442,46 @@ def run(
     close_error: BaseException | None = None
     pool: _BackendPool | None = None
     try:
-        load_started = time.monotonic()
-        pool = _BackendPool(
-            factory,
-            config,
-            physical_devices,
-            devices,
-            loader=load_backends if backend_loader is None else backend_loader,
-        )
-        load_elapsed = time.monotonic() - load_started
-        _event(
-            "s2st.factory.loaded",
-            factory=factory,
-            devices=list(devices),
-            replicas=len(devices),
-            elapsed_seconds=load_elapsed,
-        )
-        step_started = time.monotonic()
-        step = controller.produce(
-            factory,
-            cast(
-                Sequence[TranslatorBackend] | Sequence[TTSBackend],
-                pool.backends,
-            ),
-            translation_batch_size=resolved_batch_size,
-            tts_batch_size=resolved_batch_size,
-            num_workers=num_workers,
-            translation_runner=(
-                pool.run_translation if factory == "translation" else None
-            ),
-            tts_runner=pool.run_tts if factory == "tts" else None,
-        )
+        if factory == "decisions":
+            step_started = time.monotonic()
+            decision_options = dict(options)
+            decision_options["batch_size"] = resolved_batch_size
+            step = controller.decisions_once(
+                num_workers=num_workers,
+                options=decision_options,
+            )
+        else:
+            load_started = time.monotonic()
+            pool = _BackendPool(
+                factory,
+                config,
+                physical_devices,
+                devices,
+                loader=load_backends if backend_loader is None else backend_loader,
+            )
+            load_elapsed = time.monotonic() - load_started
+            _event(
+                "s2st.factory.loaded",
+                factory=factory,
+                devices=list(devices),
+                replicas=len(devices),
+                elapsed_seconds=load_elapsed,
+            )
+            step_started = time.monotonic()
+            step = controller.produce(
+                factory,
+                cast(
+                    Sequence[TranslatorBackend] | Sequence[TTSBackend],
+                    pool.backends,
+                ),
+                translation_batch_size=resolved_batch_size,
+                tts_batch_size=resolved_batch_size,
+                num_workers=num_workers,
+                translation_runner=(
+                    pool.run_translation if factory == "translation" else None
+                ),
+                tts_runner=pool.run_tts if factory == "tts" else None,
+            )
         step_elapsed = time.monotonic() - step_started
     except BaseException as exc:
         if load_started is not None and load_elapsed is None:
@@ -489,7 +520,7 @@ def run(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("factory", choices=("translation", "tts"))
+    parser.add_argument("factory", choices=("decisions", "translation", "tts"))
     parser.add_argument(
         "--batch-size",
         type=int,
@@ -529,6 +560,26 @@ def _batch_size(
     options: Mapping[str, object],
     override: int | None,
 ) -> int:
+    if factory == "decisions":
+        unknown = set(options) - {
+            "batch_size",
+            "commit_samples",
+            "device",
+            "max_shard_samples",
+            "prefetch_factor",
+            "rebuild",
+            "runtime",
+            "worker_timeout",
+            "write_prefetch",
+            "write_workers",
+        }
+        if unknown:
+            names = ", ".join(sorted(unknown))
+            raise ValueError(f"unsupported decision factory options: {names}.")
+        value = options.get("batch_size", 1024) if override is None else override
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError("decision batch_size must be a positive integer.")
+        return value
     if factory == "tts":
         value = options.get("batch_size", _DEFAULT_TTS_BATCH_SIZE)
         if override is not None:
@@ -544,6 +595,13 @@ def _batch_size(
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError("translation batch_size must be a positive integer.")
     return value
+
+
+def _optional_visible_devices(environment: Mapping[str, str]) -> tuple[str, ...]:
+    visible = environment.get("CUDA_VISIBLE_DEVICES")
+    if visible is None or not visible.strip():
+        return ()
+    return visible_devices(environment)
 
 
 def _num_workers(environment: Mapping[str, str]) -> int:
@@ -619,6 +677,9 @@ def _write_profile(
         action = getattr(step, "action", None)
         if action is not None:
             profile["action"] = getattr(action, "value", str(action))
+        details = getattr(step, "details", None)
+        if isinstance(details, Mapping) and details:
+            profile["details"] = dict(details)
     manifest = getattr(step, "manifest", None)
     if manifest is not None:
         added = int(manifest.added_pairs)

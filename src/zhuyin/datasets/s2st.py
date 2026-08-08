@@ -4,12 +4,13 @@ The public :func:`source` entrance unifies three capabilities:
 
 * :meth:`Source.load` loads every incremental snapshot in one stage catalog
   from the beginning through the catalog state visible at construction. The
-  returned map-style dataset can synchronously refresh at a later DataLoader
-  planning boundary; it never polls in the background.
+  returned map-style dataset is a fixed reader prefix; callers reopen it at an
+  explicit boundary to observe later snapshots.
 * :meth:`Source.status` reports the currently published snapshots without loading
   translation or TTS models.
-* :meth:`Source.generate` describes the workspace-owned translation and TTS
-  factories with independent device groups, options and performance profiles.
+* :meth:`Source.generate` describes workspace-owned decision, translation and
+  TTS factories with independent device groups, options and performance
+  profiles.
 * :meth:`Source.toy` returns deterministic waveform samples with the same
   logical pair view for real-model performance probes.
 
@@ -48,7 +49,7 @@ from anydataset.synthesis.s2st import (
 from anydataset.synthesis.s2st import (
     status as s2st_status,
 )
-from anydataset.types import Modality, Reference, Role, Schema
+from anydataset.types import Modality, Reference, Role, Sample, Schema
 
 from zhuyin.env import datasets_home
 
@@ -287,8 +288,10 @@ class Generation:
 
     def __post_init__(self) -> None:
         _name("generation lineage_id", self.lineage_id)
-        if set(self.factories) != {"translation", "tts"}:
-            raise ValueError("S2ST generation factories must be translation and tts.")
+        if set(self.factories) != {"decisions", "translation", "tts"}:
+            raise ValueError(
+                "S2ST generation factories must be decisions, translation and tts."
+            )
         if any(not isinstance(value, Factory) for value in self.factories.values()):
             raise TypeError("generation factories must contain Factory values.")
 
@@ -332,7 +335,7 @@ class Source:
         *,
         stage: S2STStage | str = S2STStage.TTS,
     ) -> S2STDataset:
-        """Load one stage catalog, requiring its first snapshot."""
+        """Load the selected stage's fixed published prefix."""
 
         resolved = S2STStage(stage)
         return S2STDataset(
@@ -361,10 +364,11 @@ class Source:
     def generate(
         self,
         *,
+        decisions: FactorySpec | None = None,
         translation: FactorySpec | None = None,
         tts: FactorySpec | None = None,
     ) -> Generation:
-        """Describe independently configured translation and TTS producers.
+        """Describe independently configured decision, translation and TTS producers.
 
         Device identifiers are intentionally opaque to workspace. They are
         copied into each factory's launch environment and interpreted by the
@@ -382,6 +386,7 @@ class Source:
         }
         command = _workspace_root() / "jobs/s2st/producer.sh"
         specs = {
+            "decisions": FactorySpec() if decisions is None else decisions,
             "translation": (
                 FactorySpec(options={"batch_size": 8})
                 if translation is None
@@ -396,7 +401,7 @@ class Source:
                 spec=specs[name],
                 profile_root=self.root / "profiles",
             )
-            for name in ("translation", "tts")
+            for name in ("decisions", "translation", "tts")
         }
         return Generation(
             lineage_id=self.lineage_id,
@@ -547,16 +552,50 @@ class _WMT19Factory:
     split: str
     filter: str
     load_options: tuple[tuple[str, Any], ...]
+    max_new_samples: int = wmt19.DEFAULT_DECISION_SAMPLES
 
     def __call__(self) -> MapStyleABC:
-        return cast(
-            MapStyleABC,
-            wmt19.load(
-                split=self.split,
-                filter=self.filter,
-                **dict(self.load_options),
-            ),
+        try:
+            return cast(MapStyleABC, self._decisions().load())
+        except FileNotFoundError:
+            return _EmptyPrefix()
+
+    def decision_key(self) -> str:
+        payload = json.dumps(
+            {
+                "schema": "workspace-s2st-wmt19-decision-key-v1",
+                "split": self.split,
+                "filter": self.filter,
+                "load_options": dict(self.load_options),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
         )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def decision_status(self):
+        return self._decisions().status()
+
+    def produce_decisions(self, **options: object):
+        return self._decisions().produce(**cast(Any, options))
+
+    def _decisions(self):
+        return wmt19.decisions(
+            split=self.split,
+            filter=self.filter,
+            max_new_samples=self.max_new_samples,
+            **dict(self.load_options),
+        )
+
+
+class _EmptyPrefix(MapStyleABC):
+    sealed = False
+
+    def __len__(self) -> int:
+        return 0
+
+    def __getitem__(self, index: int) -> Sample:
+        raise IndexError(index)
 
 
 @dataclass(frozen=True)
@@ -634,6 +673,10 @@ def _slot(language: Lang, source: DatasetSource) -> SourceSlot:
             )
         split = _option_string(options, "split", wmt19.DEFAULT_SPLIT)
         filter_value = _option_string(options, "filter", wmt19.Filter.DEFAULT.value)
+        max_new_samples = _positive_int(
+            "source option max_new_samples",
+            options.pop("max_new_samples", wmt19.DEFAULT_DECISION_SAMPLES),
+        )
         load_values = dict(_option_mapping(options, "load_options"))
         load_values.setdefault("revision", wmt19.DEFAULT_DATASET_REVISION)
         load_options = tuple(sorted(load_values.items()))
@@ -653,7 +696,7 @@ def _slot(language: Lang, source: DatasetSource) -> SourceSlot:
         return SourceSlot(
             name=source.name,
             dataset_id=identity,
-            dataset=_WMT19Factory(split, filter_value, load_options),
+            dataset=_WMT19Factory(split, filter_value, load_options, max_new_samples),
             text=reference,
         )
     if source.dataset == "covost2":

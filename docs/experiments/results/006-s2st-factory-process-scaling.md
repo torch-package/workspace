@@ -217,3 +217,26 @@ assembly latency in mind rather than the obsolete pre-batching 28-hour estimate.
 - Both `num_workers=0` and `num_workers=2` roots load 32 source rows, 32
   translation rows and 32 TTS rows. TTS samples contain both source and target
   waveform views; upstream snapshots contain text only.
+
+## 10k longrun follow-up
+
+The first 10k supervisor run on Fudan `121` used workspace `f37a631`, one
+translation A100 and three TTS A100s. It is no longer running. The old
+translation entrance first resumed `1,200,000` cached WMT19 decisions and
+computed the remaining `24,784,574`, reaching all `25,984,574` rows in
+`11,904s` at `2,082 sample/s`. Only then did it publish the initial 8-pair
+source snapshot.
+
+The translation worker loaded in `25.57s` and generated all 8 rows in `17.79s`.
+It returned its close acknowledgement and `1.40GiB` peak allocation, but the
+parent still classified the process as hung when Python/Torch finalization
+exceeded the subsequent 30-second join. The controller therefore did not
+publish the completed translation snapshot. This is a process-lifecycle bug,
+not translation throughput or CUDA OOM.
+
+The replacement design has a CPU-capable `decisions` factory that publishes
+one bounded decision window per explicit call; WMT19-backed S2ST readers consume
+the committed prefix without waiting for full filter coverage. The worker pool
+now treats `_WorkerClosed` as the completion boundary: it may force-reap a
+process that remains alive after that acknowledgement without failing the
+stage. Local regression coverage passes before the next remote submission.

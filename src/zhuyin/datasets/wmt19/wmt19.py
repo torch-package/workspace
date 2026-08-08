@@ -46,7 +46,7 @@ from zhuyin.datasets._wmt19_model_v2_quality import (
 
 if TYPE_CHECKING:
     from anydataset.dataset import MapStyleABC
-    from anydataset.filter import FilterLabel
+    from anydataset.filter import DecisionView, FilterLabel
 
     from .synthesis import MossSynthesis
 
@@ -56,6 +56,7 @@ DEFAULT_TARGET_LANG = Lang.EN
 DEFAULT_DATASET_REVISION = "c8a87a86736e7bf10c74c22e9033eba9146774e9"
 DEFAULT_FILTER_RULE = "translation_quality_rules_v2"
 DEFAULT_FILTER_LABEL = QualityLabel.ACCEPT.value
+DEFAULT_DECISION_SAMPLES = 100_000
 
 
 class Filter(StrEnum):
@@ -271,6 +272,40 @@ def raw(
     )()
 
 
+def decisions(
+    *,
+    split: str = DEFAULT_SPLIT,
+    source_lang: Lang | str = DEFAULT_SOURCE_LANG,
+    target_lang: Lang | str = DEFAULT_TARGET_LANG,
+    filter: Filter | str = Filter.DEFAULT,
+    max_new_samples: int = DEFAULT_DECISION_SAMPLES,
+    **load_options: Any,
+) -> DecisionView:
+    """Bind one WMT19 filter policy to explicit committed-prefix decisions."""
+
+    _validate_split(split)
+    source, target = _filtered_languages(source_lang, target_lang)
+    revision = Filter(filter)
+    if revision is not Filter.DEFAULT:
+        raise ValueError(
+            "snapshot WMT19 decision production is currently defined for "
+            "the default lightweight policy only."
+        )
+    options = _load_options(load_options)
+    dataset_factory = _DatasetFactory(
+        split=split,
+        source_lang=source,
+        target_lang=target,
+        load_options=tuple(options.items()),
+    )
+    return filter_rule(revision).bind(
+        dataset_factory=dataset_factory,
+        labels=DEFAULT_FILTER_LABEL,
+        input_id=dataset_factory.spec_id,
+        max_new_samples=max_new_samples,
+    )
+
+
 def filter_rule(value: Filter | str = Filter.DEFAULT) -> FilterRule:
     """Return one published filter rule for reusable workflow execution."""
 
@@ -336,6 +371,7 @@ def _validate_split(split: object) -> str:
 __all__ = [
     "DEFAULT_FILTER_LABEL",
     "DEFAULT_FILTER_RULE",
+    "DEFAULT_DECISION_SAMPLES",
     "DEFAULT_DATASET_REVISION",
     "DEFAULT_SOURCE_LANG",
     "DEFAULT_SPLIT",
@@ -344,6 +380,7 @@ __all__ = [
     "MODEL_FILTER_RULE",
     "MODEL_V2_FILTER_RULE",
     "WMT19",
+    "decisions",
     "filter_rule",
     "load",
     "raw",

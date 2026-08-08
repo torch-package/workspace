@@ -89,6 +89,9 @@ groups and factory options separate, then compare the profile files before
 choosing a production ratio:
 
 ```bash
+S2ST_FACTORY_OPTIONS_JSON='{"batch_size":1024,"device":"cpu"}' \
+S2ST_NUM_WORKERS=2 \
+jobs/s2st/producer.sh decisions
 S2ST_FACTORY_OPTIONS_JSON='{"batch_size":16}' \
 S2ST_NUM_WORKERS=2 \
 CUDA_VISIBLE_DEVICES=0 jobs/s2st/producer.sh translation
@@ -97,24 +100,27 @@ S2ST_NUM_WORKERS=2 \
 CUDA_VISIBLE_DEVICES=1,2,3 jobs/s2st/producer.sh tts
 ```
 
-Each visible device becomes one spawned process with one model replica and a
-disjoint physical-snapshot partition. `S2ST_NUM_WORKERS` sets the DataLoader
-worker count inside every device process; tune it independently for translation
-and TTS. TTS `batch_size` controls source and target waveform batches and
-defaults to 128; a CUDA OOM recursively splits the batch into ordered halves
-after clearing the CUDA cache. Final snapshot assembly starts only after the
-device processes release their models and uses one owning writer process. A
-consuming project can change factory throughput by changing that factory's
-device list, batch size and worker count. The
-wrapper uses `S2ST_TRANSLATION_PYTHON` or `S2ST_TTS_PYTHON` when set and otherwise
-falls back to `WORKSPACE_PYTHON`; this keeps model-specific environments
-separate without exposing them in the dataset declaration.
+The CPU-capable `decisions` factory publishes at most one bounded decision
+window for each unique source input and does not load a model. Each visible
+translation or TTS device becomes one spawned process with one model replica
+and a disjoint physical-snapshot partition. `S2ST_NUM_WORKERS` sets physical
+input workers independently for every factory. TTS `batch_size` controls source
+and target waveform batches and defaults to 128; a CUDA OOM recursively splits
+the batch into ordered halves after clearing the CUDA cache. Final snapshot
+assembly starts only after the device processes release their models and uses
+one owning writer process. A consuming project can change factory throughput by
+changing that factory's device list, batch size and worker count. The wrapper
+uses `S2ST_DECISIONS_PYTHON`, `S2ST_TRANSLATION_PYTHON` or `S2ST_TTS_PYTHON`
+when set and otherwise falls back to `WORKSPACE_PYTHON`; this keeps
+model-specific environments separate without exposing them in the dataset
+declaration.
 Factory order and exact upstream snapshots are enforced by workspace code. The
 wrapper does not allocate the remaining visible devices or run codec: final
 S2ST snapshots contain waveforms. Each invocation appends performance data to
-`<S2ST_ROOT>/profiles/translation.jsonl` or `tts.jsonl`, including physical
-and local devices, load/stage timings, pairs/sec, peak allocated memory and
-failure details.
+`<S2ST_ROOT>/profiles/{decisions,translation,tts}.jsonl`, including factory
+options, worker counts and completion details. Model-factory records also
+include physical and local devices, load/stage timings, pairs/sec and peak
+allocated memory.
 
 All workspace jobs source this single `workspace/jobs/env.sh` entry. It owns the
 shared workspace runtime, location roots, and cache defaults. Project-specific

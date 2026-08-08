@@ -34,18 +34,20 @@ from anydataset._runtime.oom import iter_resilient_batch_outputs
 from anydataset.cache import FileLock
 from anydataset.dataset import AnyDataset, MapStyleABC
 from anydataset.synthesis.s2st import (
+    S2STConfig,
+    S2STStage,
+    S2STState,
+    SourceKey,
+    SpeakerList,
+    plan_growth,
+)
+from anydataset.synthesis.s2st.catalog import (
     PAIR_INDEX_SCHEMA,
     CatalogPublisher,
     FinalCatalogEntry,
     PairIndexRecord,
-    S2STConfig,
-    S2STStage,
-    S2STState,
     SnapshotManifest,
-    SourceKey,
-    SpeakerList,
     catalog_source_locations,
-    plan_growth,
     read_snapshot_manifest,
     store_digest,
     validate_catalog_entry,
@@ -103,10 +105,16 @@ class TTSBackend(Protocol):
 
     def synthesize(
         self,
-        text: str | Sequence[str],
+        text: Any,
         options: object | None = None,
         **kwargs: object,
     ) -> object: ...
+
+
+class DecisionStatus(Protocol):
+    expected_samples: int
+    completed_samples: int
+    pending_samples: int
 
 
 class StepAction(StrEnum):
@@ -206,15 +214,20 @@ class FactoryStep:
     action: StepAction
     manifest: SnapshotManifest | None = None
     waiting_for: str | None = None
+    details: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.factory not in {"translation", "tts"}:
-            raise ValueError("factory must be translation or tts.")
+        if self.factory not in {"decisions", "translation", "tts"}:
+            raise ValueError("factory must be decisions, translation or tts.")
         if not isinstance(self.action, StepAction):
             raise TypeError("action must be a StepAction.")
+        if not isinstance(self.details, Mapping):
+            raise TypeError("details must be a mapping.")
         if self.action in {StepAction.PUBLISHED, StepAction.RECOVERED}:
-            if self.manifest is None or self.waiting_for is not None:
-                raise ValueError("completed steps require only a manifest.")
+            if self.waiting_for is not None:
+                raise ValueError("completed steps must not declare waiting_for.")
+            if self.factory != "decisions" and self.manifest is None:
+                raise ValueError("completed stage steps require a manifest.")
         elif self.manifest is not None or self.waiting_for is None:
             raise ValueError("waiting steps require only waiting_for.")
 
@@ -634,6 +647,81 @@ class GenerationController:
         if self.publisher.load().sealed:
             raise RuntimeError("S2ST final catalog is sealed; generation is stopped.")
 
+    def decisions_once(
+        self,
+        *,
+        num_workers: int = 0,
+        options: Mapping[str, object] | None = None,
+    ) -> FactoryStep:
+        """Publish at most one committed decision window per unique source input."""
+
+        _non_negative_int("decision num_workers", num_workers)
+        kwargs = {} if options is None else dict(options)
+        with self._factory_lock("decisions"):
+            producers: dict[str, object] = {}
+            for slot in self.config.dataset.slots:
+                key = _decision_key(slot.dataset)
+                if key is None or key in producers:
+                    continue
+                producers[key] = slot.dataset
+            if not producers:
+                return FactoryStep(
+                    factory="decisions",
+                    action=StepAction.IDLE,
+                    waiting_for="decision producers",
+                )
+            before_total = 0
+            after_total = 0
+            expected_total = 0
+            details: list[dict[str, object]] = []
+            for key, producer in producers.items():
+                before = _decision_status(producer)
+                before_total += int(before.completed_samples)
+                status = _produce_decisions(
+                    producer,
+                    num_workers=num_workers,
+                    options=kwargs,
+                )
+                after_total += int(status.completed_samples)
+                expected_total += int(status.expected_samples)
+                details.append(
+                    {
+                        "key": key,
+                        "expected_samples": int(status.expected_samples),
+                        "completed_samples": int(status.completed_samples),
+                        "pending_samples": int(status.pending_samples),
+                    }
+                )
+            progressed = after_total > before_total
+            _event(
+                "s2st.decisions.updated",
+                producers=len(producers),
+                expected_samples=expected_total,
+                completed_samples=after_total,
+                added_samples=after_total - before_total,
+            )
+            if progressed:
+                return FactoryStep(
+                    factory="decisions",
+                    action=StepAction.PUBLISHED,
+                    details={
+                        "expected_samples": expected_total,
+                        "completed_samples": after_total,
+                        "added_samples": after_total - before_total,
+                        "sources": details,
+                    },
+                )
+            return FactoryStep(
+                factory="decisions",
+                action=StepAction.IDLE,
+                waiting_for="decision coverage",
+                details={
+                    "expected_samples": expected_total,
+                    "completed_samples": after_total,
+                    "sources": details,
+                },
+            )
+
     def translation_once(
         self,
         backends: Sequence[TranslatorBackend],
@@ -855,11 +943,13 @@ class GenerationController:
     ) -> FactoryStep:
         """Execute one bounded factory step and publish at most one snapshot."""
 
-        if factory not in {"translation", "tts"}:
-            raise ValueError("factory must be translation or tts.")
+        if factory not in {"decisions", "translation", "tts"}:
+            raise ValueError("factory must be decisions, translation or tts.")
         _positive_int("translation_batch_size", translation_batch_size)
         _positive_int("tts_batch_size", tts_batch_size)
         _non_negative_int("num_workers", num_workers)
+        if factory == "decisions":
+            return self.decisions_once(num_workers=num_workers)
         if factory == "translation":
             return self.translation_once(
                 cast(Sequence[TranslatorBackend], backends),
@@ -1702,6 +1792,37 @@ def _partitions(indexes: Sequence[int], replicas: int) -> tuple[tuple[int, ...],
     for offset, index in enumerate(indexes):
         values[offset % replicas].append(index)
     return tuple(tuple(value) for value in values)
+
+
+def _decision_key(producer: object) -> str | None:
+    key = getattr(producer, "decision_key", None)
+    if not callable(key):
+        return None
+    value = key()
+    if not isinstance(value, str) or not value:
+        raise ValueError("source decision_key() must return a non-empty string.")
+    return value
+
+
+def _decision_status(producer: object) -> DecisionStatus:
+    status = getattr(producer, "decision_status", None)
+    if not callable(status):
+        raise TypeError("source decision producer is missing decision_status().")
+    return cast(DecisionStatus, status())
+
+
+def _produce_decisions(
+    producer: object,
+    *,
+    num_workers: int,
+    options: Mapping[str, object],
+) -> DecisionStatus:
+    produce = getattr(producer, "produce_decisions", None)
+    if not callable(produce):
+        raise TypeError("source decision producer is missing produce_decisions().")
+    kwargs = dict(options)
+    kwargs.setdefault("num_workers", num_workers)
+    return cast(DecisionStatus, produce(**kwargs))
 
 
 def _synthesize_audio(

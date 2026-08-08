@@ -1,19 +1,42 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from anydataset import Lang
+from anydataset.dataset import MapStyleABC
 from anydataset.synthesis.s2st import (
     ReferenceAudio,
     S2STLayout,
     S2STStage,
     SpeakerList,
 )
-from anydataset.types import AudioItem, AudioMeta, Modality, Role
+from anydataset.types import AudioItem, AudioMeta, Modality, Role, Sample
 
 from zhuyin.datasets import s2st
+
+
+class _Rows(MapStyleABC):
+    def __init__(self, count: int) -> None:
+        self.count = count
+
+    def __len__(self) -> int:
+        return self.count
+
+    def __getitem__(self, index: int) -> Sample:
+        if index < 0 or index >= self.count:
+            raise IndexError(index)
+        return {}
+
+
+@dataclass(frozen=True)
+class _DecisionPrefix:
+    dataset: MapStyleABC
+
+    def load(self) -> MapStyleABC:
+        return self.dataset
 
 
 def test_default_source_uses_wmt19_only_as_two_monolingual_slots(
@@ -37,6 +60,36 @@ def test_default_source_uses_wmt19_only_as_two_monolingual_slots(
     assert isinstance(resource.config.voice, SpeakerList)
     assert s2st.DEFAULT_SPEAKERS == ("vivian", "ryan")
     assert resource.config.voice.speakers == s2st.DEFAULT_SPEAKERS
+
+
+def test_default_wmt19_source_reads_committed_decision_prefix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def decisions(**kwargs: object) -> _DecisionPrefix:
+        calls.append(dict(kwargs))
+        return _DecisionPrefix(_Rows(3))
+
+    def unexpected_load(**_kwargs: object) -> object:
+        raise AssertionError("S2ST WMT19 source must not call blocking wmt19.load().")
+
+    monkeypatch.setattr(s2st.wmt19, "decisions", decisions)
+    monkeypatch.setattr(s2st.wmt19, "load", unexpected_load)
+    resource = s2st.source(root=tmp_path)
+
+    dataset = resource.config.languages[0].sources[0].dataset()
+
+    assert len(dataset) == 3
+    assert calls == [
+        {
+            "split": s2st.wmt19.DEFAULT_SPLIT,
+            "filter": s2st.wmt19.Filter.DEFAULT.value,
+            "max_new_samples": s2st.wmt19.DEFAULT_DECISION_SAMPLES,
+            "revision": s2st.wmt19.DEFAULT_DATASET_REVISION,
+        }
+    ]
 
 
 def test_same_physical_source_can_be_declared_as_multiple_slots(tmp_path: Path) -> None:
@@ -100,11 +153,12 @@ def test_missing_status_and_load_are_read_only(
     status = resource.status()
 
     assert status.missing
-    assert status.snapshot_count == 0
-    assert status.sample_count == 0
+    assert status.expected_samples == 0
+    assert status.published_samples == 0
+    assert status.pending_samples == 0
     assert status.sealed is False
-    with pytest.raises(FileNotFoundError):
-        resource.load()
+    with resource.load() as dataset:
+        assert len(dataset) == 0
 
 
 def test_stage_load_and_status_select_independent_catalogs(tmp_path: Path) -> None:
@@ -114,8 +168,8 @@ def test_stage_load_and_status_select_independent_catalogs(tmp_path: Path) -> No
     assert resource.status(stage="source").stage is S2STStage.SOURCE
     for stage in S2STStage:
         assert resource.status(stage=stage).stage is stage
-        with pytest.raises(FileNotFoundError):
-            resource.load(stage=stage)
+        with resource.load(stage=stage) as dataset:
+            assert len(dataset) == 0
 
 
 def test_corrupt_catalog_fails_instead_of_falling_back_to_toy(
@@ -131,13 +185,13 @@ def test_corrupt_catalog_fails_instead_of_falling_back_to_toy(
         resource.load()
 
 
-def test_generate_exposes_only_translation_and_tts_factories(tmp_path: Path) -> None:
+def test_generate_exposes_only_decision_translation_and_tts_factories(tmp_path: Path) -> None:
     resource = s2st.source(root=tmp_path)
 
     generation = resource.generate()
 
     assert generation.lineage_id == resource.lineage_id
-    assert tuple(generation.factories) == ("translation", "tts")
+    assert tuple(generation.factories) == ("decisions", "translation", "tts")
     for name, factory in generation.factories.items():
         assert factory.command[-1] == name
         assert factory.environment["S2ST_FACTORY"] == name
@@ -158,6 +212,10 @@ def test_generate_keeps_factory_placement_options_and_profiles_independent(
     resource = s2st.source(root=tmp_path)
 
     generation = resource.generate(
+        decisions=s2st.FactorySpec(
+            options={"batch_size": 4096, "device": "cpu"},
+            num_workers=3,
+        ),
         translation=s2st.FactorySpec(
             devices=("0", "1"),
             options={"batch_size": 16},
@@ -170,14 +228,22 @@ def test_generate_keeps_factory_placement_options_and_profiles_independent(
         ),
     )
 
+    decisions = generation.factories["decisions"]
     translation = generation.factories["translation"]
     tts = generation.factories["tts"]
+    assert decisions.spec.devices == ()
     assert translation.spec.devices == ("0", "1")
     assert tts.spec.devices == ("2", "3")
+    assert "CUDA_VISIBLE_DEVICES" not in decisions.environment
     assert translation.environment["CUDA_VISIBLE_DEVICES"] == "0,1"
     assert tts.environment["CUDA_VISIBLE_DEVICES"] == "2,3"
+    assert decisions.environment["S2ST_NUM_WORKERS"] == "3"
     assert translation.environment["S2ST_NUM_WORKERS"] == "2"
     assert tts.environment["S2ST_NUM_WORKERS"] == "4"
+    assert json.loads(decisions.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
+        "batch_size": 4096,
+        "device": "cpu",
+    }
     assert json.loads(translation.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
         "batch_size": 16
     }
@@ -185,6 +251,9 @@ def test_generate_keeps_factory_placement_options_and_profiles_independent(
         "max_new_tokens": 96,
         "temperature": 0.7,
     }
+    assert decisions.environment["S2ST_PROFILE_PATH"] == str(
+        tmp_path / "profiles" / "decisions.jsonl"
+    )
     assert translation.environment["S2ST_PROFILE_PATH"] == str(
         tmp_path / "profiles" / "translation.jsonl"
     )

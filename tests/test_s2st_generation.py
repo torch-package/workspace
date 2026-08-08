@@ -12,18 +12,20 @@ import pytest
 import torch
 from anydataset.dataset import AnyDataset, MapStyleABC
 from anydataset.synthesis.s2st import (
-    CatalogPublisher,
-    FinalCatalog,
-    FinalCatalogEntry,
     Growth,
     LanguageSources,
-    PairIndexRecord,
     ReferenceAudio,
     S2STConfig,
     S2STDataset,
     S2STStage,
     SourceSlot,
     SpeakerList,
+)
+from anydataset.synthesis.s2st.catalog import (
+    CatalogPublisher,
+    FinalCatalog,
+    FinalCatalogEntry,
+    PairIndexRecord,
     read_pair_index,
 )
 from anydataset.types import (
@@ -139,6 +141,38 @@ class _SourceRowsFactory:
         return _SourceRows(self.language, self.count, audio=self.audio)
 
 
+@dataclass(frozen=True)
+class _DecisionStatus:
+    expected_samples: int
+    completed_samples: int
+
+    @property
+    def pending_samples(self) -> int:
+        return self.expected_samples - self.completed_samples
+
+
+class _DecisionSourceFactory:
+    def __init__(self, language: Lang, count: int) -> None:
+        self.language = language
+        self.count = count
+        self.completed = 0
+        self.calls: list[dict[str, object]] = []
+
+    def __call__(self) -> MapStyleABC:
+        return _SourceRows(self.language, self.count)
+
+    def decision_key(self) -> str:
+        return "shared-decisions"
+
+    def decision_status(self) -> _DecisionStatus:
+        return _DecisionStatus(self.count, self.completed)
+
+    def produce_decisions(self, **kwargs: object) -> _DecisionStatus:
+        self.calls.append(dict(kwargs))
+        self.completed = min(self.count, self.completed + 2)
+        return self.decision_status()
+
+
 class _MutableSourceRows(_SourceRows):
     def __init__(self, language: Lang, count: int) -> None:
         super().__init__(language, count)
@@ -172,6 +206,14 @@ class _WMT19Rows(MapStyleABC):
                 meta={TextMeta.LANG: Lang.EN},
             ),
         }
+
+
+@dataclass(frozen=True)
+class _PublishedDecisions:
+    dataset: MapStyleABC
+
+    def load(self) -> MapStyleABC:
+        return self.dataset
 
 
 @dataclass(frozen=True)
@@ -223,12 +265,12 @@ class _SourceVisibleTranslator(FakeTranslator):
             stage=S2STStage.SOURCE,
         ) as source:
             assert len(source) == len(texts)
-        with pytest.raises(FileNotFoundError):
-            S2STDataset(
-                self.root,
-                self.lineage_id,
-                stage=S2STStage.TRANSLATION,
-            )
+        with S2STDataset(
+            self.root,
+            self.lineage_id,
+            stage=S2STStage.TRANSLATION,
+        ) as translation:
+            assert len(translation) == 0
         return super().translate(texts, source_languages, target_languages)
 
 
@@ -428,8 +470,8 @@ def test_source_catalog_is_visible_before_translation_finishes(
         stage=S2STStage.TRANSLATION,
     ) as translation:
         assert len(translation) == 2
-    with pytest.raises(FileNotFoundError):
-        S2STDataset(tmp_path, config.lineage_id, stage=S2STStage.TTS)
+    with S2STDataset(tmp_path, config.lineage_id, stage=S2STStage.TTS) as tts:
+        assert len(tts) == 0
 
 
 def test_translation_resume_only_recomputes_incomplete_rows(tmp_path: Path) -> None:
@@ -831,7 +873,11 @@ def test_qwen_generation_uses_model_language_names_without_seed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(s2st.wmt19, "load", lambda **_kwargs: _WMT19Rows(1))
+    monkeypatch.setattr(
+        s2st.wmt19,
+        "decisions",
+        lambda **_kwargs: _PublishedDecisions(_WMT19Rows(1)),
+    )
     resource = s2st.source(root=tmp_path, initial_sources=2, interval_sources=1)
     environment = resource.generate().factories["translation"].environment
     config = config_from_environment(environment)
@@ -855,7 +901,11 @@ def test_tts_factory_options_apply_to_source_and_target_synthesis(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(s2st.wmt19, "load", lambda **_kwargs: _WMT19Rows(1))
+    monkeypatch.setattr(
+        s2st.wmt19,
+        "decisions",
+        lambda **_kwargs: _PublishedDecisions(_WMT19Rows(1)),
+    )
     resource = s2st.source(root=tmp_path, initial_sources=1, interval_sources=1)
     environment = resource.generate(
         tts=s2st.FactorySpec(
@@ -1145,6 +1195,53 @@ def test_producer_uses_one_replica_per_visible_device_and_forwards_batch_size(
     ]
 
 
+def test_decision_producer_deduplicates_source_factories_and_profiles(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = _DecisionSourceFactory(Lang.ZH, 5)
+    config = _config(
+        tmp_path,
+        (
+            LanguageSources(
+                Lang.ZH,
+                (
+                    SourceSlot("zh-a", "dataset-zh-a", factory),
+                    SourceSlot("zh-b", "dataset-zh-b", factory),
+                ),
+            ),
+            _language(Lang.EN, "en", _SourceRowsFactory(Lang.EN, 1)),
+        ),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=1,
+    )
+    profile = tmp_path / "decisions-profile.jsonl"
+    monkeypatch.setattr(producer, "config_from_environment", lambda _environment: config)
+
+    result = producer.run(
+        "decisions",
+        environment={
+            "S2ST_FACTORY": "decisions",
+            "S2ST_FACTORY_OPTIONS_JSON": json.dumps(
+                {"batch_size": 7, "device": "cpu"}
+            ),
+            "S2ST_NUM_WORKERS": "2",
+            "S2ST_PROFILE_PATH": str(profile),
+        },
+    )
+
+    assert result == 0
+    assert factory.calls == [{"batch_size": 7, "device": "cpu", "num_workers": 2}]
+    record = json.loads(profile.read_text())
+    assert record["status"] == "completed"
+    assert record["action"] == "published"
+    assert record["devices"] == []
+    assert record["workers"] == []
+    assert record["details"]["added_samples"] == 2
+    assert record["details"]["completed_samples"] == 2
+    assert record["details"]["expected_samples"] == 5
+
+
 def test_tts_producer_processes_independent_physical_store_partitions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1267,6 +1364,56 @@ def test_backend_pool_receives_close_message_after_worker_process_exits() -> Non
     assert connection.sent == ["close"]
     assert connection.closed
     assert pool.workers[0].peak_memory_allocated_bytes == 123
+
+
+def test_backend_pool_accepts_forced_exit_after_close_acknowledgement() -> None:
+    class SlowExitProcess:
+        def __init__(self) -> None:
+            self.alive = True
+            self.terminated = False
+            self.joins: list[int] = []
+
+        def is_alive(self) -> bool:
+            return self.alive
+
+        def join(self, timeout: int) -> None:
+            self.joins.append(timeout)
+
+        def terminate(self) -> None:
+            self.terminated = True
+            self.alive = False
+
+    class ClosedConnection:
+        def send(self, value: object) -> None:
+            assert value == "close"
+
+        def poll(self, timeout: float) -> bool:
+            assert timeout == 0.1
+            return True
+
+        def recv(self) -> object:
+            return producer._WorkerClosed(456)
+
+        def close(self) -> None:
+            return None
+
+    process = SlowExitProcess()
+    pool = producer._BackendPool.__new__(producer._BackendPool)
+    pool.workers = [
+        producer._Worker(
+            physical_device="7",
+            local_device="cuda:0",
+            process=process,
+            connection=ClosedConnection(),
+        )
+    ]
+    pool.closed = False
+
+    pool.close()
+
+    assert process.joins == [30, 10]
+    assert process.terminated
+    assert pool.workers[0].peak_memory_allocated_bytes == 456
 
 
 @pytest.mark.parametrize(
