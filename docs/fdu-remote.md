@@ -198,6 +198,16 @@ direct fixed-text backend probe reached batch 168 on a shared A100 before batch
 production starting point; 168 is a tuning ceiling for this workload, not a
 portable default across GPU sizes or text-length distributions.
 
+Cross-host S2ST producers must be launched through `jobs/s2st/producer.sh`,
+which sources `jobs/env.sh` and resolves the shared
+`ANYDATASET_HOME=/mnt/pami202/zhuyin/anydataset`. Running the Python module
+without that environment can publish decisions into a host-local cache; a
+downstream factory on another host will then correctly report `idle` or
+`waiting`. AnyDataset `d8a0262` makes new S2ST catalog identities independent
+of host-local filesystem device/inode metadata and validates legacy catalogs
+with their content digests, so snapshots published on one Fudan host can be
+read on another.
+
 The end-to-end three-GPU probe at `725790e` assigned 128 source families to
 each process. Every process used one source batch and one target batch, with no
 OOM. Worker generation took 73-75 seconds for 384 pairs in aggregate

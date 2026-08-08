@@ -240,3 +240,37 @@ the committed prefix without waiting for full filter coverage. The worker pool
 now treats `_WorkerClosed` as the completion boundary: it may force-reap a
 process that remains alive after that acknowledgement without failing the
 stage. Local regression coverage passes before the next remote submission.
+
+## Cross-host shared-root probe
+
+On 2026-08-09, workspace `d7c5da9` and AnyDataset `d8a0262` were exercised on
+Fudan `121` and `125` using the shared root
+`/mnt/pami202/zhuyin/dynamic/debug/s2st-global-concurrency-d7c5da9-125-0809a`.
+The CPU decisions factory ran on 121; translation used 125 GPU0 and TTS used
+125 GPU1. Every process used `S2ST_NUM_WORKERS=2`; model factories used
+`batch_size=8`, and TTS used `max_new_tokens=96` and `temperature=0.7`.
+
+The first downstream launch correctly returned `translation=idle` and
+`tts=waiting` because its upstream decision prefix was not yet visible. A
+retry through the real `jobs/s2st/producer.sh` wrapper, with the shared
+`ANYDATASET_HOME=/mnt/pami202/zhuyin/anydataset`, published a 100,000-row
+decision window in 116.1 seconds. Translation then published its initial
+8-pair source and text snapshot: source freezing took 407.2 seconds, model
+translation took 32.5 seconds, and the profile reported 1.40 GiB peak
+allocation. TTS published the 8-pair waveform snapshot in 44.8 seconds after
+31.8 seconds of model load, with 5.65 GiB peak allocation.
+
+The initial cross-host read exposed a portability bug in catalog identities:
+the old AnyDataset identity included host-local `st_dev`, `st_ino`, and
+`st_ctime_ns`, so 121 rejected an index written on 125 despite identical
+content. AnyDataset `d8a0262` now uses host-independent metadata and keeps a
+content-digest fallback for legacy catalogs. After both hosts fast-forwarded to
+that revision, `source`, `translation`, and `tts` reopened successfully on
+both machines with fixed length 8. Source samples expose text; translation
+samples expose source/target text; TTS samples expose source/target text and
+audio. The optional SoX warning did not affect synthesis.
+
+This validates shared catalog publication, independent factory/device state,
+and cross-host fixed-prefix reads. It does not claim that a one-shot downstream
+factory polls for upstream growth: callers must rerun or wrap the producer when
+an upstream snapshot becomes available.
