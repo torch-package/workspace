@@ -186,10 +186,9 @@ workers exit; this avoids waveform tensor IPC and NAS temporary-part cleanup.
 
 Report cold model load, warm model load and generation stage separately. The
 observed three-model TTS load changed from about 592 seconds on cold shared
-storage to 30 seconds after warm-up. At about `0.098 pair/s`, a 10,000-pair TTS
-snapshot takes roughly 28 hours on three shared A100s and is not an appropriate
-early-publication increment. Full configuration, limitations and per-worker
-evidence are in
+storage to 30 seconds after warm-up. The old unbatched `0.098 pair/s` result is
+only a process-scaling baseline; it must not be used for production snapshot
+estimates. Full configuration, limitations and per-worker evidence are in
 [`006-s2st-factory-process-scaling.md`](experiments/results/006-s2st-factory-process-scaling.md).
 
 The S2ST TTS producer now defaults to `batch_size=128` and recursively splits
@@ -198,6 +197,25 @@ direct fixed-text backend probe reached batch 168 on a shared A100 before batch
 192 OOMed under about 6.1 GiB of unrelated allocations. Treat 128 as the
 production starting point; 168 is a tuning ceiling for this workload, not a
 portable default across GPU sizes or text-length distributions.
+
+The end-to-end three-GPU probe at `725790e` assigned 128 source families to
+each process. Every process used one source batch and one target batch, with no
+OOM. Worker generation took 73-75 seconds for 384 pairs in aggregate
+(`5.10 pair/s`); final assembly brought the controller stage to 141 seconds
+(`2.7246 pair/s`). Peak allocated memory was 31.49 / 23.53 / 23.53 GiB, so
+identical row counts do not imply identical memory pressure. A separate
+two-GPU run assigned 192 rows to each process: source and target both logged
+`192 -> 96 + 96` on both GPUs and the complete snapshot still published.
+Keep 128 as the shared-A100 default and rely on splitting for outlier batches;
+do not use 192 as a steady-state setting merely because recovery succeeds.
+
+At full batches, one translation worker generated 384 pairs in 66 seconds
+(`5.81 pair/s`) and three TTS workers generated them in 73-75 seconds, so
+`1 translation : 3 TTS` remains the closest fixed compute-stage allocation.
+The public 8-source initial snapshot and 256-source increments still provide
+faster first publication and bounded retries. A 10,000-pair snapshot now
+projects to roughly one hour rather than 28 hours, but store size and owning
+process final assembly remain reasons to prefer smaller publication units.
 
 ## Qwen-TTS WMT19 Speaker-Grid Job
 

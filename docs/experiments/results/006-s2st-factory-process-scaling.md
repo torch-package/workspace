@@ -134,36 +134,86 @@ This proves that native TTS batching, not DataLoader workers or token caps, is
 the primary remaining S2ST throughput lever. The workspace producer now batches
 both source and target synthesis and recursively splits OOM batches; the
 pair-rate numbers earlier in this document remain the pre-batching process
-scaling baseline. An end-to-end post-batching pair-rate probe is still required
-before changing the three-GPU allocation recommendation.
+scaling baseline.
+
+## End-to-end batched S2ST
+
+Commit `725790e` was then exercised through the real S2ST producer and snapshot
+publisher. All runs used `num_workers=0`, `max_new_tokens=96` and
+`temperature=0.7`. The comparable 32-pair root was
+`/mnt/pami202/zhuyin/dynamic/debug/s2st-batch-e2e-725790e`; the full-batch root
+was `/mnt/pami202/zhuyin/dynamic/debug/s2st-batch128-full-725790e`.
+
+| Pairs | TTS GPUs | Configured batch | Actual batch per GPU | Worker generation seconds | Controller seconds | Controller pair/s | Peak allocated GiB |
+| ---: | ---: | ---: | --- | --- | ---: | ---: | --- |
+| 32 | 3 | 128 | 11 / 11 / 10 | 36.35 / 35.65 / 37.52 | 46.04 | 0.6950 | 6.31 / 6.31 / 6.09 |
+| 384 | 3 | 128 | 128 / 128 / 128 | 75.06 / 75.25 / 73.08 | 140.94 | 2.7246 | 31.49 / 23.53 / 23.53 |
+
+Each actual batch applies once to source synthesis and once to target
+synthesis. The 32-pair run made six native generation calls, published all
+three stage snapshots, and improved the directly comparable controller rate by
+`7.11x` over the old `0.0977 pair/s`. The 384-pair run exercised a complete
+batch of 128 on every TTS process. Its workers generated at an aggregate
+`5.10 pair/s`; single-process final snapshot assembly increased the controller
+stage from about 75 to 141 seconds for a 744 MiB root.
+
+Peak memory varied substantially despite identical row counts. GPU0 reached
+31.49 GiB while GPU1 and GPU2 reached about 23.53 GiB, so text and waveform
+length distribution remains relevant to placement. Batch 128 still completed
+on all three shared A100s without an OOM.
+
+The translation input for the 384-pair run used `train[:512]`. A cold cache
+miss first generated the full 25,984,574-row Hugging Face Arrow split in about
+222 seconds, and the model load spent 385 seconds on shared storage. These are
+reported separately from the translation worker's 66.07-second generation
+stage (`5.81 pair/s`) and are not intrinsic 384-row compute costs.
+
+## End-to-end OOM fallback
+
+A translation-only copy of the same 384-pair root was run on two TTS GPUs with
+`batch_size=192`, giving each worker one real 192-row source batch and one
+192-row target batch. Both workers OOMed for both operations. The producer
+emitted four ordered split events, each exactly `192 -> 96 + 96`, and then
+published the complete 384-pair TTS snapshot:
+
+| TTS GPUs | Requested batch | Retried batches | Worker generation seconds | Controller seconds | Controller pair/s | Peak allocated GiB |
+| ---: | ---: | --- | --- | ---: | ---: | --- |
+| 2 | 192 | 96 + 96 | 162.08 / 168.32 | 233.48 | 1.6447 | 30.87 / 30.87 |
+
+The OOM probe root is
+`/mnt/pami202/zhuyin/dynamic/debug/s2st-batch192-oom-725790e`. It verifies the
+real backend, spawned processes, source cache, target synthesis, ordered retry,
+final assembly and publication path rather than only the unit-test helper.
 
 ## Factory balance and snapshot size
 
-The uncontended translation model worker processed 32 pairs in `9.72s`, or
-about `3.29 pair/s`. Including first-source planning, row freezing and snapshot
-publication, its controller rate was `0.431 pair/s`. The three-GPU TTS factory
-reached `0.0977 pair/s`; therefore one translation GPU still produces this
-snapshot about `4.4x` faster than three TTS GPUs consume it. With four GPUs,
-`1 translation : 3 TTS` is the closest fixed allocation, but translation does
-not need a permanently reserved GPU and can run intermittently ahead of TTS.
+The 384-pair translation worker reached `5.81 pair/s` on one GPU, while the
+three TTS workers reached an aggregate `5.10 pair/s` before final assembly.
+This makes `1 translation : 3 TTS` a close compute-stage balance when both
+factories have enough rows to fill their configured batches. Factory profiles
+must still separate cold model/cache loads and owning-process snapshot assembly
+from worker generation before changing that allocation.
 
-At the measured warm three-GPU TTS rate:
+At the measured batch-128 three-GPU controller rate:
 
-- 32 pairs require about 5.5 minutes of stage time;
-- 256 pairs require about 44 minutes;
-- 10,000 pairs require about 28 hours.
+- 32 pairs required 46 seconds because each process received only 10 or 11 rows;
+- 384 pairs required 141 seconds, including about 66 seconds of final assembly;
+- 10,000 pairs project to roughly one hour if waveform lengths and assembly
+  scale similarly.
 
-A 10,000-pair S2ST snapshot is therefore too large for early incremental
-publication on this device allocation. The public defaults remain an initial
-8-source snapshot followed by 256-source increments. Larger snapshots may
-reduce catalog count, but should be chosen only when day-scale publication
-latency is acceptable.
+The public defaults remain an initial 8-source snapshot followed by 256-source
+increments, which preserve early publication and bounded retry units. A
+10,000-pair snapshot is now computationally feasible, but the 384-pair root was
+already 744 MiB; a larger increment should be chosen with store size and final
+assembly latency in mind rather than the obsolete pre-batching 28-hour estimate.
 
 ## Validation
 
-- Local repository: `384 passed`; Ruff and BasedPyright passed.
+- Local repository at `725790e`: `386 passed`; Ruff and BasedPyright passed.
 - Remote S2ST suite at `de97ab8`: `57 passed`.
 - Remote finalization regression tests at `f9c7917`: `2 passed`.
+- Remote `725790e` published complete 32-pair and 384-pair batch-128 roots, plus
+  a complete 384-pair batch-192 root after four source/target OOM split events.
 - Both `num_workers=0` and `num_workers=2` roots load 32 source rows, 32
   translation rows and 32 TTS rows. TTS samples contain both source and target
   waveform views; upstream snapshots contain text only.
