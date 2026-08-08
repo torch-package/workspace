@@ -169,6 +169,29 @@ host-local Python，也不要原地修改已验证的核心 runtime 组合。
 conda activate /mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda
 ```
 
+## Synthetic S2ST Factory Probe
+
+The 2026-08-08 A100 probe verified one spawned model process and one disjoint
+physical-snapshot partition per visible GPU. Three Qwen TTS processes reached
+about `2.60x` the old three-thread throughput. On a four-GPU allocation, use one
+translation GPU and three TTS GPUs when both factories must overlap; translation
+can otherwise run intermittently because one GPU still advances snapshots
+faster than three TTS GPUs consume them.
+
+Keep `S2ST_NUM_WORKERS` independently configurable. The current Qwen TTS result
+shows no benefit from increasing it from `0` to `2`, so `0` remains the A100
+default until a larger or reference-audio workload demonstrates otherwise.
+Final snapshot assembly intentionally uses one owning process after model
+workers exit; this avoids waveform tensor IPC and NAS temporary-part cleanup.
+
+Report cold model load, warm model load and generation stage separately. The
+observed three-model TTS load changed from about 592 seconds on cold shared
+storage to 30 seconds after warm-up. At about `0.098 pair/s`, a 10,000-pair TTS
+snapshot takes roughly 28 hours on three shared A100s and is not an appropriate
+early-publication increment. Full configuration, limitations and per-worker
+evidence are in
+[`006-s2st-factory-process-scaling.md`](experiments/results/006-s2st-factory-process-scaling.md).
+
 ## Qwen-TTS WMT19 Speaker-Grid Job
 
 生产入口：
