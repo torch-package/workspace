@@ -32,6 +32,7 @@ _MAX_SUMMARY_ITEMS = 12
 _MAX_AUDIO_SECONDS = 15.0
 _MAX_AUDIO_BYTES = 5 * 1024 * 1024
 _COMMON_VOICE_SPLITS = ("train", "dev", "test", "validated", "invalidated", "other")
+_WMT19_SPLITS = ("train", "validation", "test")
 
 Resolver = Callable[[str], dict[str, object]]
 Loader = Callable[[str], object]
@@ -217,6 +218,7 @@ class _MapAsset(Protocol):
 
 
 class _DatasetSpec(Protocol):
+    id: str
     source: object
     path: str
     split: str | None
@@ -598,6 +600,73 @@ def _resolve_common_voice(split: str) -> dict[str, object]:
         "kind": "dataset",
         "split": split,
         **_path_info(dataset_root()),
+    }
+
+
+def _resolve_wmt19(split: str) -> dict[str, object]:
+    from anydataset import anydataset_home
+
+    dataset = cast(_SpecAsset, _load_wmt19(split))
+    cache_path = anydataset_home() / "cache" / "sources" / dataset.spec.id
+    return {
+        "kind": "dataset",
+        "split": split,
+        "source_path": dataset.spec.path,
+        "spec_id": dataset.spec.id,
+        **_path_info(cache_path),
+    }
+
+
+def _load_wmt19(split: str) -> object:
+    from zhuyin.datasets.wmt19 import WMT19
+
+    return WMT19(split=split).load()
+
+
+def _inspect_wmt19(dataset: object) -> dict[str, object]:
+    result = _inspect_dataset(dataset)
+    spec = cast(_SpecAsset, dataset).spec
+    result["spec"] = {
+        "source": _enum_value(spec.source),
+        "path": str(spec.path),
+        "split": spec.split,
+        "version": spec.version,
+        "load_options": dict(spec.load_options),
+    }
+    return result
+
+
+def _describe_wmt19(selection: Selection) -> dict[str, object]:
+    selected = selection.get("split")
+    splits = _WMT19_SPLITS
+    if selected is not None and selected not in splits:
+        splits = (selected, *splits)
+    return {
+        "kind": "structure",
+        "selectors": [
+            _choice_selector("split", "Split", splits),
+            _integer_selector("sample_index", "Sample", minimum=0),
+        ],
+    }
+
+
+def _preview_wmt19(selection: Selection) -> dict[str, object]:
+    split = selection["split"]
+    sample_index = _selected_integer(selection["sample_index"], "sample_index")
+    dataset = cast(_MapAsset, _load_wmt19(split))
+    sample_count = len(dataset)
+    if sample_index >= sample_count:
+        raise IndexError(
+            f"sample index {sample_index} is out of range for {sample_count} samples."
+        )
+    return {
+        "kind": "structure",
+        "metadata": {
+            "split": split,
+            "sample_index": sample_index,
+            "sample_count": sample_count,
+        },
+        "fields": _preview_fields(dataset[sample_index]),
     }
 
 
@@ -1444,6 +1513,16 @@ def _register_assets() -> None:
         ),
     )
     wmt19 = datasets.group("wmt19")
+    wmt19.define(
+        AssetProbe(
+            "zhuyin.datasets.wmt19.WMT19(...).load()",
+            _resolve_wmt19,
+            _load_wmt19,
+            _inspect_wmt19,
+            _sample_dataset,
+            AssetBrowser(_describe_wmt19, _preview_wmt19),
+        )
+    )
     qwen = wmt19.group("qwen_tts")
     qwen.define(_qwen_probe(None))
     from zhuyin.datasets.wmt19 import qwen_tts

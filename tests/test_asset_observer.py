@@ -16,9 +16,11 @@ from anydataset.types import (
     AudioItem,
     AudioMeta,
     AudioView,
+    Lang,
     Modality,
     Role,
     TextItem,
+    TextMeta,
     TextView,
 )
 
@@ -49,12 +51,13 @@ def test_asset_registry_is_complete_and_stable() -> None:
 
     assert names == (
         "datasets/common_voice",
+        "datasets/wmt19",
         "datasets/wmt19/qwen_tts",
         *qwen_views,
         *(f"audio_tokenizers/longcat/bpe/{config.name}" for config in CONFIGS),
     )
     assert len(names) == len(set(names))
-    assert len(observer._ASSETS.select("datasets")) == 1 + 1 + len(qwen_tts.Codec)
+    assert len(observer._ASSETS.select("datasets")) == 1 + 1 + 1 + len(qwen_tts.Codec)
     assert tuple(asset.name for asset in observer._ASSETS.select("audio_tokenizers")) == tuple(
         f"audio_tokenizers/longcat/bpe/{config.name}" for config in CONFIGS
     )
@@ -711,6 +714,84 @@ def test_common_voice_browser_describes_language_groups_and_available_splits(
         "required": True,
         "minimum": 0,
     }
+
+
+def test_wmt19_resolver_uses_source_cache_and_preserves_logical_path(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    dataset = SimpleNamespace(
+        spec=SimpleNamespace(
+            id="wmt-spec-id",
+            path="wmt/wmt19",
+        )
+    )
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path))
+    monkeypatch.setattr(observer, "_load_wmt19", lambda split: dataset)
+
+    result = observer._resolve_wmt19("train")
+
+    assert result["path"] == str(tmp_path / "cache/sources/wmt-spec-id")
+    assert result["path_type"] == "missing"
+    assert result["source_path"] == "wmt/wmt19"
+    assert result["spec_id"] == "wmt-spec-id"
+    assert result["split"] == "train"
+
+
+def test_wmt19_browser_accepts_snapshot_split_and_previews_text_roles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sample = {
+        (Role.SOURCE, Modality.TEXT): TextItem(
+            views={TextView.TEXT: "source sentence"},
+            meta={TextMeta.LANG: Lang.ZH},
+        ),
+        (Role.TARGET, Modality.TEXT): TextItem(
+            views={TextView.TEXT: "target sentence"},
+            meta={TextMeta.LANG: Lang.EN},
+        ),
+    }
+    calls: list[str] = []
+
+    def load(split: str) -> list[object]:
+        calls.append(split)
+        return [sample]
+
+    monkeypatch.setattr(observer, "_load_wmt19", load)
+
+    descriptor = observer._describe_wmt19({"split": "train[:64]"})
+    split = cast(list[dict[str, Any]], descriptor["selectors"])[0]
+    assert [option["value"] for option in split["options"]] == [
+        "train[:64]",
+        "train",
+        "validation",
+        "test",
+    ]
+
+    output = observer._preview_wmt19(
+        {"split": "train[:64]", "sample_index": "0"}
+    )
+
+    assert calls == ["train[:64]"]
+    assert output["metadata"] == {
+        "split": "train[:64]",
+        "sample_index": 0,
+        "sample_count": 1,
+    }
+    fields = {field["path"]: field for field in cast(list[dict[str, Any]], output["fields"])}
+    assert fields["source.text.views.text"]["value"] == "source sentence"
+    assert fields["source.text.meta.lang"]["value"] == "zh"
+    assert fields["target.text.views.text"]["value"] == "target sentence"
+    assert fields["target.text.meta.lang"]["value"] == "en"
+
+
+def test_wmt19_preview_rejects_out_of_range_sample(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(observer, "_load_wmt19", lambda _split: [])
+
+    with pytest.raises(IndexError, match="out of range for 0 samples"):
+        observer._preview_wmt19({"split": "train", "sample_index": "0"})
 
 
 def test_audio_preview_is_bounded_by_time_and_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
