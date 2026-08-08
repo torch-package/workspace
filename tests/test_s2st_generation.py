@@ -1129,6 +1129,54 @@ def test_producer_profiles_backend_load_failure(
     ]
 
 
+def test_backend_pool_receives_close_message_after_worker_process_exits() -> None:
+    class ExitedProcess:
+        def is_alive(self) -> bool:
+            return False
+
+        def join(self, timeout: int) -> None:
+            assert timeout == 30
+
+        def terminate(self) -> None:
+            raise AssertionError("completed worker must not be terminated")
+
+    class ClosedConnection:
+        def __init__(self) -> None:
+            self.sent: list[object] = []
+            self.closed = False
+
+        def send(self, value: object) -> None:
+            self.sent.append(value)
+
+        def poll(self, timeout: float) -> bool:
+            assert timeout == 0.1
+            return True
+
+        def recv(self) -> object:
+            return producer._WorkerClosed(123)
+
+        def close(self) -> None:
+            self.closed = True
+
+    connection = ClosedConnection()
+    pool = producer._BackendPool.__new__(producer._BackendPool)
+    pool.workers = [
+        producer._Worker(
+            physical_device="7",
+            local_device="cuda:0",
+            process=ExitedProcess(),
+            connection=connection,
+        )
+    ]
+    pool.closed = False
+
+    pool.close()
+
+    assert connection.sent == ["close"]
+    assert connection.closed
+    assert pool.workers[0].peak_memory_allocated_bytes == 123
+
+
 @pytest.mark.parametrize(
     ("voice", "expected_speakers"),
     [

@@ -133,12 +133,11 @@ loading.
 `num_workers` controls physical-store I/O and is independent for the two
 factories. Each device process uses that many DataLoader workers to read its
 immutable upstream snapshot partition. After all device processes finish and
-release their models, the same value controls the number of writer shards used
-to assemble the new snapshot from staged one-row stores. A writer shard decodes
-and writes each waveform in the same process, so waveform tensors do not cross
-a multiprocessing queue. `0` keeps both reads and final assembly in their
-owning process. Placement and worker counts are execution settings and do not
-enter provider or snapshot identity.
+release their models, final snapshot assembly uses one owning process to decode
+and write the staged one-row stores. Waveform tensors therefore do not cross a
+multiprocessing queue, and NAS-backed stores do not depend on temporary
+parallel-part cleanup. Placement and worker counts are execution settings and
+do not enter provider or snapshot identity.
 
 The descriptor does not publish codec stages or expose a dependency graph.
 Each factory command executes one bounded step, publishes at most one

@@ -230,14 +230,16 @@ class _BackendPool:
             return
         self.closed = True
         errors: list[BaseException] = []
+        closing: list[bool] = []
         for worker in self.workers:
-            if worker.process.is_alive():
-                try:
-                    worker.connection.send("close")
-                except (BrokenPipeError, EOFError, OSError) as error:
-                    errors.append(error)
-        for worker in self.workers:
-            if worker.process.is_alive():
+            try:
+                worker.connection.send("close")
+                closing.append(True)
+            except (BrokenPipeError, EOFError, OSError) as error:
+                closing.append(False)
+                errors.append(error)
+        for worker, receive_close in zip(self.workers, closing):
+            if receive_close:
                 try:
                     message = self._receive(worker)
                     if not isinstance(message, _WorkerClosed):

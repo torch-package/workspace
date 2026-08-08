@@ -1127,11 +1127,11 @@ class GenerationController:
                 if isinstance(dataset, _WorkRows) and num_workers > 0
                 else None
             )
+            # Keep decoded waveform rows and their final writes in one process.
             dataset.write(
                 store,
                 dataset_id=(f"s2st-{stage.value}-{self.config.lineage_id[:12]}-{revision:08d}"),
                 split="generation",
-                num_shards=max(1, num_workers),
                 num_workers=0,
                 dataset_factory=dataset_factory,
             )

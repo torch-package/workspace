@@ -99,12 +99,13 @@ CUDA_VISIBLE_DEVICES=1,2,3 jobs/s2st/producer.sh tts
 
 Each visible device becomes one spawned process with one model replica and a
 disjoint physical-snapshot partition. `S2ST_NUM_WORKERS` sets the DataLoader
-worker count inside every device process and the final snapshot writer-shard
-count; tune it independently for translation and TTS. A consuming project can
-change factory throughput by changing that factory's device list and worker
-count. The wrapper uses `S2ST_TRANSLATION_PYTHON` or `S2ST_TTS_PYTHON` when set
-and otherwise falls back to `WORKSPACE_PYTHON`; this keeps model-specific
-environments separate without exposing them in the dataset declaration.
+worker count inside every device process; tune it independently for translation
+and TTS. Final snapshot assembly starts only after the device processes release
+their models and uses one owning writer process. A consuming project can change
+factory throughput by changing that factory's device list and worker count. The
+wrapper uses `S2ST_TRANSLATION_PYTHON` or `S2ST_TTS_PYTHON` when set and otherwise
+falls back to `WORKSPACE_PYTHON`; this keeps model-specific environments
+separate without exposing them in the dataset declaration.
 Factory order and exact upstream snapshots are enforced by workspace code. The
 wrapper does not allocate the remaining visible devices or run codec: final
 S2ST snapshots contain waveforms. Each invocation appends performance data to
