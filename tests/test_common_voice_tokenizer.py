@@ -246,6 +246,8 @@ def test_status_and_produce_use_tokenized_view_contract(
         device=("cuda:0", "cuda:1"),
         batch_size=4,
         commit_samples=8,
+        costs=(3, 4, 5, 6),
+        max_batch_memory=12,
         write_workers=0,
     )
 
@@ -254,6 +256,8 @@ def test_status_and_produce_use_tokenized_view_contract(
     assert status_materializer.status_kwargs is not None
     assert produce_materializer.kwargs["batch_size"] == 4
     assert produce_materializer.kwargs["commit_samples"] == 8
+    assert produce_materializer.kwargs["costs"] == (3, 4, 5, 6)
+    assert produce_materializer.kwargs["max_batch_memory"] == 12
     assert produce_materializer.kwargs["write_workers"] == 0
     assert produce_materializer.produce_kwargs is not None
     assert produce_materializer.produce_kwargs["device"] == ("cuda:0", "cuda:1")

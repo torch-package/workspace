@@ -35,6 +35,8 @@ class TokenizerViewConfig:
     max_shard_samples: int = 100_000
     batch_size: int = 1
     commit_samples: int | None = None
+    costs: tuple[int, ...] | None = None
+    max_batch_memory: int | None = None
     num_workers: int = 0
     prefetch_factor: int | None = None
     write_workers: int = 1
@@ -65,6 +67,8 @@ def produce(config: TokenizerViewConfig) -> dict[str, object]:
         max_shard_samples=config.max_shard_samples,
         batch_size=config.batch_size,
         commit_samples=config.commit_samples,
+        costs=config.costs,
+        max_batch_memory=config.max_batch_memory,
         num_workers=config.num_workers,
         prefetch_factor=config.prefetch_factor,
         write_workers=config.write_workers,
@@ -99,6 +103,8 @@ def config_from_args(args: argparse.Namespace) -> TokenizerViewConfig:
         max_shard_samples=getattr(args, "max_shard_samples", 100_000),
         batch_size=getattr(args, "batch_size", 1),
         commit_samples=getattr(args, "commit_samples", None),
+        costs=_load_costs(getattr(args, "costs_file", None)),
+        max_batch_memory=getattr(args, "max_batch_memory", None),
         num_workers=getattr(args, "num_workers", 0),
         prefetch_factor=getattr(args, "prefetch_factor", None),
         write_workers=getattr(args, "write_workers", 1),
@@ -130,6 +136,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     produce_parser.add_argument("--max-shard-samples", type=int, default=100_000)
     produce_parser.add_argument("--batch-size", type=int, default=1)
     produce_parser.add_argument("--commit-samples", type=int)
+    produce_parser.add_argument(
+        "--costs-file",
+        type=Path,
+        help="JSON array of positive per-sample costs for length-aware batching",
+    )
+    produce_parser.add_argument("--max-batch-memory", type=int)
     produce_parser.add_argument("--num-workers", type=int, default=0)
     produce_parser.add_argument("--prefetch-factor", type=int)
     produce_parser.add_argument("--write-workers", type=int, default=1)
@@ -172,6 +184,19 @@ def _json_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_json_value(item) for item in value]
     return value
+
+
+def _load_costs(path: Path | None) -> tuple[int, ...] | None:
+    if path is None:
+        return None
+    with path.open(encoding="utf-8") as handle:
+        value = json.load(handle)
+    if not isinstance(value, list) or not value:
+        raise ValueError("costs file must contain a non-empty JSON array.")
+    costs = tuple(value)
+    if any(isinstance(cost, bool) or not isinstance(cost, int) or cost <= 0 for cost in costs):
+        raise ValueError("costs file must contain positive integers.")
+    return costs
 
 
 if __name__ == "__main__":

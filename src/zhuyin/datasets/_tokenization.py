@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 DatasetFactory = Callable[[], Any]
 InputIdFactory = Callable[[Any], str]
 ProviderFactory = Callable[[str], Any]
+CostSource = Sequence[int] | Callable[[Any], int]
 
 _AUDIO_TOKENIZER_ADAPTER_ID = "anytrain-audio-tokenizer-v1+anydataset-audio-tokenizer-provider-v1"
 @dataclass(frozen=True)
@@ -324,6 +325,8 @@ class TokenizedView(Generic[SourceT]):
         max_shard_samples: int = 100_000,
         batch_size: int = 1,
         commit_samples: int | None = None,
+        costs: CostSource | None = None,
+        max_batch_memory: int | None = None,
         num_workers: int = 0,
         prefetch_factor: int | None = None,
         write_workers: int = 1,
@@ -332,16 +335,20 @@ class TokenizedView(Generic[SourceT]):
         """Run one explicit bounded tokenizer step on one or more devices."""
 
         binding = self._binding()
-        return self._materializer(
-            binding,
-            max_shard_samples=max_shard_samples,
-            batch_size=batch_size,
-            commit_samples=commit_samples,
-            num_workers=num_workers,
-            prefetch_factor=prefetch_factor,
-            write_workers=write_workers,
-            write_prefetch=write_prefetch,
-        ).produce(
+        options: dict[str, Any] = {
+            "max_shard_samples": max_shard_samples,
+            "batch_size": batch_size,
+            "commit_samples": commit_samples,
+            "num_workers": num_workers,
+            "prefetch_factor": prefetch_factor,
+            "write_workers": write_workers,
+            "write_prefetch": write_prefetch,
+        }
+        if costs is not None:
+            options["costs"] = costs
+        if max_batch_memory is not None:
+            options["max_batch_memory"] = max_batch_memory
+        return self._materializer(binding, **options).produce(
             dataset_factory=binding.dataset_factory,
             provider_factory=binding.provider_factory,
             device=device,
@@ -411,6 +418,7 @@ def _non_empty_string(name: str, value: str) -> None:
 
 __all__ = [
     "AudioTokenizerSpec",
+    "CostSource",
     "PinnedAudioTokenizerFactory",
     "TokenizationBinding",
     "TokenizationSource",
