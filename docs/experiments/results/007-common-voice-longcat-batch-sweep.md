@@ -2,12 +2,19 @@
 
 ## Outcome
 
-For a 24 GB RTX 3090, batch 4,096 is the safe production cap: it reached
-31.53 provider sample/s and 28.95 wall sample/s while `nvidia-smi` peaked at
-about 17.4 GiB. Batch 8,192 and 12,288 improved throughput but operated too
-close to the device limit for a shared production default. Batch 16,384 used
-about 22.8 GiB, raised process RSS to 58 GB, and regressed to 30.58 provider
-sample/s.
+The native length-aware follow-up supersedes the old exact-length-grouping
+recommendation: use tokenizer batch 8, eight decode workers and prefetch factor
+2 on a 24 GB card. On the same resumed 896-row prefix, batch 8 reached 59.0
+provider sample/s; batch 16 and 32 fell to 57.7 and 54.6 while reserved memory
+rose from 12.30 GiB to 19.00 and 22.87 GiB. Batch 128 OOMed and recovered as
+64 + 64. Filling VRAM is counterproductive because larger sequential batches
+encode more padded audio after LongCat has reached its useful compute plateau.
+
+The earlier batch-4,096 recommendation below applies only to the historical
+provider that formed hundreds of exact `(sample_rate, decoded_length)` groups
+inside one large outer batch. It reached 31.53 provider sample/s and 28.95 wall
+sample/s while `nvidia-smi` peaked at about 17.4 GiB. These measurements remain
+useful as a before/after baseline, but they are not current launch settings.
 
 The low-memory batch-8 result in
 [`005-common-voice-longcat-throughput-resume.md`](005-common-voice-longcat-throughput-resume.md)
@@ -15,12 +22,10 @@ therefore describes only that lifecycle probe. It is not a production
 scheduling requirement. Reserve at least 20 GB per device for the batch-4,096
 configuration on 24 GB cards.
 
-A fixed-20% padding follow-up showed that the batch-sample cap reaches its
-throughput plateau between 512 and 1,024 at locality 2,048. Raising the cap
-beyond the planner's natural approximately 1,042-sample batch is a no-op.
-Common Voice production should use locality 4,096 as an explicit throughput
-override when OOM fallback and NAS tail risk are accepted; the general
-`remote_audio` preset remains at the safer locality 2,048.
+A fixed-20% padding follow-up on that historical path showed that the outer
+batch-sample cap reached its plateau between 512 and 1,024 at locality 2,048.
+The retained sections document why outer planner tuning could not enlarge the
+actual tokenizer calls before native length-aware batching was added.
 
 ## Single-Device Sweep
 
@@ -459,3 +464,55 @@ or 128 as a steady-state setting.
 Both batch-8 and batch-16 stores resumed from 128 to 1,024 committed samples
 without recomputing the prefix. Artifacts are under
 `$DYNAMIC_HOME/debug/common_voice_longcat_length_aware_20260809`.
+
+## Current Lifecycle Revalidation
+
+On 2026-08-10, the length-aware path was rerun after the current AnyDataset
+`2cf7b26` and workspace `b7486e6` changes, with AnyTrain `431668b`, on `145`
+GPU 0 (RTX 4090 D, 24 GiB). The cold cache first downloaded the 2.19 GB encoder
+and 650 MB decoder; that download is excluded below. Warm provider setup took
+6.9-7.1 seconds per producer invocation.
+
+The producer first committed `[0,16)`, resumed at 16 to commit `[16,144)`, then
+resumed at 144 for the 896-row batch-8 point. `open()` joined the three segments
+as one fixed 1,040-row prefix. Host `144` opened the same root and returned the
+same sample IDs and semantic/acoustic shapes across indexes 15/16 and 143/144,
+so current cross-host snapshot reads work across segment boundaries.
+
+| Batch | Samples | Provider sample/s | Wall sample/s | Loader sample/s | Peak allocated | Peak reserved | OOM |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 896 resumed | 60.6 | 30.9 | 197.5 | 5.23 GiB | 13.58 GiB | 0 |
+| 16 | 896 resumed | 59.1 | 30.9 | 190.0 | 7.17 GiB | 19.80 GiB | 0 |
+| 32 | 896 resumed | 55.8 | 29.3 | 174.6 | 10.61 GiB | 22.21 GiB | 0 |
+
+The batch-8 window contained the longest maximum waveform of these three
+points (209,664 samples versus 188,544 and 168,960), yet still used the least
+memory and reached the highest provider throughput. The batch-8 recommendation
+therefore survives the current-code rerun.
+
+Batch 128 again OOMed and recovered as 64 + 64, publishing all 128 outputs.
+AnyDataset `0f10ed2` fixes the associated performance accounting: the OOM event
+reports one split after the first provider call, while worker/run summaries
+report three attempted calls, 256 attempted samples, `oom_count=1`, and
+`split_call_ratio=1/3`. The useful output rate for that recovery is 128 divided
+by 4.42 provider seconds, about 29.0 sample/s; the logged provider service rate
+uses all attempted samples and is therefore 57.9 sample/s.
+
+The old canonical one-segment 10,000-row store is not a current integration
+result. Its catalog has provider ID `audio-tokenizer-v1:93fb...`, while the
+current pinned adapter resolves to `audio-tokenizer-v1:f15d...`; current code
+correctly rejects it with a provenance mismatch. The compatible debug catalog
+advanced to 3,984 rows over eight append-only segments.
+
+`max_new_samples` and `commit_samples` must not be conflated. The first controls
+one bounded producer run; the second controls publication segment size. With
+the current batch-8 default, omitted `commit_samples` resolves to 1,024, so a
+10,000-row run publishes nine 1,024-row snapshots plus a final 784-row tail.
+Keep 10,000 as a reasonable producer budget, but retain the 1,024 snapshot
+cadence for prompt `open_live()` visibility and bounded retries. Setting
+`commit_samples=10_000` is only appropriate when delaying the first visible
+prefix until the whole run completes is intentional.
+
+Artifacts are under
+`$DYNAMIC_HOME/debug/common-voice-longcat-current-smoke`; structured runtime
+events are in `$ANYDATASET_HOME/logs/<run-id>/events.jsonl`.
