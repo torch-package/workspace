@@ -1,5 +1,22 @@
 # Experiment TODO
 
+## P1: WMT19 bidirectional Qwen translation
+
+- id: workspace-wmt19-bidirectional-translation
+- priority: P1
+- rationale: Publish the full bidirectional generated-text resource required before WMT19 waveform and codec production can consume LLM translations.
+- state: probe
+- entry: `jobs/wmt19/translation/qwen3.sh`
+- num_gpus: 2
+- gpu: 2xRTX-4090-24GB
+- min_vram_gb_per_gpu: 16
+- preferred_hosts: 145
+- estimated_hours: 72
+- monitor: per-branch logs, workspace translation status, and `nvidia-smi`
+- ready_gate: anydataset batch 1024 benchmark and real WMT19 16-row two-direction smoke passed; workspace-owned producer and read entry must pass local and remote resume verification
+- output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/machine_translation/qwen3-0.6b/train`
+- task: Verify the workspace entry resumes the existing 1024-row zh-en prefix, then launch independent full zh-en and en-zh producers.
+
 ## P0: Common Voice LongCat first committed prefix
 
 - id: workspace-common-voice-longcat-prefix

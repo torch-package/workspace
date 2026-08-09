@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from anydataset import Lang
+from anydataset.dataset import MapStyleABC
+from anydataset.provider import TranslationProviderFactory
+from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextView
+
+from scripts.wmt19.translation import QwenPromptCost, _new_sample_limit
+from zhuyin.datasets.wmt19 import translation as resource_module
+from zhuyin.datasets.wmt19 import translations
+
+
+class _Pairs(MapStyleABC):
+    def __len__(self) -> int:
+        return 2
+
+    def __getitem__(self, index: int) -> Sample:
+        return {
+            (Role.SOURCE, Modality.TEXT): _item(f"zh-{index}", Lang.ZH),
+            (Role.TARGET, Modality.TEXT): _item(f"en-{index}", Lang.EN),
+        }
+
+    def sample_id(self, index: int) -> str:
+        return f"pair-{index}"
+
+
+@dataclass(frozen=True)
+class _BackendFactory:
+    def __call__(self, _device: str) -> _Backend:
+        return _Backend()
+
+
+@dataclass(frozen=True)
+class _Backend:
+    def translate(
+        self,
+        texts: Sequence[str],
+        source_languages: Sequence[Lang],
+        target_languages: Sequence[Lang],
+    ) -> Sequence[str]:
+        assert len(source_languages) == len(texts)
+        return tuple(
+            f"{target.value}:{text}"
+            for text, target in zip(texts, target_languages, strict=True)
+        )
+
+
+class _Tokenizer:
+    def apply_chat_template(self, messages, **_options):
+        return "\n".join(message["content"] for message in messages)
+
+    def __call__(self, prompt, *, add_special_tokens):
+        assert add_special_tokens is True
+        return {"input_ids": prompt.split()}
+
+
+def test_resource_reads_fixed_flat_and_language_views(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
+    monkeypatch.setattr(resource_module.wmt19, "raw", lambda **_options: _Pairs())
+    resource = translations(
+        root=tmp_path / "output",
+        staging_dir=tmp_path / "staging",
+        split="train[:2]",
+        filter=None,
+    )
+    source = resource.bind(
+        TranslationProviderFactory(_BackendFactory()),
+        batch_size=2,
+        fragment_samples=1,
+    )
+    source.branch("zh-en").produce(device="cpu", max_new_samples=2)
+    source.branch("en-zh").produce(device="cpu", max_new_samples=2)
+    source.seal()
+
+    english = resource.language(Lang.EN).load()
+    try:
+        assert len(english) == 2
+        assert _text(english[0], Role.TARGET) == "en:zh-0"
+    finally:
+        _close(english)
+    both = resource.load()
+    try:
+        assert len(both) == 4
+    finally:
+        _close(both)
+
+
+def test_prompt_cost_reads_lightweight_wmt19_row() -> None:
+    cost = QwenPromptCost(Role.TARGET, Lang.EN, Lang.ZH, None, True)
+    cost._tokenizer = _Tokenizer()
+
+    value = cost({"translation": {"zh": "unused", "en": "source sentence"}})
+
+    assert value > 256
+
+
+def test_default_production_limit_covers_all_remaining_samples() -> None:
+    assert _new_sample_limit(expected=100, completed=12, requested=None) == 88
+    assert _new_sample_limit(expected=100, completed=12, requested=10) == 10
+
+
+def _item(text: str, language: Lang) -> TextItem:
+    return TextItem(
+        views={TextView.TEXT: text},
+        meta={TextMeta.LANG: language},
+    )
+
+
+def _text(sample: Sample, role: Role) -> str:
+    item = sample[role, Modality.TEXT]
+    assert isinstance(item, TextItem)
+    value = item.views[TextView.TEXT]
+    assert isinstance(value, str)
+    return value
+
+
+def _close(value: object) -> None:
+    close = getattr(value, "close", None)
+    if callable(close):
+        close()

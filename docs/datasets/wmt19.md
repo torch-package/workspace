@@ -130,6 +130,36 @@ dataset 入口。WMT19 waveform/token 数据只通过 source-owned
 `WMT19().synthesize(...).tokenize(...)` 链访问。持续增长的多源 synthetic S2ST 使用
 [`zhuyin.datasets.s2st`](s2st.md)；其中 WMT19 只是一种可选 text source。
 
+## Qwen machine translation
+
+全量双向 Qwen 翻译是 workspace 管理的独立物理资源。生产覆盖固定 revision 的 raw WMT19
+universe；质量规则只在 fixed read 时投影 selection，不会减少或改变已经生成的样本：
+
+```python
+from anydataset import Lang
+from zhuyin.datasets.wmt19 import translations
+
+both = translations().load()
+english = translations().language(Lang.EN).load()
+growing_chinese = translations().language(Lang.ZH).open_live()
+```
+
+`load()` 捕获当前 committed segment prefix，并默认应用 WMT19 lightweight `accept`
+selection。`.filter(None)` 可读取完整已生成 universe；`open_live()` 始终读取未过滤的增长分支，
+因为 online filter publication 是独立阶段。
+
+两个语言方向使用独立 job 和 producer lock。默认一次生产覆盖该分支的全部 remaining rows，
+进程中断后从 committed 1024-row fragment 继续，不重复已经发布的 index：
+
+```bash
+jobs/wmt19/translation/qwen3.sh zh-en --device cuda:0
+jobs/wmt19/translation/qwen3.sh en-zh --device cuda:5
+```
+
+batch 上限为 1024 rows，同时用 exact Qwen chat prompt tokens 加 256 个最大生成 tokens 作为
+cost，要求 `batch_size * max(cost) <= 65,536`。固定 row batch 只是第二上限，不能替代这个
+变长内存约束。
+
 `wmt19.load()` 默认读取 `AnyDataset.preset(Preset.WMT19)` 的 zh-en `train` split，
 应用 anydataset 的 `TranslationQuality.from_preset(Preset.WMT19, zh, en)`，并只保留
 `accept` label。首次读取没有 ready cache 时，anydataset 会在自己的 cache 下执行过滤；
