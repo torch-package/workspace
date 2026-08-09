@@ -157,7 +157,7 @@ jobs/wmt19/translation/qwen3.sh en-zh --device cuda:5
 ```
 
 batch 上限为 1024 rows，同时用 exact Qwen chat prompt tokens 加 256 个最大生成 tokens 作为
-cost，要求 `batch_size * max(cost) <= 65,536`。固定 row batch 只是第二上限，不能替代这个
+cost，要求 `batch_size * max(cost) <= 55,000`。固定 row batch 只是第二上限，不能替代这个
 变长内存约束。
 
 `wmt19.load()` 默认读取 `AnyDataset.preset(Preset.WMT19)` 的 zh-en `train` split，
