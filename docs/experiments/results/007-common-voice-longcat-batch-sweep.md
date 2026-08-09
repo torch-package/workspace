@@ -402,3 +402,59 @@ Artifacts:
 - `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/padding020_gpu7_offset124576_145`
 - `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/padding050_gpu7_offset124576_145`
 - `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/padding080_gpu7_offset124576_145`
+
+## Native Length-Aware Batch Follow-Up
+
+On 2026-08-09, compatible feature revisions replaced exact
+`(sample_rate, decoded_length)` tokenizer grouping with LongCat's public
+length-aware batch API. Common Voice now decodes, converts to mono and resamples
+to the tokenizer's pinned 16 kHz rate in DataLoader workers. The provider pads
+one same-rate waveform batch, calls
+`get_semantic_codes_with_lengths()` / `get_acoustic_codes_with_lengths()` once,
+and trims every named stream with the returned acoustic code length. Tokenizers
+without this capability retain the exact-length fallback.
+
+A 16-sample integration smoke published a complete snapshot with one LongCat
+call. The waveform batch was `[16, 1, 164352]`, the code tensors were
+`[16, 172]` and `[16, 3, 172]`, and the valid acoustic lengths ranged from 72
+to 171. LongCat semantic lengths were either equal to the acoustic length or
+one frame longer for 7 of 16 samples; the extra semantic tail frame was
+discarded, matching the official inference path. The call took 1.51 seconds
+including first-call warm-up and peaked at 6.54 GiB allocated / 7.05 GiB
+reserved.
+
+Length-aware batch-1 and batch-16 runs agreed on all 16 valid lengths. Their
+discrete outputs differed at 18 of 7,316 valid stream positions (0.246%). The
+differences were sparse and not confined to the tail, so CUDA quantization is
+not bit-invariant across batch shapes. This is an explicit reproducibility
+boundary of the official batch API, not evidence of padding leakage. Committed
+snapshot rows remain stable; changing batch size or entering OOM split recovery
+can produce a small number of different token IDs for newly materialized rows.
+
+The throughput sweep used an otherwise empty `145` GPU 7 (RTX 4090 D, 24 GiB),
+eight decode workers and the same Common Voice prefix. Batch 128 intentionally
+tested recovery: the first call OOMed while requesting another 5.04 GiB after
+18.15 GiB had been allocated, then the materializer split it into 64 + 64 and
+published all 128 samples.
+
+| Batch | Samples | Provider sample/s | Padded audio seconds | Encoder sample/s | Peak allocated | Peak reserved | OOM |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 1,024 | 57.8 | 8,048.1 | 63.2 | 3.83 GiB | 8.53 GiB | 0 |
+| 8 | 896 resumed | 59.0 | 7,668.3 | 63.4 | 4.86 GiB | 12.30 GiB | 0 |
+| 16 | 896 resumed | 57.7 | 8,298.8 | 61.9 | 6.93 GiB | 19.00 GiB | 0 |
+| 32 | 896 resumed | 54.6 | 8,866.6 | 58.5 | 11.06 GiB | 22.87 GiB | 0 |
+| 64 | 128 | 37.8 | 1,299.5 | 39.8 | 17.99 GiB | 20.99 GiB | 0 |
+| 128 | 128 | 20.8 | 1,299.5 after split | 55.1 after split | 18.15 GiB | 20.91 GiB | 1 |
+
+The resumed 8/16/32 points cover the same 896 source rows. Moving from batch 8
+to 16 and 32 increased padded audio work by 8.2% and 15.6%, reduced provider
+throughput, and drove allocator reservation close to the device limit. Filling
+VRAM is therefore the wrong objective for this workload: LongCat reaches its
+useful compute plateau by batch 8, after which larger batches mostly encode
+padding. The production default is batch 8 with eight decode workers and
+prefetch factor 2. Keep recursive OOM fallback enabled, but do not use batch 64
+or 128 as a steady-state setting.
+
+Both batch-8 and batch-16 stores resumed from 128 to 1,024 committed samples
+without recomputing the prefix. Artifacts are under
+`$DYNAMIC_HOME/debug/common_voice_longcat_length_aware_20260809`.
