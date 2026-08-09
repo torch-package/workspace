@@ -15,6 +15,13 @@ therefore describes only that lifecycle probe. It is not a production
 scheduling requirement. Reserve at least 20 GB per device for the batch-4,096
 configuration on 24 GB cards.
 
+A fixed-locality follow-up also showed that relaxing the padding limit does not
+use the otherwise idle device memory at locality 2,048. The LongCat provider
+kept the same internal CUDA working set while host waveform memory almost
+doubled. Common Voice production should therefore use locality 4,096 as an
+explicit throughput override when OOM fallback and NAS tail risk are accepted;
+the general `remote_audio` preset remains at the safer locality 2,048.
+
 ## Single-Device Sweep
 
 | Batch cap | Provider sample/s | Wall sample/s | `nvidia-smi` peak | OOM |
@@ -321,3 +328,42 @@ Artifacts:
 - `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/locality1024_offset112288_145`
 - `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/locality2048_offset116384_145`
 - `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/locality4096_offset120480_145`
+
+## Fixed-2,048 Padding and Memory Follow-up
+
+On 2026-08-09, a same-prefix control sweep ran on an otherwise empty `145`
+GPU 7. All points used samples `124576:128672`, locality and planning windows
+of 2,048, and the same pinned revisions as the hard-locality follow-up. A first
+set of GPU-0 measurements was discarded after another user's process began
+using 4.87 GiB on that device during the sweep. The table below contains only
+the uncontended GPU-7 reruns with 200 ms `nvidia-smi` telemetry.
+
+| Padding limit | Outer batches | Max outer batch | Actual padding | Provider | Audio throughput | Tokenizer calls | Max tokenizer batch | Peak RSS | `nvidia-smi` peak | OOM |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20% | 10 | 1,042 | 19.9% | 71.25s | 341.22 audio-sec/s | 962 | 22 | 4.58 GiB | 6.82 GiB | 0 |
+| 50% | 5 | 2,046 | 49.8% | 71.03s | 342.27 audio-sec/s | 955 | 22 | 8.04 GiB | 6.88 GiB | 0 |
+| 80% | 2 | 2,048 | 50.9% | 69.80s | 348.28 audio-sec/s | 954 | 22 | 8.37 GiB | 6.88 GiB | 0 |
+
+The 80% setting reached the full 2,048-sample locality windows, whose measured
+padding was 50.9%; raising the limit further cannot enlarge these outer
+batches. Across all three points, the provider received exactly 4,096 samples
+and `1,019,187,072` unpadded waveform elements. Its maximum tokenizer-call
+batch remained 22, and the Torch CUDA peak remained approximately 5.43 GiB
+allocated and 6.44 GiB reserved. Relaxing padding from 20% to the full-window
+case therefore improved provider time by only 2.0%, within ordinary run-to-run
+and NAS variation, while increasing peak host RSS by 83%.
+
+At locality 2,048, neither `max_batch_memory` nor the padding limit can turn the
+unused device memory into a larger tokenizer batch: the former was already set
+to the complete window cost, and the provider boundary trims and regroups the
+outer padded waveform. Keep the 20% padding limit. To increase useful CUDA
+parallelism, enlarge locality instead; the measured locality-4,096 point cut
+provider time by 9.0% and raised CUDA reserved memory to 15.35 GiB. This is the
+Common Voice LongCat production override on an empty 24 GB card when recursive
+OOM fallback is acceptable.
+
+Artifacts:
+
+- `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/padding020_gpu7_offset124576_145`
+- `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/padding050_gpu7_offset124576_145`
+- `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/padding080_gpu7_offset124576_145`
