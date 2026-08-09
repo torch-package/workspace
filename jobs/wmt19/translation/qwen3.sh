@@ -17,7 +17,7 @@ if [[ "$branch" != "zh-en" && "$branch" != "en-zh" ]]; then
 fi
 
 root="${WMT19_TRANSLATION_ROOT:-${QWEN_TTS_DATASETS_HOME}/wmt19/machine_translation/qwen3-0.6b/train}"
-staging_dir="${WMT19_TRANSLATION_STAGING_DIR:-${QWEN_TTS_DATASETS_HOME}/anydataset/staging/wmt19-machine-translation-qwen3-0.6b/train}"
+staging_dir="${WMT19_TRANSLATION_STAGING_DIR:-${QWEN_TTS_DATASETS_HOME}/wmt19/machine_translation/qwen3-0.6b/.staging/train}"
 
 cd "$WORKSPACE_ROOT"
 exec "$WORKSPACE_PYTHON" -m scripts.wmt19.translation \
