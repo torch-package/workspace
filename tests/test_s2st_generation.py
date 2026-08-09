@@ -237,7 +237,7 @@ class _WMT19Rows(MapStyleABC):
 class _PublishedDecisions:
     dataset: MapStyleABC
 
-    def load(self) -> MapStyleABC:
+    def open(self) -> MapStyleABC:
         return self.dataset
 
     def status(self) -> _DecisionStatus:
@@ -254,7 +254,7 @@ class _StaticQualityDecisions:
     stage: S2STStage
     labels: tuple[str, ...]
 
-    def load(self) -> SelectionView:
+    def open(self) -> SelectionView:
         dataset = S2STDataset(
             self.root,
             self.lineage_id,
@@ -549,7 +549,7 @@ def test_translation_quality_publishes_bounded_decision_windows(tmp_path: Path) 
     assert quality.status() == DecisionStatus(3, 0)
     assert quality.produce(device="cpu", batch_size=2) == DecisionStatus(3, 2)
     assert quality.produce(device="cpu", batch_size=2) == DecisionStatus(3, 3)
-    selected = quality.load()
+    selected = quality.open()
     try:
         assert len(selected) <= 3
     finally:

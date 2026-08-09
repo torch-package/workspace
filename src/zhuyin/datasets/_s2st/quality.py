@@ -145,10 +145,10 @@ def load_selected(
 ) -> SelectionView:
     """Open accepted stage rows, including every upstream generated gate."""
 
-    selected = decisions(root, lineage_id, stage).load()
+    selected = decisions(root, lineage_id, stage).open()
     try:
         if stage is S2STStage.TTS:
-            translation = decisions(root, lineage_id, S2STStage.TRANSLATION).load()
+            translation = decisions(root, lineage_id, S2STStage.TRANSLATION).open()
             try:
                 upstream = translation.rebase(selected.universe)
             except BaseException:

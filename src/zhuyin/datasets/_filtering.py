@@ -57,7 +57,7 @@ class FilteredFactory:
                 dataset_factory=OpenedDatasetFactory(dataset),
                 labels=binding.labels,
             )
-            dataset = decisions.load()
+            dataset = decisions.open()
         return dataset
 
 

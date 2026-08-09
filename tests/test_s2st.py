@@ -34,7 +34,7 @@ class _Rows(MapStyleABC):
 class _DecisionPrefix:
     dataset: MapStyleABC
 
-    def load(self) -> MapStyleABC:
+    def open(self) -> MapStyleABC:
         return self.dataset
 
 

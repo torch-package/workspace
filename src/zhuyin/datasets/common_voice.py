@@ -189,7 +189,7 @@ class _CommonVoiceResourceFactory:
             dataset_factory=raw_factory,
             labels=self.source.filter_labels,
         )
-        return decisions.load()
+        return decisions.open()
 
 
 class _Root(NamedTuple):

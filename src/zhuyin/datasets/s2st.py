@@ -723,7 +723,7 @@ class _WMT19Factory:
 
     def __call__(self) -> MapStyleABC:
         try:
-            return cast(MapStyleABC, self._decisions().load())
+            return cast(MapStyleABC, self._decisions().open())
         except FileNotFoundError:
             return _EmptyPrefix()
 
