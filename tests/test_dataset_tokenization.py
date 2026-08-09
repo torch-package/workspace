@@ -19,6 +19,7 @@ from anydataset.types import (
     TextView,
 )
 
+from zhuyin.datasets._audio_tokenizers import BICODEC, audio_tokenizer
 from zhuyin.datasets._tokenization import (
     AudioTokenizerSpec,
     PinnedAudioTokenizerFactory,
@@ -26,6 +27,11 @@ from zhuyin.datasets._tokenization import (
     TokenizedView,
     staging_dir,
 )
+
+
+def test_shared_audio_tokenizer_registry_pins_bicodec_contract() -> None:
+    assert audio_tokenizer("bicodec") is BICODEC
+    assert BICODEC.output is AudioView.BICODEC
 
 
 @dataclass(frozen=True)

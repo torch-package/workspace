@@ -15,6 +15,21 @@ from zhuyin.datasets._tokenization import (
     PinnedAudioTokenizerFactory,
 )
 
+BICODEC = PinnedAudioTokenizerFactory(
+    preset="bicodec",
+    artifact="SparkAudio/Spark-TTS-0.5B",
+    revision="642071559bfc6346c2359d19dcb6be3f9dd8a05d",
+    spec=AudioTokenizerSpec(
+        view=AudioView.BICODEC.value,
+        names=("semantic", "global"),
+        vocab_sizes=(8192, 4096),
+        sample_rate=16_000,
+        frame_rates=(50.0, None),
+    ),
+    output=AudioView.BICODEC,
+)
+
+
 LONGCAT = PinnedAudioTokenizerFactory(
     preset="longcat",
     artifact="meituan-longcat/LongCat-Audio-Codec",
@@ -29,7 +44,10 @@ LONGCAT = PinnedAudioTokenizerFactory(
     output=AudioView.LONGCAT,
 )
 
-_TOKENIZERS = {LONGCAT.preset: LONGCAT}
+_TOKENIZERS = {
+    descriptor.preset: descriptor
+    for descriptor in (BICODEC, LONGCAT)
+}
 
 
 def audio_tokenizer(name: str) -> PinnedAudioTokenizerFactory:
@@ -46,4 +64,4 @@ def audio_tokenizer(name: str) -> PinnedAudioTokenizerFactory:
         ) from exc
 
 
-__all__ = ["LONGCAT", "audio_tokenizer"]
+__all__ = ["BICODEC", "LONGCAT", "audio_tokenizer"]
