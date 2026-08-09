@@ -156,6 +156,47 @@ jobs/wmt19/translation/qwen3.sh zh-en --device cuda:0
 jobs/wmt19/translation/qwen3.sh en-zh --device cuda:5
 ```
 
+### Qwen speech over generated translations
+
+每个翻译方向可以继续派生为独立的 Qwen speech branch。一个 speech sample 保留同一条
+translation sample 的 source/target 文本，并原子增加两个 role 的 waveform；不会把 role 或
+speaker 展开成额外的 dataset row：
+
+```python
+from anydataset import Lang
+from zhuyin.datasets.wmt19 import translations
+
+resource = translations()
+zh_en = resource.language(Lang.EN).synthesize()
+en_zh = resource.language(Lang.ZH).synthesize()
+
+zh_en_fixed = zh_en.load()
+zh_en_live = zh_en.open_live()
+en_zh_live = en_zh.open_live()
+```
+
+`Lang.EN` 仍表示 `zh-en`，`Lang.ZH` 仍表示 `en-zh`。两个 speech branch 使用不同物理
+root、producer lock 和 committed watermark，可以分别放到不同设备生产。默认 speaker 是
+`vivian` / `ryan` 按 sample index 轮换，同一条 pair 的 source/target 使用同一 speaker；
+`speaker_ids=` 可以显式覆写这个固定输入 identity。
+
+物理 segment 存 Ogg/Opus，控制全量语音存储体积；`load()` / `open_live()` 在读取单条 sample
+时解码成 `AudioView.WAVEFORM`。只有 source/target 两个音频都成功后，这条 sample 才会进入
+committed prefix，因此 reader 不会看到半条 speech pair。`load()` 应用翻译资源的读取时
+selection，`open_live()` 与生产一样覆盖完整未过滤 universe。
+
+生产入口会追随对应 translation branch，直到上游和 speech 都 sealed；两条命令可以并发运行：
+
+```bash
+jobs/wmt19/qwen_tts/translation_speech.sh zh-en --device cuda:1
+jobs/wmt19/qwen_tts/translation_speech.sh en-zh --device cuda:6
+```
+
+每完成一个 `fragment_samples` fragment 就发布新的可读 segment。默认输出位于
+`$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train`，默认 staging
+位于 `$DYNAMIC_HOME/anydataset/staging/wmt19-qwen-translation-speech/train`；可以通过
+`WMT19_TRANSLATION_SPEECH_ROOT` 和 `WMT19_TRANSLATION_SPEECH_STAGING_DIR` 覆写。
+
 batch 上限为 1024 rows，同时用 exact Qwen chat prompt tokens 加 256 个最大生成 tokens 作为
 cost，要求 `batch_size * max(cost) <= 55,000`。固定 row batch 只是第二上限，不能替代这个
 变长内存约束。

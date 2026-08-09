@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from os import PathLike
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from anydataset import Lang, machine_translation
 from anydataset.dataset import MapStyleABC
@@ -25,6 +25,9 @@ from anydataset.types import Role
 from zhuyin.env import datasets_home
 
 from . import wmt19
+
+if TYPE_CHECKING:
+    from .translation_speech import WMT19TranslationSpeech
 
 DEFAULT_MODEL = "Qwen/Qwen3-0.6B"
 DEFAULT_MODEL_REVISION = "c1899de289a04d12100db370d81485cdf75e47ca"
@@ -183,6 +186,24 @@ class WMT19TranslationLanguage:
         """Return durable production status for this branch."""
 
         return self._branch().status()
+
+    def synthesize(
+        self,
+        *,
+        root: str | PathLike[str] | None = None,
+        staging_dir: str | PathLike[str] | None = None,
+        speaker_ids: Sequence[str] = ("vivian", "ryan"),
+    ) -> WMT19TranslationSpeech:
+        """Derive paired Qwen waveforms from this translation branch."""
+
+        from .translation_speech import WMT19TranslationSpeech
+
+        return WMT19TranslationSpeech(
+            source=self,
+            root=root,
+            staging_dir=staging_dir,
+            speaker_ids=tuple(speaker_ids),
+        )
 
     def _branch(self) -> TranslationBranch:
         return self.resource.bind(_read_provider_factory()).branch(self.branch_id)
