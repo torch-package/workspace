@@ -1,7 +1,9 @@
-"""Build a persistent Common Voice BiCodec batching-cost sidecar.
+"""Build a persistent Common Voice BiCodec batching-cost estimate sidecar.
 
-The command reads audio headers once and writes one effective semantic-token
-cost per source row. Producer runs can pass that JSON array through
+The command reads audio headers once and writes one conservative semantic-token
+planning estimate per source row. Container metadata can differ slightly from
+the decoded waveform length, so this sidecar is not an exact effective-token
+counter. Producer runs can pass the JSON array through
 ``tokenizer_view --costs-file`` without decoding waveforms or rescanning files.
 """
 
@@ -27,7 +29,7 @@ def build_costs(
     sample_rate: int = 16_000,
     progress_every: int = 10_000,
 ) -> tuple[int, ...]:
-    """Return effective semantic-token lengths for raw Common Voice rows."""
+    """Return header-derived semantic-token planning estimates."""
 
     _positive_int(sample_rate, "sample_rate")
     _positive_int(progress_every, "progress_every")
