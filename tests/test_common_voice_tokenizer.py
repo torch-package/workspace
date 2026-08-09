@@ -243,7 +243,7 @@ def test_status_and_produce_use_tokenized_view_contract(
 
     status = view.status()
     output = view.produce(
-        device="cuda:0",
+        device=("cuda:0", "cuda:1"),
         batch_size=4,
         commit_samples=8,
         write_workers=0,
@@ -256,8 +256,40 @@ def test_status_and_produce_use_tokenized_view_contract(
     assert produce_materializer.kwargs["commit_samples"] == 8
     assert produce_materializer.kwargs["write_workers"] == 0
     assert produce_materializer.produce_kwargs is not None
-    assert produce_materializer.produce_kwargs["device"] == "cuda:0"
+    assert produce_materializer.produce_kwargs["device"] == ("cuda:0", "cuda:1")
     assert output.sealed
+
+
+def test_tokenizer_view_cli_forwards_multiple_devices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected = MaterializationStatus(Path("/tokens"), 10, 4, False)
+    view = _WorkflowView(expected)
+    monkeypatch.setattr(
+        CommonVoice,
+        "tokenize",
+        lambda _self, _tokenizer, *, root=None: view,
+    )
+    config = workflow.config_from_args(
+        workflow.parse_args(
+            [
+                "produce",
+                "longcat",
+                "--devices",
+                "cuda:0",
+                "cuda:1",
+                "--max-new-samples",
+                "10",
+            ]
+        )
+    )
+
+    workflow.run(config)
+
+    assert config.devices == ("cuda:0", "cuda:1")
+    assert view.produce_kwargs is not None
+    assert view.produce_kwargs["device"] == ("cuda:0", "cuda:1")
+    assert view.produce_kwargs["max_new_samples"] == 10
 
 
 def test_tokenizer_view_cli_status_is_model_lazy(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -319,7 +319,7 @@ class TokenizedView(Generic[SourceT]):
     def produce(
         self,
         *,
-        device: str = "cpu",
+        device: str | Sequence[str] = "cpu",
         max_new_samples: int | None = None,
         max_shard_samples: int = 100_000,
         batch_size: int = 1,
@@ -329,7 +329,7 @@ class TokenizedView(Generic[SourceT]):
         write_workers: int = 1,
         write_prefetch: int | None = None,
     ) -> MaterializationStatus:
-        """Run one explicit bounded tokenizer step."""
+        """Run one explicit bounded tokenizer step on one or more devices."""
 
         binding = self._binding()
         return self._materializer(

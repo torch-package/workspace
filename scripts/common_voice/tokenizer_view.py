@@ -30,7 +30,7 @@ class TokenizerViewConfig:
     root: Path | None
     source_root: Path | None
     split: str
-    device: str = "cpu"
+    devices: tuple[str, ...] = ("cpu",)
     max_new_samples: int | None = None
     max_shard_samples: int = 100_000
     batch_size: int = 1
@@ -60,7 +60,7 @@ def produce(config: TokenizerViewConfig) -> dict[str, object]:
 
     view = config.view()
     view.produce(
-        device=config.device,
+        device=config.devices,
         max_new_samples=config.max_new_samples,
         max_shard_samples=config.max_shard_samples,
         batch_size=config.batch_size,
@@ -86,13 +86,15 @@ def run(config: TokenizerViewConfig) -> dict[str, object]:
 def config_from_args(args: argparse.Namespace) -> TokenizerViewConfig:
     """Convert CLI arguments into the typed workflow contract."""
 
+    devices = getattr(args, "devices", None)
+    device = getattr(args, "device", None)
     return TokenizerViewConfig(
         command=args.command,
         tokenizer=args.tokenizer,
         root=args.root,
         source_root=args.source_root,
         split=args.split,
-        device=getattr(args, "device", "cpu"),
+        devices=tuple(devices) if devices is not None else (device or "cpu",),
         max_new_samples=getattr(args, "max_new_samples", None),
         max_shard_samples=getattr(args, "max_shard_samples", 100_000),
         batch_size=getattr(args, "batch_size", 1),
@@ -121,7 +123,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="run one bounded tokenizer producer step",
     )
     _view_arguments(produce_parser)
-    produce_parser.add_argument("--device", default="cpu")
+    device_group = produce_parser.add_mutually_exclusive_group()
+    device_group.add_argument("--device")
+    device_group.add_argument("--devices", nargs="+")
     produce_parser.add_argument("--max-new-samples", type=int)
     produce_parser.add_argument("--max-shard-samples", type=int, default=100_000)
     produce_parser.add_argument("--batch-size", type=int, default=1)

@@ -133,7 +133,8 @@ tokenizer workflow 查询覆盖度或显式补齐：
 
 ```bash
 python -m scripts.common_voice.tokenizer_view status longcat
-python -m scripts.common_voice.tokenizer_view produce longcat --device cuda:0
+python -m scripts.common_voice.tokenizer_view produce longcat \
+  --devices cuda:0 cuda:1 cuda:2 cuda:3 cuda:4 cuda:5
 ```
 
 `status` 是只读操作。`produce` 对完整 source universe 工作，复用 compatible staging，并只对
@@ -143,7 +144,7 @@ active producer、损坏或不兼容的 root/state 都直接报错，不会静�
 location-neutral job wrapper：
 
 ```bash
-jobs/common_voice/tokenizer/longcat.sh --device cuda:0
+jobs/common_voice/tokenizer/longcat.sh --devices cuda:0 cuda:1
 ```
 
 wrapper 只 source `jobs/env.sh` 并调用上述真实 Python 入口；GPU 可见性由调度器或提交命令
