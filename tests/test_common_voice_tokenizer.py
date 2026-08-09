@@ -147,6 +147,9 @@ def test_tokenize_builds_native_materializer_contract_lazily(
     }
     assert materializer.open_kwargs is not None
     assert materializer.open_kwargs["selection_factory"] is None
+    dataset_factory = materializer.open_kwargs["dataset_factory"]
+    assert isinstance(dataset_factory, common_voice_module._CommonVoiceFactory)
+    assert dataset_factory.sample_rate == LONGCAT.spec.sample_rate == 16_000
 
 
 def test_custom_tokenizer_roots_use_isolated_staging_slots(

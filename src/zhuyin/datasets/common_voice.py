@@ -145,6 +145,7 @@ class CommonVoice:
             dataset_factory=_CommonVoiceFactory(
                 root=self.root,
                 split=self.split,
+                sample_rate=descriptor.spec.sample_rate,
             ),
             selection_factory=(
                 _CommonVoiceResourceFactory(self) if self.filter_rule is not None else None
@@ -162,9 +163,14 @@ class CommonVoice:
 class _CommonVoiceFactory:
     root: str | PathLike[str] | None
     split: str
+    sample_rate: int | None = None
 
     def __call__(self) -> AnyDatasetCommonVoice:
-        return _load_common_voice(root=self.root, split=self.split)
+        return _load_common_voice(
+            root=self.root,
+            split=self.split,
+            sample_rate=self.sample_rate,
+        )
 
 
 @dataclass(frozen=True)
@@ -197,12 +203,16 @@ def _load_common_voice(
     *,
     root: str | PathLike[str] | None = None,
     split: str = DEFAULT_SPLIT,
+    sample_rate: int | None = None,
 ) -> AnyDatasetCommonVoice:
     """Construct the physical AnyDataset Common Voice preset."""
 
     from anydataset import AnyDataset, Preset
 
     resolved = _root(root)
+    audio_options: dict[str, Any] = {}
+    if sample_rate is not None:
+        audio_options["sample_rate"] = sample_rate
     return cast(
         "AnyDatasetCommonVoice",
         AnyDataset.preset(
@@ -210,6 +220,7 @@ def _load_common_voice(
             root=resolved.path,
             split=split,
             language=resolved.language,
+            **audio_options,
         ),
 )
 
