@@ -14,9 +14,9 @@ The public :func:`source` entrance unifies three capabilities:
 * :meth:`Source.toy` returns deterministic waveform samples with the same
   logical pair view for real-model performance probes.
 
-This module binds concrete workspace datasets and pinned model identities to
-``anydataset.synthesis.s2st``.  It does not load anytrain models, launch
-producers, plan training devices, or encode codec views.
+The public resource and its private catalog/growth contracts are owned by
+workspace. This module does not load anytrain models, launch producers, plan
+training devices, or encode codec views.
 """
 
 from __future__ import annotations
@@ -32,7 +32,12 @@ from typing import Any, cast
 
 from anydataset import Lang
 from anydataset.dataset import MapStyleABC
-from anydataset.synthesis.s2st import (
+from anydataset.types import Modality, Reference, Role, Sample, Schema
+
+from zhuyin.env import datasets_home
+
+from . import covost2
+from ._s2st import (
     Growth,
     LanguageSources,
     ReferenceAudio,
@@ -46,14 +51,9 @@ from anydataset.synthesis.s2st import (
     SpeakerList,
     ToyS2STDataset,
 )
-from anydataset.synthesis.s2st import (
+from ._s2st import (
     status as s2st_status,
 )
-from anydataset.types import Modality, Reference, Role, Sample, Schema
-
-from zhuyin.env import datasets_home
-
-from . import covost2
 from .wmt19 import wmt19
 
 DATASET_NAME = "s2st"

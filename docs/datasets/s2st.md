@@ -207,7 +207,8 @@ New languages first backfill old families, then bring the new language's own
 sources up to date, and finally resume ordinary round-robin vertical growth.
 Languages, source slots and speakers may only be appended; existing entries
 cannot be removed, renamed or reordered. This ordering and all append-only
-snapshot identity rules are implemented by `anydataset.synthesis.s2st`.
+snapshot identity rules are owned by the workspace S2ST resource. AnyDataset
+only supplies canonical datasets, stores, filters and snapshot composition.
 
 A revision with no immediately available work is idle, not complete: it does
 not seal the lineage, and `load()` still rebuilds the complete dataset from all

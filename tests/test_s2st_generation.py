@@ -7,27 +7,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
-import anydataset.synthesis.s2st.catalog as s2st_catalog_module
 import pytest
 import torch
 from anydataset.dataset import AnyDataset, MapStyleABC
-from anydataset.synthesis.s2st import (
-    Growth,
-    LanguageSources,
-    ReferenceAudio,
-    S2STConfig,
-    S2STDataset,
-    S2STStage,
-    SourceSlot,
-    SpeakerList,
-)
-from anydataset.synthesis.s2st.catalog import (
-    CatalogPublisher,
-    FinalCatalog,
-    FinalCatalogEntry,
-    PairIndexRecord,
-    read_pair_index,
-)
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -56,6 +38,24 @@ from scripts.s2st.generation import (
     config_from_environment,
 )
 from zhuyin.datasets import s2st
+from zhuyin.datasets._s2st import (
+    Growth,
+    LanguageSources,
+    ReferenceAudio,
+    S2STConfig,
+    S2STDataset,
+    S2STStage,
+    SourceSlot,
+    SpeakerList,
+)
+from zhuyin.datasets._s2st import catalog as s2st_catalog_module
+from zhuyin.datasets._s2st.catalog import (
+    CatalogPublisher,
+    FinalCatalog,
+    FinalCatalogEntry,
+    PairIndexRecord,
+    read_pair_index,
+)
 
 _TRANSLATOR_PROFILE: Mapping[str, object] = {
     "name": "test-translator",
@@ -472,6 +472,44 @@ def test_source_catalog_is_visible_before_translation_finishes(
         assert len(translation) == 2
     with S2STDataset(tmp_path, config.lineage_id, stage=S2STStage.TTS) as tts:
         assert len(tts) == 0
+
+
+def test_translation_commit_samples_exposes_incremental_prefix(
+    tmp_path: Path,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=3),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=3,
+    )
+    controller = GenerationController(config)
+
+    first = controller.translation_once(
+        (FakeTranslator(),),
+        batch_size=2,
+        commit_samples=1,
+    )
+
+    assert first.action is StepAction.COMMITTED
+    assert controller.publishers[S2STStage.SOURCE].load().sample_count == 1
+    assert controller.publishers[S2STStage.TRANSLATION].load().sample_count == 1
+    with S2STDataset(
+        tmp_path,
+        config.lineage_id,
+        stage=S2STStage.TRANSLATION,
+    ) as translation:
+        assert len(translation) == 1
+
+    second = controller.translation_once(
+        (FakeTranslator(),),
+        batch_size=2,
+        commit_samples=1,
+    )
+
+    assert second.action is StepAction.COMMITTED
+    assert controller.publishers[S2STStage.SOURCE].load().sample_count == 2
+    assert controller.publishers[S2STStage.TRANSLATION].load().sample_count == 2
 
 
 def test_translation_resume_only_recomputes_incomplete_rows(tmp_path: Path) -> None:
@@ -1180,7 +1218,7 @@ def test_producer_uses_one_replica_per_visible_device_and_forwards_batch_size(
     assert result == 0
     profile = json.loads((tmp_path / "translation-profile.jsonl").read_text())
     assert profile["status"] == "completed"
-    assert profile["action"] == "published"
+    assert profile["action"] == "committed"
     assert profile["devices"] == ["7", "3", "9"]
     assert profile["local_devices"] == ["cuda:0", "cuda:1", "cuda:2"]
     assert profile["options"] == {"batch_size": 2}
@@ -1234,7 +1272,7 @@ def test_decision_producer_deduplicates_source_factories_and_profiles(
     assert factory.calls == [{"batch_size": 7, "device": "cpu", "num_workers": 2}]
     record = json.loads(profile.read_text())
     assert record["status"] == "completed"
-    assert record["action"] == "published"
+    assert record["action"] == "committed"
     assert record["devices"] == []
     assert record["workers"] == []
     assert record["details"]["added_samples"] == 2
@@ -1276,7 +1314,7 @@ def test_tts_producer_processes_independent_physical_store_partitions(
     assert result == 0
     profile = json.loads((tmp_path / "tts-profile.jsonl").read_text())
     assert profile["status"] == "completed"
-    assert profile["action"] == "published"
+    assert profile["action"] == "committed"
     assert profile["num_workers"] == 2
     assert profile["added_pairs"] == 5
     assert [worker["sample_count"] for worker in profile["workers"]] == [2, 2, 1]
@@ -1485,6 +1523,14 @@ def test_producer_requires_explicit_visible_devices(visible: str | None) -> None
 def test_producer_rejects_factory_specific_unknown_options() -> None:
     with pytest.raises(ValueError, match="unsupported translation factory options"):
         producer._batch_size("translation", {"temperature": 0.7}, None)
+    assert (
+        producer._batch_size(
+            "translation",
+            {"batch_size": 2, "commit_samples": 1},
+            None,
+        )
+        == 2
+    )
     assert producer._batch_size("tts", {}, None) == 128
     assert producer._batch_size("tts", {"batch_size": 192}, None) == 192
     assert producer._batch_size("tts", {"batch_size": 192}, 64) == 64

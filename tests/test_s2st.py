@@ -7,15 +7,15 @@ from pathlib import Path
 import pytest
 from anydataset import Lang
 from anydataset.dataset import MapStyleABC
-from anydataset.synthesis.s2st import (
+from anydataset.types import AudioItem, AudioMeta, Modality, Role, Sample
+
+from zhuyin.datasets import s2st
+from zhuyin.datasets._s2st import (
     ReferenceAudio,
     S2STLayout,
     S2STStage,
     SpeakerList,
 )
-from anydataset.types import AudioItem, AudioMeta, Modality, Role, Sample
-
-from zhuyin.datasets import s2st
 
 
 class _Rows(MapStyleABC):

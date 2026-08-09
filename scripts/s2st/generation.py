@@ -24,36 +24,14 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import auto
 from pathlib import Path
 from typing import Any, Protocol, TypeVar, cast
 
 import torch
 from anydataset._runtime.oom import iter_resilient_batch_outputs
-from anydataset.cache import FileLock
 from anydataset.dataset import AnyDataset, MapStyleABC
-from anydataset.synthesis.s2st import (
-    S2STConfig,
-    S2STStage,
-    S2STState,
-    SourceKey,
-    SpeakerList,
-    plan_growth,
-)
-from anydataset.synthesis.s2st.catalog import (
-    PAIR_INDEX_SCHEMA,
-    CatalogPublisher,
-    FinalCatalogEntry,
-    PairIndexRecord,
-    SnapshotManifest,
-    catalog_source_locations,
-    read_snapshot_manifest,
-    store_digest,
-    validate_catalog_entry,
-    validate_upstream,
-    write_snapshot_manifest,
-)
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -71,6 +49,29 @@ from anydataset.types import (
 from torch.utils.data import DataLoader, Dataset, Sampler
 
 from zhuyin._compat import StrEnum
+from zhuyin.datasets._s2st import (
+    Growth,
+    S2STConfig,
+    S2STStage,
+    S2STState,
+    SourceKey,
+    SpeakerList,
+    plan_growth,
+)
+from zhuyin.datasets._s2st.catalog import (
+    PAIR_INDEX_SCHEMA,
+    CatalogPublisher,
+    FinalCatalogEntry,
+    PairIndexRecord,
+    SnapshotManifest,
+    catalog_source_locations,
+    read_snapshot_manifest,
+    store_digest,
+    validate_catalog_entry,
+    validate_upstream,
+    write_snapshot_manifest,
+)
+from zhuyin.datasets._s2st.io import FileLock
 from zhuyin.datasets.s2st import GENERATION_SCHEMA, Source, source
 
 _LOGGER = logging.getLogger(__name__)
@@ -118,7 +119,8 @@ class DecisionStatus(Protocol):
 
 
 class StepAction(StrEnum):
-    PUBLISHED = auto()
+    COMMITTED = auto()
+    PUBLISHED = COMMITTED
     RECOVERED = auto()
     WAITING = auto()
     IDLE = auto()
@@ -223,7 +225,7 @@ class FactoryStep:
             raise TypeError("action must be a StepAction.")
         if not isinstance(self.details, Mapping):
             raise TypeError("details must be a mapping.")
-        if self.action in {StepAction.PUBLISHED, StepAction.RECOVERED}:
+        if self.action in {StepAction.COMMITTED, StepAction.RECOVERED}:
             if self.waiting_for is not None:
                 raise ValueError("completed steps must not declare waiting_for.")
             if self.factory != "decisions" and self.manifest is None:
@@ -703,7 +705,7 @@ class GenerationController:
             if progressed:
                 return FactoryStep(
                     factory="decisions",
-                    action=StepAction.PUBLISHED,
+                    action=StepAction.COMMITTED,
                     details={
                         "expected_samples": expected_total,
                         "completed_samples": after_total,
@@ -727,11 +729,14 @@ class GenerationController:
         backends: Sequence[TranslatorBackend],
         *,
         batch_size: int = 8,
+        commit_samples: int | None = None,
         num_workers: int = 0,
         runner: TranslationRunner | None = None,
     ) -> FactoryStep:
         values = _backends("translation", backends)
         _positive_int("translation batch_size", batch_size)
+        if commit_samples is not None:
+            commit_samples = _positive_int("translation commit_samples", commit_samples)
         _non_negative_int("translation num_workers", num_workers)
         with self._factory_lock("translation"):
             catalog = self.publisher.load()
@@ -748,23 +753,17 @@ class GenerationController:
                         manifest=recovered,
                     )
             translated_revision = self._latest_revision(S2STStage.TRANSLATION)
-            tts_revision = self._latest_revision(S2STStage.TTS)
-            catalog_revision = -1 if not catalog.entries else catalog.entries[-1].revision
-            if catalog_revision < tts_revision:
-                return FactoryStep(
-                    factory="translation",
-                    action=StepAction.WAITING,
-                    waiting_for=f"catalog@{tts_revision}",
-                )
-            if translated_revision > tts_revision:
-                return FactoryStep(
-                    factory="translation",
-                    action=StepAction.WAITING,
-                    waiting_for=f"tts@{translated_revision}",
-                )
-
             revision = translated_revision + 1
-            source_snapshot = self._source(revision, num_workers=num_workers)
+            source_revision = self._latest_revision(S2STStage.SOURCE)
+            source_snapshot = (
+                self._snapshot(S2STStage.SOURCE, revision)
+                if source_revision >= revision
+                else self._source(
+                    revision,
+                    num_workers=num_workers,
+                    commit_samples=commit_samples,
+                )
+            )
             if source_snapshot is None:
                 return FactoryStep(
                     factory="translation",
@@ -823,7 +822,7 @@ class GenerationController:
             _stage_completed(manifest, started, replicas=len(values))
             return FactoryStep(
                 factory="translation",
-                action=StepAction.PUBLISHED,
+                action=StepAction.COMMITTED,
                 manifest=manifest,
             )
 
@@ -926,7 +925,7 @@ class GenerationController:
             )
             return FactoryStep(
                 factory="tts",
-                action=StepAction.PUBLISHED,
+                action=StepAction.COMMITTED,
                 manifest=manifest,
             )
 
@@ -937,6 +936,7 @@ class GenerationController:
         *,
         translation_batch_size: int = 8,
         tts_batch_size: int = 1,
+        commit_samples: int | None = None,
         num_workers: int = 0,
         translation_runner: TranslationRunner | None = None,
         tts_runner: TTSRunner | None = None,
@@ -947,6 +947,8 @@ class GenerationController:
             raise ValueError("factory must be decisions, translation or tts.")
         _positive_int("translation_batch_size", translation_batch_size)
         _positive_int("tts_batch_size", tts_batch_size)
+        if commit_samples is not None:
+            commit_samples = _positive_int("commit_samples", commit_samples)
         _non_negative_int("num_workers", num_workers)
         if factory == "decisions":
             return self.decisions_once(num_workers=num_workers)
@@ -954,6 +956,7 @@ class GenerationController:
             return self.translation_once(
                 cast(Sequence[TranslatorBackend], backends),
                 batch_size=translation_batch_size,
+                commit_samples=commit_samples,
                 num_workers=num_workers,
                 runner=translation_runner,
             )
@@ -964,7 +967,15 @@ class GenerationController:
             runner=tts_runner,
         )
 
-    def _source(self, revision: int, *, num_workers: int) -> _Snapshot | None:
+    def _source(
+        self,
+        revision: int,
+        *,
+        num_workers: int,
+        commit_samples: int | None = None,
+    ) -> _Snapshot | None:
+        if commit_samples is not None:
+            commit_samples = _positive_int("source commit_samples", commit_samples)
         latest_revision = self._latest_revision(S2STStage.SOURCE)
         if latest_revision >= revision:
             snapshot = self._snapshot(S2STStage.SOURCE, revision)
@@ -984,7 +995,14 @@ class GenerationController:
             raise ValueError("source snapshot is missing its persisted S2ST state.")
 
         started = time.monotonic()
-        plan = plan_growth(self.config.dataset, previous_state)
+        plan = plan_growth(
+            _commit_limited_config(
+                self.config.dataset,
+                previous_state=previous_state,
+                commit_samples=commit_samples,
+            ),
+            previous_state,
+        )
         if not plan.changed:
             return None
         if plan.revision != revision:
@@ -2257,6 +2275,41 @@ def _extended_coverage(
         name = f"{record.source_language}->{record.target_language}"
         counts[name] = counts.get(name, 0) + 1
     return tuple(sorted(counts.items()))
+
+
+def _commit_limited_config(
+    config: S2STConfig,
+    *,
+    previous_state: S2STState | None,
+    commit_samples: int | None,
+) -> S2STConfig:
+    if commit_samples is None:
+        return config
+    targets_per_source = max(1, len(config.languages) - 1)
+    source_limit = max(1, commit_samples // targets_per_source)
+    growth = config.growth
+    initial_sources = (
+        min(growth.initial_sources, source_limit)
+        if previous_state is None
+        else growth.initial_sources
+    )
+    interval_sources = (
+        growth.interval_sources
+        if previous_state is None
+        else min(growth.interval_sources, source_limit)
+    )
+    if (
+        initial_sources == growth.initial_sources
+        and interval_sources == growth.interval_sources
+    ):
+        return config
+    return replace(
+        config,
+        growth=Growth(
+            initial_sources=initial_sources,
+            interval_sources=interval_sources,
+        ),
+    )
 
 
 def _snapshot_id(

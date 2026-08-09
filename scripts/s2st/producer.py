@@ -415,6 +415,7 @@ def run(
         )
     options = _factory_options(environment)
     resolved_batch_size = _batch_size(factory, options, batch_size)
+    commit_samples = _commit_samples(factory, options)
     num_workers = _num_workers(environment)
     config = (
         config_from_environment(
@@ -476,6 +477,7 @@ def run(
                 ),
                 translation_batch_size=resolved_batch_size,
                 tts_batch_size=resolved_batch_size,
+                commit_samples=commit_samples,
                 num_workers=num_workers,
                 translation_runner=(
                     pool.run_translation if factory == "translation" else None
@@ -587,13 +589,24 @@ def _batch_size(
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError("TTS batch_size must be a positive integer.")
         return value
-    unknown = set(options) - {"batch_size"}
+    unknown = set(options) - {"batch_size", "commit_samples"}
     if unknown:
         names = ", ".join(sorted(unknown))
         raise ValueError(f"unsupported translation factory options: {names}.")
     value = options.get("batch_size", 8) if override is None else override
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError("translation batch_size must be a positive integer.")
+    return value
+
+
+def _commit_samples(factory: str, options: Mapping[str, object]) -> int | None:
+    if factory != "translation":
+        return None
+    value = options.get("commit_samples")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("translation commit_samples must be a positive integer.")
     return value
 
 
