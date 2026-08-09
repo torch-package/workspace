@@ -1,7 +1,7 @@
-"""Inspect or produce snapshot-backed Common Voice tokenizer views.
+"""Inspect or produce incrementally materialized Common Voice tokenizer views.
 
 ``status`` and dataset loading are read-only. Each ``produce`` invocation loads
-the tokenizer model and appends at most one immutable snapshot.
+the tokenizer model and advances a bounded amount of durable coverage.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ class TokenizerViewConfig:
     source_root: Path | None
     split: str
     device: str = "cpu"
-    snapshot_samples: int | None = None
+    max_new_samples: int | None = None
     max_shard_samples: int = 100_000
     batch_size: int = 1
     commit_samples: int | None = None
@@ -56,12 +56,12 @@ def status(config: TokenizerViewConfig) -> dict[str, object]:
 
 
 def produce(config: TokenizerViewConfig) -> dict[str, object]:
-    """Run the tokenizer producer and publish the current source prefix."""
+    """Run one bounded tokenizer producer step."""
 
     view = config.view()
     view.produce(
         device=config.device,
-        snapshot_samples=config.snapshot_samples,
+        max_new_samples=config.max_new_samples,
         max_shard_samples=config.max_shard_samples,
         batch_size=config.batch_size,
         commit_samples=config.commit_samples,
@@ -93,7 +93,7 @@ def config_from_args(args: argparse.Namespace) -> TokenizerViewConfig:
         source_root=args.source_root,
         split=args.split,
         device=getattr(args, "device", "cpu"),
-        snapshot_samples=getattr(args, "snapshot_samples", None),
+        max_new_samples=getattr(args, "max_new_samples", None),
         max_shard_samples=getattr(args, "max_shard_samples", 100_000),
         batch_size=getattr(args, "batch_size", 1),
         commit_samples=getattr(args, "commit_samples", None),
@@ -118,11 +118,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
     produce_parser = subparsers.add_parser(
         "produce",
-        help="run the tokenizer producer and append a snapshot prefix",
+        help="run one bounded tokenizer producer step",
     )
     _view_arguments(produce_parser)
     produce_parser.add_argument("--device", default="cpu")
-    produce_parser.add_argument("--snapshot-samples", type=int)
+    produce_parser.add_argument("--max-new-samples", type=int)
     produce_parser.add_argument("--max-shard-samples", type=int, default=100_000)
     produce_parser.add_argument("--batch-size", type=int, default=1)
     produce_parser.add_argument("--commit-samples", type=int)

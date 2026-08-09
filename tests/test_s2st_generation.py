@@ -215,6 +215,12 @@ class _PublishedDecisions:
     def load(self) -> MapStyleABC:
         return self.dataset
 
+    def status(self) -> _DecisionStatus:
+        return _DecisionStatus(len(self.dataset), len(self.dataset))
+
+    def produce(self, **_options: object) -> _DecisionStatus:
+        return self.status()
+
 
 @dataclass(frozen=True)
 class _TranslationCall:
@@ -453,10 +459,13 @@ def test_source_catalog_is_visible_before_translation_finishes(
     controller = GenerationController(config)
     translator = _SourceVisibleTranslator(tmp_path, config.lineage_id)
 
+    source_step = controller.source_once()
+
+    assert source_step.action is StepAction.COMMITTED
+    assert len(controller.publishers[S2STStage.SOURCE].load().entries) == 1
     step = controller.translation_once((translator,), batch_size=2)
 
-    assert step.action is StepAction.PUBLISHED
-    assert len(controller.publishers[S2STStage.SOURCE].load().entries) == 1
+    assert step.action is StepAction.COMMITTED
     assert len(controller.publishers[S2STStage.TRANSLATION].load().entries) == 1
     with S2STDataset(
         tmp_path,
@@ -485,10 +494,11 @@ def test_translation_commit_samples_exposes_incremental_prefix(
     )
     controller = GenerationController(config)
 
+    source = controller.source_once(commit_samples=1)
+    assert source.action is StepAction.COMMITTED
     first = controller.translation_once(
         (FakeTranslator(),),
         batch_size=2,
-        commit_samples=1,
     )
 
     assert first.action is StepAction.COMMITTED
@@ -501,10 +511,11 @@ def test_translation_commit_samples_exposes_incremental_prefix(
     ) as translation:
         assert len(translation) == 1
 
+    source = controller.source_once(commit_samples=1)
+    assert source.action is StepAction.COMMITTED
     second = controller.translation_once(
         (FakeTranslator(),),
         batch_size=2,
-        commit_samples=1,
     )
 
     assert second.action is StepAction.COMMITTED
@@ -531,11 +542,7 @@ def test_source_freeze_opens_each_slot_once_for_all_new_rows(
         initial=4,
     )
 
-    step = GenerationController(config).translation_once(
-        (FakeTranslator(),),
-        batch_size=4,
-        commit_samples=4,
-    )
+    step = GenerationController(config).source_once(commit_samples=4)
 
     assert step.action is StepAction.COMMITTED
     assert calls == {Lang.EN: 2, Lang.ZH: 2}
@@ -550,6 +557,7 @@ def test_translation_resume_only_recomputes_incomplete_rows(tmp_path: Path) -> N
     )
     controller = GenerationController(config)
     translator = _RecordingTranslator(fail_on_call=2)
+    _publish_source(controller)
 
     with pytest.raises(RuntimeError, match="interrupted translation"):
         controller.translation_once((translator,), batch_size=1)
@@ -558,7 +566,7 @@ def test_translation_resume_only_recomputes_incomplete_rows(tmp_path: Path) -> N
     translator.fail_on_call = None
     step = controller.translation_once((translator,), batch_size=1)
 
-    assert step.action is StepAction.PUBLISHED
+    assert step.action is StepAction.COMMITTED
     translated_texts = [text for call in translator.calls for text in call.texts]
     assert translated_texts.count(completed_text) == 1
     assert len(translated_texts) == 4
@@ -600,14 +608,14 @@ def test_source_resume_reuses_one_frozen_family_input(
     with monkeypatch.context() as context:
         context.setattr(generation._StageWork, "save", interrupted_save)
         with pytest.raises(RuntimeError, match="source row publication interrupted"):
-            controller.translation_once((FakeTranslator(),))
+            controller.source_once()
 
     assert rows.reads == 1
     rows.available = False
 
-    step = controller.translation_once((FakeTranslator(),))
+    step = controller.source_once()
 
-    assert step.action is StepAction.PUBLISHED
+    assert step.action is StepAction.COMMITTED
     assert rows.reads == 1
     snapshot = controller._snapshot(S2STStage.SOURCE, 0)
     texts: set[str] = set()
@@ -656,7 +664,7 @@ def test_source_resume_rejects_pre_freeze_stage_work_schema(
     with monkeypatch.context() as context:
         context.setattr(generation._StageWork, "save", interrupted_save)
         with pytest.raises(RuntimeError, match="source row publication interrupted"):
-            controller.translation_once((FakeTranslator(),))
+            controller.source_once()
 
     identity_path = tmp_path / ".generation-staging/source/00000000/identity.json"
     identity = json.loads(identity_path.read_text(encoding="utf-8"))
@@ -668,7 +676,7 @@ def test_source_resume_rejects_pre_freeze_stage_work_schema(
     )
 
     with pytest.raises(ValueError, match="staged work identity changed"):
-        controller.translation_once((FakeTranslator(),))
+        controller.source_once()
 
 
 def test_language_backfill_resume_reuses_frozen_published_source(
@@ -721,7 +729,7 @@ def test_language_backfill_resume_reuses_frozen_published_source(
     with monkeypatch.context() as context:
         context.setattr(generation._StageWork, "save", interrupted_save)
         with pytest.raises(RuntimeError, match="source backfill interrupted"):
-            controller.translation_once((FakeTranslator(),))
+            controller.source_once()
 
     def no_historical_read(
         _root: Path,
@@ -732,9 +740,9 @@ def test_language_backfill_resume_reuses_frozen_published_source(
         return {}
 
     monkeypatch.setattr(generation, "_historical_sources", no_historical_read)
-    step = controller.translation_once((FakeTranslator(),))
+    step = controller.source_once()
 
-    assert step.action is StepAction.PUBLISHED
+    assert step.action is StepAction.COMMITTED
     snapshot = controller._snapshot(S2STStage.SOURCE, 1)
     assert len(snapshot.samples) == 2
     assert all((Role.SOURCE, Modality.AUDIO) in sample for sample in snapshot.samples)
@@ -748,8 +756,9 @@ def test_tts_resume_reuses_source_waveform_after_target_failure(tmp_path: Path) 
         initial=1,
     )
     controller = GenerationController(config)
+    _publish_source(controller)
     translation = controller.translation_once((FakeTranslator(),))
-    assert translation.action is StepAction.PUBLISHED
+    assert translation.action is StepAction.COMMITTED
     backend = _RecordingTTS(fail_on_call=2)
 
     with pytest.raises(RuntimeError, match="interrupted TTS"):
@@ -758,7 +767,7 @@ def test_tts_resume_reuses_source_waveform_after_target_failure(tmp_path: Path) 
     backend.fail_on_call = None
     step = controller.tts_once((backend,))
 
-    assert step.action is StepAction.PUBLISHED
+    assert step.action is StepAction.COMMITTED
     source_text = "en-0"
     assert sum(call.text == source_text for call in backend.calls) == 1
     assert len(backend.calls) == 3
@@ -780,13 +789,14 @@ def test_one_family_uses_one_tts_replica_and_synthesizes_source_once(
         initial=1,
     )
     controller = GenerationController(config)
+    _publish_source(controller)
     translation = controller.translation_once((FakeTranslator(),))
-    assert translation.action is StepAction.PUBLISHED
+    assert translation.action is StepAction.COMMITTED
     backends = (_RecordingTTS(), _RecordingTTS())
 
     step = controller.tts_once(backends)
 
-    assert step.action is StepAction.PUBLISHED
+    assert step.action is StepAction.COMMITTED
     active = [backend for backend in backends if backend.calls]
     assert len(active) == 1
     assert len(active[0].calls) == 3
@@ -801,13 +811,14 @@ def test_tts_batches_source_and_target_synthesis(tmp_path: Path) -> None:
         initial=4,
     )
     controller = GenerationController(config)
+    _publish_source(controller)
     translation = controller.translation_once((FakeTranslator(),))
-    assert translation.action is StepAction.PUBLISHED
+    assert translation.action is StepAction.COMMITTED
     backend = _BatchRecordingTTS()
 
     step = controller.tts_once((backend,), batch_size=4)
 
-    assert step.action is StepAction.PUBLISHED
+    assert step.action is StepAction.COMMITTED
     assert backend.batch_sizes == [4, 4]
     assert len(backend.calls) == 8
 
@@ -820,13 +831,14 @@ def test_tts_batch_oom_recursively_splits_source_and_target(tmp_path: Path) -> N
         initial=4,
     )
     controller = GenerationController(config)
+    _publish_source(controller)
     translation = controller.translation_once((FakeTranslator(),))
-    assert translation.action is StepAction.PUBLISHED
+    assert translation.action is StepAction.COMMITTED
     backend = _BatchRecordingTTS(oom_above=2)
 
     step = controller.tts_once((backend,), batch_size=4)
 
-    assert step.action is StepAction.PUBLISHED
+    assert step.action is StepAction.COMMITTED
     assert backend.batch_sizes == [4, 2, 2, 4, 2, 2]
     assert len(backend.calls) == 8
 
@@ -975,23 +987,24 @@ def test_tts_factory_options_apply_to_source_and_target_synthesis(
     )
     resource = s2st.source(root=tmp_path, initial_sources=1, interval_sources=1)
     environment = resource.generate(
-        tts=s2st.FactorySpec(
+        speech=s2st.FactorySpec(
             devices=("0",),
             options={"max_new_tokens": 96, "temperature": 0.7},
         )
-    ).factories["tts"].environment
+    ).factories["speech"].environment
     config = config_from_environment(
         environment,
         tts_options=json.loads(environment["S2ST_FACTORY_OPTIONS_JSON"]),
     )
     controller = GenerationController(config)
+    _publish_source(controller)
     translation = controller.translation_once((FakeTranslator(),))
-    assert translation.action is StepAction.PUBLISHED
+    assert translation.action is StepAction.COMMITTED
     backend = _RecordingTTS()
 
     synthesized = controller.tts_once((backend,))
 
-    assert synthesized.action is StepAction.PUBLISHED
+    assert synthesized.action is StepAction.COMMITTED
     assert len(backend.calls) == 2
     assert all(call.max_new_tokens == 96 for call in backend.calls)
     assert all(call.temperature == 0.7 for call in backend.calls)
@@ -1074,8 +1087,9 @@ def test_tts_recovery_cleans_stage_work_after_commit_before_catalog_publish(
         initial=1,
     )
     controller = GenerationController(config)
+    _publish_source(controller)
     translation = controller.translation_once((FakeTranslator(),))
-    assert translation.action is StepAction.PUBLISHED
+    assert translation.action is StepAction.COMMITTED
 
     def interrupted_publish(
         _publisher: CatalogPublisher,
@@ -1110,8 +1124,9 @@ def test_tts_stage_work_pins_current_catalog_snapshot(tmp_path: Path) -> None:
     controller = GenerationController(config)
     _publish_revision(controller, FakeTranslator(), FakeTTS())
     previous = controller.publisher.load().latest_snapshot_id
+    _publish_source(controller)
     translation = controller.translation_once((FakeTranslator(),))
-    assert translation.action is StepAction.PUBLISHED
+    assert translation.action is StepAction.COMMITTED
 
     with pytest.raises(RuntimeError, match="interrupted TTS"):
         controller.tts_once((_RecordingTTS(fail_on_call=1),))
@@ -1135,8 +1150,9 @@ def test_tts_rejects_catalog_sealed_while_stage_is_running(
     )
     controller = GenerationController(config)
     _publish_revision(controller, FakeTranslator(), FakeTTS())
+    _publish_source(controller)
     translation = controller.translation_once((FakeTranslator(),))
-    assert translation.action is StepAction.PUBLISHED
+    assert translation.action is StepAction.COMMITTED
     backend = _RecordingTTS()
     synthesize = backend.synthesize
 
@@ -1170,8 +1186,9 @@ def test_tts_rejects_catalog_changed_while_stage_is_running(
     )
     controller = GenerationController(config)
     _publish_revision(controller, FakeTranslator(), FakeTTS())
+    _publish_source(controller)
     translation = controller.translation_once((FakeTranslator(),))
-    assert translation.action is StepAction.PUBLISHED
+    assert translation.action is StepAction.COMMITTED
     backend = _RecordingTTS()
     real_load = controller.publisher.load
 
@@ -1230,6 +1247,7 @@ def test_producer_uses_one_replica_per_visible_device_and_forwards_batch_size(
         voice=SpeakerList(("Vivian",), seed=3),
         initial=5,
     )
+    _publish_source(GenerationController(config))
     monkeypatch.setattr(producer, "config_from_environment", lambda _environment: config)
 
     result = producer.run(
@@ -1262,7 +1280,7 @@ def test_producer_uses_one_replica_per_visible_device_and_forwards_batch_size(
     ]
 
 
-def test_decision_producer_deduplicates_source_factories_and_profiles(
+def test_source_producer_deduplicates_decision_inputs_and_profiles(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1282,13 +1300,13 @@ def test_decision_producer_deduplicates_source_factories_and_profiles(
         voice=SpeakerList(("Vivian",), seed=3),
         initial=1,
     )
-    profile = tmp_path / "decisions-profile.jsonl"
+    profile = tmp_path / "source-profile.jsonl"
     monkeypatch.setattr(producer, "config_from_environment", lambda _environment: config)
 
     result = producer.run(
-        "decisions",
+        "source",
         environment={
-            "S2ST_FACTORY": "decisions",
+            "S2ST_FACTORY": "source",
             "S2ST_FACTORY_OPTIONS_JSON": json.dumps(
                 {"batch_size": 7, "device": "cpu"}
             ),
@@ -1304,9 +1322,10 @@ def test_decision_producer_deduplicates_source_factories_and_profiles(
     assert record["action"] == "committed"
     assert record["devices"] == []
     assert record["workers"] == []
-    assert record["details"]["added_samples"] == 2
-    assert record["details"]["completed_samples"] == 2
-    assert record["details"]["expected_samples"] == 5
+    decisions = record["details"]["decisions"]
+    assert decisions["added_samples"] == 2
+    assert decisions["completed_samples"] == 2
+    assert decisions["expected_samples"] == 5
 
 
 def test_tts_producer_processes_independent_physical_store_partitions(
@@ -1320,8 +1339,9 @@ def test_tts_producer_processes_independent_physical_store_partitions(
         initial=5,
     )
     controller = GenerationController(config)
+    _publish_source(controller)
     translation = controller.translation_once((FakeTranslator(),), batch_size=2)
-    assert translation.action is StepAction.PUBLISHED
+    assert translation.action is StepAction.COMMITTED
     monkeypatch.setattr(
         producer,
         "config_from_environment",
@@ -1329,9 +1349,9 @@ def test_tts_producer_processes_independent_physical_store_partitions(
     )
 
     result = producer.run(
-        "tts",
+        "speech",
         environment={
-            "S2ST_FACTORY": "tts",
+            "S2ST_FACTORY": "speech",
             "CUDA_VISIBLE_DEVICES": "7,3,9",
             "S2ST_FACTORY_OPTIONS_JSON": json.dumps({"max_new_tokens": 96}),
             "S2ST_NUM_WORKERS": "2",
@@ -1517,7 +1537,7 @@ def test_tts_factory_preflights_every_replica_with_configured_voice(
     monkeypatch.setattr(models, "load_tts", load_tts)
 
     backends = producer.load_backends(
-        "tts",
+        "speech",
         config,
         ("cuda:0", "cuda:1", "cuda:2"),
     )
@@ -1560,11 +1580,11 @@ def test_producer_rejects_factory_specific_unknown_options() -> None:
         )
         == 2
     )
-    assert producer._batch_size("tts", {}, None) == 128
-    assert producer._batch_size("tts", {"batch_size": 192}, None) == 192
-    assert producer._batch_size("tts", {"batch_size": 192}, 64) == 64
+    assert producer._batch_size("speech", {}, None) == 128
+    assert producer._batch_size("speech", {"batch_size": 192}, None) == 192
+    assert producer._batch_size("speech", {"batch_size": 192}, 64) == 64
     with pytest.raises(ValueError, match="positive integer"):
-        producer._batch_size("tts", {"batch_size": 0}, None)
+        producer._batch_size("speech", {"batch_size": 0}, None)
 
 
 def test_producer_selects_worker_device_before_resetting_peak_memory(
@@ -1684,11 +1704,22 @@ def _publish_revision(
     translator: TranslatorBackend,
     tts: TTSBackend,
 ) -> tuple[FactoryStep, FactoryStep]:
+    _publish_source(controller)
     translation = controller.translation_once((translator,), batch_size=2)
-    assert translation.action is StepAction.PUBLISHED
+    assert translation.action is StepAction.COMMITTED
     synthesized = controller.tts_once((tts,))
-    assert synthesized.action is StepAction.PUBLISHED
+    assert synthesized.action is StepAction.COMMITTED
     return translation, synthesized
+
+
+def _publish_source(
+    controller: GenerationController,
+    *,
+    commit_samples: int | None = None,
+) -> FactoryStep:
+    source = controller.source_once(commit_samples=commit_samples)
+    assert source.action is StepAction.COMMITTED
+    return source
 
 
 def _entry(

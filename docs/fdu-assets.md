@@ -18,7 +18,7 @@ Consumer defaults should point only at **Published** assets.
 
 | Asset | Path | Status | Promotion gate |
 |---|---|---|---|
-| Dynamic WMT19 producer outputs | `$DYNAMIC_HOME/debug/wmt19_dynamic_view_performance/` | isolated benchmark stores and reports | never promote by path alone; publish through the source-owned `produce()` contract |
+| Dynamic WMT19 producer outputs | `$DYNAMIC_HOME/debug/wmt19_dynamic_view_performance/` | isolated benchmark stores and reports | never adopt by path alone; advance the source-owned `produce()` contract |
 
 ## Scratch And Cache
 
@@ -30,8 +30,8 @@ Consumer defaults should point only at **Published** assets.
 
 | Asset | Expected path | Why it matters | Next action |
 |---|---|---|---|
-| WMT19 MOSS waveform snapshots | `$STATIC_HOME/datasets/wmt19/moss_tts/waveform/<split>` | source-owned speech view | produce with `WMT19(...).synthesize("moss").produce(...)` |
-| WMT19 LongCat token snapshots | `$STATIC_HOME/datasets/wmt19/moss_tts/longcat/<split>` | aligned source-owned token view | produce after waveform with `.tokenize("longcat").produce(...)` |
+| WMT19 MOSS waveform view | `$STATIC_HOME/datasets/wmt19/moss_tts/waveform/<split>` | source-owned speech view | produce with `WMT19(...).synthesize("moss").produce(...)` |
+| WMT19 LongCat token view | `$STATIC_HOME/datasets/wmt19/moss_tts/longcat/<split>` | aligned source-owned token view | produce after waveform with `.tokenize("longcat").produce(...)` |
 
 ## Promotion Rules
 

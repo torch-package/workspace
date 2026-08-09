@@ -44,9 +44,9 @@ class _FakeMaterializer:
         self.status_kwargs = kwargs
         return MaterializationStatus(
             output_dir=self.output_dir,
-            expected=11,
-            completed=3,
-            finalized=False,
+            expected_samples=11,
+            completed_samples=3,
+            sealed=False,
         )
 
     def produce(self, **kwargs: Any) -> MaterializationStatus:
@@ -246,7 +246,7 @@ def test_status_and_produce_use_tokenized_view_contract(
         write_workers=0,
     )
 
-    assert status.completed == 3
+    assert status.completed_samples == 3
     status_materializer, produce_materializer = _FakeMaterializer.instances
     assert status_materializer.status_kwargs is not None
     assert produce_materializer.kwargs["batch_size"] == 4
@@ -254,15 +254,15 @@ def test_status_and_produce_use_tokenized_view_contract(
     assert produce_materializer.kwargs["write_workers"] == 0
     assert produce_materializer.produce_kwargs is not None
     assert produce_materializer.produce_kwargs["device"] == "cuda:0"
-    assert output.finalized
+    assert output.sealed
 
 
 def test_tokenizer_view_cli_status_is_model_lazy(monkeypatch: pytest.MonkeyPatch) -> None:
     expected = MaterializationStatus(
         output_dir=Path("/tokenized/longcat/train"),
-        expected=10,
-        completed=4,
-        finalized=False,
+        expected_samples=10,
+        completed_samples=4,
+        sealed=False,
     )
     view = _WorkflowView(expected)
     monkeypatch.setattr(
@@ -278,9 +278,9 @@ def test_tokenizer_view_cli_status_is_model_lazy(monkeypatch: pytest.MonkeyPatch
         "tokenizer": "longcat",
         "split": "train",
         "output_dir": "/tokenized/longcat/train",
-        "expected": 10,
-        "completed": 4,
-        "finalized": False,
+        "expected_samples": 10,
+        "completed_samples": 4,
+        "sealed": False,
     }
     assert view.produce_kwargs is None
 

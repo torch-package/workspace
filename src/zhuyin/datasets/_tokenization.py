@@ -1,11 +1,11 @@
-"""Compose dataset resources with snapshot-backed audio tokenization.
+"""Compose dataset resources with incrementally materialized audio tokenization.
 
 This private module defines the workspace boundary between dataset-specific
 resources and :class:`anydataset.store.ViewMaterializer`. A source exposes one
 ``_tokenization_binding()`` hook that returns the complete immutable contract
 for one tokenizer. ``TokenizedView`` owns only the logical source and tokenizer
 name. Consumer loads are read-only. Only an explicit producer operation imports
-AnyTrain, constructs the tokenizer model and publishes immutable snapshots.
+AnyTrain, constructs the tokenizer model and commits newly materialized samples.
 
 Dataset and provider factories stored in a binding must be frozen, top-level,
 picklable callables. A dataset returned by ``load()`` owns only read resources:
@@ -43,16 +43,6 @@ InputIdFactory = Callable[[Any], str]
 ProviderFactory = Callable[[str], Any]
 
 _AUDIO_TOKENIZER_ADAPTER_ID = "anytrain-audio-tokenizer-v1+anydataset-audio-tokenizer-provider-v1"
-_AUDIO_CODE_SCHEMAS = frozenset(
-    {
-        "frame",
-        "semantic_acoustic",
-        "semantic_global",
-    }
-)
-_ACOUSTIC_LAYOUTS = frozenset({"frame_aligned", "fixed_length"})
-
-
 @dataclass(frozen=True)
 class AudioTokenizerSpec:
     """Primitive pinned form of AnyTrain's static audio token contract.
@@ -64,64 +54,44 @@ class AudioTokenizerSpec:
     """
 
     view: str
-    schema: str
-    sample_rate: int | None
-    frame_rate: float
-    frame_codebook_sizes: tuple[int, ...] = ()
-    semantic_codebook_sizes: tuple[int, ...] = ()
-    acoustic_codebook_sizes: tuple[int, ...] = ()
-    global_codebook_sizes: tuple[int, ...] = ()
-    acoustic_layout: str | None = None
-    acoustic_unit_length: int | None = None
-    global_unit_length: int | None = None
+    names: tuple[str, ...]
+    vocab_sizes: tuple[int, ...]
+    sample_rate: int
+    frame_rates: tuple[float | None, ...]
 
     def __post_init__(self) -> None:
         if not isinstance(self.view, str) or not self.view:
             raise ValueError("Audio tokenizer spec view must be a non-empty string.")
-        if self.schema not in _AUDIO_CODE_SCHEMAS:
-            valid = ", ".join(sorted(_AUDIO_CODE_SCHEMAS))
-            raise ValueError(f"Audio tokenizer spec schema must be one of: {valid}.")
-        if self.sample_rate is not None:
-            _positive_int("sample_rate", self.sample_rate)
-        if (
-            not isinstance(self.frame_rate, (int, float))
-            or isinstance(self.frame_rate, bool)
-            or self.frame_rate <= 0
-        ):
-            raise ValueError("Audio tokenizer spec frame_rate must be positive.")
-        for name, sizes in (
-            ("frame_codebook_sizes", self.frame_codebook_sizes),
-            ("semantic_codebook_sizes", self.semantic_codebook_sizes),
-            ("acoustic_codebook_sizes", self.acoustic_codebook_sizes),
-            ("global_codebook_sizes", self.global_codebook_sizes),
-        ):
-            if not isinstance(sizes, tuple):
-                raise TypeError(f"Audio tokenizer spec {name} must be a tuple.")
-            for size in sizes:
-                _positive_int(name, size)
-        if self.acoustic_layout is not None and self.acoustic_layout not in _ACOUSTIC_LAYOUTS:
-            valid = ", ".join(sorted(_ACOUSTIC_LAYOUTS))
-            raise ValueError(f"Audio tokenizer spec acoustic_layout must be one of: {valid}.")
-        if self.acoustic_unit_length is not None:
-            _positive_int("acoustic_unit_length", self.acoustic_unit_length)
-        if self.global_unit_length is not None:
-            _positive_int("global_unit_length", self.global_unit_length)
+        if not isinstance(self.names, tuple) or not self.names:
+            raise ValueError("Audio tokenizer spec names must be a non-empty tuple.")
+        if any(not isinstance(name, str) or not name for name in self.names):
+            raise ValueError("Audio tokenizer stream names must be non-empty strings.")
+        if len(set(self.names)) != len(self.names):
+            raise ValueError("Audio tokenizer stream names must be unique.")
+        if not isinstance(self.vocab_sizes, tuple) or len(self.vocab_sizes) != len(self.names):
+            raise ValueError("Audio tokenizer vocab_sizes must align with names.")
+        for size in self.vocab_sizes:
+            _positive_int("vocab_sizes", size)
+        _positive_int("sample_rate", self.sample_rate)
+        if not isinstance(self.frame_rates, tuple) or len(self.frame_rates) != len(self.names):
+            raise ValueError("Audio tokenizer frame_rates must align with names.")
+        for rate in self.frame_rates:
+            if rate is not None and (
+                isinstance(rate, bool)
+                or not isinstance(rate, (int, float))
+                or rate <= 0
+            ):
+                raise ValueError("Audio tokenizer frame rates must be positive or None.")
 
     def payload(self) -> dict[str, object]:
         """Return stable JSON-compatible metadata used by provider identity."""
 
         return {
             "view": self.view,
-            "schema": self.schema,
+            "names": self.names,
+            "vocab_sizes": self.vocab_sizes,
             "sample_rate": self.sample_rate,
-            "frame_rate": self.frame_rate,
-            "frame_codebook_sizes": self.frame_codebook_sizes,
-            "semantic_codebook_sizes": self.semantic_codebook_sizes,
-            "acoustic_codebook_sizes": self.acoustic_codebook_sizes,
-            "global_codebook_sizes": self.global_codebook_sizes,
-            "acoustic_layout": self.acoustic_layout,
-            "acoustic_unit_length": self.acoustic_unit_length,
-            "global_unit_length": self.global_unit_length,
+            "frame_rates": self.frame_rates,
         }
 
 
@@ -206,7 +176,10 @@ class PinnedAudioTokenizerFactory:
                 f"got {observed_identity!r}."
             )
 
-        observed_spec = _audio_tokenizer_spec(audio_spec(self.preset))
+        observed_spec = _audio_tokenizer_spec(
+            audio_spec(self.preset),
+            view=self.output.value,
+        )
         if observed_spec != self.spec:
             raise RuntimeError(
                 f"Registered {self.preset!r} audio tokenizer spec does not match "
@@ -305,7 +278,7 @@ class TokenizedView(Generic[SourceT]):
             raise TypeError("Tokenized view filters must contain FilterBinding values.")
 
     def load(self) -> MapStyleABC:
-        """Open the fixed published token prefix visible for this epoch."""
+        """Open the fixed committed token prefix visible for this epoch."""
 
         binding = self._binding()
         dataset = self._materializer(binding).open(
@@ -336,7 +309,7 @@ class TokenizedView(Generic[SourceT]):
         return replace(self, filters=self.filters + (bind_filter(rule, labels),))
 
     def status(self) -> MaterializationStatus:
-        """Inspect the currently published token prefix without loading a model."""
+        """Inspect the currently committed token coverage without loading a model."""
 
         binding = self._binding()
         return self._materializer(binding).status(
@@ -347,7 +320,7 @@ class TokenizedView(Generic[SourceT]):
         self,
         *,
         device: str = "cpu",
-        snapshot_samples: int | None = None,
+        max_new_samples: int | None = None,
         max_shard_samples: int = 100_000,
         batch_size: int = 1,
         commit_samples: int | None = None,
@@ -356,7 +329,7 @@ class TokenizedView(Generic[SourceT]):
         write_workers: int = 1,
         write_prefetch: int | None = None,
     ) -> MaterializationStatus:
-        """Run one explicit tokenizer step and publish at most one snapshot."""
+        """Run one explicit bounded tokenizer step."""
 
         binding = self._binding()
         return self._materializer(
@@ -372,7 +345,7 @@ class TokenizedView(Generic[SourceT]):
             dataset_factory=binding.dataset_factory,
             provider_factory=binding.provider_factory,
             device=device,
-            snapshot_samples=snapshot_samples,
+            max_new_samples=max_new_samples,
         )
 
     def _binding(self) -> TokenizationBinding:
@@ -416,20 +389,13 @@ def staging_dir(
     return resolved / f"root-{identity}"
 
 
-def _audio_tokenizer_spec(spec: Any) -> AudioTokenizerSpec:
-    acoustic_layout = spec.acoustic_layout
+def _audio_tokenizer_spec(spec: Any, *, view: str) -> AudioTokenizerSpec:
     return AudioTokenizerSpec(
-        view=spec.view,
-        schema=spec.schema.value,
+        view=view,
+        names=tuple(spec.names),
+        vocab_sizes=tuple(spec.vocab_sizes),
         sample_rate=spec.sample_rate,
-        frame_rate=spec.frame_rate,
-        frame_codebook_sizes=spec.frame_codebook_sizes,
-        semantic_codebook_sizes=spec.semantic_codebook_sizes,
-        acoustic_codebook_sizes=spec.acoustic_codebook_sizes,
-        global_codebook_sizes=spec.global_codebook_sizes,
-        acoustic_layout=None if acoustic_layout is None else acoustic_layout.value,
-        acoustic_unit_length=spec.acoustic_unit_length,
-        global_unit_length=spec.global_unit_length,
+        frame_rates=tuple(spec.frame_rates),
     )
 
 

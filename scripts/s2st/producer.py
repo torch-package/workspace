@@ -1,4 +1,4 @@
-"""Run one bounded workspace S2ST snapshot producer step."""
+"""Run one bounded workspace S2ST view producer step."""
 
 from __future__ import annotations
 
@@ -110,8 +110,8 @@ def load_backends(
 ) -> tuple[TranslatorBackend, ...] | tuple[TTSBackend, ...]:
     """Load exactly one backend replica on each supplied process-local device."""
 
-    if factory not in {"translation", "tts"}:
-        raise ValueError("factory must be translation or tts.")
+    if factory not in {"translation", "speech"}:
+        raise ValueError("factory must be translation or speech.")
     if not devices:
         raise ValueError("generation factories require at least one replica device.")
     started = time.monotonic()
@@ -370,7 +370,7 @@ def _backend_worker(
                     raise ValueError("TTS worker received a translation partition.")
                 execute_translation_partition(cast(TranslatorBackend, backend), message)
             elif isinstance(message, TTSPartition):
-                if factory != "tts":
+                if factory != "speech":
                     raise ValueError("translation worker received a TTS partition.")
                 execute_tts_partition(cast(TTSBackend, backend), message)
             else:
@@ -422,14 +422,14 @@ def run(
             environment,
             tts_options={name: value for name, value in options.items() if name != "batch_size"},
         )
-        if factory == "tts"
+        if factory == "speech"
         else config_from_environment(environment)
     )
     controller = GenerationController(config)
     controller.require_open()
     physical_devices = (
         _optional_visible_devices(environment)
-        if factory == "decisions"
+        if factory == "source"
         else visible_devices(environment)
     )
     devices = tuple(f"cuda:{index}" for index in range(len(physical_devices)))
@@ -443,13 +443,14 @@ def run(
     close_error: BaseException | None = None
     pool: _BackendPool | None = None
     try:
-        if factory == "decisions":
+        if factory == "source":
             step_started = time.monotonic()
             decision_options = dict(options)
             decision_options["batch_size"] = resolved_batch_size
-            step = controller.decisions_once(
+            step = controller.source_once(
+                commit_samples=commit_samples,
                 num_workers=num_workers,
-                options=decision_options,
+                decision_options=decision_options,
             )
         else:
             load_started = time.monotonic()
@@ -482,7 +483,7 @@ def run(
                 translation_runner=(
                     pool.run_translation if factory == "translation" else None
                 ),
-                tts_runner=pool.run_tts if factory == "tts" else None,
+                tts_runner=pool.run_tts if factory == "speech" else None,
             )
         step_elapsed = time.monotonic() - step_started
     except BaseException as exc:
@@ -522,7 +523,7 @@ def run(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("factory", choices=("decisions", "translation", "tts"))
+    parser.add_argument("factory", choices=("source", "translation", "speech"))
     parser.add_argument(
         "--batch-size",
         type=int,
@@ -562,7 +563,7 @@ def _batch_size(
     options: Mapping[str, object],
     override: int | None,
 ) -> int:
-    if factory == "decisions":
+    if factory == "source":
         unknown = set(options) - {
             "batch_size",
             "commit_samples",
@@ -582,7 +583,7 @@ def _batch_size(
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError("decision batch_size must be a positive integer.")
         return value
-    if factory == "tts":
+    if factory == "speech":
         value = options.get("batch_size", _DEFAULT_TTS_BATCH_SIZE)
         if override is not None:
             value = override
@@ -600,13 +601,13 @@ def _batch_size(
 
 
 def _commit_samples(factory: str, options: Mapping[str, object]) -> int | None:
-    if factory != "translation":
+    if factory not in {"source", "translation"}:
         return None
     value = options.get("commit_samples")
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError("translation commit_samples must be a positive integer.")
+        raise ValueError(f"{factory} commit_samples must be a positive integer.")
     return value
 
 

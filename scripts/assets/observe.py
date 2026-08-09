@@ -548,11 +548,17 @@ def _environment() -> dict[str, object]:
             ("static_home", env.static_home),
             ("dynamic_home", env.dynamic_home),
             ("datasets_home", env.datasets_home),
+            ("filter_roots", env.filter_cache_roots),
         )
         for field, load in values:
             try:
                 value = load()
-                result[field] = str(value) if isinstance(value, Path) else value
+                if isinstance(value, Path):
+                    result[field] = str(value)
+                elif isinstance(value, tuple) and all(isinstance(item, Path) for item in value):
+                    result[field] = [str(item) for item in value]
+                else:
+                    result[field] = value
             except Exception as error:
                 result[field] = None
                 errors.append(

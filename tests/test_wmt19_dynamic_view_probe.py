@@ -22,9 +22,9 @@ class _State:
     def status(self) -> MaterializationStatus:
         return MaterializationStatus(
             output_dir=self.output_dir,
-            expected=self.expected,
-            completed=self.completed,
-            finalized=self.finalized,
+            expected_samples=self.expected,
+            completed_samples=self.completed,
+            sealed=self.finalized,
         )
 
 
@@ -180,17 +180,17 @@ def test_run_probe_covers_producer_and_ready_paths(
 
     assert summary["waveform_status"] == {
         "output_dir": str(root / "waveform/train[:2]"),
-        "expected": 2,
-        "completed": 2,
-        "pending": 0,
-        "finalized": True,
+        "expected_samples": 2,
+        "completed_samples": 2,
+        "pending_samples": 0,
+        "sealed": True,
     }
     assert summary["longcat_status"] == {
         "output_dir": str(root / "longcat/train[:2]"),
-        "expected": 2,
-        "completed": 2,
-        "pending": 0,
-        "finalized": True,
+        "expected_samples": 2,
+        "completed_samples": 2,
+        "pending_samples": 0,
+        "sealed": True,
     }
     stages = summary["stages"]
     assert isinstance(stages, list)

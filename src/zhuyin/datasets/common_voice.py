@@ -1,10 +1,10 @@
-"""Load Common Voice resources and derive snapshot-backed token views.
+"""Load Common Voice resources and derive incrementally materialized token views.
 
 ``CommonVoice`` is the primary immutable resource entrance. ``filter()`` binds
 an upstream AnyDataset filter view and ``tokenize()`` derives a native AnyTrain
-audio-token view from that exact source. ``load()`` opens the fixed published
-prefix read-only; only ``produce()`` loads the tokenizer and appends immutable
-snapshot segments through the shared physical root.
+audio-token view from that exact source. ``load()`` opens the fixed committed
+prefix read-only; only ``produce()`` loads the tokenizer and advances durable
+coverage through the shared physical root.
 
 Experiment-specific resources such as speaker vocabularies or run directories
 stay outside this loader. Language, corpus version and TSV layout are inferred

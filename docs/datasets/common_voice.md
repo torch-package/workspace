@@ -56,7 +56,7 @@ from zhuyin.datasets.common_voice import CommonVoice
 source = CommonVoice(root="/data/common_voice", split="train")
 audio_rule.bind(dataset_factory=source.load).produce(device="cpu")
 tokens = source.filter(audio_rule).tokenize("longcat")
-tokens.produce(device="cuda:0", snapshot_samples=1024)
+tokens.produce(device="cuda:0", max_new_samples=1024, commit_samples=256)
 token_rule.bind(dataset_factory=source.tokenize("longcat").load).produce(device="cpu")
 with tokens.filter(token_rule).load() as dataset:
     sample = dataset[0]
@@ -67,26 +67,27 @@ with tokens.filter(token_rule).load() as dataset:
 token universe，但不会改变 token store 的 identity、coverage、`status()` 或 producer identity；
 ordered selection intersection 只在返回样本时应用。
 
-`load()` 对整个 tokenizer view 只做只读 snapshot open：
+`load()` 对整个 tokenizer view 只做只读 committed-prefix open：
 
 1. 旧的 compatible canonical store 作为 sealed 单 store 打开；
-2. snapshot catalog 存在时，打开调用时的 immutable prefix；
+2. 增量物化根存在时，打开调用时已经 commit 的 immutable prefix；
 3. 尚未初始化时返回空 logical prefix，不构造 tokenizer 或 writer。
 
 不存在逐 sample 或逐 batch 的物理/在线混合命中。partial staging 不作为数据集读取；在线路径
-不会执行 tokenizer provider。训练任务在每个 epoch 重新调用 `load()`，即可获得当时 catalog
-记录的 `0..latest snapshot` 固定逻辑前缀；已打开的数据集不会在 epoch 内变长。
+不会执行 tokenizer provider。训练任务在每个 epoch 重新调用 `load()`，即可获得当时的固定
+逻辑前缀；已打开的数据集不会在 epoch 内变长。
 
-`status()` 是可选的只读覆盖检查。每次 `produce()` 最多新增一个 snapshot，完整生产任务在脚本或
-调度器中显式重复调用。filter 同样按输入 snapshot 产生一一对应的 decision；没有已发布 decision
-时，带 filter 的 `load()` 直接报缺失，不会隐式执行 predicate。默认选择 `accept`，其他标签由
+`status()` 是可选的只读覆盖检查。每次 `produce(max_new_samples=...)` 最多处理指定数量的新样本，
+每累计 `commit_samples` 个连续结果便增加新 reader 可见的覆盖；完整生产任务在脚本或调度器中
+显式重复调用。filter 同样为输入 committed prefix 产生一一对应的 decision；未完成的 decision
+后缀是 unresolved，不会隐式执行 predicate。默认选择 `accept`，其他标签由
 `DecisionView.select(...)` 在读取边界选择。
 
 只有独立的 `produce()` 任务持有 producer lock、选择 device、加载 tokenizer 并写入 staging。
-consumer 和 producer 只通过相同物理 root 下的 catalog 与 immutable delta stores 通信；consumer
+consumer 和 producer 只通过相同物理 root 下的 committed state 通信；consumer
 可正常使用 DataLoader worker，不承担 writer 生命周期。
 
-snapshot 和 sealed store 两条路径返回相同 schema：
+增量物化和 sealed store 两条读取路径返回相同 schema：
 
 - default audio：`AudioView.LONGCAT`，以及 `AudioMeta.SPEAKER_ID` 和
   `AudioMeta.LABELS`；
@@ -125,10 +126,10 @@ schema:   semantic_acoustic
 provider factory 只有在 `produce` 真正需要生成时才 lazy import AnyTrain、核验 registry
 identity 和静态 audio spec，再加载模型。ready store 和 `status` 路径都不加载 tokenizer。
 
-## Status and publication
+## Status and production
 
-普通训练访问不保证 sampler 覆盖全部 source index，因此不会自动发布 canonical store。使用统一
-tokenizer workflow 查询覆盖度或补齐并发布：
+普通训练访问不保证 sampler 覆盖全部 source index，因此不会自动推进物化覆盖。使用统一
+tokenizer workflow 查询覆盖度或显式补齐：
 
 ```bash
 python -m scripts.common_voice.tokenizer_view status longcat
@@ -136,8 +137,8 @@ python -m scripts.common_voice.tokenizer_view produce longcat --device cuda:0
 ```
 
 `status` 是只读操作。`produce` 对完整 source universe 工作，复用 compatible staging，并只对
-缺失 index 调 provider；每个 durable delta 原子追加到 catalog。active producer、损坏或不兼容的
-root/state 都直接报错，不会静默 fallback。
+缺失 index 调 provider；连续完成数量达到 `commit_samples` 后，新 sample coverage 原子变为可读。
+active producer、损坏或不兼容的 root/state 都直接报错，不会静默 fallback。
 
 location-neutral job wrapper：
 

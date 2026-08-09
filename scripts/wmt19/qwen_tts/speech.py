@@ -321,7 +321,7 @@ def _finalized_path(value: Path | MaterializationStatus) -> Path:
     if isinstance(value, MaterializationStatus):
         raise RuntimeError(
             "Qwen TTS materialization did not finalize: "
-            f"{value.completed}/{value.expected} samples completed."
+            f"{value.completed_samples}/{value.expected_samples} samples completed."
         )
     return value
 

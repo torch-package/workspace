@@ -1,11 +1,7 @@
 # Synthetic S2ST
 
-`zhuyin.datasets.s2st` is the workspace entrance for an append-only synthetic
-speech-to-speech translation dataset. Its lineage pins the dataset
-name, complete translator/TTS profiles, voice mode and speaker seed; ordered
-languages, source slots and the current speaker pool advance through
-append-only declaration revisions. The lineage is not tied to WMT19 or any
-other physical dataset. WMT19 is only one possible monolingual text source.
+`zhuyin.datasets.s2st` 提供持续增长的多源 speech-to-speech 数据集。一个 resource 固定
+translator、TTS、voice mode 和 source 声明，并暴露三个相互独立的一进一出视图：
 
 ```python
 from zhuyin.datasets.s2st import FactorySpec, source
@@ -22,198 +18,136 @@ resource = source(
     interval_sources=256,
 )
 
-tts_status = resource.status()
-tts_dataset = resource.load()
-source_dataset = resource.load(stage="source")
-translation_dataset = resource.load(stage="translation")
-generation = resource.generate()
-toy = resource.toy()
+source_data = resource.source.load()
+translated = resource.translation.load()
+speech = resource.speech.load()
 ```
 
-The same physical dataset may appear more than once. Every declaration must
-have a stable unique `name`; each name owns an independent source cursor. The
-default resource declares two slots over the same filtered WMT19 zh-en data:
-the Chinese slot reads source text and the English slot reads target text.
-Existing WMT19 translations are not used as generated targets.
+`resource.source`、`resource.translation` 和 `resource.speech` 都提供 `load()`、
+`status()`、`produce()` 和 `factory()`。resource 本身不提供带 stage 参数的加载入口。
 
-The translator is one universal model for the whole resource. Workspace maps
-each declared ISO code to the human-readable language name expected by the
-translator. TTS language handling is profile-specific:
+## Views and committed prefixes
 
-- `qwen3-customvoice` currently supports `zh`, `en`, `ja`, `ko`, `de`, `fr`,
-  `ru`, `pt`, `es` and `it`; workspace maps them to Qwen's language names and
-  `source()` rejects any other declared language before generation starts.
-- `moss-tts-v1.5` does not receive an explicit `language` option; workspace
-  passes only the text and reference-audio condition required by that backend.
-
-## Voice modes
-
-One TTS model synthesizes source and target audio for every family.
-
-- `qwen3-customvoice` accepts `speaker_list`. A speaker is chosen when a family
-  is admitted and remains fixed for that family. Appended speakers affect only
-  future families. Before generation, every loaded TTS replica checks the
-  configured list against its public speaker capability; unsupported speakers
-  fail with both the rejected and available ids, and a backend that cannot
-  enumerate speakers is rejected for this mode.
-- `moss-tts-v1.5` uses source `reference_audio`. Every declared source slot must
-  provide source waveform audio. The built-in `covost2` binding does; WMT19
-  does not. Reference-audio generation does not run speaker-id validation.
-
-Codec is intentionally absent from generation. Final snapshots publish
-waveforms, and the consuming runtime encodes them online.
-
-## Load, status, generation and toy
-
-Each logical stage owns an independently published catalog:
+三个视图按下面的依赖顺序推进，但可以分别放到不同设备或进程执行：
 
 ```text
-source@r -> translation@r -> tts@r
-
-root/catalogs/source.json
-root/catalogs/translation.json
-root/catalog.json              # tts, kept as the default consumer path
+source -> translation -> speech
 ```
 
-`load(stage=...)` validates the selected catalog and reads every incremental
-snapshot from its first delta through the committed watermark visible when the
-reader is constructed. The returned map-style dataset does not poll or run a
-background refresh task. Its length and index set stay fixed for its entire
-lifetime; call `load()` again at an explicit workflow boundary to see later
-publications. A stage with no published snapshot is a valid empty, unsealed
-prefix. The default stage is `tts`, so ordinary training continues to use
-`resource.load()` without naming a stage.
-Producer workflows and diagnostics can read an upstream stage immediately after
-it publishes:
+- `source` 从已完成 decision 的声明 source 中冻结输入文本和 family 元数据。
+- `translation` 为每个 committed source sample 增加 target text。
+- `speech` 为每个 committed translation sample 增加 source/target waveform。
+
+每次 `load()` 只读打开调用时可见的 fixed committed prefix。已打开的数据集长度和 index
+集合保持不变；调用方在 epoch 或显式工作流边界重新 `load()` 才能看到后续 commit。没有可见
+sample 时返回合法的空前缀，不加载模型、不启动 writer，也不等待后台刷新。
+
+`status()` 返回 AnyDataset `MaterializationStatus`，其中 `completed_samples` 是当前可读数量。
+translation 的 `expected_samples` 来自 source 覆盖，speech 的 `expected_samples` 来自
+translation 覆盖；source 没有固定上游总量时可以返回 `None`。`sealed` 只表达显式封闭状态，
+空闲不等于完成。
+
+物理 commit 分段、恢复状态和 lineage 校验都是实现细节。调用方从索引 0 读取完整 committed
+prefix，不选择物理分段，也不需要 compact 或手动归并。损坏、不兼容或交叉 lineage 的状态
+直接报错，不 fallback 到 toy 或其他路径。
+
+## Production
+
+每个视图的 `produce()` 只执行一次有界 producer invocation；持续补产由 scheduler 显式重复
+调用，不存在 live loop：
 
 ```python
-resource.load(stage="source")
-resource.load(stage="translation")
-resource.load(stage="tts")
-```
-
-`status(stage=...)` follows the same stage selection and also defaults to `tts`.
-Another stage being available does not change the selected stage's prefix.
-Catalog, index, lineage, or immutable-store corruption fails directly and
-never falls back to toy or generation.
-
-The catalog plus its immutable snapshot stores is already the complete logical
-dataset format. S2ST does not require a compact or merge pass; a downstream that
-specifically requires one physical store can run an explicit generic anydataset
-materialization workflow.
-
-`generate()` is a pure descriptor. It exposes three independently runnable
-factory names: `decisions`, `translation` and `tts`; their dependency order
-remains workspace-owned code.
-Each factory accepts its own `FactorySpec`, so device groups and inference
-options are independent:
-
-```python
-generation = resource.generate(
-    decisions=FactorySpec(
-        options={"batch_size": 1024},
-        num_workers=2,
-    ),
-    translation=FactorySpec(
-        devices=("0",),
-        options={"batch_size": 16},
-        num_workers=2,
-    ),
-    tts=FactorySpec(
+resource.source.produce(
+    FactorySpec(options={"batch_size": 1024}, num_workers=2)
+)
+resource.translation.produce(
+    FactorySpec(devices=("0",), options={"batch_size": 256}, num_workers=0)
+)
+resource.speech.produce(
+    FactorySpec(
         devices=("1", "2", "3"),
-        options={"max_new_tokens": 96, "temperature": 0.7},
+        options={"batch_size": 128, "max_new_tokens": 96},
         num_workers=2,
-    ),
+    )
 )
 ```
 
-The device ids are copied to `CUDA_VISIBLE_DEVICES` for model factories;
-`decisions` may omit devices because it does not load a model. The producer
-spawns one independent process per visible model device; each process loads
-exactly one model replica and receives its own upstream row partition.
-Translation currently accepts only `batch_size`; TTS accepts
-`max_new_tokens`, `temperature`, `top_p`, `seed` and JSON-serializable `extra`;
-decision options are the anydataset filter execution options. Unsupported
-options fail before model loading.
+`factory(spec)` 返回同一次调用的 location-neutral command 和 environment，供外部 scheduler
+提交。等价的完整 descriptor 可通过 `resource.generate(source=..., translation=..., speech=...)`
+获得；公开 factory 名固定为 `source`、`translation` 和 `speech`。
 
-`num_workers` controls physical-store I/O and is independent for all three
-factories. Each model process uses that many DataLoader workers to read its
-immutable upstream snapshot partition; the decision factory forwards the same
-setting to its bounded filter materialization. After model processes finish and
-release their models, final snapshot assembly uses one owning process to decode
-and write staged one-row stores. Waveform tensors therefore do not cross a
-multiprocessing queue, and NAS-backed stores do not depend on temporary
-parallel-part cleanup. Placement and worker counts are execution settings and
-do not enter provider or snapshot identity.
+三个 factory 的 devices、options、`num_workers` 和 profile 文件互相独立。source 可以只用 CPU；
+translation 和 speech 会为每个 visible device 建立一个 model replica，并把 committed upstream
+sample 分区给各 replica。`num_workers` 只控制该 factory 读取已经物理成型数据的 DataLoader，
+不在 translation 与 speech 之间共享。
 
-The descriptor does not publish codec stages or expose a dependency graph.
-Each factory command executes one bounded step, publishes at most one
-incremental snapshot, and exits. A scheduler that intends to advance more
-revisions starts the command again explicitly; there is no polling or background
-producer loop. Consumers reopen the selected stage at an explicit planning
-boundary to observe a newer committed watermark.
+translation 支持 `batch_size`；speech 支持 `batch_size`、`max_new_tokens`、`temperature`、
+`top_p`、`seed` 和 backend `extra`。source options 传给 decision materialization，并可用
+`commit_samples` 限制一次 source 增量。无效或不支持的选项在模型加载前失败。
 
-Every producer invocation appends one JSONL record to
-`<root>/profiles/{translation,tts}.jsonl`. Records include physical and
-process-local device ids, factory options, `num_workers`, model-load and stage
-durations, action and snapshot counts, pairs per second, peak allocated bytes
-per physical device, and failure details. The `workers` entries report load
-time, stage time, sample count and peak memory for each device process. Use
-these records to tune decision I/O and choose the translation/TTS device ratio;
-do not infer that ratio from model parameter counts alone.
+每个 invocation 写入 `<root>/profiles/{source,translation,speech}.jsonl`。记录包含物理设备、
+进程内设备、options、`num_workers`、模型加载时间、stage 时间、吞吐、sample 数、每个 worker
+的峰值显存和失败类型。性能分析必须分别报告每个 factory，并针对每种被测设备给出最佳吞吐
+参数及适用条件；设备比例以 source、translation、speech 的实测稳态吞吐接近为目标。
 
-`toy()` builds deterministic waveform pairs without loading translation or TTS
-models. It is an explicit bounded performance fixture; it is never an implicit
-fallback for a missing or corrupt published stage.
+## Sources and growth
 
-The three factories publish structured progress independently. Decision logs
-report expected, completed and pending decision samples. Translation and TTS
-logs name the current revision, exact upstream snapshot, stage elapsed time,
-completed rows and published snapshot. Decision production publishes its
-committed prefix before translation starts; translation publishes its own
-catalog before TTS, and each stage can be loaded independently. Training reads
-TTS by default.
+同一物理数据集可以声明多次，但每个 source slot 必须有稳定且唯一的 `name`；每个名字拥有
+独立 cursor。默认 resource 使用同一份 filtered WMT19 zh-en 数据建立中文 source slot 和英文
+source slot。原 WMT19 对侧文本不会直接成为生成 target。
 
-## Production identity and catalog integrity
-
-The production producer never loads test fake backends. Setting
-`S2ST_FAKE_BACKEND` is an error; `FakeTranslator` and `FakeTTS` exist only as
-in-process test fixtures.
-
-Provider identity includes the pinned model/checkpoint revisions, runtime and
-semantic inference options. Execution placement such as `device` or
-`device_map` is excluded, so replicas on different configured devices must
-still report one identical backend identity. Dtype and attention/runtime
-options that can change generated values remain part of that identity.
-
-Each stage catalog accepts only its current schema; older layouts do not enter
-through a silent compatibility path. Publishing a new delta reads and hashes
-the complete new store once. Historical stores are then validated by
-their bound filesystem-tree identity without rereading waveform bytes, and
-catalog summaries locate an old family's first waveform without scanning
-historical pair indexes. Any ordinary mutation, replacement, deletion or mode
-change makes `load()` fail validation and never falls back to toy or generation.
-
-## Dataset growth and views
-
-Growth is measured in source families:
+增长量以 source family 表达：
 
 ```yaml
 initial_sources: 8
 interval_sources: 256
 ```
 
-New languages first backfill old families, then bring the new language's own
-sources up to date, and finally resume ordinary round-robin vertical growth.
-Languages, source slots and speakers may only be appended; existing entries
-cannot be removed, renamed or reordered. This ordering and all append-only
-snapshot identity rules are owned by the workspace S2ST resource. AnyDataset
-only supplies canonical datasets, stores, filters and snapshot composition.
+新增语言先 backfill 已有 family，再补齐该语言自己的 source，最后恢复普通 round-robin 增长。
+语言、source slot 和 speaker 只能 append，不能删除、重命名或重排。已有 family 的 speaker 和
+source waveform 会保持冻结；扩展 speaker pool 只影响后续 family。
 
-A revision with no immediately available work is idle, not complete: it does
-not seal the lineage, and `load()` still rebuilds the complete dataset from all
-published deltas. Only an explicit sealed state stops further publication.
+WMT19 只是可选 source binding。默认 WMT19 binding 会先显式推进 filter decision coverage，
+再让 source factory 读取 committed selection；translation 不会隐式生成 source，speech 也不会
+隐式生成 translation。
 
-The entrance accepts pair/source layouts and source-language, target-language,
-source-slot, speaker and schema filters. These produce views over the same
-published catalog; they do not create a separate lineage.
+需要用 model_v2 作为在线 source gate 时，在两个 WMT19 slot 上声明同一个 filter policy：
+
+```python
+resource = source(
+    languages={
+        "zh": [{"name": "wmt19-zh", "dataset": "wmt19.zh", "options": {"filter": "model_v2"}}],
+        "en": [{"name": "wmt19-en", "dataset": "wmt19.en", "options": {"filter": "model_v2"}}],
+    }
+)
+resource.source.produce(
+    FactorySpec(devices=("0",), options={"batch_size": 512}, num_workers=0)
+)
+```
+
+两个 slot 的 decision identity 相同，因此 source invocation 只推进一次 model_v2 window，再由
+中文和英文 cursor 复用同一个 committed `accept` prefix。source job 必须通过
+`S2ST_SOURCE_PYTHON` 选择安装了 `wmt19-model-v2` 可选依赖的 workspace runtime；`devices`
+只声明调度可见设备，AnyDataset 的 `device=auto` 在该可见集合内执行 filter。默认 binding 仍使用
+轻量 filter，避免普通 CPU source job 隐式加载 TensorFlow/Bicleaner。
+
+## Voice modes
+
+同一个 TTS profile 为每个 family 合成 source 和 target audio：
+
+- `qwen3-customvoice` 使用 `speaker_list`。producer 启动时在每个 replica 上检查完整 speaker
+  capability；不支持的 speaker 会在生成前报错。
+- `moss-tts-v1.5` 使用 source `reference_audio`。每个 source slot 必须提供 waveform；内置
+  CoVoST 2 binding 支持，WMT19 不支持。
+
+codec 不属于 S2ST 生成阶段。`speech` 返回 waveform，消费侧需要 token view 时再通过对应
+materializer 派生。
+
+## Identity and toy data
+
+provider identity 包含固定模型 revision、runtime、dtype 和会改变输出的推理选项；device、
+worker 数、cache 路径和本地 placement 不进入 identity。不同设备 replica 必须报告同一个
+provider identity。
+
+`resource.toy().load()` 返回与真实 S2ST pair schema 对齐的确定性 waveform 数据，只用于有界
+性能 probe。它从不作为缺失或损坏生产数据的隐式 fallback。

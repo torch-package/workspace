@@ -1,8 +1,8 @@
-"""Compose immutable workspace resources with snapshot decision selections.
+"""Compose immutable workspace resources with committed decision selections.
 
 The helpers in this module keep filter execution separate from physical
 transform factories. Every rule binds to the complete fixed input prefix
-through ``FilterRule.bind()``; loading only joins already published decisions
+through ``FilterRule.bind()``; loading only joins already committed decisions
 and accumulates ordered selection intersections at the returned boundary.
 """
 
@@ -43,7 +43,7 @@ class OpenedDatasetFactory:
 
 @dataclass(frozen=True)
 class FilteredFactory:
-    """Open a base universe and attach fixed published decision prefixes."""
+    """Open a base universe and attach fixed committed decision prefixes."""
 
     dataset_factory: DatasetFactory
     filters: tuple[FilterBinding, ...]

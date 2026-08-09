@@ -5,20 +5,20 @@ JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 if [[ $# -lt 1 ]]; then
-  echo "usage: jobs/s2st/producer.sh {decisions|translation|tts} [producer options...]" >&2
+  echo "usage: jobs/s2st/producer.sh {source|translation|speech} [producer options...]" >&2
   exit 2
 fi
 
 factory="$1"
 shift
-if [[ "$factory" != "decisions" && "$factory" != "translation" && "$factory" != "tts" ]]; then
+if [[ "$factory" != "source" && "$factory" != "translation" && "$factory" != "speech" ]]; then
   echo "unknown S2ST factory: $factory" >&2
   exit 2
 fi
 
 cd "$WORKSPACE_ROOT"
-if [[ "$factory" == "decisions" ]]; then
-  factory_python="${S2ST_DECISIONS_PYTHON:-$WORKSPACE_PYTHON}"
+if [[ "$factory" == "source" ]]; then
+  factory_python="${S2ST_SOURCE_PYTHON:-$WORKSPACE_PYTHON}"
 elif [[ "$factory" == "translation" ]]; then
   factory_python="${S2ST_TRANSLATION_PYTHON:-$WORKSPACE_PYTHON}"
 else

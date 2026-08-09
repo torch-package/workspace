@@ -115,9 +115,9 @@ class _FakeMaterializer:
         self.status_kwargs = kwargs
         return MaterializationStatus(
             output_dir=self.output_dir,
-            expected=9,
-            completed=4,
-            finalized=False,
+            expected_samples=9,
+            completed_samples=4,
+            sealed=False,
         )
 
     def produce(self, **kwargs: Any) -> MaterializationStatus:
@@ -258,7 +258,7 @@ def test_status_and_produce_share_binding_and_forward_execution_options(
     status = view.status()
     output = view.produce(
         device="cuda:0",
-        snapshot_samples=16,
+        max_new_samples=16,
         max_shard_samples=64,
         batch_size=4,
         commit_samples=8,
@@ -268,7 +268,7 @@ def test_status_and_produce_share_binding_and_forward_execution_options(
         write_prefetch=5,
     )
 
-    assert (status.expected, status.completed, status.finalized) == (9, 4, False)
+    assert (status.expected_samples, status.completed_samples, status.sealed) == (9, 4, False)
     status_materializer, produce_materializer = _FakeMaterializer.instances
     assert status_materializer.status_kwargs == {
         "dataset_factory": binding.dataset_factory,
@@ -284,9 +284,9 @@ def test_status_and_produce_share_binding_and_forward_execution_options(
         "dataset_factory": binding.dataset_factory,
         "provider_factory": binding.provider_factory,
         "device": "cuda:0",
-        "snapshot_samples": 16,
+        "max_new_samples": 16,
     }
-    assert output.finalized
+    assert output.sealed
 
 
 def test_produce_reports_incomplete_publication(
@@ -297,13 +297,13 @@ def test_produce_reports_incomplete_publication(
     monkeypatch.setattr("anydataset.store.ViewMaterializer", _FakeMaterializer)
     _FakeMaterializer.produce_result = MaterializationStatus(
         output_dir=tmp_path / "canonical",
-        expected=12,
-        completed=7,
-        finalized=False,
+        expected_samples=12,
+        completed_samples=7,
+        sealed=False,
     )
 
     status = view.produce()
-    assert (status.completed, status.expected, status.finalized) == (7, 12, False)
+    assert (status.completed_samples, status.expected_samples, status.sealed) == (7, 12, False)
 
 
 def test_binding_and_factories_are_frozen_and_pickle_safe(tmp_path: Path) -> None:
@@ -350,7 +350,6 @@ def test_pinned_audio_tokenizer_factory_validates_then_wraps_anytrain(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import anytrain.audio.codec as codec_registry
-    from anytrain.audio.codec import AcousticLayout, AudioCodeSchema
 
     loaded = object()
     monkeypatch.setattr(
@@ -366,17 +365,10 @@ def test_pinned_audio_tokenizer_factory_validates_then_wraps_anytrain(
         codec_registry,
         "audio_spec",
         lambda _preset: SimpleNamespace(
-            view="longcat",
-            schema=AudioCodeSchema.SEMANTIC_ACOUSTIC,
+            names=("semantic", "rvq_0", "rvq_1", "rvq_2"),
+            vocab_sizes=(8192, 8100, 8100, 8100),
             sample_rate=16_000,
-            frame_rate=16_000 / 960,
-            frame_codebook_sizes=(8192, 8100, 8100, 8100),
-            semantic_codebook_sizes=(8192,),
-            acoustic_codebook_sizes=(8100, 8100, 8100),
-            global_codebook_sizes=(),
-            acoustic_layout=AcousticLayout.FRAME_ALIGNED,
-            acoustic_unit_length=None,
-            global_unit_length=None,
+            frame_rates=(16_000 / 960,) * 4,
         ),
     )
     monkeypatch.setattr(
@@ -512,13 +504,10 @@ def _longcat_factory() -> PinnedAudioTokenizerFactory:
         revision="5c2493c6c68959bd9ad4b06cc3df9292fc1d670f",
         spec=AudioTokenizerSpec(
             view="longcat",
-            schema="semantic_acoustic",
+            names=("semantic", "rvq_0", "rvq_1", "rvq_2"),
+            vocab_sizes=(8192, 8100, 8100, 8100),
             sample_rate=16_000,
-            frame_rate=16_000 / 960,
-            frame_codebook_sizes=(8192, 8100, 8100, 8100),
-            semantic_codebook_sizes=(8192,),
-            acoustic_codebook_sizes=(8100, 8100, 8100),
-            acoustic_layout="frame_aligned",
+            frame_rates=(16_000 / 960,) * 4,
         ),
         output=AudioView.LONGCAT,
     )

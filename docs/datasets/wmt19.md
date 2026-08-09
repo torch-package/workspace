@@ -12,9 +12,9 @@ source = WMT19()
 speech = source.synthesize("moss")
 tokens = speech.tokenize("longcat")
 
-# Each call publishes at most one snapshot; producer jobs repeat explicitly.
-speech.produce(device="cuda:0", snapshot_samples=1024)
-tokens.produce(device="cuda:0", snapshot_samples=1024)
+# Each call handles a bounded amount of new work; producer jobs repeat explicitly.
+speech.produce(device="cuda:0", max_new_samples=1024, commit_samples=256)
+tokens.produce(device="cuda:0", max_new_samples=1024, commit_samples=256)
 
 text_rule.bind(dataset_factory=source.load).produce(device="cpu")
 speech_rule.bind(dataset_factory=speech.load).produce(device="cpu")
@@ -43,14 +43,14 @@ with selected_tokens.load() as dataset:
 - 最终返回的 `dataset` 才按绑定顺序应用所有 selection 的交集；一对一阶段始终保留稳定
   `sample_id`。
 
-每次 `load()` 都只打开调用时 catalog 中的固定 snapshot prefix；epoch 结束后重新调用入口即可
-看到新 prefix，旧 dataset 不会在 epoch 内变长。`status()` 可选地报告当前发布覆盖；
+每次 `load()` 都只打开调用时的固定 committed prefix；epoch 结束后重新调用入口即可
+看到新 prefix，旧 dataset 不会在 epoch 内变长。`status()` 可选地报告当前 committed coverage；
 模型、设备、staging writer 和 producer lease 只属于显式 `produce()` 任务；consumer 永远不会因为首次访问
 而成为 producer。
 
 materializer 和 filter 都是一进一出：前者为每个输入 sample 增加 view，后者为每个输入 sample
-增加 decision；两者都保持数量、顺序和 `sample_id`。`FilterRule.bind().produce()` 每次只处理下一个
-输入 snapshot，`load()` 不运行 predicate。decision 默认选择 `accept`，可通过
+增加 decision；两者都保持数量、顺序和 `sample_id`。`FilterRule.bind().produce()` 每次处理一段
+尚未完成的输入 coverage，`load()` 不运行 predicate。decision 默认选择 `accept`，可通过
 `DecisionView.select(...)` 改选标签而不重跑 filter。
 
 默认物理布局把 `moss_tts` 当作资源族、view 当作独立目录、split 当作 canonical leaf：
@@ -63,7 +63,7 @@ $DYNAMIC_HOME/anydataset/materialize/wmt19/moss_tts/waveform/train
 $DYNAMIC_HOME/anydataset/materialize/wmt19/moss_tts/longcat/train
 ```
 
-不能让 waveform canonical store 本身再包含 `longcat` 子 store：AnyDataset 发布 canonical root
+不能让 waveform canonical store 本身再包含 `longcat` 子 store：AnyDataset 替换 canonical root
 时需要原子替换该目录，这样组织会让两个 store 互相覆盖。因此这里没有含糊的 `base`，而是
 明确使用 `waveform` 与 tokenizer 名作为 sibling view。`synthesize(root=...)` 的 `root` 是
 `moss_tts` 资源族目录；`tokenize(root=...)` 仍表示该 token view 的精确 canonical store。
@@ -137,7 +137,7 @@ dataset 入口。WMT19 waveform/token 数据只通过 source-owned
 
 原始数据默认固定到 Hugging Face dataset revision
 `c8a87a86736e7bf10c74c22e9033eba9146774e9`，避免 upstream 更新后静默复用旧 filter
-cache。调用方可以在 `raw(...)` 中显式覆盖 revision；发布 filter policy 时必须使用固定
+cache。调用方可以在 `raw(...)` 中显式覆盖 revision；固定 filter policy 时必须使用固定
 revision。
 
 当前 anydataset preset filter 的默认参数是：
@@ -217,3 +217,9 @@ jobs/wmt19/filter/model_v2.sh \
 `reject` 保留在完整 filter generation 中供审计，不会静默并入训练集。
 probe 开启 metrics 后，`--audit-samples-per-label` 会在 reports 目录生成确定性 reservoir
 sample，并在 `summary.json` 汇总各 label 的 score histogram、missing score 和 flag 频次。
+
+在线 source producer 使用 `wmt19.decisions(filter=Filter.MODEL_V2)` 按 raw WMT19 的稳定
+sample 顺序发布有界 decision window。每次 `produce()` 最多推进下一个缺失 window；consumer
+只读取连续 committed prefix 的 `accept` selection。model_v2 的在线 decision 固定保存 metrics，
+因此 `review` / `reject` 的 flags 和 Bicleaner score 可由同一 generation 审计，不需要重跑规则。
+`model_v1` 依赖默认轻量 `accept` 的两级 chain，不复用这个 raw decision 入口。

@@ -108,12 +108,12 @@ class WMT19:
         *,
         labels: FilterLabel | Sequence[FilterLabel] | None = None,
     ) -> WMT19:
-        """Append one snapshot-backed full-universe text decision selection."""
+        """Append one full-universe text decision selection."""
 
         return replace(self, filters=self.filters + (bind_filter(rule, labels),))
 
     def load(self) -> MapStyleABC:
-        """Open the native text universe with published decision selections."""
+        """Open the native text universe with committed decision selections."""
 
         factory = self._selection_factory()
         return self._dataset_factory()() if factory is None else factory()
@@ -129,7 +129,7 @@ class WMT19:
 
         ``root`` names the ``moss_tts`` resource-family directory. Concrete
         waveform and tokenizer stores live in separate view/split leaves below
-        it, so publishing one canonical store cannot overwrite another.
+        it, so replacing one canonical store cannot overwrite another.
         """
 
         from .synthesis import MossSynthesis
@@ -206,7 +206,7 @@ def load(
     filter: Filter | str = Filter.DEFAULT,
     **load_options: Any,
 ) -> FilteredDataset:
-    """Load one WMT19 split selected by a published zh-en filter policy.
+    """Load one WMT19 split selected by a pinned zh-en filter policy.
 
     The first call may build an anydataset filter cache.  Filtering is pinned
     to CPU for the default deterministic text-only policy. ``model_v1`` first
@@ -286,10 +286,10 @@ def decisions(
     _validate_split(split)
     source, target = _filtered_languages(source_lang, target_lang)
     revision = Filter(filter)
-    if revision is not Filter.DEFAULT:
+    if revision not in {Filter.DEFAULT, Filter.MODEL_V2}:
         raise ValueError(
-            "snapshot WMT19 decision production is currently defined for "
-            "the default lightweight policy only."
+            "incremental WMT19 decision production is currently defined for "
+            "the default lightweight and model_v2 policies only."
         )
     options = _load_options(load_options)
     dataset_factory = _DatasetFactory(
@@ -302,12 +302,13 @@ def decisions(
         dataset_factory=dataset_factory,
         labels=DEFAULT_FILTER_LABEL,
         input_id=dataset_factory.spec_id,
+        metrics=revision is Filter.MODEL_V2,
         max_new_samples=max_new_samples,
     )
 
 
 def filter_rule(value: Filter | str = Filter.DEFAULT) -> FilterRule:
-    """Return one published filter rule for reusable workflow execution."""
+    """Return one pinned filter rule for reusable workflow execution."""
 
     revision = Filter(value)
     if revision == Filter.DEFAULT:

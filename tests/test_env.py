@@ -106,6 +106,10 @@ def test_fudan_defaults_are_shared_mnt_roots() -> None:
     assert Path("/mnt/pami202/zhuyin") == fudan.STATIC_HOME
     assert Path("/mnt/pami202/zhuyin/dynamic") == fudan.DYNAMIC_HOME
     assert fudan.CODE_HOME == fudan.DYNAMIC_HOME / "repos"
+    assert (
+        Path("/mnt/pami202/zhuyin/anydataset/cache/filters"),
+        Path("/mnt/pami201/zhuyin/anydataset/cache/filters"),
+    ) == fudan.FILTER_CACHE_ROOTS
     assert all(
         str(path).startswith("/mnt/")
         for path in (fudan.STATIC_HOME, fudan.DYNAMIC_HOME, fudan.CODE_HOME)
@@ -238,7 +242,25 @@ def test_location_registry_only_returns_implemented_profiles() -> None:
     assert profiles[env.Location.FUDAN.value] == {
         "static_home": fudan.STATIC_HOME,
         "dynamic_home": fudan.DYNAMIC_HOME,
+        "filter_cache_roots": fudan.FILTER_CACHE_ROOTS,
     }
+
+
+def test_filter_cache_roots_use_fudan_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(env.LOCATION_ENV, env.Location.FUDAN.value)
+    monkeypatch.delenv(env.STATIC_HOME_ENV, raising=False)
+    monkeypatch.delenv("ANYDATASET_HOME", raising=False)
+
+    assert env.filter_cache_roots() == fudan.FILTER_CACHE_ROOTS
+
+
+def test_filter_cache_roots_replace_location_roots_for_explicit_home(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(env.LOCATION_ENV, env.Location.FUDAN.value)
+    monkeypatch.setenv("ANYDATASET_HOME", "/custom/anydataset")
+
+    assert env.filter_cache_roots() == (Path("/custom/anydataset/cache/filters"),)
 
 
 def test_location_markers_only_include_implemented_markers() -> None:

@@ -2,7 +2,7 @@
 
 Reuse anydataset ``RejectReplaceDataset`` after offline selection. Predicates
 must stay metadata-only and low reject-rate; frequent rejects belong in
-published selections, not larger online buffers.
+committed selections, not larger online buffers.
 """
 
 from __future__ import annotations

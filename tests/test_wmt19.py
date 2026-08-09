@@ -177,3 +177,50 @@ def test_model_v2_loads_from_raw_wmt19_without_lightweight_prefilter(
             "revision": module.DEFAULT_DATASET_REVISION,
         },
     )
+
+
+@pytest.mark.parametrize(
+    ("revision", "metrics"),
+    [
+        (module.Filter.DEFAULT, False),
+        (module.Filter.MODEL_V2, True),
+    ],
+)
+def test_decisions_bind_incremental_filter_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    revision: module.Filter,
+    metrics: bool,
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    class _Rule:
+        def bind(self, **kwargs: Any) -> str:
+            calls.append(kwargs)
+            return "decisions"
+
+    monkeypatch.setattr(module, "AnyDataset", _AnyDataset)
+    monkeypatch.setattr(module, "filter_rule", lambda value: _Rule())
+
+    decisions = module.decisions(filter=revision, max_new_samples=2048)
+
+    assert decisions == "decisions"
+    assert len(calls) == 1
+    assert calls[0]["labels"] == "accept"
+    assert calls[0]["metrics"] is metrics
+    assert calls[0]["max_new_samples"] == 2048
+    assert isinstance(calls[0]["input_id"], str)
+    assert calls[0]["dataset_factory"]() == (
+        "raw",
+        Preset.WMT19,
+        {
+            "split": "train",
+            "source_lang": Lang.ZH,
+            "target_lang": Lang.EN,
+            "revision": module.DEFAULT_DATASET_REVISION,
+        },
+    )
+
+
+def test_decisions_reject_model_v1_chain() -> None:
+    with pytest.raises(ValueError, match="default lightweight and model_v2"):
+        module.decisions(filter=module.Filter.MODEL_V1)

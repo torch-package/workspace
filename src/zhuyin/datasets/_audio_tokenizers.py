@@ -21,13 +21,10 @@ LONGCAT = PinnedAudioTokenizerFactory(
     revision="5c2493c6c68959bd9ad4b06cc3df9292fc1d670f",
     spec=AudioTokenizerSpec(
         view=AudioView.LONGCAT.value,
-        schema="semantic_acoustic",
+        names=("semantic", "rvq_0", "rvq_1", "rvq_2"),
+        vocab_sizes=(8192, 8100, 8100, 8100),
         sample_rate=16_000,
-        frame_rate=16_000 / 960,
-        frame_codebook_sizes=(8192, 8100, 8100, 8100),
-        semantic_codebook_sizes=(8192,),
-        acoustic_codebook_sizes=(8100, 8100, 8100),
-        acoustic_layout="frame_aligned",
+        frame_rates=(16_000 / 960,) * 4,
     ),
     output=AudioView.LONGCAT,
 )

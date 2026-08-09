@@ -2,27 +2,25 @@
 
 The public :func:`source` entrance unifies three capabilities:
 
-* :meth:`Source.load` loads every incremental snapshot in one stage catalog
-  from the beginning through the catalog state visible at construction. The
-  returned map-style dataset is a fixed reader prefix; callers reopen it at an
-  explicit boundary to observe later snapshots.
-* :meth:`Source.status` reports the currently published snapshots without loading
-  translation or TTS models.
-* :meth:`Source.generate` describes workspace-owned decision, translation and
-  TTS factories with independent device groups, options and performance
-  profiles.
+* :attr:`Source.source`, :attr:`Source.translation`, and :attr:`Source.speech`
+  are independently consumable views with ``load()``, ``status()``, ``produce()``
+  and scheduler-facing ``factory()`` entrances.
+* every ``load()`` opens the fixed committed prefix visible at that call; callers
+  reopen it at an explicit boundary to observe later commits.
+* every producer owns its device group, options and performance profile.
 * :meth:`Source.toy` returns deterministic waveform samples with the same
   logical pair view for real-model performance probes.
 
-The public resource and its private catalog/growth contracts are owned by
-workspace. This module does not load anytrain models, launch producers, plan
-training devices, or encode codec views.
+The public resource hides physical commit partitioning and growth metadata.
+This module does not plan training devices or encode codec views.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from os import PathLike
@@ -32,6 +30,7 @@ from typing import Any, cast
 
 from anydataset import Lang
 from anydataset.dataset import MapStyleABC
+from anydataset.store import MaterializationStatus
 from anydataset.types import Modality, Reference, Role, Sample, Schema
 
 from zhuyin.env import datasets_home
@@ -45,7 +44,6 @@ from ._s2st import (
     S2STDataset,
     S2STLayout,
     S2STStage,
-    S2STStatus,
     S2STView,
     SourceSlot,
     SpeakerList,
@@ -288,9 +286,9 @@ class Generation:
 
     def __post_init__(self) -> None:
         _name("generation lineage_id", self.lineage_id)
-        if set(self.factories) != {"decisions", "translation", "tts"}:
+        if set(self.factories) != {"source", "translation", "speech"}:
             raise ValueError(
-                "S2ST generation factories must be decisions, translation and tts."
+                "S2ST generation factories must be source, translation and speech."
             )
         if any(not isinstance(value, Factory) for value in self.factories.values()):
             raise TypeError("generation factories must contain Factory values.")
@@ -313,8 +311,89 @@ class Toy:
 
 
 @dataclass(frozen=True)
+class _MaterializedView:
+    """One independently advancing logical view of an S2ST lineage."""
+
+    resource: Source
+    stage: S2STStage = field(repr=False)
+    factory_name: str = field(repr=False)
+
+    def load(self) -> MapStyleABC:
+        """Open the fixed committed prefix visible at this call."""
+
+        return S2STDataset(
+            self.resource.root,
+            self.resource.lineage_id,
+            stage=self.stage,
+            view=self.resource.view,
+        )
+
+    def status(self) -> MaterializationStatus:
+        """Inspect committed coverage without loading a model."""
+
+        current = s2st_status(
+            self.resource.root,
+            self.resource.lineage_id,
+            stage=self.stage,
+        )
+        return MaterializationStatus(
+            output_dir=self.resource.root,
+            expected_samples=current.expected_samples,
+            completed_samples=current.committed_samples,
+            sealed=current.sealed,
+        )
+
+    def factory(self, spec: FactorySpec | None = None) -> Factory:
+        """Describe one independently placeable producer invocation."""
+
+        return self.resource.generate(
+            **{self.factory_name: self._default_spec() if spec is None else spec}
+        ).factories[self.factory_name]
+
+    def produce(self, spec: FactorySpec | None = None) -> MaterializationStatus:
+        """Run one explicit bounded producer invocation for this view."""
+
+        factory = self.factory(spec)
+        subprocess.run(
+            factory.command,
+            check=True,
+            env={**os.environ, **factory.environment},
+        )
+        return self.status()
+
+    def _default_spec(self) -> FactorySpec:
+        if self.factory_name == "translation":
+            return FactorySpec(options={"batch_size": 8})
+        return FactorySpec()
+
+
+@dataclass(frozen=True)
+class SourceView(_MaterializedView):
+    """Frozen source-text view for one S2ST lineage."""
+
+    def __init__(self, resource: Source) -> None:
+        super().__init__(resource, S2STStage.SOURCE, "source")
+
+
+@dataclass(frozen=True)
+class TranslationView(_MaterializedView):
+    """Translated-text view derived one-to-one from committed source rows."""
+
+    def __init__(self, resource: Source) -> None:
+        super().__init__(resource, S2STStage.TRANSLATION, "translation")
+
+
+@dataclass(frozen=True)
+class SpeechView(_MaterializedView):
+    """Waveform view derived one-to-one from committed translations."""
+
+    def __init__(self, resource: Source) -> None:
+        super().__init__(resource, S2STStage.TTS, "speech")
+
+
+@dataclass(frozen=True)
 class Source:
-    """Full catalog loading, producer descriptors and toy data for one lineage."""
+    """Logical S2ST lineage and its independently advancing views."""
 
     root: Path
     config: S2STConfig
@@ -330,33 +409,17 @@ class Source:
     def lineage_id(self) -> str:
         return self.config.lineage_id
 
-    def load(
-        self,
-        *,
-        stage: S2STStage | str = S2STStage.TTS,
-    ) -> S2STDataset:
-        """Load the selected stage's fixed published prefix."""
+    @property
+    def source(self) -> SourceView:
+        return SourceView(self)
 
-        resolved = S2STStage(stage)
-        return S2STDataset(
-            self.root,
-            self.lineage_id,
-            stage=resolved,
-            view=self.view,
-        )
+    @property
+    def translation(self) -> TranslationView:
+        return TranslationView(self)
 
-    def status(
-        self,
-        *,
-        stage: S2STStage | str = S2STStage.TTS,
-    ) -> S2STStatus:
-        """Validate and summarize one stage's published snapshots."""
-
-        return s2st_status(
-            self.root,
-            self.lineage_id,
-            stage=S2STStage(stage),
-        )
+    @property
+    def speech(self) -> SpeechView:
+        return SpeechView(self)
 
     def toy(self) -> Toy:
         return Toy(self)
@@ -364,11 +427,11 @@ class Source:
     def generate(
         self,
         *,
-        decisions: FactorySpec | None = None,
+        source: FactorySpec | None = None,
         translation: FactorySpec | None = None,
-        tts: FactorySpec | None = None,
+        speech: FactorySpec | None = None,
     ) -> Generation:
-        """Describe independently configured decision, translation and TTS producers.
+        """Describe independently configured source, translation and speech producers.
 
         Device identifiers are intentionally opaque to workspace. They are
         copied into each factory's launch environment and interpreted by the
@@ -386,13 +449,13 @@ class Source:
         }
         command = _workspace_root() / "jobs/s2st/producer.sh"
         specs = {
-            "decisions": FactorySpec() if decisions is None else decisions,
+            "source": FactorySpec() if source is None else source,
             "translation": (
                 FactorySpec(options={"batch_size": 8})
                 if translation is None
                 else translation
             ),
-            "tts": FactorySpec() if tts is None else tts,
+            "speech": FactorySpec() if speech is None else speech,
         }
         factories = {
             name: _factory(
@@ -401,7 +464,7 @@ class Source:
                 spec=specs[name],
                 profile_root=self.root / "profiles",
             )
-            for name in ("decisions", "translation", "tts")
+            for name in ("source", "translation", "speech")
         }
         return Generation(
             lineage_id=self.lineage_id,
@@ -934,8 +997,11 @@ __all__ = [
     "Factory",
     "FactorySpec",
     "Generation",
+    "SourceView",
+    "SpeechView",
     "Source",
     "Toy",
+    "TranslationView",
     "dataset_root",
     "source",
 ]

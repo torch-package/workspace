@@ -15,6 +15,10 @@ LOCATION = "fudan"
 STATIC_HOME = Path("/mnt/pami202/zhuyin")
 DYNAMIC_HOME = Path("/mnt/pami202/zhuyin/dynamic")
 CODE_HOME = DYNAMIC_HOME / "repos"
+FILTER_CACHE_ROOTS = (
+    STATIC_HOME / "anydataset" / "cache" / "filters",
+    Path("/mnt/pami201/zhuyin/anydataset/cache/filters"),
+)
 MARKER = Path("/mnt")
 
 
@@ -24,6 +28,7 @@ def profile() -> LocationProfile:
     return {
         "static_home": STATIC_HOME,
         "dynamic_home": DYNAMIC_HOME,
+        "filter_cache_roots": FILTER_CACHE_ROOTS,
     }
 
 
@@ -36,6 +41,7 @@ def markers() -> tuple[Path, ...]:
 __all__ = [
     "DYNAMIC_HOME",
     "CODE_HOME",
+    "FILTER_CACHE_ROOTS",
     "LOCATION",
     "MARKER",
     "STATIC_HOME",

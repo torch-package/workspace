@@ -431,7 +431,7 @@ def test_tokenization_processes_both_waveforms_preserves_lineage_and_ready_is_la
     speech.produce(write_workers=0)
     view = speech.tokenize("longcat")
     status = view.produce(write_workers=0)
-    assert status.finalized
+    assert status.sealed
 
     dataset = cast(Any, view.load())
     try:

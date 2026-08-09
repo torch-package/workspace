@@ -56,6 +56,8 @@ jobs/wmt19_tts/dynamic/moss_longcat_probe.sh --split 'train[:4]'
 - `WORKSPACE_ENV_HOME` 是 runtime family 的 cache home；未显式设置时从共享 Conda/venv runtime 路径推导，本地短名环境则使用 `$DYNAMIC_HOME/envs/$WORKSPACE_CONDA_ENV`。
 - `HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE`、`ANYTRAIN_HOME` 和 `TORCH_HOME` 默认从 `WORKSPACE_ENV_HOME` 派生。
 - `ANYDATASET_HOME` 默认指向 `$STATIC_HOME/anydataset`，用于复用稳定的 prepare、filter 和 cache 产物。
+- `zhuyin.env.filter_cache_roots()` 是观察工具读取 filter generation 的 source-owned 根列表；
+  `ANYDATASET_HOME` 仍是唯一规范写入根，列表中的后续路径不参与普通 AnyDataset 加载或发布。
 - job wrapper 不设置 `CUDA_VISIBLE_DEVICES`；GPU 由调度器分配，或由人工在提交命令前显式设置。
 
 ## Maintenance

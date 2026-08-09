@@ -1,4 +1,4 @@
-"""Benchmark explicit WMT19 MOSS and LongCat snapshot producers.
+"""Benchmark explicit WMT19 MOSS and LongCat incremental producers.
 
 The probe writes only below a caller-selected debug resource root. It measures
 the two explicit producer runs and read-only fixed-prefix access. No canonical
@@ -77,14 +77,14 @@ def run_probe(config: ProbeConfig) -> dict[str, object]:
         }
     )
     _validate_initial_status("waveform", speech_status, resume=config.resume)
-    if not speech_status.finalized:
+    if not speech_status.sealed:
         stages.append(
-            _produce_until_finalized(
+            _produce_until_sealed(
                 "waveform_produce",
                 speech_status,
                 lambda: speech.produce(
                     device=config.device,
-                    snapshot_samples=config.commit_samples,
+                    max_new_samples=config.commit_samples,
                     batch_size=config.moss_batch_size,
                     commit_samples=config.commit_samples,
                     write_workers=config.write_workers,
@@ -93,7 +93,7 @@ def run_probe(config: ProbeConfig) -> dict[str, object]:
             )
         )
         speech_status = speech.status()
-    _require_finalized("waveform", speech_status)
+    _require_sealed("waveform", speech_status)
     stages.append(
         _ready_access_stage(
             "waveform_ready_access",
@@ -112,14 +112,14 @@ def run_probe(config: ProbeConfig) -> dict[str, object]:
         }
     )
     _validate_initial_status("longcat", token_status, resume=config.resume)
-    if not token_status.finalized:
+    if not token_status.sealed:
         stages.append(
-            _produce_until_finalized(
+            _produce_until_sealed(
                 "longcat_produce",
                 token_status,
                 lambda: tokens.produce(
                     device=config.device,
-                    snapshot_samples=config.commit_samples,
+                    max_new_samples=config.commit_samples,
                     batch_size=config.token_batch_size,
                     commit_samples=config.commit_samples,
                     write_workers=config.write_workers,
@@ -128,7 +128,7 @@ def run_probe(config: ProbeConfig) -> dict[str, object]:
             )
         )
         token_status = tokens.status()
-    _require_finalized("longcat", token_status)
+    _require_sealed("longcat", token_status)
     stages.append(
         _ready_access_stage(
             "longcat_ready_access",
@@ -149,7 +149,7 @@ def run_probe(config: ProbeConfig) -> dict[str, object]:
     return summary
 
 
-def _produce_until_finalized(
+def _produce_until_sealed(
     name: str,
     initial: MaterializationStatus,
     produce: Callable[[], MaterializationStatus],
@@ -157,14 +157,14 @@ def _produce_until_finalized(
     started = time.perf_counter()
     status = initial
     calls = 0
-    while not status.finalized:
-        previous = status.completed
+    while not status.sealed:
+        previous = status.completed_samples
         status = produce()
         calls += 1
-        if not status.finalized and status.completed <= previous:
+        if not status.sealed and status.completed_samples <= previous:
             raise RuntimeError(
-                f"{name} producer made no progress: completed={status.completed}, "
-                f"expected={status.expected}."
+                f"{name} producer made no progress: completed={status.completed_samples}, "
+                f"expected={status.expected_samples}."
             )
     return {
         "name": name,
@@ -259,31 +259,31 @@ def _validate_initial_status(
     *,
     resume: bool,
 ) -> None:
-    if resume or (status.completed == 0 and not status.finalized):
+    if resume or (status.completed_samples == 0 and not status.sealed):
         return
     raise RuntimeError(
-        f"{name} probe root is not fresh: completed={status.completed}, "
-        f"expected={status.expected}, finalized={status.finalized}. "
+        f"{name} probe root is not fresh: completed={status.completed_samples}, "
+        f"expected={status.expected_samples}, sealed={status.sealed}. "
         "Choose a new --root or pass --resume."
     )
 
 
-def _require_finalized(name: str, status: MaterializationStatus) -> None:
-    if status.finalized and status.completed == status.expected:
+def _require_sealed(name: str, status: MaterializationStatus) -> None:
+    if status.sealed and status.completed_samples == status.expected_samples:
         return
     raise RuntimeError(
-        f"{name} materialization did not finalize: completed={status.completed}, "
-        f"expected={status.expected}, finalized={status.finalized}."
+        f"{name} materialization did not seal: completed={status.completed_samples}, "
+        f"expected={status.expected_samples}, sealed={status.sealed}."
     )
 
 
 def _status_payload(status: MaterializationStatus) -> dict[str, object]:
     return {
         "output_dir": str(status.output_dir),
-        "expected": status.expected,
-        "completed": status.completed,
-        "pending": status.pending,
-        "finalized": status.finalized,
+        "expected_samples": status.expected_samples,
+        "completed_samples": status.completed_samples,
+        "pending_samples": status.pending_samples,
+        "sealed": status.sealed,
     }
 
 

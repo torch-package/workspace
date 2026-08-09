@@ -56,6 +56,10 @@ _HOMES: dict[Location, dict[str, Path]] = {
     }
     for name, profile in implemented_profiles().items()
 }
+_FILTER_CACHE_ROOTS = {
+    Location(name): profile["filter_cache_roots"]
+    for name, profile in implemented_profiles().items()
+}
 
 # Detection markers checked in order; FUDAN is also the fallback.
 _MARKERS = tuple((marker, Location(name)) for marker, name in markers())
@@ -127,6 +131,33 @@ def datasets_home() -> Path:
     """Return the root containing prepared datasets."""
 
     return static_home() / "datasets"
+
+
+def filter_cache_roots() -> tuple[Path, ...]:
+    """Return source-owned filter cache roots for read-only discovery.
+
+    The first path is the canonical cache below ``ANYDATASET_HOME``. Additional
+    paths are location-owned historical roots and are included only when the
+    canonical root matches the location default.
+    """
+
+    resolved = location()
+    defaults = _FILTER_CACHE_ROOTS.get(resolved)
+    configured = os.environ.get("ANYDATASET_HOME")
+    if configured is not None:
+        if not configured:
+            raise ValueError("ANYDATASET_HOME must not be empty.")
+        primary = Path(configured).expanduser() / "cache" / "filters"
+    elif os.environ.get(STATIC_HOME_ENV) is not None:
+        primary = static_home() / "anydataset" / "cache" / "filters"
+    elif defaults is not None:
+        primary = defaults[0]
+    else:
+        primary = static_home() / "anydataset" / "cache" / "filters"
+
+    if defaults is None or primary != defaults[0]:
+        return (primary,)
+    return tuple(dict.fromkeys((primary, *defaults[1:])))
 
 
 def train_home(project: str | PathLike[str] | None = None) -> Path:
@@ -213,6 +244,7 @@ __all__ = [
     "context",
     "datasets_home",
     "dynamic_home",
+    "filter_cache_roots",
     "location",
     "static_home",
     "train_home",

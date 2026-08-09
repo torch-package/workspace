@@ -11,8 +11,8 @@ resource-family container, with concrete view roots at
 ``datasets/wmt19/moss_tts/<tokenizer>``; each split is a canonical leaf below
 that root.  Separate leaves are required because an AnyDataset canonical store
  cannot also safely contain another canonical store. Consumers open only the
- fixed snapshot prefix. A separate ``produce`` call loads MOSS and appends
- immutable snapshot segments below the same root.
+ fixed committed prefix. A separate ``produce`` call loads MOSS and advances
+ durable coverage below the same root.
 """
 
 from __future__ import annotations
@@ -92,7 +92,7 @@ class MossSynthesis:
             raise TypeError("WMT19 synthesis filters must contain FilterBinding values.")
 
     def load(self) -> MapStyleABC:
-        """Open the fixed published waveform prefix visible for this epoch."""
+        """Open the fixed committed waveform prefix visible for this epoch."""
 
         selected = self._selection_factory()
         return self._complete_factory()() if selected is None else selected()
@@ -109,7 +109,7 @@ class MossSynthesis:
         self,
         *,
         device: str = "cpu",
-        snapshot_samples: int | None = None,
+        max_new_samples: int | None = None,
         max_shard_samples: int = 100_000,
         batch_size: int = 1,
         commit_samples: int | None = None,
@@ -118,7 +118,7 @@ class MossSynthesis:
         write_workers: int = 1,
         write_prefetch: int | None = None,
     ) -> MaterializationStatus:
-        """Run one explicit MOSS step and publish at most one waveform snapshot."""
+        """Run one explicit bounded MOSS synthesis step."""
 
         provider = self._provider_factory()
         return self._materializer(
@@ -134,7 +134,7 @@ class MossSynthesis:
             dataset_factory=self.source._dataset_factory(),
             provider_factory=provider,
             device=device,
-            snapshot_samples=snapshot_samples,
+            max_new_samples=max_new_samples,
         )
 
     def filter(
@@ -143,7 +143,7 @@ class MossSynthesis:
         *,
         labels: FilterLabel | Sequence[FilterLabel] | None = None,
     ) -> MossSynthesis:
-        """Append one snapshot-backed full-waveform decision selection."""
+        """Append one full-waveform decision selection."""
 
         return replace(self, filters=self.filters + (bind_filter(rule, labels),))
 

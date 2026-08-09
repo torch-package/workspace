@@ -50,12 +50,6 @@ class S2STStatus:
     sealed: bool
 
     @property
-    def published_samples(self) -> int:
-        """Backward-compatible alias for committed sample coverage."""
-
-        return self.committed_samples
-
-    @property
     def missing(self) -> bool:
         return self.committed_samples == 0
 
@@ -109,7 +103,7 @@ class S2STDataset(MapStyleABC):
 
     @property
     def snapshot_segments(self) -> tuple[SnapshotSegment, ...]:
-        """Immutable catalog segments included in this fixed reader prefix."""
+        """Return physical increments for AnyDataset's internal filter protocol."""
 
         self._ensure_open()
         return self._snapshot_segments

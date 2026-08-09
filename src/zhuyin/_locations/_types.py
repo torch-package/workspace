@@ -11,6 +11,7 @@ class LocationProfile(TypedDict):
 
     static_home: Path
     dynamic_home: Path
+    filter_cache_roots: tuple[Path, ...]
 
 
 class LocationModule(Protocol):

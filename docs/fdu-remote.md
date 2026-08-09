@@ -44,6 +44,16 @@ Qwen-TTS 大 store 默认放到容量更大的 /mnt/pami201：
 export QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets
 ~~~
 
+Fudan filter cache 的位置拓扑由 `zhuyin.env.filter_cache_roots()` 导出：
+
+~~~text
+/mnt/pami202/zhuyin/anydataset/cache/filters  # canonical ANYDATASET_HOME root
+/mnt/pami201/zhuyin/anydataset/cache/filters  # historical generations
+~~~
+
+第一项仍是 AnyDataset 的唯一规范写入根；第二项只供 workspace observer 和其他观察工具发现
+历史 generation，不参与普通 filter 加载。具体观察工具不得重复维护这组 pami 路径。
+
 WMT19 MOSS 动态视图按 `docs/datasets/wmt19.md` 发布到
 `$STATIC_HOME/datasets/wmt19/moss_tts/{waveform,longcat}/<split>`；不要使用已删除 loader 的
 `wmt19_tts/{base,longcat,...}` 目录。/mnt/pami202 容量紧张，只适合代码 checkout、日志和

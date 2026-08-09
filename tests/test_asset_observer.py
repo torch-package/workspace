@@ -41,6 +41,19 @@ def _probe(entry: str = "asset") -> observer.AssetProbe:
     )
 
 
+def test_environment_exports_source_owned_filter_roots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from zhuyin import env
+
+    roots = (Path("/cache/primary/filters"), Path("/cache/historical/filters"))
+    monkeypatch.setattr(env, "filter_cache_roots", lambda: roots)
+
+    result = observer._environment()
+
+    assert result["filter_roots"] == [str(path) for path in roots]
+
+
 def test_asset_registry_is_complete_and_stable() -> None:
     from zhuyin.datasets.wmt19 import qwen_tts
     from zhuyin.tokenizers._codec_bpe_artifact import CONFIGS

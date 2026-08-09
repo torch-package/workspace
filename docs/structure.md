@@ -15,6 +15,7 @@ src/zhuyin/
     hz.py                        # 杭州 no-implement 占位；启用时单独补 profile 和测试
     us.py                        # US no-implement 占位；启用时单独补 profile 和测试
   datasets/
+    _s2st/                       # workspace-owned S2ST growth/commit internals
     common_voice.py              # Common Voice source/filter/tokenizer 链式入口
     covost2.py                    # 自动下载的 canonical S2TT 验证入口
     libritts.py                   # 自动下载的 canonical TTS 验证入口
@@ -33,7 +34,7 @@ scripts/
   common_voice/
     tokenizer_view.py            # Common Voice tokenizer status/produce 入口
   s2st/
-    producer.py                  # 通用 synthetic S2ST translation/TTS producer
+    producer.py                  # 通用 synthetic S2ST source/translation/speech producer
   wmt19_tts/
     dynamic_view.py              # WMT19 MOSS/LongCat 在线视图性能 probe
     io.py                        # store 状态和报告 IO
@@ -73,8 +74,11 @@ docs/
 `src/zhuyin/_locations/fudan.py` 读取当前已实现 location 的本地配置，包括：
 
 - `Location.FUDAN` 的 location-wide `STATIC_HOME`、`DYNAMIC_HOME` 默认值。
+- `filter_cache_roots()` 的 location-owned filter cache 发现根；第一项是
+  `ANYDATASET_HOME` 对应的规范根，后续项只用于观察历史 generation。
 - Fudan 自动探测所需的文件系统 marker。
-- `context()`、`location()`、`static_home()`、`dynamic_home()` 和 `datasets_home()`。
+- `context()`、`location()`、`static_home()`、`dynamic_home()`、`datasets_home()` 和
+  `filter_cache_roots()`。
 
 其他 location 只在 `_locations/` 保留 no-implement 占位文件，并保留公开 location 名称；
 它们不提供默认 home、marker 或数据源。需要启用时在同一改动里补齐 profile、loader source 和测试。
@@ -97,8 +101,10 @@ runtime/cache 环境，由 `jobs/env.sh` 按 `$WORKSPACE_ENV_HOME` 统一派生�
 
 `location()` 读取 `$LOCATION`，缺失时根据 marker 探测；多个 marker 同时满足时按
 `us > hz > fudan` 选择。当前只有 Fudan 提供 marker 和默认 homes，因此自动探测实际只会落到 Fudan。
-`static_home()`、`dynamic_home()` 和 `datasets_home()` 返回解析结果但不修改 `os.environ`。公开 loader
-直接调用这些纯函数获得默认路径，不通过临时环境注入完成普通路径计算。
+`static_home()`、`dynamic_home()`、`datasets_home()` 和 `filter_cache_roots()` 返回解析结果但不修改
+`os.environ`。公开 loader 直接调用这些纯函数获得默认路径，不通过临时环境注入完成普通路径计算。
+`filter_cache_roots()` 不改变 AnyDataset 的单一写入根；当显式 `ANYDATASET_HOME` 不等于 location
+默认主根时，只返回该显式根，避免把其他 location 的历史 cache 混入当前进程。
 
 `context()` 只临时修改 `LOCATION`、`STATIC_HOME`、`DYNAMIC_HOME` 和调用方显式传入的
 额外变量，退出时恢复现场。显式 override、当前环境和 location 默认值使用同一套纯解析
@@ -195,6 +201,21 @@ loader、selection 和 workflow 已删除；新动态链不会搜索、迁移或
 `jobs/s2st/producer.sh` 提供。它拥有独立 lineage；WMT19 只作为可选 source binding，不形成第二套
 WMT19 speech loader。
 
+```python
+resource.source.load()
+resource.translation.load()
+resource.speech.load()
+
+resource.source.produce()
+resource.translation.produce()
+resource.speech.produce()
+```
+
+三个视图分别打开调用时的 fixed committed prefix，并拥有独立 factory、device、options、
+`num_workers` 和性能记录。resource 本身不承担分阶段加载，也不公开物理 commit 分段或后台刷新；
+translation 只消费 source coverage，speech 只消费 translation coverage，不隐式推进上游。
+完整契约见 [`docs/datasets/s2st.md`](datasets/s2st.md)。
+
 Qwen TTS speaker-grid loader 读取已经按 flat cell 展开的物理 store，
 并返回 source × text × speaker 的逻辑对象；WMT19 source/target 是每个 source
 sample 内 text 轴上的 role 标签：
@@ -265,7 +286,7 @@ tokenizer metadata；`resolve` 只检查入口、路径解析及路径存在性�
 `--strict` 会在完整 JSON 输出后，因任意资产未 ready 而返回非零状态。动态 MOSS/LongCat
 链的生命周期和性能检查使用 `scripts.wmt19_tts.dynamic_view`。
 
-需要读取真实样本的前端不复用普通 snapshot，而是调用一个资产自己定义的独立
+需要读取真实样本的前端不复用普通结构摘要，而是调用一个资产自己定义的独立
 `AssetBrowser`。browser 只通过精确资产路径按需执行；通用 API 和 CLI 是：
 
 ```python

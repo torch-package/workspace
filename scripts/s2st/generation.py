@@ -120,7 +120,6 @@ class DecisionStatus(Protocol):
 
 class StepAction(StrEnum):
     COMMITTED = auto()
-    PUBLISHED = COMMITTED
     RECOVERED = auto()
     WAITING = auto()
     IDLE = auto()
@@ -219,8 +218,8 @@ class FactoryStep:
     details: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.factory not in {"decisions", "translation", "tts"}:
-            raise ValueError("factory must be decisions, translation or tts.")
+        if self.factory not in {"decisions", "source", "translation", "speech"}:
+            raise ValueError("factory must be source, translation or speech.")
         if not isinstance(self.action, StepAction):
             raise TypeError("action must be a StepAction.")
         if not isinstance(self.details, Mapping):
@@ -724,6 +723,50 @@ class GenerationController:
                 },
             )
 
+    def source_once(
+        self,
+        *,
+        commit_samples: int | None = None,
+        num_workers: int = 0,
+        decision_options: Mapping[str, object] | None = None,
+    ) -> FactoryStep:
+        """Advance source decisions and commit one bounded source increment."""
+
+        _non_negative_int("source num_workers", num_workers)
+        decisions = self.decisions_once(
+            num_workers=num_workers,
+            options=decision_options,
+        )
+        with self._factory_lock("source"):
+            self._cleanup_committed_work(S2STStage.SOURCE)
+            recovered = self._recover_catalog(S2STStage.SOURCE)
+            if recovered is not None:
+                return FactoryStep(
+                    factory="source",
+                    action=StepAction.RECOVERED,
+                    manifest=recovered,
+                    details={"decisions": dict(decisions.details)},
+                )
+            revision = self._latest_revision(S2STStage.SOURCE) + 1
+            committed = self._source(
+                revision,
+                num_workers=num_workers,
+                commit_samples=commit_samples,
+            )
+            if committed is None:
+                return FactoryStep(
+                    factory="source",
+                    action=StepAction.IDLE,
+                    waiting_for="source coverage",
+                    details={"decisions": dict(decisions.details)},
+                )
+            return FactoryStep(
+                factory="source",
+                action=StepAction.COMMITTED,
+                manifest=committed.manifest,
+                details={"decisions": dict(decisions.details)},
+            )
+
     def translation_once(
         self,
         backends: Sequence[TranslatorBackend],
@@ -742,34 +785,24 @@ class GenerationController:
             catalog = self.publisher.load()
             if catalog.sealed:
                 raise RuntimeError("S2ST final catalog is sealed; generation is stopped.")
-            self._cleanup_committed_work(S2STStage.SOURCE)
             self._cleanup_committed_work(S2STStage.TRANSLATION)
-            for stage in (S2STStage.SOURCE, S2STStage.TRANSLATION):
-                recovered = self._recover_catalog(stage)
-                if recovered is not None:
-                    return FactoryStep(
-                        factory="translation",
-                        action=StepAction.RECOVERED,
-                        manifest=recovered,
-                    )
+            recovered = self._recover_catalog(S2STStage.TRANSLATION)
+            if recovered is not None:
+                return FactoryStep(
+                    factory="translation",
+                    action=StepAction.RECOVERED,
+                    manifest=recovered,
+                )
             translated_revision = self._latest_revision(S2STStage.TRANSLATION)
             revision = translated_revision + 1
             source_revision = self._latest_revision(S2STStage.SOURCE)
-            source_snapshot = (
-                self._snapshot(S2STStage.SOURCE, revision)
-                if source_revision >= revision
-                else self._source(
-                    revision,
-                    num_workers=num_workers,
-                    commit_samples=commit_samples,
-                )
-            )
-            if source_snapshot is None:
+            if source_revision < revision:
                 return FactoryStep(
                     factory="translation",
-                    action=StepAction.IDLE,
-                    waiting_for="source growth",
+                    action=StepAction.WAITING,
+                    waiting_for="source coverage",
                 )
+            source_snapshot = self._snapshot(S2STStage.SOURCE, revision)
 
             started = time.monotonic()
             _event(
@@ -837,7 +870,7 @@ class GenerationController:
         values = _backends("tts", backends)
         _positive_int("TTS batch_size", batch_size)
         _non_negative_int("TTS num_workers", num_workers)
-        with self._factory_lock("tts"):
+        with self._factory_lock("speech"):
             catalog = self.publisher.load()
             if catalog.sealed:
                 raise RuntimeError("S2ST final catalog is sealed; generation is stopped.")
@@ -846,7 +879,7 @@ class GenerationController:
             recovered = self._recover_catalog(S2STStage.TTS)
             if recovered is not None:
                 return FactoryStep(
-                    factory="tts",
+                    factory="speech",
                     action=StepAction.RECOVERED,
                     manifest=recovered,
                 )
@@ -856,9 +889,9 @@ class GenerationController:
             translated_revision = self._latest_revision(S2STStage.TRANSLATION)
             if translated_revision < revision:
                 return FactoryStep(
-                    factory="tts",
+                    factory="speech",
                     action=StepAction.WAITING,
-                    waiting_for=f"translation@{revision}",
+                    waiting_for="translation coverage",
                 )
             parent = self._snapshot(S2STStage.TRANSLATION, revision)
 
@@ -924,7 +957,7 @@ class GenerationController:
                 total_samples=manifest.total_pairs,
             )
             return FactoryStep(
-                factory="tts",
+                factory="speech",
                 action=StepAction.COMMITTED,
                 manifest=manifest,
             )
@@ -941,17 +974,20 @@ class GenerationController:
         translation_runner: TranslationRunner | None = None,
         tts_runner: TTSRunner | None = None,
     ) -> FactoryStep:
-        """Execute one bounded factory step and publish at most one snapshot."""
+        """Execute one bounded source, translation, or speech producer step."""
 
-        if factory not in {"decisions", "translation", "tts"}:
-            raise ValueError("factory must be decisions, translation or tts.")
+        if factory not in {"source", "translation", "speech"}:
+            raise ValueError("factory must be source, translation or speech.")
         _positive_int("translation_batch_size", translation_batch_size)
         _positive_int("tts_batch_size", tts_batch_size)
         if commit_samples is not None:
             commit_samples = _positive_int("commit_samples", commit_samples)
         _non_negative_int("num_workers", num_workers)
-        if factory == "decisions":
-            return self.decisions_once(num_workers=num_workers)
+        if factory == "source":
+            return self.source_once(
+                commit_samples=commit_samples,
+                num_workers=num_workers,
+            )
         if factory == "translation":
             return self.translation_once(
                 cast(Sequence[TranslatorBackend], backends),

@@ -13,7 +13,6 @@ from zhuyin.datasets import s2st
 from zhuyin.datasets._s2st import (
     ReferenceAudio,
     S2STLayout,
-    S2STStage,
     SpeakerList,
 )
 
@@ -92,6 +91,50 @@ def test_default_wmt19_source_reads_committed_decision_prefix(
     ]
 
 
+def test_wmt19_source_can_select_model_v2_decision_prefix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def decisions(**kwargs: object) -> _DecisionPrefix:
+        calls.append(dict(kwargs))
+        return _DecisionPrefix(_Rows(2))
+
+    monkeypatch.setattr(s2st.wmt19, "decisions", decisions)
+    resource = s2st.source(
+        root=tmp_path,
+        languages={
+            "zh": [
+                {
+                    "name": "wmt19-zh-model-v2",
+                    "dataset": "wmt19.zh",
+                    "options": {"filter": "model_v2", "max_new_samples": 2048},
+                }
+            ],
+            "en": [
+                {
+                    "name": "wmt19-en-model-v2",
+                    "dataset": "wmt19.en",
+                    "options": {"filter": "model_v2", "max_new_samples": 2048},
+                }
+            ],
+        },
+    )
+
+    dataset = resource.config.languages[0].sources[0].dataset()
+
+    assert len(dataset) == 2
+    assert calls == [
+        {
+            "split": s2st.wmt19.DEFAULT_SPLIT,
+            "filter": s2st.wmt19.Filter.MODEL_V2.value,
+            "max_new_samples": 2048,
+            "revision": s2st.wmt19.DEFAULT_DATASET_REVISION,
+        }
+    ]
+
+
 def test_same_physical_source_can_be_declared_as_multiple_slots(tmp_path: Path) -> None:
     resource = s2st.source(
         root=tmp_path,
@@ -150,26 +193,33 @@ def test_missing_status_and_load_are_read_only(
     tmp_path: Path,
 ) -> None:
     resource = s2st.source(root=tmp_path)
-    status = resource.status()
+    status = resource.speech.status()
 
-    assert status.missing
     assert status.expected_samples == 0
-    assert status.published_samples == 0
+    assert status.completed_samples == 0
     assert status.pending_samples == 0
     assert status.sealed is False
-    with resource.load() as dataset:
+    dataset = resource.speech.load()
+    try:
         assert len(dataset) == 0
+    finally:
+        close = getattr(dataset, "close", None)
+        if callable(close):
+            close()
 
 
-def test_stage_load_and_status_select_independent_catalogs(tmp_path: Path) -> None:
+def test_views_load_and_report_independent_committed_prefixes(tmp_path: Path) -> None:
     resource = s2st.source(root=tmp_path)
 
-    assert resource.status().stage is S2STStage.TTS
-    assert resource.status(stage="source").stage is S2STStage.SOURCE
-    for stage in S2STStage:
-        assert resource.status(stage=stage).stage is stage
-        with resource.load(stage=stage) as dataset:
+    for view in (resource.source, resource.translation, resource.speech):
+        assert view.status().completed_samples == 0
+        dataset = view.load()
+        try:
             assert len(dataset) == 0
+        finally:
+            close = getattr(dataset, "close", None)
+            if callable(close):
+                close()
 
 
 def test_corrupt_catalog_fails_instead_of_falling_back_to_toy(
@@ -180,18 +230,18 @@ def test_corrupt_catalog_fails_instead_of_falling_back_to_toy(
     resource = s2st.source(root=tmp_path)
 
     with pytest.raises(ValueError):
-        resource.status()
+        resource.speech.status()
     with pytest.raises(ValueError):
-        resource.load()
+        resource.speech.load()
 
 
-def test_generate_exposes_only_decision_translation_and_tts_factories(tmp_path: Path) -> None:
+def test_generate_exposes_only_source_translation_and_speech_factories(tmp_path: Path) -> None:
     resource = s2st.source(root=tmp_path)
 
     generation = resource.generate()
 
     assert generation.lineage_id == resource.lineage_id
-    assert tuple(generation.factories) == ("decisions", "translation", "tts")
+    assert tuple(generation.factories) == ("source", "translation", "speech")
     for name, factory in generation.factories.items():
         assert factory.command[-1] == name
         assert factory.environment["S2ST_FACTORY"] == name
@@ -212,7 +262,7 @@ def test_generate_keeps_factory_placement_options_and_profiles_independent(
     resource = s2st.source(root=tmp_path)
 
     generation = resource.generate(
-        decisions=s2st.FactorySpec(
+        source=s2st.FactorySpec(
             options={"batch_size": 4096, "device": "cpu"},
             num_workers=3,
         ),
@@ -221,45 +271,89 @@ def test_generate_keeps_factory_placement_options_and_profiles_independent(
             options={"batch_size": 16},
             num_workers=2,
         ),
-        tts=s2st.FactorySpec(
+        speech=s2st.FactorySpec(
             devices=("2", "3"),
             options={"max_new_tokens": 96, "temperature": 0.7},
             num_workers=4,
         ),
     )
 
-    decisions = generation.factories["decisions"]
+    source = generation.factories["source"]
     translation = generation.factories["translation"]
-    tts = generation.factories["tts"]
-    assert decisions.spec.devices == ()
+    speech = generation.factories["speech"]
+    assert source.spec.devices == ()
     assert translation.spec.devices == ("0", "1")
-    assert tts.spec.devices == ("2", "3")
-    assert "CUDA_VISIBLE_DEVICES" not in decisions.environment
+    assert speech.spec.devices == ("2", "3")
+    assert "CUDA_VISIBLE_DEVICES" not in source.environment
     assert translation.environment["CUDA_VISIBLE_DEVICES"] == "0,1"
-    assert tts.environment["CUDA_VISIBLE_DEVICES"] == "2,3"
-    assert decisions.environment["S2ST_NUM_WORKERS"] == "3"
+    assert speech.environment["CUDA_VISIBLE_DEVICES"] == "2,3"
+    assert source.environment["S2ST_NUM_WORKERS"] == "3"
     assert translation.environment["S2ST_NUM_WORKERS"] == "2"
-    assert tts.environment["S2ST_NUM_WORKERS"] == "4"
-    assert json.loads(decisions.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
+    assert speech.environment["S2ST_NUM_WORKERS"] == "4"
+    assert json.loads(source.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
         "batch_size": 4096,
         "device": "cpu",
     }
     assert json.loads(translation.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
         "batch_size": 16
     }
-    assert json.loads(tts.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
+    assert json.loads(speech.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
         "max_new_tokens": 96,
         "temperature": 0.7,
     }
-    assert decisions.environment["S2ST_PROFILE_PATH"] == str(
-        tmp_path / "profiles" / "decisions.jsonl"
+    assert source.environment["S2ST_PROFILE_PATH"] == str(
+        tmp_path / "profiles" / "source.jsonl"
     )
     assert translation.environment["S2ST_PROFILE_PATH"] == str(
         tmp_path / "profiles" / "translation.jsonl"
     )
-    assert tts.environment["S2ST_PROFILE_PATH"] == str(
-        tmp_path / "profiles" / "tts.jsonl"
+    assert speech.environment["S2ST_PROFILE_PATH"] == str(
+        tmp_path / "profiles" / "speech.jsonl"
     )
+
+
+def test_view_factory_selects_only_its_own_execution_spec(tmp_path: Path) -> None:
+    resource = s2st.source(root=tmp_path)
+    spec = s2st.FactorySpec(devices=("4",), options={"batch_size": 32}, num_workers=3)
+
+    factory = resource.translation.factory(spec)
+
+    assert factory.command[-1] == "translation"
+    assert factory.spec is spec
+    assert factory.environment["CUDA_VISIBLE_DEVICES"] == "4"
+    assert factory.environment["S2ST_NUM_WORKERS"] == "3"
+
+
+def test_view_produce_runs_one_factory_and_returns_its_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resource = s2st.source(root=tmp_path)
+    calls: list[tuple[tuple[str, ...], bool, str]] = []
+
+    def run(
+        command: tuple[str, ...],
+        *,
+        check: bool,
+        env: dict[str, str],
+    ) -> None:
+        calls.append((command, check, env["S2ST_FACTORY"]))
+
+    monkeypatch.setattr(s2st.subprocess, "run", run)
+
+    status = resource.speech.produce(
+        s2st.FactorySpec(devices=("2",), options={"batch_size": 64})
+    )
+
+    assert calls == [
+        (
+            (str(s2st._workspace_root() / "jobs/s2st/producer.sh"), "speech"),
+            True,
+            "speech",
+        )
+    ]
+    assert status.completed_samples == 0
+    assert status.expected_samples == 0
 
 
 def test_factory_spec_rejects_invalid_placement_or_options() -> None:
