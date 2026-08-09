@@ -1060,6 +1060,7 @@ class GenerationController:
         frozen_sources = _FrozenSources(work)
         inputs: dict[SourceKey, Sample] = {}
         unfrozen_old: set[tuple[str, int]] = set()
+        unfrozen_new: list[SourceKey] = []
         for key in source_keys:
             sample = frozen_sources.load(key.slot, key.row)
             if sample is not None:
@@ -1068,7 +1069,10 @@ class GenerationController:
             if key not in new_keys:
                 unfrozen_old.add((key.slot, key.row))
                 continue
-            value = self.config.dataset.source(key)
+            unfrozen_new.append(key)
+
+        for value in self.config.dataset.sources(unfrozen_new):
+            key = value.key
             prepared_items: dict[Reference, Item] = {
                 (Role.SOURCE, Modality.TEXT): value.text,
             }

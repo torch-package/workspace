@@ -512,6 +512,35 @@ def test_translation_commit_samples_exposes_incremental_prefix(
     assert controller.publishers[S2STStage.TRANSLATION].load().sample_count == 2
 
 
+def test_source_freeze_opens_each_slot_once_for_all_new_rows(
+    tmp_path: Path,
+) -> None:
+    calls = {Lang.EN: 0, Lang.ZH: 0}
+
+    def rows(language: Lang) -> MapStyleABC:
+        calls[language] += 1
+        return _SourceRows(language, 4)
+
+    config = _config(
+        tmp_path,
+        (
+            _language(Lang.EN, "en", lambda: rows(Lang.EN)),
+            _language(Lang.ZH, "zh", lambda: rows(Lang.ZH)),
+        ),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=4,
+    )
+
+    step = GenerationController(config).translation_once(
+        (FakeTranslator(),),
+        batch_size=4,
+        commit_samples=4,
+    )
+
+    assert step.action is StepAction.COMMITTED
+    assert calls == {Lang.EN: 2, Lang.ZH: 2}
+
+
 def test_translation_resume_only_recomputes_incomplete_rows(tmp_path: Path) -> None:
     config = _config(
         tmp_path,

@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import auto
 from typing import Literal, Union, cast
@@ -328,23 +328,51 @@ class S2STConfig:
         raise KeyError(f"unknown S2ST source slot: {name!r}.")
 
     def source(self, key: SourceKey) -> SourceInput:
-        if not isinstance(key, SourceKey):
-            raise TypeError("key must be a SourceKey.")
-        language, slot = self.slot(key.slot)
-        dataset = _dataset(slot)
-        try:
-            if key.row >= len(dataset):
-                raise IndexError(
-                    f"S2ST source row {key.row} is outside slot {slot.name!r}."
+        return self.sources((key,))[0]
+
+    def sources(self, keys: Sequence[SourceKey]) -> tuple[SourceInput, ...]:
+        """Resolve source rows while opening each physical slot at most once."""
+
+        slots = {
+            source.name: (language.language, source)
+            for language in self.languages
+            for source in language.sources
+        }
+        grouped: dict[str, list[tuple[int, SourceKey]]] = {}
+        for position, key in enumerate(keys):
+            if not isinstance(key, SourceKey):
+                raise TypeError("keys must contain SourceKey values.")
+            if key.slot not in slots:
+                raise KeyError(f"unknown S2ST source slot: {key.slot!r}.")
+            grouped.setdefault(key.slot, []).append((position, key))
+
+        resolved: list[SourceInput | None] = [None] * len(keys)
+        for slot_name, positions in grouped.items():
+            language, slot = slots[slot_name]
+            dataset = _dataset(slot)
+            try:
+                sample_count = len(dataset)
+                indexes = tuple(key.row for _position, key in positions)
+                for row in indexes:
+                    if row >= sample_count:
+                        raise IndexError(
+                            f"S2ST source row {row} is outside slot {slot.name!r}."
+                        )
+                getitems = getattr(dataset, "__getitems__", None)
+                samples = (
+                    cast(Sequence[Sample], getitems(indexes))
+                    if callable(getitems)
+                    else [dataset[index] for index in indexes]
                 )
-            sample = dataset[key.row]
-        finally:
-            _close_dataset(dataset)
-        if not isinstance(sample, Mapping):
-            raise TypeError("S2ST source datasets must return canonical Sample mappings.")
-        text = _text(sample, slot.text, language)
-        audio = None if slot.audio is None else _audio(sample, slot.audio)
-        return SourceInput(key=key, language=language, text=text, audio=audio)
+                if len(samples) != len(positions):
+                    raise ValueError("S2ST source dataset returned the wrong batch size.")
+                for (position, key), sample in zip(positions, samples, strict=True):
+                    resolved[position] = _source_input(key, language, slot, sample)
+            finally:
+                _close_dataset(dataset)
+        if any(value is None for value in resolved):
+            raise AssertionError("S2ST source resolution left an incomplete result.")
+        return tuple(cast(SourceInput, value) for value in resolved)
 
 
 @dataclass(frozen=True, order=True)
@@ -736,6 +764,19 @@ def _dataset(slot: SourceSlot) -> MapStyleABC:
             f"S2ST source slot {slot.name!r} factory must return MapStyleABC."
         )
     return dataset
+
+
+def _source_input(
+    key: SourceKey,
+    language: Lang,
+    slot: SourceSlot,
+    sample: Sample,
+) -> SourceInput:
+    if not isinstance(sample, Mapping):
+        raise TypeError("S2ST source datasets must return canonical Sample mappings.")
+    text = _text(sample, slot.text, language)
+    audio = None if slot.audio is None else _audio(sample, slot.audio)
+    return SourceInput(key=key, language=language, text=text, audio=audio)
 
 
 def _close_dataset(dataset: MapStyleABC) -> None:
