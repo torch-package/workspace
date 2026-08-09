@@ -5,13 +5,13 @@ JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 if [[ $# -lt 1 ]]; then
-  echo "usage: jobs/s2st/producer.sh {source|translation|speech} [producer options...]" >&2
+  echo "usage: jobs/s2st/producer.sh {source|translation|translation_filter|speech|speech_filter} [producer options...]" >&2
   exit 2
 fi
 
 factory="$1"
 shift
-if [[ "$factory" != "source" && "$factory" != "translation" && "$factory" != "speech" ]]; then
+if [[ "$factory" != "source" && "$factory" != "translation" && "$factory" != "translation_filter" && "$factory" != "speech" && "$factory" != "speech_filter" ]]; then
   echo "unknown S2ST factory: $factory" >&2
   exit 2
 fi
@@ -21,6 +21,10 @@ if [[ "$factory" == "source" ]]; then
   factory_python="${S2ST_SOURCE_PYTHON:-$WORKSPACE_PYTHON}"
 elif [[ "$factory" == "translation" ]]; then
   factory_python="${S2ST_TRANSLATION_PYTHON:-$WORKSPACE_PYTHON}"
+elif [[ "$factory" == "translation_filter" ]]; then
+  factory_python="${S2ST_TRANSLATION_FILTER_PYTHON:-$WORKSPACE_PYTHON}"
+elif [[ "$factory" == "speech_filter" ]]; then
+  factory_python="${S2ST_SPEECH_FILTER_PYTHON:-$WORKSPACE_PYTHON}"
 else
   factory_python="${S2ST_TTS_PYTHON:-$WORKSPACE_PYTHON}"
 fi

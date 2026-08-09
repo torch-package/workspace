@@ -206,14 +206,22 @@ resource.source.load()
 resource.translation.load()
 resource.speech.load()
 
+resource.translation.candidates()
+resource.translation.quality.decisions()
+resource.speech.candidates()
+resource.speech.quality.decisions()
+
 resource.source.produce()
 resource.translation.produce()
+resource.translation.quality.produce()
 resource.speech.produce()
+resource.speech.quality.produce()
 ```
 
-三个视图分别打开调用时的 fixed committed prefix，并拥有独立 factory、device、options、
-`num_workers` 和性能记录。resource 本身不承担分阶段加载，也不公开物理 commit 分段或后台刷新；
-translation 只消费 source coverage，speech 只消费 translation coverage，不隐式推进上游。
+三个逻辑视图分别打开调用时的 fixed committed prefix；translation 与 speech 各自还有独立的
+生成后 quality factory。物理 candidate transform 保持一对一，公开 `load()` 在边界应用 committed
+quality selection。resource 本身不公开物理 commit 分段或后台刷新；每个 factory 拥有独立
+device、options、`num_workers` 和性能记录，不隐式推进上游。
 完整契约见 [`docs/datasets/s2st.md`](datasets/s2st.md)。
 
 Qwen TTS speaker-grid loader 读取已经按 flat cell 展开的物理 store，

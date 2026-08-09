@@ -218,6 +218,23 @@ of host-local filesystem device/inode metadata and validates legacy catalogs
 with their content digests, so snapshots published on one Fudan host can be
 read on another.
 
+The complete production order is `source -> translation -> translation_filter
+-> speech -> speech_filter`. The two generated-stage filters are separate jobs:
+
+- `translation_filter` uses canonical language metadata with the lightweight
+  AnyDataset translation rules and may run on CPU.
+- `speech_filter` uses Whisper large-v3 plus pinned
+  `tarepan/SpeechMOS:v1.2.0` UTMOS22 on an explicitly visible GPU. Torch Hub
+  model code is enabled only for this pinned repository identity. Run it with
+  `S2ST_SPEECH_FILTER_PYTHON` set to the shared `py312-cu129` runtime; its
+  openai-whisper and Torch caches stay under that shared runtime family.
+
+Both filters publish metrics-backed decision windows. They do not rewrite the
+translation or waveform stores: `translation.load()` selects translation
+`accept`, while `speech.load()` intersects translation and speech `accept` by
+the stable S2ST pair id. Inspect `review` and `reject` from the same filter
+generation rather than rerunning either model.
+
 The end-to-end three-GPU probe at `725790e` assigned 128 source families to
 each process. Every process used one source batch and one target batch, with no
 OOM. Worker generation took 73-75 seconds for 384 pairs in aggregate

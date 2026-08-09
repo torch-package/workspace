@@ -30,6 +30,7 @@ from typing import Any, cast
 
 from anydataset import Lang
 from anydataset.dataset import MapStyleABC
+from anydataset.filter import DecisionStatus, DecisionView
 from anydataset.store import MaterializationStatus
 from anydataset.types import Modality, Reference, Role, Sample, Schema
 
@@ -52,6 +53,8 @@ from ._s2st import (
 from ._s2st import (
     status as s2st_status,
 )
+from ._s2st.quality import decisions as s2st_quality_decisions
+from ._s2st.quality import load_selected as load_quality_selected
 from .wmt19 import wmt19
 
 DATASET_NAME = "s2st"
@@ -286,9 +289,17 @@ class Generation:
 
     def __post_init__(self) -> None:
         _name("generation lineage_id", self.lineage_id)
-        if set(self.factories) != {"source", "translation", "speech"}:
+        expected = {
+            "source",
+            "translation",
+            "translation_filter",
+            "speech",
+            "speech_filter",
+        }
+        if set(self.factories) != expected:
             raise ValueError(
-                "S2ST generation factories must be source, translation and speech."
+                "S2ST generation factories must be source, translation, "
+                "translation_filter, speech and speech_filter."
             )
         if any(not isinstance(value, Factory) for value in self.factories.values()):
             raise TypeError("generation factories must contain Factory values.")
@@ -376,19 +387,94 @@ class SourceView(_MaterializedView):
 
 
 @dataclass(frozen=True)
+class QualityGate:
+    """Committed decisions over one generated candidate stage."""
+
+    resource: Source
+    stage: S2STStage
+    factory_name: str
+
+    def decisions(self) -> DecisionView:
+        return s2st_quality_decisions(
+            self.resource.root,
+            self.resource.lineage_id,
+            self.stage,
+        )
+
+    def load(self) -> MapStyleABC:
+        """Open accepted rows, intersected with upstream generated gates."""
+
+        try:
+            return load_quality_selected(
+                self.resource.root,
+                self.resource.lineage_id,
+                self.stage,
+                self.resource.view,
+            )
+        except FileNotFoundError:
+            return _EmptyPrefix()
+
+    def status(self) -> DecisionStatus:
+        return self.decisions().status()
+
+    def factory(self, spec: FactorySpec | None = None) -> Factory:
+        selected = self._default_spec() if spec is None else spec
+        return self.resource.generate(**{self.factory_name: selected}).factories[
+            self.factory_name
+        ]
+
+    def produce(self, spec: FactorySpec | None = None) -> DecisionStatus:
+        factory = self.factory(spec)
+        subprocess.run(
+            factory.command,
+            check=True,
+            env={**os.environ, **factory.environment},
+        )
+        return self.status()
+
+    def _default_spec(self) -> FactorySpec:
+        batch_size = 1024 if self.stage is S2STStage.TRANSLATION else 1
+        return FactorySpec(options={"batch_size": batch_size})
+
+
+@dataclass(frozen=True)
 class TranslationView(_MaterializedView):
-    """Translated-text view derived one-to-one from committed source rows."""
+    """Quality-selected translations over one-to-one generated candidates."""
 
     def __init__(self, resource: Source) -> None:
         super().__init__(resource, S2STStage.TRANSLATION, "translation")
 
+    @property
+    def quality(self) -> QualityGate:
+        return QualityGate(self.resource, self.stage, "translation_filter")
+
+    def candidates(self) -> MapStyleABC:
+        """Open every committed translation before quality selection."""
+
+        return super().load()
+
+    def load(self) -> MapStyleABC:
+        return self.quality.load()
+
 
 @dataclass(frozen=True)
 class SpeechView(_MaterializedView):
-    """Waveform view derived one-to-one from committed translations."""
+    """Quality-selected waveforms over one-to-one generated candidates."""
 
     def __init__(self, resource: Source) -> None:
         super().__init__(resource, S2STStage.TTS, "speech")
+
+    @property
+    def quality(self) -> QualityGate:
+        return QualityGate(self.resource, self.stage, "speech_filter")
+
+    def candidates(self) -> MapStyleABC:
+        """Open every committed speech pair before quality selection."""
+
+        return super().load()
+
+    def load(self) -> MapStyleABC:
+        return self.quality.load()
 
 
 @dataclass(frozen=True)
@@ -429,9 +515,11 @@ class Source:
         *,
         source: FactorySpec | None = None,
         translation: FactorySpec | None = None,
+        translation_filter: FactorySpec | None = None,
         speech: FactorySpec | None = None,
+        speech_filter: FactorySpec | None = None,
     ) -> Generation:
-        """Describe independently configured source, translation and speech producers.
+        """Describe independently configured generation and quality producers.
 
         Device identifiers are intentionally opaque to workspace. They are
         copied into each factory's launch environment and interpreted by the
@@ -455,7 +543,17 @@ class Source:
                 if translation is None
                 else translation
             ),
+            "translation_filter": (
+                FactorySpec(options={"batch_size": 1024})
+                if translation_filter is None
+                else translation_filter
+            ),
             "speech": FactorySpec() if speech is None else speech,
+            "speech_filter": (
+                FactorySpec(options={"batch_size": 1})
+                if speech_filter is None
+                else speech_filter
+            ),
         }
         factories = {
             name: _factory(
@@ -464,7 +562,13 @@ class Source:
                 spec=specs[name],
                 profile_root=self.root / "profiles",
             )
-            for name in ("source", "translation", "speech")
+            for name in (
+                "source",
+                "translation",
+                "translation_filter",
+                "speech",
+                "speech_filter",
+            )
         }
         return Generation(
             lineage_id=self.lineage_id,

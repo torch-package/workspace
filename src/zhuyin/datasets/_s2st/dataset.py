@@ -19,7 +19,6 @@ from typing import Any, cast
 from anydataset.dataset import (
     AnyDataset,
     MapStyleABC,
-    SampleIdentity,
     SnapshotCatalogDataset,
     SnapshotSegment,
 )
@@ -89,9 +88,10 @@ class S2STDataset(MapStyleABC):
             stage=self.stage,
             missing_ok=True,
         )
-        base, indices, segments = _open_view(self.root, catalog, view)
+        base, records, indices, segments = _open_view(self.root, catalog, view)
         self._catalog = catalog
         self._base = base
+        self._records = records
         self._indices = indices
         self._snapshot_segments = segments
         self._universe_id = _view_lineage_id(self.lineage_id, self.stage, view)
@@ -126,7 +126,7 @@ class S2STDataset(MapStyleABC):
 
     def sample_id(self, index: int) -> str:
         position = _position(index, len(self))
-        return self._base.sample_id(self._indices[position])
+        return self._records[self._indices[position]].pair_id
 
     def global_index(self, index: int) -> int:
         position = _position(index, len(self))
@@ -234,12 +234,16 @@ class _SnapshotViewDataset(MapStyleABC):
         self,
         dataset: MapStyleABC,
         indexes: Sequence[int],
+        sample_ids: Sequence[str],
         view: S2STView,
         *,
         universe_id: str,
     ) -> None:
         self._dataset = dataset
         self._indexes = tuple(indexes)
+        self._sample_ids = tuple(sample_ids)
+        if len(self._sample_ids) != len(self._indexes):
+            raise ValueError("S2ST snapshot sample ids must match selected indexes.")
         self._view = view
         self._universe_id = universe_id
 
@@ -267,8 +271,7 @@ class _SnapshotViewDataset(MapStyleABC):
         return [project_sample(sample, self._view) for sample in samples]
 
     def sample_id(self, index: int) -> str:
-        identity = cast(SampleIdentity, self._dataset)
-        return identity.sample_id(self._source_index(index))
+        return self._sample_ids[_position(index, len(self))]
 
     def global_index(self, index: int) -> int:
         return _position(index, len(self))
@@ -321,7 +324,12 @@ def _open_view(
     root: Path,
     catalog: FinalCatalog,
     view: S2STView,
-) -> tuple[SnapshotCatalogDataset, tuple[int, ...], tuple[SnapshotSegment, ...]]:
+) -> tuple[
+    SnapshotCatalogDataset,
+    tuple[PairIndexRecord, ...],
+    tuple[int, ...],
+    tuple[SnapshotSegment, ...],
+]:
     base, records = _open_catalog(root, catalog)
     try:
         indices, segments = _select_catalog(
@@ -335,7 +343,7 @@ def _open_view(
     except BaseException:
         base.close()
         raise
-    return base, indices, segments
+    return base, records, indices, segments
 
 
 def _select_catalog(
@@ -355,6 +363,7 @@ def _select_catalog(
     logical_start = 0
     for segment in catalog_dataset.snapshot_segments:
         local_indexes: list[int] = []
+        sample_ids: list[str] = []
         for local_index, record in enumerate(records[segment.start : segment.stop]):
             if not _matches(record, view):
                 continue
@@ -365,11 +374,13 @@ def _select_catalog(
                 seen_sources.add(source)
             selected.append(segment.start + local_index)
             local_indexes.append(local_index)
+            sample_ids.append(record.pair_id)
         if not local_indexes:
             continue
         dataset = _SnapshotViewDataset(
             segment.dataset,
             local_indexes,
+            sample_ids,
             view,
             universe_id=_snapshot_view_id(
                 lineage_id,

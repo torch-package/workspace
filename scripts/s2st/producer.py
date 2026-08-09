@@ -426,10 +426,11 @@ def run(
         else config_from_environment(environment)
     )
     controller = GenerationController(config)
-    controller.require_open()
+    if factory in {"source", "translation", "speech"}:
+        controller.require_open()
     physical_devices = (
         _optional_visible_devices(environment)
-        if factory == "source"
+        if factory in {"source", "translation_filter"}
         else visible_devices(environment)
     )
     devices = tuple(f"cuda:{index}" for index in range(len(physical_devices)))
@@ -443,15 +444,23 @@ def run(
     close_error: BaseException | None = None
     pool: _BackendPool | None = None
     try:
-        if factory == "source":
+        if factory in {"source", "translation_filter", "speech_filter"}:
             step_started = time.monotonic()
             decision_options = dict(options)
             decision_options["batch_size"] = resolved_batch_size
-            step = controller.source_once(
-                commit_samples=commit_samples,
-                num_workers=num_workers,
-                decision_options=decision_options,
-            )
+            if factory == "source":
+                step = controller.source_once(
+                    commit_samples=commit_samples,
+                    num_workers=num_workers,
+                    decision_options=decision_options,
+                )
+            else:
+                step = controller.produce(
+                    factory,
+                    (),
+                    num_workers=num_workers,
+                    quality_options=decision_options,
+                )
         else:
             load_started = time.monotonic()
             pool = _BackendPool(
@@ -523,7 +532,16 @@ def run(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("factory", choices=("source", "translation", "speech"))
+    parser.add_argument(
+        "factory",
+        choices=(
+            "source",
+            "translation",
+            "translation_filter",
+            "speech",
+            "speech_filter",
+        ),
+    )
     parser.add_argument(
         "--batch-size",
         type=int,
@@ -563,7 +581,7 @@ def _batch_size(
     options: Mapping[str, object],
     override: int | None,
 ) -> int:
-    if factory == "source":
+    if factory in {"source", "translation_filter", "speech_filter"}:
         unknown = set(options) - {
             "batch_size",
             "commit_samples",
@@ -578,10 +596,11 @@ def _batch_size(
         }
         if unknown:
             names = ", ".join(sorted(unknown))
-            raise ValueError(f"unsupported decision factory options: {names}.")
-        value = options.get("batch_size", 1024) if override is None else override
+            raise ValueError(f"unsupported {factory} factory options: {names}.")
+        default = 1 if factory == "speech_filter" else 1024
+        value = options.get("batch_size", default) if override is None else override
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ValueError("decision batch_size must be a positive integer.")
+            raise ValueError(f"{factory} batch_size must be a positive integer.")
         return value
     if factory == "speech":
         value = options.get("batch_size", _DEFAULT_TTS_BATCH_SIZE)

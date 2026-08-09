@@ -235,13 +235,21 @@ def test_corrupt_catalog_fails_instead_of_falling_back_to_toy(
         resource.speech.load()
 
 
-def test_generate_exposes_only_source_translation_and_speech_factories(tmp_path: Path) -> None:
+def test_generate_exposes_generation_and_quality_factories_in_pipeline_order(
+    tmp_path: Path,
+) -> None:
     resource = s2st.source(root=tmp_path)
 
     generation = resource.generate()
 
     assert generation.lineage_id == resource.lineage_id
-    assert tuple(generation.factories) == ("source", "translation", "speech")
+    assert tuple(generation.factories) == (
+        "source",
+        "translation",
+        "translation_filter",
+        "speech",
+        "speech_filter",
+    )
     for name, factory in generation.factories.items():
         assert factory.command[-1] == name
         assert factory.environment["S2ST_FACTORY"] == name
@@ -271,25 +279,42 @@ def test_generate_keeps_factory_placement_options_and_profiles_independent(
             options={"batch_size": 16},
             num_workers=2,
         ),
+        translation_filter=s2st.FactorySpec(
+            options={"batch_size": 1024},
+            num_workers=1,
+        ),
         speech=s2st.FactorySpec(
             devices=("2", "3"),
             options={"max_new_tokens": 96, "temperature": 0.7},
             num_workers=4,
         ),
+        speech_filter=s2st.FactorySpec(
+            devices=("4",),
+            options={"batch_size": 1},
+            num_workers=0,
+        ),
     )
 
     source = generation.factories["source"]
     translation = generation.factories["translation"]
+    translation_filter = generation.factories["translation_filter"]
     speech = generation.factories["speech"]
+    speech_filter = generation.factories["speech_filter"]
     assert source.spec.devices == ()
     assert translation.spec.devices == ("0", "1")
+    assert translation_filter.spec.devices == ()
     assert speech.spec.devices == ("2", "3")
+    assert speech_filter.spec.devices == ("4",)
     assert "CUDA_VISIBLE_DEVICES" not in source.environment
     assert translation.environment["CUDA_VISIBLE_DEVICES"] == "0,1"
+    assert "CUDA_VISIBLE_DEVICES" not in translation_filter.environment
     assert speech.environment["CUDA_VISIBLE_DEVICES"] == "2,3"
+    assert speech_filter.environment["CUDA_VISIBLE_DEVICES"] == "4"
     assert source.environment["S2ST_NUM_WORKERS"] == "3"
     assert translation.environment["S2ST_NUM_WORKERS"] == "2"
+    assert translation_filter.environment["S2ST_NUM_WORKERS"] == "1"
     assert speech.environment["S2ST_NUM_WORKERS"] == "4"
+    assert speech_filter.environment["S2ST_NUM_WORKERS"] == "0"
     assert json.loads(source.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
         "batch_size": 4096,
         "device": "cpu",
@@ -297,9 +322,15 @@ def test_generate_keeps_factory_placement_options_and_profiles_independent(
     assert json.loads(translation.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
         "batch_size": 16
     }
+    assert json.loads(
+        translation_filter.environment["S2ST_FACTORY_OPTIONS_JSON"]
+    ) == {"batch_size": 1024}
     assert json.loads(speech.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
         "max_new_tokens": 96,
         "temperature": 0.7,
+    }
+    assert json.loads(speech_filter.environment["S2ST_FACTORY_OPTIONS_JSON"]) == {
+        "batch_size": 1
     }
     assert source.environment["S2ST_PROFILE_PATH"] == str(
         tmp_path / "profiles" / "source.jsonl"
@@ -307,9 +338,29 @@ def test_generate_keeps_factory_placement_options_and_profiles_independent(
     assert translation.environment["S2ST_PROFILE_PATH"] == str(
         tmp_path / "profiles" / "translation.jsonl"
     )
+    assert translation_filter.environment["S2ST_PROFILE_PATH"] == str(
+        tmp_path / "profiles" / "translation_filter.jsonl"
+    )
     assert speech.environment["S2ST_PROFILE_PATH"] == str(
         tmp_path / "profiles" / "speech.jsonl"
     )
+    assert speech_filter.environment["S2ST_PROFILE_PATH"] == str(
+        tmp_path / "profiles" / "speech_filter.jsonl"
+    )
+
+
+def test_generated_quality_gates_bind_metrics_and_accept_selection(tmp_path: Path) -> None:
+    resource = s2st.source(root=tmp_path)
+
+    translation = resource.translation.quality.decisions()
+    speech = resource.speech.quality.decisions()
+
+    assert translation.rule.name == "s2st_translation_quality_v1"
+    assert speech.rule.name == "s2st_speech_quality_whisper_large_v3_utmos22_v1"
+    assert translation.labels == ("accept",)
+    assert speech.labels == ("accept",)
+    assert translation.metrics is True
+    assert speech.metrics is True
 
 
 def test_view_factory_selects_only_its_own_execution_spec(tmp_path: Path) -> None:

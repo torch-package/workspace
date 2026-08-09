@@ -1,7 +1,8 @@
 # Synthetic S2ST
 
 `zhuyin.datasets.s2st` 提供持续增长的多源 speech-to-speech 数据集。一个 resource 固定
-translator、TTS、voice mode 和 source 声明，并暴露三个相互独立的一进一出视图：
+translator、TTS、voice mode 和 source 声明，并暴露 source、translation 和 speech 三个
+逻辑视图以及两个生成后质量门：
 
 ```python
 from zhuyin.datasets.s2st import FactorySpec, source
@@ -21,22 +22,36 @@ resource = source(
 source_data = resource.source.load()
 translated = resource.translation.load()
 speech = resource.speech.load()
+
+translation_candidates = resource.translation.candidates()
+translation_decisions = resource.translation.quality.decisions()
+speech_candidates = resource.speech.candidates()
+speech_decisions = resource.speech.quality.decisions()
 ```
 
 `resource.source`、`resource.translation` 和 `resource.speech` 都提供 `load()`、
-`status()`、`produce()` 和 `factory()`。resource 本身不提供带 stage 参数的加载入口。
+`status()`、`produce()` 和 `factory()`。translation 和 speech 还提供 `candidates()` 与
+`quality`；前者读取完整一对一 materialization，后者暴露 decision `load/status/produce/factory`
+和底层 `DecisionView`。resource 本身不提供带 stage 参数的加载入口。
 
 ## Views and committed prefixes
 
-三个视图按下面的依赖顺序推进，但可以分别放到不同设备或进程执行：
+完整链路按下面的依赖顺序推进，但可以分别放到不同设备或进程执行：
 
 ```text
-source -> translation -> speech
+source -> translation -> translation_filter -> speech -> speech_filter
 ```
 
 - `source` 从已完成 decision 的声明 source 中冻结输入文本和 family 元数据。
-- `translation` 为每个 committed source sample 增加 target text。
-- `speech` 为每个 committed translation sample 增加 source/target waveform。
+- `translation` 为每个 committed source sample 增加 target text；`translation_filter` 使用
+  canonical source/target language metadata 选择对应 `TranslationQualityProfile`。
+- `speech` 为每个 committed translation sample 增加 source/target waveform；`speech_filter`
+  使用固定 Whisper large-v3 与 UTMOS22 规则记录 ASR、MOS、时长、振幅和 flags。
+
+两个 transform 始终覆盖完整 candidate universe；filter selection 不裁剪物理 transform，也不改变
+provider identity。`translation.load()` 返回 translation `accept`，`speech.load()` 返回
+translation 与 speech 两道 `accept` 的稳定 `pair_id` 交集。`review` / `reject` 及 reason/metrics
+仍保留在同一 decision generation 中供审计，不会因为训练只选 `accept` 而消失。
 
 每次 `load()` 只读打开调用时可见的 fixed committed prefix。已打开的数据集长度和 index
 集合保持不变；调用方在 epoch 或显式工作流边界重新 `load()` 才能看到后续 commit。没有可见
@@ -53,7 +68,7 @@ prefix，不选择物理分段，也不需要 compact 或手动归并。损坏�
 
 ## Production
 
-每个视图的 `produce()` 只执行一次有界 producer invocation；持续补产由 scheduler 显式重复
+每个 generation 或 quality `produce()` 只执行一次有界 producer invocation；持续补产由 scheduler 显式重复
 调用，不存在 live loop：
 
 ```python
@@ -63,6 +78,9 @@ resource.source.produce(
 resource.translation.produce(
     FactorySpec(devices=("0",), options={"batch_size": 256}, num_workers=0)
 )
+resource.translation.quality.produce(
+    FactorySpec(options={"batch_size": 1024, "device": "cpu"})
+)
 resource.speech.produce(
     FactorySpec(
         devices=("1", "2", "3"),
@@ -70,22 +88,25 @@ resource.speech.produce(
         num_workers=2,
     )
 )
+resource.speech.quality.produce(
+    FactorySpec(devices=("4",), options={"batch_size": 1})
+)
 ```
 
 `factory(spec)` 返回同一次调用的 location-neutral command 和 environment，供外部 scheduler
-提交。等价的完整 descriptor 可通过 `resource.generate(source=..., translation=..., speech=...)`
-获得；公开 factory 名固定为 `source`、`translation` 和 `speech`。
+提交。等价的完整 descriptor 可通过 `resource.generate(...)` 获得；公开 factory 名按依赖顺序固定为
+`source`、`translation`、`translation_filter`、`speech` 和 `speech_filter`。
 
-三个 factory 的 devices、options、`num_workers` 和 profile 文件互相独立。source 可以只用 CPU；
-translation 和 speech 会为每个 visible device 建立一个 model replica，并把 committed upstream
-sample 分区给各 replica。`num_workers` 只控制该 factory 读取已经物理成型数据的 DataLoader，
-不在 translation 与 speech 之间共享。
+五个 factory 的 devices、options、`num_workers` 和 profile 文件互相独立。source 和
+translation_filter 可以只用 CPU；translation、speech 和 speech_filter 使用各自显式声明的
+visible devices。`num_workers` 只控制当前 factory 读取已经物理成型数据的 DataLoader，不跨
+factory 共享。
 
 translation 支持 `batch_size`；speech 支持 `batch_size`、`max_new_tokens`、`temperature`、
-`top_p`、`seed` 和 backend `extra`。source options 传给 decision materialization，并可用
-`commit_samples` 限制一次 source 增量。无效或不支持的选项在模型加载前失败。
+`top_p`、`seed` 和 backend `extra`。三个 filter factory 接受 AnyDataset decision execution
+options；source 还可用 `commit_samples` 限制一次 source 增量。无效或不支持的选项在模型加载前失败。
 
-每个 invocation 写入 `<root>/profiles/{source,translation,speech}.jsonl`。记录包含物理设备、
+每个 invocation 写入 `<root>/profiles/<factory>.jsonl`。记录包含物理设备、
 进程内设备、options、`num_workers`、模型加载时间、stage 时间、吞吐、sample 数、每个 worker
 的峰值显存和失败类型。性能分析必须分别报告每个 factory，并针对每种被测设备给出最佳吞吐
 参数及适用条件；设备比例以 source、translation、speech 的实测稳态吞吐接近为目标。

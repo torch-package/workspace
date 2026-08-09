@@ -10,6 +10,9 @@ from typing import cast
 import pytest
 import torch
 from anydataset.dataset import AnyDataset, MapStyleABC
+from anydataset.dataset.universe import DatasetUniverse
+from anydataset.dataset.view import DecisionSet, SelectionView
+from anydataset.filter import DecisionStatus, FilterDecision, FilterRule
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -49,6 +52,7 @@ from zhuyin.datasets._s2st import (
     SpeakerList,
 )
 from zhuyin.datasets._s2st import catalog as s2st_catalog_module
+from zhuyin.datasets._s2st import quality as s2st_quality
 from zhuyin.datasets._s2st.catalog import (
     CatalogPublisher,
     FinalCatalog,
@@ -173,6 +177,27 @@ class _DecisionSourceFactory:
         return self.decision_status()
 
 
+class _GeneratedQualityDecisions:
+    def __init__(self, count: int) -> None:
+        self.count = count
+        self.completed = 0
+        self.calls: list[dict[str, object]] = []
+        self.rule = FilterRule(
+            "test_generated_quality",
+            s2st_quality.TranslationQualityFactory(),
+        )
+        self.labels = ("accept",)
+        self.metrics = True
+
+    def status(self) -> DecisionStatus:
+        return DecisionStatus(self.count, self.completed)
+
+    def produce(self, **options: object) -> DecisionStatus:
+        self.calls.append(dict(options))
+        self.completed = self.count
+        return self.status()
+
+
 class _MutableSourceRows(_SourceRows):
     def __init__(self, language: Lang, count: int) -> None:
         super().__init__(language, count)
@@ -220,6 +245,24 @@ class _PublishedDecisions:
 
     def produce(self, **_options: object) -> _DecisionStatus:
         return self.status()
+
+
+@dataclass(frozen=True)
+class _StaticQualityDecisions:
+    root: Path
+    lineage_id: str
+    stage: S2STStage
+    labels: tuple[str, ...]
+
+    def load(self) -> SelectionView:
+        dataset = S2STDataset(
+            self.root,
+            self.lineage_id,
+            stage=self.stage,
+        )
+        universe = DatasetUniverse(dataset)
+        selection = DecisionSet(universe, self.labels).select("accept")
+        return SelectionView(universe, (selection,))
 
 
 @dataclass(frozen=True)
@@ -445,6 +488,115 @@ def test_fake_backends_publish_complete_source_translation_tts_catalog(
         assert (Role.TARGET, Modality.TEXT) in sample
         assert (Role.SOURCE, Modality.AUDIO) in sample
         assert (Role.TARGET, Modality.AUDIO) in sample
+
+
+def test_translation_quality_uses_each_sample_language_pair() -> None:
+    predicate = s2st_quality.TranslationQualityPredicate()
+    samples = (
+        {
+            (Role.SOURCE, Modality.TEXT): TextItem(
+                views={TextView.TEXT: "hello world"},
+                meta={TextMeta.LANG: Lang.EN},
+            ),
+            (Role.TARGET, Modality.TEXT): TextItem(
+                views={TextView.TEXT: "bonjour monde"},
+                meta={TextMeta.LANG: Lang.FR},
+            ),
+        },
+        {
+            (Role.SOURCE, Modality.TEXT): TextItem(
+                views={TextView.TEXT: "今天是星期一"},
+                meta={TextMeta.LANG: Lang.ZH},
+            ),
+            (Role.TARGET, Modality.TEXT): TextItem(
+                views={TextView.TEXT: "Today is Monday"},
+                meta={TextMeta.LANG: Lang.EN},
+            ),
+        },
+    )
+
+    decisions = tuple(predicate(sample) for sample in samples)
+
+    assert all(isinstance(decision, FilterDecision) for decision in decisions)
+    assert set(predicate.predicates) == {
+        (Lang.EN, Lang.FR),
+        (Lang.ZH, Lang.EN),
+    }
+    assert decisions[0].metrics["source_lang"] == "en"
+    assert decisions[0].metrics["target_lang"] == "fr"
+    assert decisions[1].metrics["source_lang"] == "zh"
+    assert decisions[1].metrics["target_lang"] == "en"
+
+
+def test_translation_quality_publishes_bounded_decision_windows(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=2),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=3,
+    )
+    controller = GenerationController(config)
+    _publish_source(controller)
+    translated = controller.translation_once((FakeTranslator(),), batch_size=2)
+    assert translated.action is StepAction.COMMITTED
+    quality = s2st_quality.decisions(
+        tmp_path,
+        config.lineage_id,
+        S2STStage.TRANSLATION,
+        max_new_samples=2,
+    )
+
+    assert quality.status() == DecisionStatus(3, 0)
+    assert quality.produce(device="cpu", batch_size=2) == DecisionStatus(3, 2)
+    assert quality.produce(device="cpu", batch_size=2) == DecisionStatus(3, 3)
+    selected = quality.load()
+    try:
+        assert len(selected) <= 3
+    finally:
+        selected.close()
+
+
+def test_speech_selection_intersects_translation_and_speech_quality(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=2),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=3,
+    )
+    controller = GenerationController(config)
+    _publish_revision(controller, FakeTranslator(), FakeTTS())
+    labels = {
+        S2STStage.TRANSLATION: ("accept", "reject", "accept"),
+        S2STStage.TTS: ("accept", "accept", "reject"),
+    }
+
+    def decisions(
+        root: Path,
+        lineage_id: str,
+        stage: S2STStage,
+        **_options: object,
+    ) -> _StaticQualityDecisions:
+        return _StaticQualityDecisions(root, lineage_id, stage, labels[stage])
+
+    monkeypatch.setattr(s2st_quality, "decisions", decisions)
+
+    selected = s2st_quality.load_selected(
+        tmp_path,
+        config.lineage_id,
+        S2STStage.TTS,
+        s2st.S2STView(),
+    )
+    candidates = S2STDataset(tmp_path, config.lineage_id, stage=S2STStage.TTS)
+    try:
+        assert len(candidates) == 3
+        assert len(selected) == 1
+        assert selected.sample_id(0) == candidates.sample_id(0)
+    finally:
+        selected.close()
+        candidates.close()
 
 
 def test_source_catalog_is_visible_before_translation_finishes(
@@ -1328,6 +1480,53 @@ def test_source_producer_deduplicates_decision_inputs_and_profiles(
     assert decisions["expected_samples"] == 5
 
 
+def test_generated_quality_factory_runs_without_loading_generation_backend(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _config(
+        tmp_path,
+        _two_languages(count=1),
+        voice=SpeakerList(("Vivian",), seed=3),
+        initial=1,
+    )
+    decisions = _GeneratedQualityDecisions(3)
+    monkeypatch.setattr(
+        generation,
+        "quality_decisions",
+        lambda *_args, **_kwargs: decisions,
+    )
+    monkeypatch.setattr(producer, "config_from_environment", lambda _environment: config)
+
+    result = producer.run(
+        "translation_filter",
+        environment={
+            "S2ST_FACTORY": "translation_filter",
+            "S2ST_FACTORY_OPTIONS_JSON": json.dumps(
+                {"batch_size": 8, "device": "cpu"}
+            ),
+            "S2ST_NUM_WORKERS": "2",
+            "S2ST_PROFILE_PATH": str(tmp_path / "quality-profile.jsonl"),
+        },
+    )
+
+    assert result == 0
+    assert decisions.calls == [{"batch_size": 8, "device": "cpu", "num_workers": 2}]
+    profile = json.loads((tmp_path / "quality-profile.jsonl").read_text())
+    assert profile["factory"] == "translation_filter"
+    assert profile["action"] == "committed"
+    assert profile["devices"] == []
+    assert profile["workers"] == []
+    assert profile["details"] == {
+        "added_samples": 3,
+        "completed_samples": 3,
+        "expected_samples": 3,
+        "labels": ["accept"],
+        "metrics": True,
+        "rule": "test_generated_quality",
+    }
+
+
 def test_tts_producer_processes_independent_physical_store_partitions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1580,6 +1779,8 @@ def test_producer_rejects_factory_specific_unknown_options() -> None:
         )
         == 2
     )
+    assert producer._batch_size("translation_filter", {}, None) == 1024
+    assert producer._batch_size("speech_filter", {}, None) == 1
     assert producer._batch_size("speech", {}, None) == 128
     assert producer._batch_size("speech", {"batch_size": 192}, None) == 192
     assert producer._batch_size("speech", {"batch_size": 192}, 64) == 64

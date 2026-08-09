@@ -1,9 +1,10 @@
 """Filesystem-coordinated synthetic S2ST snapshot generation.
 
-The control plane in this module owns the fixed stage order
-``source@r -> translation@r -> tts@r``.  Source planning and source-row
-freezing run on CPU inside the translation factory.  The two externally
-placeable producer steps remain only ``translation`` and ``tts``.
+The control plane owns the fixed physical stage order
+``source@r -> translation@r -> tts@r`` plus independent committed quality
+decisions after translation and TTS. Source planning and source-row freezing
+run in the source factory; generation and quality jobs remain independently
+placeable.
 
 Every stage publishes an immutable standalone anydataset store.  Translation
 and TTS snapshots point at an exact upstream snapshot through
@@ -72,6 +73,7 @@ from zhuyin.datasets._s2st.catalog import (
     write_snapshot_manifest,
 )
 from zhuyin.datasets._s2st.io import FileLock
+from zhuyin.datasets._s2st.quality import decisions as quality_decisions
 from zhuyin.datasets.s2st import GENERATION_SCHEMA, Source, source
 
 _LOGGER = logging.getLogger(__name__)
@@ -218,8 +220,19 @@ class FactoryStep:
     details: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if self.factory not in {"decisions", "source", "translation", "speech"}:
-            raise ValueError("factory must be source, translation or speech.")
+        allowed = {
+            "decisions",
+            "source",
+            "translation",
+            "translation_filter",
+            "speech",
+            "speech_filter",
+        }
+        if self.factory not in allowed:
+            raise ValueError(
+                "factory must be source, translation, translation_filter, "
+                "speech or speech_filter."
+            )
         if not isinstance(self.action, StepAction):
             raise TypeError("action must be a StepAction.")
         if not isinstance(self.details, Mapping):
@@ -227,7 +240,12 @@ class FactoryStep:
         if self.action in {StepAction.COMMITTED, StepAction.RECOVERED}:
             if self.waiting_for is not None:
                 raise ValueError("completed steps must not declare waiting_for.")
-            if self.factory != "decisions" and self.manifest is None:
+            decision_factories = {
+                "decisions",
+                "translation_filter",
+                "speech_filter",
+            }
+            if self.factory not in decision_factories and self.manifest is None:
                 raise ValueError("completed stage steps require a manifest.")
         elif self.manifest is not None or self.waiting_for is None:
             raise ValueError("waiting steps require only waiting_for.")
@@ -767,6 +785,50 @@ class GenerationController:
                 details={"decisions": dict(decisions.details)},
             )
 
+    def quality_once(
+        self,
+        stage: S2STStage,
+        *,
+        num_workers: int = 0,
+        options: Mapping[str, object] | None = None,
+    ) -> FactoryStep:
+        """Publish one bounded generated-stage quality decision window."""
+
+        names = {
+            S2STStage.TRANSLATION: "translation_filter",
+            S2STStage.TTS: "speech_filter",
+        }
+        try:
+            factory = names[stage]
+        except KeyError as error:
+            raise ValueError("quality stage must be translation or TTS.") from error
+        _non_negative_int(f"{factory} num_workers", num_workers)
+        kwargs = {} if options is None else dict(options)
+        view = quality_decisions(self.root, self.config.lineage_id, stage)
+        with self._factory_lock(factory):
+            before = view.status()
+            status = cast(Any, view.produce)(num_workers=num_workers, **kwargs)
+        details = {
+            "rule": view.rule.name,
+            "labels": list(view.labels),
+            "metrics": view.metrics,
+            "expected_samples": int(status.expected_samples),
+            "completed_samples": int(status.completed_samples),
+            "added_samples": int(status.completed_samples - before.completed_samples),
+        }
+        if status.completed_samples > before.completed_samples:
+            return FactoryStep(
+                factory=factory,
+                action=StepAction.COMMITTED,
+                details=details,
+            )
+        return FactoryStep(
+            factory=factory,
+            action=StepAction.IDLE,
+            waiting_for=f"new {stage.value} candidates",
+            details=details,
+        )
+
     def translation_once(
         self,
         backends: Sequence[TranslatorBackend],
@@ -973,11 +1035,21 @@ class GenerationController:
         num_workers: int = 0,
         translation_runner: TranslationRunner | None = None,
         tts_runner: TTSRunner | None = None,
+        quality_options: Mapping[str, object] | None = None,
     ) -> FactoryStep:
-        """Execute one bounded source, translation, or speech producer step."""
+        """Execute one bounded generation or generated-quality producer step."""
 
-        if factory not in {"source", "translation", "speech"}:
-            raise ValueError("factory must be source, translation or speech.")
+        if factory not in {
+            "source",
+            "translation",
+            "translation_filter",
+            "speech",
+            "speech_filter",
+        }:
+            raise ValueError(
+                "factory must be source, translation, translation_filter, "
+                "speech or speech_filter."
+            )
         _positive_int("translation_batch_size", translation_batch_size)
         _positive_int("tts_batch_size", tts_batch_size)
         if commit_samples is not None:
@@ -995,6 +1067,18 @@ class GenerationController:
                 commit_samples=commit_samples,
                 num_workers=num_workers,
                 runner=translation_runner,
+            )
+        if factory == "translation_filter":
+            return self.quality_once(
+                S2STStage.TRANSLATION,
+                num_workers=num_workers,
+                options=quality_options,
+            )
+        if factory == "speech_filter":
+            return self.quality_once(
+                S2STStage.TTS,
+                num_workers=num_workers,
+                options=quality_options,
             )
         return self.tts_once(
             cast(Sequence[TTSBackend], backends),
