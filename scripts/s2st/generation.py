@@ -33,6 +33,7 @@ from typing import Any, Protocol, TypeVar, cast
 import torch
 from anydataset._runtime.oom import iter_resilient_batch_outputs
 from anydataset.dataset import AnyDataset, MapStyleABC
+from anydataset.provider import TranslationProvider, translation_request
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -44,7 +45,6 @@ from anydataset.types import (
     Role,
     Sample,
     TextItem,
-    TextMeta,
     TextView,
 )
 from torch.utils.data import DataLoader, Dataset, Sampler
@@ -209,6 +209,26 @@ class GenerationConfig:
         else:
             raise ValueError(f"unsupported S2ST stage: {stage}.")
         return _digest_json(value)
+
+
+@dataclass(frozen=True)
+class _CanonicalTranslator:
+    """Adapt workspace model language names to AnyDataset's Lang contract."""
+
+    backend: TranslatorBackend
+    config: GenerationConfig
+
+    def translate(
+        self,
+        texts: Sequence[str],
+        source_languages: Sequence[Lang],
+        target_languages: Sequence[Lang],
+    ) -> Sequence[str]:
+        return self.backend.translate(
+            texts,
+            [self.config.translator_language(language.value) for language in source_languages],
+            [self.config.translator_language(language.value) for language in target_languages],
+        )
 
 
 @dataclass(frozen=True)
@@ -1743,6 +1763,7 @@ def execute_translation_partition(
 ) -> None:
     if not task.indexes:
         return
+    provider = TranslationProvider(_CanonicalTranslator(backend, task.config))
     for batch in _sample_batches(
         task.store,
         len(task.records),
@@ -1752,26 +1773,16 @@ def execute_translation_partition(
     ):
         indexes = tuple(index for index, _sample in batch)
         samples = tuple(sample for _index, sample in batch)
-        texts = [_text(sample, Role.SOURCE) for sample in samples]
-        sources = [
-            task.config.translator_language(task.records[index].source_language)
-            for index in indexes
-        ]
-        targets = [
-            task.config.translator_language(task.records[index].target_language)
-            for index in indexes
-        ]
-        outputs = backend.translate(texts, sources, targets)
-        if len(outputs) != len(indexes):
-            raise ValueError("translation output count does not match its input batch.")
-        for index, sample, translated in zip(indexes, samples, outputs):
-            if not isinstance(translated, str) or not translated.strip():
-                raise ValueError("translation outputs must be non-empty strings.")
-            result = dict(sample)
-            result[(Role.TARGET, Modality.TEXT)] = TextItem(
-                views={TextView.TEXT: translated},
-                meta={TextMeta.LANG: Lang(task.records[index].target_language)},
-            )
+        requests = tuple(
+            translation_request(sample, Lang(task.records[index].target_language))
+            for index, sample in zip(indexes, samples, strict=True)
+        )
+        outputs = provider.call_batch(requests)
+        for index, request, output in zip(indexes, requests, outputs, strict=True):
+            result = {
+                **request,
+                (Role.TARGET, Modality.TEXT): output[Role.TARGET, Modality.TEXT],
+            }
             task.work.save(index, result)
 
 
