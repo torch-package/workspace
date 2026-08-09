@@ -15,12 +15,12 @@ therefore describes only that lifecycle probe. It is not a production
 scheduling requirement. Reserve at least 20 GB per device for the batch-4,096
 configuration on 24 GB cards.
 
-A fixed-locality follow-up also showed that relaxing the padding limit does not
-use the otherwise idle device memory at locality 2,048. The LongCat provider
-kept the same internal CUDA working set while host waveform memory almost
-doubled. Common Voice production should therefore use locality 4,096 as an
-explicit throughput override when OOM fallback and NAS tail risk are accepted;
-the general `remote_audio` preset remains at the safer locality 2,048.
+A fixed-20% padding follow-up showed that the batch-sample cap reaches its
+throughput plateau between 512 and 1,024 at locality 2,048. Raising the cap
+beyond the planner's natural approximately 1,042-sample batch is a no-op.
+Common Voice production should use locality 4,096 as an explicit throughput
+override when OOM fallback and NAS tail risk are accepted; the general
+`remote_audio` preset remains at the safer locality 2,048.
 
 ## Single-Device Sweep
 
@@ -329,7 +329,42 @@ Artifacts:
 - `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/locality2048_offset116384_145`
 - `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/locality4096_offset120480_145`
 
-## Fixed-2,048 Padding and Memory Follow-up
+## Fixed-20% Batch-Cap Follow-up
+
+On 2026-08-09, the same uncontended `145` GPU 7 and source prefix were used to
+sweep `max_batch_samples` while keeping locality and planning windows at 2,048
+and `max_padding_ratio=0.2`. The 4,096 cap is the earlier nonbinding control;
+all points use samples `124576:128672` and the same pinned revisions.
+
+| Batch cap | Planned batches | Max planned batch | Actual padding | Provider | Audio throughput | Tokenizer calls | Max tokenizer batch | Peak RSS | CUDA allocated | CUDA reserved | OOM |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 | 18 | 256 | 9.9% | 72.55s | 335.12 audio-sec/s | 964 | 22 | 3.25 GiB | 5.43 GiB | 12.74 GiB | 0 |
+| 512 | 10 | 512 | 15.1% | 70.88s | 343.00 audio-sec/s | 959 | 22 | 3.88 GiB | 5.43 GiB | 10.19 GiB | 0 |
+| 1,024 | 10 | 1,019 | 19.9% | 70.74s | 343.66 audio-sec/s | 963 | 22 | 4.59 GiB | 5.43 GiB | 6.37 GiB | 0 |
+| 4,096 | 10 | 1,042 | 19.9% | 71.25s | 341.22 audio-sec/s | 962 | 22 | 4.58 GiB | 5.43 GiB | 6.37 GiB | 0 |
+
+The useful plateau begins at a cap of approximately 512, and 1,024 is within
+0.2% of the best measured provider time. A cap above the natural 1,042-sample
+plan cannot enlarge the batch at this locality and padding limit. More
+importantly, CUDA allocated memory and the maximum tokenizer-call batch remain
+constant while CUDA reserved memory decreases as the outer cap increases. The
+12.74 GiB reserved at cap 256 is allocator caching or fragmentation caused by
+the different batch composition, not a larger useful model working set.
+
+Keep padding fixed at 20% and leave `max_batch_samples` nonbinding for the
+locality window. Increasing useful batch size requires a larger candidate pool:
+the separate fixed-padding locality-4,096 point raises the maximum planned
+batch to 2,085, the maximum tokenizer batch from 22 to 32, and CUDA reserved
+memory to 15.35 GiB while cutting provider time by 9.0%.
+
+Artifacts:
+
+- `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/bs256_pad020_gpu7_offset124576_145`
+- `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/bs512_pad020_gpu7_offset124576_145`
+- `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/bs1024_pad020_gpu7_offset124576_145`
+- `$DYNAMIC_HOME/debug/common_voice_longcat_batch_sweep_20260808/padding020_gpu7_offset124576_145`
+
+## Fixed-2,048 Padding-Limit Diagnostic
 
 On 2026-08-09, a same-prefix control sweep ran on an otherwise empty `145`
 GPU 7. All points used samples `124576:128672`, locality and planning windows
