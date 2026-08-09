@@ -425,11 +425,12 @@ reserved.
 
 Length-aware batch-1 and batch-16 runs agreed on all 16 valid lengths. Their
 discrete outputs differed at 18 of 7,316 valid stream positions (0.246%). The
-differences were sparse and not confined to the tail, so CUDA quantization is
-not bit-invariant across batch shapes. This is an explicit reproducibility
-boundary of the official batch API, not evidence of padding leakage. Committed
-snapshot rows remain stable; changing batch size or entering OOM split recovery
-can produce a small number of different token IDs for newly materialized rows.
+differences were sparse and not confined to the tail, so the official CUDA
+batch API is not bit-invariant across batch shapes. This observation alone
+cannot distinguish masked-padding effects from batch-shape numerical changes.
+Committed snapshot rows remain stable; changing batch size or entering OOM
+split recovery can produce a small number of different token IDs for newly
+materialized rows.
 
 The throughput sweep used an otherwise empty `145` GPU 7 (RTX 4090 D, 24 GiB),
 eight decode workers and the same Common Voice prefix. Batch 128 intentionally
