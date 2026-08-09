@@ -252,6 +252,32 @@ root shows physical input reads stalling the model process. Full tables and the
 96-OOM boundary are recorded in
 [`006-s2st-factory-process-scaling.md`](experiments/results/006-s2st-factory-process-scaling.md).
 
+On clean RTX 2080 Ti 11GB cards on `122`, use these conservative S2ST starting
+parameters for the same canonical profiles:
+
+~~~text
+translation: batch_size=128, num_workers=0
+tts:         batch_size=16,  num_workers=0, max_new_tokens=96, temperature=0.7
+~~~
+
+The end-to-end 384-pair probe at workspace `088dc4c` used one translation GPU
+and three TTS GPUs. Translation generated 384 pairs in 70.99 seconds at 4.40
+GiB peak allocated memory; its controller stage was 124.54 seconds after final
+assembly. TTS assigned 128 pairs to each GPU and took 476-504 seconds per
+worker, with 6.58 GiB peak allocated and about 9.27 GiB live card use. All
+three cards sustained roughly 70-75% SM utilization and completed batch 16
+without an OOM split. TTS final assembly brought its controller stage to
+611.08 seconds.
+
+Batch 128 and 16 are the best settings validated on this device, not proven
+OOM ceilings. Translation does not have the TTS recursive split fallback, so
+do not raise its batch without an isolated probe. TTS has only about 1.7 GiB
+of live headroom at batch 16; keep split recovery enabled and prefer another
+card over forcing batch 24. `num_workers=0` remains recommended because the
+model workers stayed compute-bound and the physical input reader did not
+stall. The same run resumed state written on `145`, published from `122`, and
+was immediately readable on `145`, validating the shared path across hosts.
+
 The first 10k longrun attempt at `f37a631` exposed two lifecycle costs that the
 bounded decision design now separates. The old translation invocation first
 completed all `25,984,574` WMT19 lightweight filter decisions in `11,904s`

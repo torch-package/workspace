@@ -275,6 +275,50 @@ and cross-host fixed-prefix reads. It does not claim that a one-shot downstream
 factory polls for upstream growth: callers must rerun or wrap the producer when
 an upstream snapshot becomes available.
 
+## RTX 2080 Ti cross-host incremental probe
+
+On 2026-08-09, workspace `088dc4c` and AnyDataset `cf99aa9` resumed the shared
+384-pair root
+`/mnt/pami202/zhuyin/dynamic/debug/s2st-commit-f9d29e3-145-a` on Fudan `122`.
+The first 100,000 WMT19 decisions and five incomplete frozen-source rows had
+been written from `145`; `122` completed source, translation and TTS without
+copying or resetting that state. A final read on `145` immediately loaded all
+384 TTS rows, including both 24 kHz waveform views. The complete root occupied
+745 MiB.
+
+The source fix in `088dc4c` opens each logical source slot once per freeze and
+uses its batch-read API when available. This removed the previous per-row
+WMT19 reopen cost: one 384-source stage completed in less time than the earlier
+eight-source cross-host stage. Source planning, freezing and single-writer
+assembly still dominated this initial revision and remain a separate CPU/NAS
+optimization target.
+
+| Stage | Placement and parameters | Load seconds | Worker seconds | Controller seconds | End-to-end rate | Peak allocated |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| decisions | 122 CPU, `batch_size=1024`, `num_workers=2` | - | - | 46.43 | 2,154 sample/s for the second 100k window | - |
+| source | 122 CPU/NAS, 384 new sources | - | - | 346.47 | 1.11 source/s including planning and assembly | - |
+| translation | 122 GPU0, RTX 2080 Ti, `batch_size=128`, `num_workers=0` | 78.97 | 70.99 | 124.54 | 5.41 pair/s worker; 3.08 pair/s controller | 4.40 GiB |
+| TTS | 122 GPU1/2/3, RTX 2080 Ti, `batch_size=16`, `num_workers=0` | 83.08 | 503.77 / 503.80 / 476.45 | 611.08 | 0.76 pair/s workers; 0.63 pair/s controller | 6.58 GiB each |
+
+The translation factory's full post-load step was 471.32 seconds because it
+also owned the 346.47-second source stage. Translation itself used about
+8.37 GiB of card memory according to a live `nvidia-smi` sample. TTS sustained
+roughly 70-75% SM utilization on all three cards, briefly reached 95% during
+decode, and used about 9.27 GiB per card in live samples. No recursive OOM
+split occurred at batch 16. Each TTS pair generated one source and one target
+waveform; after the slowest worker finished, final assembly added about 107
+seconds to the controller stage.
+
+For an 11 GiB RTX 2080 Ti, use translation `batch_size=128,num_workers=0` and
+TTS `batch_size=16,num_workers=0,max_new_tokens=96,temperature=0.7` as the
+best currently validated production settings. These are end-to-end validated
+points, not measured tuning ceilings. Translation has no recursive OOM split,
+and the live batch-128 footprint leaves too little evidence to recommend a
+larger batch. TTS batch 16 already uses most of the card; test any larger value
+on an isolated root and keep recursive OOM splitting enabled. The steady model
+workers did not show an input-read stall, so this probe provides no reason to
+increase `num_workers` above zero for either model factory.
+
 ## RTX 3090 native batch sweep
 
 On 2026-08-09, the Qwen translation and CustomVoice backends were swept on two
@@ -362,5 +406,9 @@ Combining the measured stages gives the current device-specific guidance:
 | --- | --- | --- | --- |
 | decisions | 121 CPU | `batch_size=1024`, `num_workers=2` | Observed 100k window at 862 sample/s; not a controlled worker sweep |
 | source freeze | 121 CPU/NAS | no model batch parameter | 407.2 seconds for the first 8 cross-host rows; profile separately |
+| decisions | 122 CPU | `batch_size=1024`, `num_workers=2` | Second 100k window at 2,154 sample/s; not a controlled worker sweep |
+| source freeze | 122 CPU/NAS | batch source-slot reads | 346.47 seconds for 384 rows including planning and assembly |
+| translation | 122 RTX 2080 Ti | `batch_size=128`, `num_workers=0` | Best validated end-to-end point; higher batches were not swept |
+| TTS | 122 RTX 2080 Ti | `batch_size=16`, `num_workers=0` | 9.27 GiB live use on an 11 GiB card; no OOM split |
 | translation | 125 RTX 3090 | `batch_size=256`, `num_workers=0` | Best applicable native point, 254.49 sample/s; full snapshot assembly excluded |
 | TTS | 125 RTX 3090 | `batch_size=80`, `num_workers=0` | 88 is the 5.00 sample/s tuning ceiling; 96 OOMed |
