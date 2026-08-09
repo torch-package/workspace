@@ -12,13 +12,15 @@
 - min_vram_gb_per_gpu: 24
 - preferred_hosts: 145
 - estimated_hours: 240
-- monitor: Fudan 145 PIDs 4143237 (zh-en/cuda:0) and 4143566 (en-zh/cuda:5); per-branch logs, workspace translation status, and `nvidia-smi`
+- monitor: Fudan 145 PIDs 4151462 (zh-en/cuda:0) and 4151473 (en-zh/cuda:5); per-branch logs, workspace translation status, and `nvidia-smi`
 - ready_gate: anydataset batch 1024 benchmark, real WMT19 two-direction smoke, workspace fixed/live read, and 1024-row resume passed
 - output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/machine_translation/qwen3-0.6b/train`
 - host: 145
 - cuda_visible_devices: 0,5
-- started_at: 2026-08-10T06:31:22+08:00
-- task: Monitor both full-corpus producers through completion, then seal the source and record actual token throughput, peak memory, and final read verification.
+- started_at: 2026-08-10T06:42:37+08:00
+- batch_budget: `max_batch_memory=55,000` exact prompt-plus-generation cost; `batch_size=1024`; `fragment_samples=1024`
+- observed: resumed at 25,600 (zh-en) and 23,552 (en-zh); producer published new fragments concurrently; 60-second CUDA samples peaked at 17,172 MiB and 20,044 MiB respectively; a third process opened both `open_live()` branches in 0.16s and batch-read 256 rows in 0.28s.
+- task: Monitor both full-corpus producers through completion, then seal the source and record actual prompt/generated token throughput, peak memory, and final read verification. Token-count profiling is still pending a locally cached Qwen tokenizer on the remote runtime.
 
 ## P0: Common Voice LongCat first committed prefix
 
