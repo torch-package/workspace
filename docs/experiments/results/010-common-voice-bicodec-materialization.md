@@ -5,7 +5,7 @@
 The current BiCodec provider uses one padded waveform batch and trims each
 stream with the lengths computed from the source waveform. A repeated,
 cost-aware A100 sweep over the same 384-row prefix found `bs=24` highest at an
-average `254.7` model-bound and `195.0` end-to-end valid audio-s/s. `bs=16` and
+average `254.7` model-bound and `195.0` probe-wall valid audio-s/s. `bs=16` and
 `bs=32` stayed within a few percent; `bs=48` regressed, and `bs=64` crossed the
 8 GiB reserve gate despite completing without OOM. Use batch 24 as the measured
 starting point on this A100 workload instead of maximizing the sample cap.
@@ -111,7 +111,14 @@ limit, so the actual provider batch can be smaller than the requested cap.
 Values below are averages across the two repetitions; ranges show the two
 individual measurements.
 
-| Requested batch | Actual batch min-mean-max | Model valid audio-s/s | Wall valid audio-s/s | Model valid semantic tokens/s | Waveform pad ratio | Peak reserved | Estimated free |
+The model-bound denominator sums synchronized `provider.call_batch()` time,
+including valid-length trimming and returning the token tensors. Probe-wall
+time starts before loader iteration and additionally includes cost-aware batch
+planning, audio read/decode/resample and collate. It excludes the one-time
+decoded-length cost scan, model load/warmup, store writes and commits, so it is
+not a full materialization end-to-end rate.
+
+| Requested batch | Actual batch min-mean-max | Model valid audio-s/s | Probe-wall valid audio-s/s | Model valid semantic tokens/s | Waveform pad ratio | Peak reserved | Estimated free |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 16 | 5-15.36-16 | 250.1 (249.3-250.8) | 187.7 (186.6-188.8) | 12,470 | 9.35% | 6,418 MiB | 18.8 GiB |
 | 24 | 9-22.59-24 | **254.7 (253.0-256.3)** | **195.0 (193.3-196.6)** | **12,700** | 10.76% | 8,598 MiB | 16.7 GiB |
@@ -122,8 +129,8 @@ individual measurements.
 By effective audio throughput, `bs=24` is the best measured starting point;
 `bs=16` and `bs=32` are within a few percent, while `bs=48` regresses. The
 `bs=64` point completed without OOM but crossed the 8 GiB reserve gate, so it
-is not a production recommendation on this shared card. The model-bound
-metric and wall metric agree on the ordering; neither supports filling the
+is not a production recommendation on this shared card. The model-bound and
+probe-wall metrics agree on the ordering; neither supports filling the
 card to its memory limit.
 
 The sweep's decoded-length cost diagnostics found that the header-only cost
