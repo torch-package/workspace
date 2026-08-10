@@ -1,5 +1,25 @@
 # Experiment TODO
 
+## P0: WMT19 Qwen cycle-v1 codec prefixes
+
+- id: workspace-wmt19-qwen-cycle-v1-codecs
+- priority: P0
+- rationale: S2ST stage 1 的 ASR + TTS + MT replay 需要复旦默认 cycle-v1 speech 的对齐 BiCodec/GLM4 committed prefixes。
+- state: running
+- entry: `jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh zh-en {bicodec|glm4}`
+- num_gpus: 2
+- gpu: 2xRTX-4090-24GB
+- min_vram_gb_per_gpu: 24
+- preferred_hosts: 145
+- estimated_hours: 6
+- monitor: Fudan 145 PIDs 1866862 (BiCodec/cuda:6) and 1878128 (GLM4/cuda:7); per-view status, producer logs, and `nvidia-smi`
+- ready_gate: Workspace `a8fbb87` and S2S `0cf7625` are published; observer resolves `cycle_v1`; waveform `zh-en` exposes 3,521 committed pairs; BiCodec has committed a readable prefix; GLM4 identity and source root are pinned
+- output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/tokenizer/{bicodec,glm4}/branches/zh-en`
+- host: 145
+- cuda_visible_devices: 6,7
+- started_at: 2026-08-11T03:17:00+08:00
+- task: Materialize both tokenizer views through the currently committed cycle-v1 waveform prefix, verify aligned sample IDs and schemas, then unblock the S2ST stage 1 real-data smoke.
+
 ## P1: WMT19 CosyVoice vLLM concurrency probe
 
 - id: workspace-wmt19-cosyvoice-vllm-concurrency
