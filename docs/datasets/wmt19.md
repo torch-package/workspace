@@ -147,6 +147,34 @@ growing_chinese = translations().language(Lang.ZH).open_live()
 selection。`.filter(None)` 可读取完整已生成 universe；`open_live()` 始终读取未过滤的增长分支，
 因为 online filter publication 是独立阶段。
 
+生成后的两个方向可分别绑定同一个 `model_v2` decision stage。两条 branch 最终都保持
+`Role.SOURCE=zh`、`Role.TARGET=en`：`zh-en` 生成 TARGET，`en-zh` 生成 SOURCE，因此规则
+不需要反转 role。decision producer 扫描各自完整的 committed branch，selection 只在
+`open_live()` reader 边界生效：
+
+```python
+from anydataset import Lang
+from zhuyin.datasets.wmt19 import translations, wmt19
+
+language = translations(filter=None).language(Lang.EN)
+quality = wmt19.filter_rule(wmt19.Filter.MODEL_V2).bind(
+    dataset_factory=language.open_live,
+    labels=wmt19.DEFAULT_FILTER_LABEL,
+    metrics=True,
+)
+accepted_live = quality.open_live()
+```
+
+生产入口每次处理下一个缺失 committed fragment；追上当前翻译前缀后等待新 fragment，只有
+translation source sealed 且 decision prefix 完整时才退出。第三条命令可在独立进程同时打开
+两个方向并等待各自出现可读样本：
+
+```bash
+jobs/wmt19/translation/filter/model_v2.sh produce --branch zh-en --device cuda:0
+jobs/wmt19/translation/filter/model_v2.sh produce --branch en-zh --device cuda:0
+jobs/wmt19/translation/filter/model_v2.sh read --branch both --samples 2
+```
+
 两个语言方向使用独立 job 和 producer lock。默认一次生产覆盖该分支的全部 remaining rows，
 进程中断后从 committed 1024-row fragment 继续，不重复已经发布的 index：
 

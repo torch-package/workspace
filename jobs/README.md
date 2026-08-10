@@ -57,6 +57,7 @@ jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
 jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
 jobs/wmt19/filter/model_v1.sh
 jobs/wmt19/filter/model_v2.sh
+jobs/wmt19/translation/filter/model_v2.sh
 ```
 
 The Common Voice wrapper materializes the native AnyTrain LongCat token contract
@@ -92,6 +93,21 @@ Native WMT19 model filters use `jobs/wmt19/filter/model_v1.sh` and
 `jobs/wmt19/filter/model_v2.sh`. Both call `scripts.wmt19.filter`; v1 first uses the
 lightweight accept partition, while v2 deliberately starts from raw WMT19. Select GPUs and
 probe ranges at submission time, for example `--split 'train[:100000]' --devices cuda:0`.
+
+Generated WMT19 translations use a separate incremental model-v2 decision stage.
+Run one process per direction while translation fragments continue to commit, and
+open both growing accepted selections from a third process:
+
+```bash
+jobs/wmt19/translation/filter/model_v2.sh produce --branch zh-en --device cuda:0
+jobs/wmt19/translation/filter/model_v2.sh produce --branch en-zh --device cuda:0
+jobs/wmt19/translation/filter/model_v2.sh read --branch both --samples 2
+```
+
+Both directions preserve canonical `SOURCE=zh` and `TARGET=en` roles, so they
+share the pinned model-v2 rule while retaining independent decision generations.
+The filter scans each complete growing branch; selected labels affect only the
+returned reader and do not reduce later speech production.
 
 BiCodec BPE reads only the semantic stream from the materialized Qwen TTS
 speaker grid. Acoustic speaker/style slots stay as raw structured IDs. The

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from anydataset import Lang
+from anydataset import FilterRule, Lang
 from anydataset.dataset import MapStyleABC
 from anydataset.provider import TranslationProviderFactory
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextView
@@ -57,6 +57,10 @@ class _Tokenizer:
         return {"input_ids": prompt.split()}
 
 
+def _accept_all_factory():
+    return lambda _sample: True
+
+
 def test_resource_reads_fixed_flat_and_language_views(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
     monkeypatch.setattr(resource_module.wmt19, "raw", lambda **_options: _Pairs())
@@ -86,6 +90,91 @@ def test_resource_reads_fixed_flat_and_language_views(tmp_path, monkeypatch) -> 
         assert len(both) == 4
     finally:
         _close(both)
+
+
+def test_direction_decisions_follow_committed_translation_fragments(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
+    monkeypatch.setattr(resource_module.wmt19, "raw", lambda **_options: _Pairs())
+    resource = translations(
+        root=tmp_path / "output",
+        staging_dir=tmp_path / "staging",
+        split="train[:2]",
+        filter=None,
+    )
+    source = resource.bind(
+        TranslationProviderFactory(_BackendFactory()),
+        batch_size=1,
+        fragment_samples=1,
+    )
+    directions = {
+        "zh-en": resource.language(Lang.EN),
+        "en-zh": resource.language(Lang.ZH),
+    }
+    rule = FilterRule(
+        "wmt19-generated-translation-test",
+        _accept_all_factory,
+        content_id="wmt19-generated-translation-test-v1",
+    )
+
+    for branch in directions:
+        source.branch(branch).produce(device="cpu", max_new_samples=1)
+    decisions = {
+        branch: rule.bind(
+            dataset_factory=language.open_live,
+            labels=True,
+            max_new_samples=1,
+        )
+        for branch, language in directions.items()
+    }
+    readers = {
+        branch: decision.open_live(poll_interval=0.01)
+        for branch, decision in decisions.items()
+    }
+    try:
+        assert {branch: len(reader) for branch, reader in readers.items()} == {
+            "zh-en": 0,
+            "en-zh": 0,
+        }
+
+        for decision in decisions.values():
+            status = decision.produce(
+                device="cpu",
+                batch_size=1,
+                commit_samples=1,
+                max_shard_samples=1,
+                write_workers=0,
+            )
+            assert status.completed_samples == 1
+        assert {
+            branch: reader.sample_id(0) for branch, reader in readers.items()
+        } == {
+            "zh-en": "pair-0",
+            "en-zh": "pair-0",
+        }
+
+        for branch in directions:
+            source.branch(branch).produce(device="cpu", max_new_samples=1)
+        for decision in decisions.values():
+            status = decision.produce(
+                device="cpu",
+                batch_size=1,
+                commit_samples=1,
+                max_shard_samples=1,
+                write_workers=0,
+            )
+            assert status.complete
+
+        assert {branch: len(reader) for branch, reader in readers.items()} == {
+            "zh-en": 2,
+            "en-zh": 2,
+        }
+        assert all(reader.sealed for reader in readers.values())
+    finally:
+        for reader in readers.values():
+            _close(reader)
 
 
 def test_prompt_cost_reads_lightweight_wmt19_row() -> None:
