@@ -1,25 +1,20 @@
-"""Materialize a codec view over a complete Qwen TTS speaker grid."""
+"""Materialize an audio-tokenizer view over a complete Qwen TTS speaker grid."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
 from typing import Any
 
-import torch
-from anydataset.dataset.collate import Batch
-from anydataset.provider.abc import AudioProvider
-from anydataset.provider.codec import AudioTokenizerProvider
 from anydataset.store import ViewMaterializer
 from anydataset.types import AudioView, Modality, Role, TextMeta, TextReq, TextView
-from anytrain.audio.tokenizer import AudioTokenizer, load_audio_tokenizer
-from torch import Tensor, nn
 
+from zhuyin.datasets._audio_tokenizers import audio_tokenizer
 from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.datasets.wmt19.qwen_tts import (
     SPEAKER_GRID_DEFAULT_VARIANT,
@@ -31,12 +26,12 @@ from zhuyin.env import context
 
 
 @dataclass(frozen=True)
-class CodecViewConfig:
-    """Typed configuration for materializing one Qwen TTS speaker-grid codec view."""
+class TokenizerConfig:
+    """Typed configuration for one Qwen TTS speaker-grid tokenizer view."""
 
     input_root: Path
     output_root: Path
-    codec: qwen_tts.Codec
+    tokenizer: qwen_tts.Tokenizer
     split: str
     devices: str
     max_shard_samples: int
@@ -52,7 +47,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     with context():
         config = config_from_args(args)
         started_at = time.perf_counter()
-        output = prepare_codec_view(config)
+        output = prepare_tokenizer(config)
         summary = {
             "config": run_config(config),
             "output_root": str(output),
@@ -61,24 +56,24 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
 
-def prepare_codec_view(config: CodecViewConfig) -> Path:
-    """Materialize the codec view described by a stable typed config."""
+def prepare_tokenizer(config: TokenizerConfig) -> Path:
+    """Materialize the tokenizer view described by a stable typed config."""
 
-    _materialize_codec_view(config)
+    _materialize_tokenizer(config)
     return config.output_root
 
 
-def config_from_args(args: argparse.Namespace) -> CodecViewConfig:
+def config_from_args(args: argparse.Namespace) -> TokenizerConfig:
     """Build the stable runtime configuration from parsed CLI options."""
 
-    return codec_view_config(
+    return tokenizer_config(
         input_root=speaker_grid_root(args.input_root, variant=args.variant),
         output_root=speaker_grid_root(
             args.output_root,
-            codec=args.codec.value,
+            tokenizer=args.tokenizer.value,
             variant=args.variant,
         ),
-        codec=args.codec,
+        tokenizer=args.tokenizer,
         split=args.split,
         devices=args.devices,
         max_shard_samples=args.max_shard_samples,
@@ -90,13 +85,13 @@ def config_from_args(args: argparse.Namespace) -> CodecViewConfig:
     )
 
 
-def run_config(config: CodecViewConfig) -> dict[str, object]:
+def run_config(config: TokenizerConfig) -> dict[str, object]:
     """Return the JSON-serializable runtime config for reporting."""
 
     return {
         "input_root": str(config.input_root),
         "output_root": str(config.output_root),
-        "codec": config.codec.value,
+        "tokenizer": config.tokenizer.value,
         "split": config.split,
         "devices": config.devices,
         "max_shard_samples": config.max_shard_samples,
@@ -108,11 +103,11 @@ def run_config(config: CodecViewConfig) -> dict[str, object]:
     }
 
 
-def materialize_qwen_tts_codec_grid(
+def materialize_qwen_tts_tokenizer_grid(
     *,
     input_root: str | PathLike[str],
     output_root: str | PathLike[str],
-    codec: qwen_tts.Codec | str,
+    tokenizer: qwen_tts.Tokenizer | str,
     split: str = "train",
     devices: str = "auto",
     max_shard_samples: int = 100_000,
@@ -122,12 +117,12 @@ def materialize_qwen_tts_codec_grid(
     write_workers: int = 4,
     write_prefetch: int | None = 8,
 ) -> Path:
-    """Materialize and validate one codec view over a Qwen TTS speaker grid."""
+    """Materialize and validate one tokenizer view over a Qwen TTS speaker grid."""
 
-    config = codec_view_config(
+    config = tokenizer_config(
         input_root=input_root,
         output_root=output_root,
-        codec=codec,
+        tokenizer=tokenizer,
         split=split,
         devices=devices,
         max_shard_samples=max_shard_samples,
@@ -137,15 +132,15 @@ def materialize_qwen_tts_codec_grid(
         write_workers=write_workers,
         write_prefetch=write_prefetch,
     )
-    _materialize_codec_view(config)
+    _materialize_tokenizer(config)
     return config.output_root
 
 
-def codec_view_config(
+def tokenizer_config(
     *,
     input_root: str | PathLike[str],
     output_root: str | PathLike[str],
-    codec: qwen_tts.Codec | str,
+    tokenizer: qwen_tts.Tokenizer | str,
     split: str = "train",
     devices: str = "auto",
     max_shard_samples: int = 100_000,
@@ -154,15 +149,15 @@ def codec_view_config(
     read_prefetch: int | None = 2,
     write_workers: int = 4,
     write_prefetch: int | None = 8,
-) -> CodecViewConfig:
-    """Return the validated config used by the codec-grid workflow."""
+) -> TokenizerConfig:
+    """Return the validated config used by the tokenizer-grid workflow."""
 
     resolved_num_workers = _non_negative_int(num_workers, name="num_workers")
     resolved_write_workers = _non_negative_int(write_workers, name="write_workers")
-    return CodecViewConfig(
+    return TokenizerConfig(
         input_root=Path(input_root).expanduser(),
         output_root=Path(output_root).expanduser(),
-        codec=qwen_tts.Codec(codec),
+        tokenizer=qwen_tts.Tokenizer(tokenizer),
         split=_non_empty_string(split, name="split"),
         devices=_non_empty_string(devices, name="devices"),
         max_shard_samples=_positive_int(
@@ -185,8 +180,9 @@ def codec_view_config(
     )
 
 
-def _materialize_codec_view(config: CodecViewConfig) -> None:
+def _materialize_tokenizer(config: TokenizerConfig) -> None:
     load_speaker_grid_manifest(config.input_root)
+    descriptor = audio_tokenizer(config.tokenizer.value)
 
     if not _ready(config.output_root):
         ViewMaterializer(
@@ -200,15 +196,20 @@ def _materialize_codec_view(config: CodecViewConfig) -> None:
             write_prefetch=config.write_prefetch,
             keep_schema=flat_text_schema(),
             input_id=f"qwen-tts-grid-{config.input_root.name}-{config.split}",
-            provider_id=config.codec.value,
+            provider_id=descriptor.provider_id,
+            output=descriptor.output,
         ).write(
             dataset_factory=StoreDatasetFactory(config.input_root, config.split),
-            provider_factory=_provider_factory(config.codec),
+            provider_factory=descriptor,
             devices=config.devices,
         )
 
     copy_speaker_grid_manifest(config.input_root, config.output_root)
-    _validate_codec_grid(config.codec, root=config.output_root, split=config.split)
+    _validate_tokenizer_grid(
+        config.tokenizer,
+        root=config.output_root,
+        split=config.split,
+    )
 
 
 @dataclass(frozen=True)
@@ -223,70 +224,6 @@ class StoreDatasetFactory:
         ).load().cells
 
 
-@dataclass(frozen=True)
-class AudioTokenizerFactory:
-    codec: str
-    output: AudioView
-
-    def __call__(self, device: str) -> AudioTokenizerProvider:
-        return AudioTokenizerProvider(load_audio_tokenizer(self.codec, device=device), self.output)
-
-
-@dataclass(frozen=True)
-class BiCodecFactory:
-    def __call__(self, device: str) -> BiCodecProvider:
-        return BiCodecProvider(load_audio_tokenizer("bicodec", device=device))
-
-
-class BiCodecProvider(nn.Module, AudioProvider):
-    output = AudioView.BICODEC
-
-    def __init__(self, tokenizer: AudioTokenizer) -> None:
-        super().__init__()
-        self.tokenizer = tokenizer
-        if isinstance(tokenizer, nn.Module):
-            nn.Module.eval(tokenizer)
-
-    @torch.inference_mode()
-    def forward(self, views: Mapping[AudioView, Any]) -> dict[str, Tensor]:
-        waveform, sample_rate = self._batch(views)
-        codes = self.tokenizer.tokenize(waveform, sample_rate)
-        semantic, global_codes = codes["semantic"], codes["global"]
-        if semantic.shape[0] != 1 or global_codes.shape[0] != 1:
-            raise ValueError("single-sample BiCodec provider expects one codec result.")
-        return {
-            "semantic": self._tensor(semantic[0]).unsqueeze(-1),
-            "global": self._tensor(global_codes[0]).unsqueeze(-1),
-        }
-
-    @torch.inference_mode()
-    def call_batch(self, batch: Batch) -> Sequence[dict[str, Tensor]]:
-        refs = tuple(ref for ref in batch.sample if ref[1] is Modality.AUDIO)
-        if len(refs) != 1:
-            raise ValueError("Qwen BiCodec materialization expects one audio reference.")
-        waveform, sample_rates, waveform_lengths = self._waveform_batch(batch, refs[0])
-        sample_rate = _sample_rate(sample_rates)
-        codes = self.tokenizer.tokenize(waveform, sample_rate)
-        semantic, global_codes = codes["semantic"], codes["global"]
-        if (
-            semantic.shape[0] != waveform.shape[0]
-            or global_codes.shape[0] != waveform.shape[0]
-        ):
-            raise ValueError("BiCodec batch size does not match waveform batch size.")
-        semantic_lengths = torch.div(
-            waveform_lengths.cpu() * semantic.shape[1] + waveform.shape[-1] - 1,
-            waveform.shape[-1],
-            rounding_mode="floor",
-        )
-        return tuple(
-            {
-                "semantic": self._tensor(semantic[index, : int(length.item())]).unsqueeze(-1),
-                "global": self._tensor(global_codes[index]).unsqueeze(-1),
-            }
-            for index, length in enumerate(semantic_lengths)
-        )
-
-
 def flat_text_schema() -> dict[tuple[Role, Modality], TextReq]:
     return {
         (Role.DEFAULT, Modality.TEXT): TextReq(
@@ -296,48 +233,32 @@ def flat_text_schema() -> dict[tuple[Role, Modality], TextReq]:
     }
 
 
-def _provider_factory(codec: qwen_tts.Codec) -> AudioTokenizerFactory | BiCodecFactory:
-    if codec is qwen_tts.Codec.LONGCAT:
-        return AudioTokenizerFactory("longcat", AudioView.LONGCAT)
-    if codec is qwen_tts.Codec.BICODEC:
-        return BiCodecFactory()
-    raise ValueError(f"unsupported Qwen codec: {codec!r}.")
-
-
-def _validate_codec_grid(codec: qwen_tts.Codec, *, root: Path, split: str) -> None:
+def _validate_tokenizer_grid(
+    tokenizer: qwen_tts.Tokenizer,
+    *,
+    root: Path,
+    split: str,
+) -> None:
     grid = qwen_tts.speaker_grid(
-        codec=codec,
+        tokenizer=tokenizer,
         root=root,
         split=split,
     ).load()
     if len(grid.cells) < 1 or len(grid) < 1 or not grid.text_roles or not grid.speaker_ids:
-        raise ValueError(f"Qwen TTS {codec.value} grid is empty: {root}.")
+        raise ValueError(f"Qwen TTS {tokenizer.value} grid is empty: {root}.")
     grid.select(
         source=grid.source_indices[0],
         text=grid.text_roles[0],
         speaker=grid.speaker_ids[0],
-    ).load(view=_codec_audio_view(codec))
+    ).load(view=_tokenizer_audio_view(tokenizer))
 
 
-def _codec_audio_view(codec: qwen_tts.Codec) -> AudioView:
-    if codec is qwen_tts.Codec.LONGCAT:
-        return AudioView.LONGCAT
-    if codec is qwen_tts.Codec.BICODEC:
-        return AudioView.BICODEC
-    raise ValueError(f"unsupported Qwen codec: {codec!r}.")
-
-
-def _sample_rate(values: Tensor) -> int:
-    if values.ndim != 1 or values.numel() < 1:
-        raise ValueError("sample rates must be a non-empty vector.")
-    first = int(values[0].item())
-    if not torch.equal(values, values.new_full(values.shape, first)):
-        raise ValueError("BiCodec materialization requires one sample rate per batch.")
-    return first
+def _tokenizer_audio_view(tokenizer: qwen_tts.Tokenizer) -> AudioView:
+    return audio_tokenizer(tokenizer.value).output
 
 
 def _ready(root: Path) -> bool:
-    return (root / "_READY").is_file() and (root / "manifest.json").is_file()
+    return (root / ".ready").is_file() and (root / "dataset.json").is_file()
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -345,9 +266,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--input-root", type=Path, default=None)
     parser.add_argument("--output-root", type=Path, default=None)
     parser.add_argument(
-        "--codec",
-        type=qwen_tts.Codec,
-        choices=tuple(qwen_tts.Codec),
+        "--tokenizer",
+        dest="tokenizer",
+        type=qwen_tts.Tokenizer,
+        choices=tuple(qwen_tts.Tokenizer),
         required=True,
     )
     parser.add_argument("--variant", default=SPEAKER_GRID_DEFAULT_VARIANT)

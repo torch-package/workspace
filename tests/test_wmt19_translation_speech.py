@@ -7,6 +7,7 @@ from typing import Any
 import torch
 from anydataset import Lang
 from anydataset.dataset import MapStyleABC
+from anydataset.dataset.speaker import speaker_for_index
 from anydataset.provider import TranslationProviderFactory
 from anydataset.types import (
     AudioItem,
@@ -21,7 +22,11 @@ from anydataset.types import (
 )
 
 from zhuyin.datasets.wmt19 import translation as translation_module
-from zhuyin.datasets.wmt19 import translations
+from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
+from zhuyin.datasets.wmt19.translation_speech import (
+    DEFAULT_SPEAKER_SEED,
+    WMT19TranslationSpeech,
+)
 
 
 class _Pairs(MapStyleABC):
@@ -54,8 +59,7 @@ class _TranslationBackend:
     ) -> Sequence[str]:
         assert len(texts) == len(source_languages) == len(target_languages)
         return tuple(
-            f"{target.value}:{text}"
-            for text, target in zip(texts, target_languages, strict=True)
+            f"{target.value}:{text}" for text, target in zip(texts, target_languages, strict=True)
         )
 
 
@@ -87,6 +91,28 @@ class _SpeechProvider:
         )
 
 
+class _LoadedDirection(MapStyleABC):
+    def __init__(self, branch_id: str) -> None:
+        self.branch_id = branch_id
+        self.closed = False
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, index: int) -> Sample:
+        if index not in {0, -1}:
+            raise IndexError(index)
+        return _Pairs()[0]
+
+    def sample_id(self, index: int) -> str:
+        if index not in {0, -1}:
+            raise IndexError(index)
+        return "row-0"
+
+    def close(self) -> None:
+        self.closed = True
+
+
 def test_translation_speech_grows_by_committed_branch_segments(
     tmp_path,
     monkeypatch,
@@ -116,6 +142,15 @@ def test_translation_speech_grows_by_committed_branch_segments(
         )
         .bind(_SpeechProviderFactory())
     )
+    expected_speakers = tuple(
+        speaker_for_index(
+            index,
+            ("Vivian", "Ryan"),
+            "random",
+            seed=DEFAULT_SPEAKER_SEED,
+        )
+        for index in range(2)
+    )
     first = speech.produce(
         device="cpu",
         max_new_samples=1,
@@ -129,7 +164,7 @@ def test_translation_speech_grows_by_committed_branch_segments(
     try:
         assert len(live) == 1
         assert live.sample_id(0) == "pair-0"
-        _assert_pair(live[0], speaker="Vivian")
+        _assert_pair(live[0], speaker=expected_speakers[0])
 
         branch.produce(device="cpu", max_new_samples=1)
         second = speech.produce(
@@ -143,7 +178,7 @@ def test_translation_speech_grows_by_committed_branch_segments(
         assert second.sealed
         assert len(live) == 2
         assert live.sample_id(1) == "pair-1"
-        _assert_pair(live[1], speaker="Ryan")
+        _assert_pair(live[1], speaker=expected_speakers[1])
     finally:
         live.close()
 
@@ -155,7 +190,7 @@ def test_translation_speech_grows_by_committed_branch_segments(
     fixed = speech.load()
     try:
         assert len(fixed) == 2
-        _assert_pair(fixed[1], speaker="Ryan")
+        _assert_pair(fixed[1], speaker=expected_speakers[1])
     finally:
         fixed.close()
 
@@ -186,6 +221,50 @@ def test_translation_directions_have_independent_speech_roots(
     assert english.output_dir == tmp_path / "speech/branches/zh-en"
     assert chinese.output_dir == tmp_path / "speech/branches/en-zh"
     assert english.output_dir != chinese.output_dir
+
+
+def test_translation_speech_seed_changes_input_identity(tmp_path) -> None:
+    resource = translations(
+        root=tmp_path / "translation",
+        staging_dir=tmp_path / "translation-staging",
+        split="train[:2]",
+        filter=None,
+    ).language(Lang.EN)
+
+    first = resource.synthesize(root=tmp_path / "speech", speaker_seed=7)
+    repeated = resource.synthesize(root=tmp_path / "speech", speaker_seed=7)
+    changed = resource.synthesize(root=tmp_path / "speech", speaker_seed=8)
+
+    assert first._input_id() == repeated._input_id()
+    assert first._input_id() != changed._input_id()
+
+
+def test_translation_speech_dataset_combines_fixed_directions(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    opened: list[_LoadedDirection] = []
+
+    def load(resource: WMT19TranslationSpeech) -> MapStyleABC:
+        dataset = _LoadedDirection(resource.source.branch_id)
+        opened.append(dataset)
+        return dataset
+
+    monkeypatch.setattr(WMT19TranslationSpeech, "load", load)
+    resource = translation_speech_dataset(
+        root=tmp_path / "speech",
+        translation_root=tmp_path / "translation",
+        target_languages=(Lang.ZH, Lang.EN),
+    )
+
+    dataset = resource.load()
+    assert len(dataset) == 2
+    assert dataset.sample_id(0) == "en-zh:row-0"
+    assert dataset.sample_id(1) == "zh-en:row-0"
+    assert dataset[-1] == dataset[1]
+
+    dataset.close()
+    assert all(branch.closed for branch in opened)
 
 
 def _assert_pair(sample: Sample, *, speaker: str) -> None:

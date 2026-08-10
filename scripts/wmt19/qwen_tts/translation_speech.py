@@ -16,6 +16,7 @@ from zhuyin.datasets.wmt19 import translations
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_BATCH_SIZE,
     DEFAULT_FRAGMENT_SAMPLES,
+    DEFAULT_SPEAKER_SEED,
     DEFAULT_SPEAKERS,
 )
 from zhuyin.env import context
@@ -35,6 +36,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             root=args.root,
             staging_dir=args.staging_dir,
             speaker_ids=args.speaker_ids,
+            speaker_seed=args.speaker_seed,
         )
         if args.status:
             print(json.dumps(_report(translation.status(), speech.status()), indent=2))
@@ -106,6 +108,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "events": events,
             "output_dir": str(speech.output_dir),
             "speaker_ids": list(args.speaker_ids),
+            "speaker_seed": args.speaker_seed,
         }
         if args.report is not None:
             _write_json(args.report, report)
@@ -131,6 +134,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=True,
     )
     parser.add_argument("--speaker-id", action="append", dest="speaker_ids")
+    parser.add_argument(
+        "--speaker-seed",
+        type=_non_negative_int,
+        default=DEFAULT_SPEAKER_SEED,
+    )
     parser.add_argument(
         "--batch-size",
         type=_positive_int,

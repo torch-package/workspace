@@ -77,9 +77,7 @@ class WMT19Translations:
         elif resolved is Lang.ZH:
             branch_id = "en-zh"
         else:
-            raise ValueError(
-                "WMT19 machine translation only contains generated en and zh."
-            )
+            raise ValueError("WMT19 machine translation only contains generated en and zh.")
         return WMT19TranslationLanguage(self, branch_id, resolved)
 
     def load(self) -> MapStyleABC:
@@ -108,17 +106,10 @@ class WMT19Translations:
         values = {} if costs is None else dict(costs)
         unexpected = sorted(set(values) - {"zh-en", "en-zh"})
         if unexpected:
-            raise ValueError(
-                "unexpected WMT19 translation cost branches: "
-                + ", ".join(unexpected)
-            )
+            raise ValueError("unexpected WMT19 translation cost branches: " + ", ".join(unexpected))
         collection = machine_translation(
             output_dir=self.output_dir,
-            staging_dir=(
-                None
-                if self.staging_dir is None
-                else Path(self.staging_dir).expanduser()
-            ),
+            staging_dir=(None if self.staging_dir is None else Path(self.staging_dir).expanduser()),
             provider_factory=provider_factory,
             provider_id=DEFAULT_PROVIDER_ID,
             dataset_id=DEFAULT_DATASET_ID,
@@ -138,9 +129,7 @@ class WMT19Translations:
             branch_id="zh-en",
             selection_factory=_selection_factory(self.split, self.filter_revision),
             costs=values.get("zh-en"),
-            max_batch_memory=(
-                max_batch_memory if values.get("zh-en") is not None else None
-            ),
+            max_batch_memory=(max_batch_memory if values.get("zh-en") is not None else None),
         )
         source.lang(
             Lang.ZH,
@@ -149,9 +138,7 @@ class WMT19Translations:
             branch_id="en-zh",
             selection_factory=_selection_factory(self.split, self.filter_revision),
             costs=values.get("en-zh"),
-            max_batch_memory=(
-                max_batch_memory if values.get("en-zh") is not None else None
-            ),
+            max_batch_memory=(max_batch_memory if values.get("en-zh") is not None else None),
         )
         return source
 
@@ -193,6 +180,7 @@ class WMT19TranslationLanguage:
         root: str | PathLike[str] | None = None,
         staging_dir: str | PathLike[str] | None = None,
         speaker_ids: Sequence[str] = ("vivian", "ryan"),
+        speaker_seed: int = 0,
     ) -> WMT19TranslationSpeech:
         """Derive paired Qwen waveforms from this translation branch."""
 
@@ -203,6 +191,7 @@ class WMT19TranslationLanguage:
             root=root,
             staging_dir=staging_dir,
             speaker_ids=tuple(speaker_ids),
+            speaker_seed=speaker_seed,
         )
 
     def _branch(self) -> TranslationBranch:
@@ -229,9 +218,7 @@ class _WMT19SelectionFactory:
 @dataclass(frozen=True)
 class _UnavailableBackendFactory:
     def __call__(self, _device: str) -> NoReturn:
-        raise RuntimeError(
-            "WMT19 translation reader has no provider; use the workspace producer."
-        )
+        raise RuntimeError("WMT19 translation reader has no provider; use the workspace producer.")
 
 
 def translations(

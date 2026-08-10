@@ -57,7 +57,6 @@ jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
 jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
 jobs/wmt19/filter/model_v1.sh
 jobs/wmt19/filter/model_v2.sh
-jobs/s2st/producer.sh
 ```
 
 The Common Voice wrapper materializes the native AnyTrain LongCat token contract
@@ -83,52 +82,6 @@ It writes a unique debug-root MOSS waveform store, publishes it, derives and
 publishes the aligned LongCat store, and records producer/ready-access
 timings. Use `--root` for a deliberate isolated run path and
 `--resume` only when continuing that exact probe identity.
-
-The synthetic S2ST wrapper runs exactly one factory per process. Keep device
-groups and factory options separate, then compare the profile files before
-choosing a production ratio:
-
-```bash
-S2ST_FACTORY_OPTIONS_JSON='{"batch_size":1024,"device":"cpu","commit_samples":8}' \
-S2ST_NUM_WORKERS=2 \
-jobs/s2st/producer.sh source
-S2ST_FACTORY_OPTIONS_JSON='{"batch_size":16}' \
-S2ST_NUM_WORKERS=2 \
-CUDA_VISIBLE_DEVICES=0 jobs/s2st/producer.sh translation
-S2ST_FACTORY_OPTIONS_JSON='{"batch_size":1024,"device":"cpu"}' \
-jobs/s2st/producer.sh translation_filter
-S2ST_FACTORY_OPTIONS_JSON='{"batch_size":128,"max_new_tokens":96,"temperature":0.7}' \
-S2ST_NUM_WORKERS=2 \
-CUDA_VISIBLE_DEVICES=1,2,3 jobs/s2st/producer.sh speech
-S2ST_FACTORY_OPTIONS_JSON='{"batch_size":1}' \
-CUDA_VISIBLE_DEVICES=4 jobs/s2st/producer.sh speech_filter
-```
-
-The `source` factory publishes at most one bounded decision window for each
-unique source input before freezing accepted rows. `translation_filter` and
-`speech_filter` publish metrics-backed decisions over their complete generated
-candidate universes; public readers intersect their `accept` selections by
-stable pair id. Each visible translation or speech device becomes one spawned
-process with one model replica and a disjoint physical-snapshot partition.
-`S2ST_NUM_WORKERS` sets physical input workers independently for every factory. Speech `batch_size` controls source
-and target waveform batches and defaults to 128; a CUDA OOM recursively splits
-the batch into ordered halves after clearing the CUDA cache. Final snapshot
-assembly starts only after the device processes release their models and uses
-one owning writer process. A consuming project can change factory throughput by
-changing that factory's device list, batch size and worker count. The wrapper
-uses `S2ST_SOURCE_PYTHON`, `S2ST_TRANSLATION_PYTHON`,
-`S2ST_TRANSLATION_FILTER_PYTHON`, `S2ST_TTS_PYTHON` or
-`S2ST_SPEECH_FILTER_PYTHON` when set and otherwise falls back to
-`WORKSPACE_PYTHON`; this keeps
-model-specific environments separate without exposing them in the dataset
-declaration.
-Factory order and exact upstream snapshots are enforced by workspace code. The
-wrapper does not allocate the remaining visible devices or run codec: final
-S2ST snapshots contain waveforms. Each invocation appends performance data to
-`<S2ST_ROOT>/profiles/{decisions,translation,tts}.jsonl`, including factory
-options, worker counts and completion details. Model-factory records also
-include physical and local devices, load/stage timings, pairs/sec and peak
-allocated memory.
 
 All workspace jobs source this single `workspace/jobs/env.sh` entry. It owns the
 shared workspace runtime, location roots, and cache defaults. Project-specific
@@ -173,11 +126,12 @@ GPU/batch benchmark notes in [`docs/fdu-remote.md`](../docs/fdu-remote.md):
 jobs/wmt19/qwen_tts/speaker_grid/base.sh
 ```
 
-The derived LongCat and BiCodec stores preserve the complete flat grid and copy
+The derived LongCat, BiCodec, and GLM4 stores preserve the complete flat grid and copy
 the same role/speaker manifest. They are loaded through the same row/column/full
 grid interface as waveform; only the selected `AudioView` changes:
 
 ```bash
 jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
 jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
+jobs/wmt19/qwen_tts/speaker_grid/glm4.sh
 ```

@@ -62,7 +62,7 @@ debug 输出；不要把正式 Qwen-TTS audio store 写到 /mnt/pami202。
 ## Host Scheduling Notes
 
 144 是 8 张 RTX 4090 机器，优先承接单卡 CUDA 任务，尤其是可以按 `offset/limit` 拆 shard 的
-数据生成、codec view、特征抽取和单卡 smoke。这样可以把 121/125 等更适合多卡或 A100 显存需求的
+数据生成、tokenizer view、特征抽取和单卡 smoke。这样可以把 121/125 等更适合多卡或 A100 显存需求的
 机器留给 DDP/NCCL 任务。
 
 2026-07-31 在 144 上验证到本机 NCCL 初始化异常：
@@ -101,7 +101,7 @@ DDP/NCCL 正式任务放到 144。需要利用 144 多张卡时，优先提交�
 额外的明确隔离入口包括 `py39-cu121-stable-train` 和
 `py312-cu124-bicodec-glm4-debug`。
 
-WMT19 动态链和通用 synthetic S2ST 的 MOSS backend 使用该隔离 Transformers 5.0.0 runtime。
+WMT19 动态链的 MOSS backend 使用该隔离 Transformers 5.0.0 runtime。
 环境变更前后的 `pip freeze`、安装日志和导入验证记录保存在 family 的
 `maintenance/2026-08-06-transformers-5.0.0/`。
 
@@ -178,145 +178,6 @@ host-local Python，也不要原地修改已验证的核心 runtime 组合。
 ```bash
 conda activate /mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda
 ```
-
-## Synthetic S2ST Factory Probe
-
-The 2026-08-08 A100 probe verified one spawned model process and one disjoint
-physical-snapshot partition per visible GPU. Three Qwen TTS processes reached
-about `2.60x` the old three-thread throughput. On a four-GPU allocation, use one
-translation GPU and three TTS GPUs when both factories must overlap; translation
-can otherwise run intermittently because one GPU still advances snapshots
-faster than three TTS GPUs consume them.
-
-Keep `S2ST_NUM_WORKERS` independently configurable. The current Qwen TTS result
-shows no benefit from increasing it from `0` to `2`, so `0` remains the A100
-default until a larger or reference-audio workload demonstrates otherwise.
-Final snapshot assembly intentionally uses one owning process after model
-workers exit; this avoids waveform tensor IPC and NAS temporary-part cleanup.
-
-Report cold model load, warm model load and generation stage separately. The
-observed three-model TTS load changed from about 592 seconds on cold shared
-storage to 30 seconds after warm-up. The old unbatched `0.098 pair/s` result is
-only a process-scaling baseline; it must not be used for production snapshot
-estimates. Full configuration, limitations and per-worker evidence are in
-[`006-s2st-factory-process-scaling.md`](experiments/results/006-s2st-factory-process-scaling.md).
-
-The S2ST TTS producer now defaults to `batch_size=128` and recursively splits
-source or target waveform batches on CUDA OOM while preserving row order. A
-direct fixed-text backend probe reached batch 168 on a shared A100 before batch
-192 OOMed under about 6.1 GiB of unrelated allocations. Treat 128 as the
-production starting point; 168 is a tuning ceiling for this workload, not a
-portable default across GPU sizes or text-length distributions.
-
-Cross-host S2ST producers must be launched through `jobs/s2st/producer.sh`,
-which sources `jobs/env.sh` and resolves the shared
-`ANYDATASET_HOME=/mnt/pami202/zhuyin/anydataset`. Running the Python module
-without that environment can publish decisions into a host-local cache; a
-downstream factory on another host will then correctly report `idle` or
-`waiting`. AnyDataset `d8a0262` makes new S2ST catalog identities independent
-of host-local filesystem device/inode metadata and validates legacy catalogs
-with their content digests, so snapshots published on one Fudan host can be
-read on another.
-
-The complete production order is `source -> translation -> translation_filter
--> speech -> speech_filter`. The two generated-stage filters are separate jobs:
-
-- `translation_filter` uses canonical language metadata with the lightweight
-  AnyDataset translation rules and may run on CPU.
-- `speech_filter` uses Whisper large-v3 plus pinned
-  `tarepan/SpeechMOS:v1.2.0` UTMOS22 on an explicitly visible GPU. Torch Hub
-  model code is enabled only for this pinned repository identity. Run it with
-  `S2ST_SPEECH_FILTER_PYTHON` set to the shared `py312-cu129` runtime; its
-  openai-whisper and Torch caches stay under that shared runtime family.
-
-Both filters publish metrics-backed decision windows. They do not rewrite the
-translation or waveform stores: `translation.load()` selects translation
-`accept`, while `speech.load()` intersects translation and speech `accept` by
-the stable S2ST pair id. Inspect `review` and `reject` from the same filter
-generation rather than rerunning either model.
-
-The end-to-end three-GPU probe at `725790e` assigned 128 source families to
-each process. Every process used one source batch and one target batch, with no
-OOM. Worker generation took 73-75 seconds for 384 pairs in aggregate
-(`5.10 pair/s`); final assembly brought the controller stage to 141 seconds
-(`2.7246 pair/s`). Peak allocated memory was 31.49 / 23.53 / 23.53 GiB, so
-identical row counts do not imply identical memory pressure. A separate
-two-GPU run assigned 192 rows to each process: source and target both logged
-`192 -> 96 + 96` on both GPUs and the complete snapshot still published.
-Keep 128 as the shared-A100 default and rely on splitting for outlier batches;
-do not use 192 as a steady-state setting merely because recovery succeeds.
-
-At full batches, one translation worker generated 384 pairs in 66 seconds
-(`5.81 pair/s`) and three TTS workers generated them in 73-75 seconds, so
-`1 translation : 3 TTS` remains the closest fixed compute-stage allocation.
-The public 8-source initial snapshot and 256-source increments still provide
-faster first publication and bounded retries. A 10,000-pair snapshot now
-projects to roughly one hour rather than 28 hours, but store size and owning
-process final assembly remain reasons to prefer smaller publication units.
-
-On a clean RTX 3090 on `125`, use these S2ST starting parameters for the
-canonical Qwen profiles:
-
-~~~text
-translation: batch_size=256, num_workers=0
-tts:         batch_size=80,  num_workers=0, max_new_tokens=96, temperature=0.7
-~~~
-
-The native translation sweep reached `254.49 sample/s` at batch 256 with
-3.48 GiB peak allocated memory. Batch 256 is also the largest useful batch for
-one default 256-source increment on one GPU. The native TTS sweep reached its
-best measured point at batch 88 (`5.00 sample/s`), while batch 96 OOMed during
-speech-tokenizer decode after 23.19 GiB in-use memory. Batch 80 is the production
-recommendation because it leaves room for text and waveform length variance;
-batch 88 is a clean-card tuning ceiling. Recursive OOM splitting must remain
-enabled.
-
-These rates exclude source freezing, store reads and owning-process snapshot
-assembly. The native benchmark cannot select `num_workers`; `0` remains the
-compute-bound Qwen recommendation because the controlled A100 factory sweep
-found no gain at 2 workers. Use 2 only after an end-to-end profile on the target
-root shows physical input reads stalling the model process. Full tables and the
-96-OOM boundary are recorded in
-[`006-s2st-factory-process-scaling.md`](experiments/results/006-s2st-factory-process-scaling.md).
-
-On clean RTX 2080 Ti 11GB cards on `122`, use these conservative S2ST starting
-parameters for the same canonical profiles:
-
-~~~text
-translation: batch_size=128, num_workers=0
-tts:         batch_size=16,  num_workers=0, max_new_tokens=96, temperature=0.7
-~~~
-
-The end-to-end 384-pair probe at workspace `088dc4c` used one translation GPU
-and three TTS GPUs. Translation generated 384 pairs in 70.99 seconds at 4.40
-GiB peak allocated memory; its controller stage was 124.54 seconds after final
-assembly. TTS assigned 128 pairs to each GPU and took 476-504 seconds per
-worker, with 6.58 GiB peak allocated and about 9.27 GiB live card use. All
-three cards sustained roughly 70-75% SM utilization and completed batch 16
-without an OOM split. TTS final assembly brought its controller stage to
-611.08 seconds.
-
-Batch 128 and 16 are the best settings validated on this device, not proven
-OOM ceilings. Translation does not have the TTS recursive split fallback, so
-do not raise its batch without an isolated probe. TTS has only about 1.7 GiB
-of live headroom at batch 16; keep split recovery enabled and prefer another
-card over forcing batch 24. `num_workers=0` remains recommended because the
-model workers stayed compute-bound and the physical input reader did not
-stall. The same run resumed state written on `145`, published from `122`, and
-was immediately readable on `145`, validating the shared path across hosts.
-
-The first 10k longrun attempt at `f37a631` exposed two lifecycle costs that the
-bounded decision design now separates. The old translation invocation first
-completed all `25,984,574` WMT19 lightweight filter decisions in `11,904s`
-before publishing an 8-pair source snapshot. The model worker then generated
-all 8 translations in `17.79s`, acknowledged backend close, but remained alive
-past the parent's 30-second process join and was incorrectly reported as hung;
-the translation snapshot was therefore not published. New runs must advance
-the CPU `decisions` factory explicitly and may consume each committed decision
-prefix immediately. A model worker that has already sent `_WorkerClosed` may be
-force-reaped after the grace period without failing its completed stage. The
-failed supervisor is no longer active; do not treat its PID file as a running
-allocation.
 
 ## Qwen-TTS WMT19 Speaker-Grid Job
 

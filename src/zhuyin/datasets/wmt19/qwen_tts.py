@@ -1,4 +1,4 @@
-"""Load waveform and codec views of prepared Qwen TTS speaker grids."""
+"""Load waveform and tokenizer views of prepared Qwen TTS speaker grids."""
 
 from __future__ import annotations
 
@@ -42,10 +42,11 @@ from zhuyin.datasets.wmt19._qwen_tts_selection import apply as _apply_selection
 DEFAULT_VARIANT = SPEAKER_GRID_DEFAULT_VARIANT
 
 
-class Codec(StrEnum):
-    """Codec view stored over a Qwen TTS speaker grid."""
+class Tokenizer(StrEnum):
+    """Audio-tokenizer view stored over a Qwen TTS speaker grid."""
 
     BICODEC = auto()
+    GLM4 = auto()
     LONGCAT = auto()
 
 
@@ -53,13 +54,13 @@ class Codec(StrEnum):
 class SpeakerGridView:
     """Deferred Qwen TTS speaker-grid view.
 
-    The view captures path, codec, language and optional grid-selection options.
+    The view captures path, tokenizer, language and optional grid-selection options.
     Call load() to open the physical store. Grid selections are independent of
     WMT19 source-filter revisions and are bound to this exact physical grid.
     """
 
     root: str | PathLike[str] | None
-    codec: Codec | None
+    tokenizer: Tokenizer | None
     split: str
     text_ref: TextRef
     audio_ref: tuple[Role, Modality]
@@ -75,9 +76,9 @@ class SpeakerGridView:
         return replace(self, filter_revision=revision)
 
     def load(self) -> SpeakerAudioGrid:
-        """Open the selected waveform or codec speaker grid."""
+        """Open the selected waveform or tokenizer speaker grid."""
 
-        root = _root_for_codec(self.root, self.codec)
+        root = _root_for_tokenizer(self.root, self.tokenizer)
         grid = _grid(
             root=root,
             split=self.split,
@@ -99,7 +100,7 @@ class SpeakerGridView:
 def speaker_grid(
     *,
     root: str | PathLike[str] | None = None,
-    codec: Codec | str | None = None,
+    tokenizer: Tokenizer | str | None = None,
     split: str = "train",
     text_ref: TextRef = (Role.DEFAULT, Modality.TEXT),
     audio_ref: tuple[Role, Modality] = (Role.DEFAULT, Modality.AUDIO),
@@ -108,14 +109,14 @@ def speaker_grid(
 ) -> SpeakerGridView:
     """Select one prepared Qwen TTS speaker grid.
 
-    codec=None selects the waveform store. Passing "longcat" or "bicodec"
-    selects the corresponding codec-view sibling store while preserving the same
-    source × text × speaker grid contract. Call .load() to open the selected store.
+    tokenizer=None selects the waveform store. Passing "longcat", "bicodec",
+    or "glm4" selects the corresponding token-view sibling store while preserving
+    the same source × text × speaker grid contract. Call .load() to open it.
     """
 
     return SpeakerGridView(
         root=root,
-        codec=None if codec is None else Codec(codec),
+        tokenizer=None if tokenizer is None else Tokenizer(tokenizer),
         split=split,
         text_ref=text_ref,
         audio_ref=audio_ref,
@@ -195,14 +196,14 @@ def _require_text_language(
         )
 
 
-def _root_for_codec(
+def _root_for_tokenizer(
     root: str | PathLike[str] | None,
-    codec: Codec | str | None,
+    tokenizer: Tokenizer | str | None,
 ) -> Path:
-    if codec is None:
+    if tokenizer is None:
         return speaker_grid_root(root)
-    resolved = Codec(codec)
-    return speaker_grid_root(root, codec=resolved.value)
+    resolved = Tokenizer(tokenizer)
+    return speaker_grid_root(root, tokenizer=resolved.value)
 
 
 def _decode_audio_file(
@@ -277,7 +278,7 @@ def _torchaudio() -> Any:
 
 __all__ = [
     "DEFAULT_VARIANT",
-    "Codec",
+    "Tokenizer",
     "SPEAKER_GRID_DEFAULT_VARIANT",
     "SPEAKER_GRID_MANIFEST_NAME",
     "SPEAKER_GRID_SUMMARY_MANIFEST_NAME",

@@ -37,7 +37,14 @@ def test_legacy_wmt19_speech_modules_are_removed() -> None:
     assert importlib.util.find_spec("zhuyin.datasets.wmt19._wmt19_tts_store") is None
     assert importlib.util.find_spec("zhuyin.datasets.wmt19.streaming_s2st") is None
     assert importlib.util.find_spec("scripts.streaming_s2st") is None
-    assert wmt19_package.__all__ == ["WMT19"]
+    assert set(wmt19_package.__all__) == {
+        "WMT19",
+        "WMT19TranslationSpeech",
+        "WMT19TranslationSpeechCollection",
+        "WMT19Translations",
+        "translation_speech_dataset",
+        "translations",
+    }
     assert not hasattr(wmt19_package, "moss_tts")
 
 

@@ -30,6 +30,22 @@ BICODEC = PinnedAudioTokenizerFactory(
 )
 
 
+GLM4 = PinnedAudioTokenizerFactory(
+    preset="glm4",
+    artifact="zai-org/glm-4-voice-tokenizer",
+    revision="a5f2404e63c84e92f5238908e1706316324ebafa",
+    spec=AudioTokenizerSpec(
+        view=AudioView.GLM4.value,
+        names=("rvq_0",),
+        vocab_sizes=(16_384,),
+        sample_rate=16_000,
+        frame_rates=(12.5,),
+    ),
+    output=AudioView.GLM4,
+    implementation_id="anytrain-glm4-true-padded-batch-v1",
+)
+
+
 LONGCAT = PinnedAudioTokenizerFactory(
     preset="longcat",
     artifact="meituan-longcat/LongCat-Audio-Codec",
@@ -46,7 +62,7 @@ LONGCAT = PinnedAudioTokenizerFactory(
 
 _TOKENIZERS = {
     descriptor.preset: descriptor
-    for descriptor in (BICODEC, LONGCAT)
+    for descriptor in (BICODEC, GLM4, LONGCAT)
 }
 
 
@@ -64,4 +80,4 @@ def audio_tokenizer(name: str) -> PinnedAudioTokenizerFactory:
         ) from exc
 
 
-__all__ = ["BICODEC", "LONGCAT", "audio_tokenizer"]
+__all__ = ["BICODEC", "GLM4", "LONGCAT", "audio_tokenizer"]

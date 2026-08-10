@@ -582,19 +582,19 @@ def _environment() -> dict[str, object]:
     return result
 
 
-def _qwen_probe(codec: str | None) -> AssetProbe:
+def _qwen_probe(tokenizer: str | None) -> AssetProbe:
     entry = "zhuyin.datasets.wmt19.qwen_tts.speaker_grid"
-    if codec is not None:
-        entry = f"{entry}(codec={codec!r})"
+    if tokenizer is not None:
+        entry = f"{entry}(tokenizer={tokenizer!r})"
     return AssetProbe(
         entry,
-        partial(_resolve_qwen, codec=codec),
-        partial(_load_qwen, codec=codec),
+        partial(_resolve_qwen, tokenizer=tokenizer),
+        partial(_load_qwen, tokenizer=tokenizer),
         _inspect_qwen,
-        partial(_sample_qwen, codec=codec),
+        partial(_sample_qwen, tokenizer=tokenizer),
         AssetBrowser(
-            partial(_describe_qwen, codec=codec),
-            partial(_preview_qwen, codec=codec),
+            partial(_describe_qwen, tokenizer=tokenizer),
+            partial(_preview_qwen, tokenizer=tokenizer),
         ),
     )
 
@@ -759,7 +759,7 @@ def _load_common_voice_language(corpus_root: Path, *, language: str, split: str)
     return cast(_MapAsset, CommonVoice(root=corpus_root / language, split=split).load())
 
 
-def _resolve_qwen(split: str, *, codec: str | None) -> dict[str, object]:
+def _resolve_qwen(split: str, *, tokenizer: str | None) -> dict[str, object]:
     from zhuyin.datasets.wmt19.qwen_tts import (
         speaker_grid_manifest_path,
         speaker_grid_resource,
@@ -767,8 +767,8 @@ def _resolve_qwen(split: str, *, codec: str | None) -> dict[str, object]:
         speaker_grid_summary_manifest_path,
     )
 
-    root = speaker_grid_root(codec=codec)
-    resource = speaker_grid_resource(codec)
+    root = speaker_grid_root(tokenizer=tokenizer)
+    resource = speaker_grid_resource(tokenizer=tokenizer)
     return {
         "kind": "speaker_grid",
         "split": split,
@@ -779,10 +779,10 @@ def _resolve_qwen(split: str, *, codec: str | None) -> dict[str, object]:
     }
 
 
-def _load_qwen(split: str, *, codec: str | None) -> object:
+def _load_qwen(split: str, *, tokenizer: str | None) -> object:
     from zhuyin.datasets.wmt19 import qwen_tts
 
-    return qwen_tts.speaker_grid(codec=codec, split=split).load()
+    return qwen_tts.speaker_grid(tokenizer=tokenizer, split=split).load()
 
 
 def _inspect_qwen(grid: object) -> dict[str, object]:
@@ -802,7 +802,7 @@ def _inspect_qwen(grid: object) -> dict[str, object]:
     }
 
 
-def _sample_qwen(grid: object, sample_index: int, *, codec: str | None) -> object:
+def _sample_qwen(grid: object, sample_index: int, *, tokenizer: str | None) -> object:
     from anydataset.types import AudioView
 
     resolved = cast(_SpeakerGridAsset, grid)
@@ -811,7 +811,7 @@ def _sample_qwen(grid: object, sample_index: int, *, codec: str | None) -> objec
         raise IndexError(
             f"sample index {sample_index} is out of range for {len(source_indices)} sources."
         )
-    expected_view = AudioView.WAVEFORM if codec is None else AudioView(codec)
+    expected_view = AudioView.WAVEFORM if tokenizer is None else AudioView(tokenizer)
     return resolved.select(
         source=source_indices[sample_index],
         text=resolved.text_roles[0],
@@ -819,18 +819,18 @@ def _sample_qwen(grid: object, sample_index: int, *, codec: str | None) -> objec
     ).load(view=expected_view)
 
 
-def _describe_qwen(selection: Selection, *, codec: str | None) -> dict[str, object]:
+def _describe_qwen(selection: Selection, *, tokenizer: str | None) -> dict[str, object]:
     split = selection.get("split", "train")
     if split != "train":
         split = "train"
-    grid = cast(_SpeakerGridAsset, _load_qwen(split, codec=codec))
+    grid = cast(_SpeakerGridAsset, _load_qwen(split, tokenizer=tokenizer))
     source_indices = tuple(grid.source_indices)
     source = _integer_selector("source_index", "Source", minimum=0)
     if source_indices:
         source["minimum"] = min(source_indices)
         source["maximum"] = max(source_indices)
     return {
-        "kind": "audio" if codec is None else "structure",
+        "kind": "audio" if tokenizer is None else "structure",
         "selectors": [
             _choice_selector("split", "Split", ("train",)),
             source,
@@ -840,14 +840,14 @@ def _describe_qwen(selection: Selection, *, codec: str | None) -> dict[str, obje
     }
 
 
-def _preview_qwen(selection: Selection, *, codec: str | None) -> dict[str, object]:
+def _preview_qwen(selection: Selection, *, tokenizer: str | None) -> dict[str, object]:
     from anydataset.types import AudioItem, AudioView
 
     split = selection["split"]
     source_index = _selected_integer(selection["source_index"], "source_index")
     text_role = selection["text_role"]
     speaker_id = selection["speaker_id"]
-    grid = cast(_SpeakerGridAsset, _load_qwen(split, codec=codec))
+    grid = cast(_SpeakerGridAsset, _load_qwen(split, tokenizer=tokenizer))
     row_index = next(
         (
             index
@@ -870,7 +870,7 @@ def _preview_qwen(selection: Selection, *, codec: str | None) -> dict[str, objec
     if not isinstance(audio, AudioItem):
         raise TypeError(f"Qwen TTS sample must contain audio at {grid.audio_ref!r}.")
 
-    expected = AudioView.WAVEFORM if codec is None else AudioView(codec)
+    expected = AudioView.WAVEFORM if tokenizer is None else AudioView(tokenizer)
     if expected not in audio.views:
         raise ValueError(f"Qwen TTS sample does not contain AudioView.{expected.name}.")
     metadata = {
@@ -881,7 +881,7 @@ def _preview_qwen(selection: Selection, *, codec: str | None) -> dict[str, objec
         "flat_index": flat_index,
     }
     fields = _preview_fields(sample)
-    if codec is None:
+    if tokenizer is None:
         waveform, sample_rate = _waveform_pair(audio.views[AudioView.WAVEFORM])
         return {
             "kind": "audio",
@@ -890,7 +890,7 @@ def _preview_qwen(selection: Selection, *, codec: str | None) -> dict[str, objec
             "media": _audio_media(waveform, sample_rate),
         }
 
-    _validate_codec_preview(expected, audio.views[expected])
+    _validate_tokenizer_preview(expected, audio.views[expected])
     return {
         "kind": "structure",
         "metadata": metadata,
@@ -972,7 +972,7 @@ def _sample_dataset(dataset: object, sample_index: int) -> object:
     return cast(_MapAsset, dataset)[sample_index]
 
 
-def _validate_codec_preview(view: object, value: object) -> None:
+def _validate_tokenizer_preview(view: object, value: object) -> None:
     from anydataset.types import AudioView
 
     expected = (
@@ -1533,8 +1533,8 @@ def _register_assets() -> None:
     qwen.define(_qwen_probe(None))
     from zhuyin.datasets.wmt19 import qwen_tts
 
-    for codec in qwen_tts.Codec:
-        qwen.asset(codec.value, _qwen_probe(codec.value))
+    for tokenizer in qwen_tts.Tokenizer:
+        qwen.asset(tokenizer.value, _qwen_probe(tokenizer.value))
 
     audio_tokenizers = _ASSETS.group("audio_tokenizers")
     for config in CODEC_BPE_CONFIGS:

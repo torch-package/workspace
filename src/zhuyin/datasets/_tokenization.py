@@ -112,6 +112,7 @@ class PinnedAudioTokenizerFactory:
     revision: str | None
     spec: AudioTokenizerSpec
     output: AudioView
+    implementation_id: str | None = None
 
     def __post_init__(self) -> None:
         _non_empty_string("preset", self.preset)
@@ -119,6 +120,8 @@ class PinnedAudioTokenizerFactory:
             _non_empty_string("artifact", self.artifact)
         if self.revision is not None:
             _non_empty_string("revision", self.revision)
+        if self.implementation_id is not None:
+            _non_empty_string("implementation_id", self.implementation_id)
         if self.spec.view != self.output.value:
             raise ValueError(
                 f"Pinned audio tokenizer spec view {self.spec.view!r} does not "
@@ -129,7 +132,7 @@ class PinnedAudioTokenizerFactory:
     def provider_id(self) -> str:
         """Return global tokenizer+adapter provenance without importing AnyTrain."""
 
-        payload = {
+        payload: dict[str, object] = {
             "adapter": _AUDIO_TOKENIZER_ADAPTER_ID,
             "identity": {
                 "preset": self.preset,
@@ -138,6 +141,8 @@ class PinnedAudioTokenizerFactory:
             },
             "spec": self.spec.payload(),
         }
+        if self.implementation_id is not None:
+            payload["implementation"] = self.implementation_id
         encoded = json.dumps(
             payload,
             ensure_ascii=True,

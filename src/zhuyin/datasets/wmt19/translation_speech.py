@@ -12,6 +12,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, ClassVar, Protocol, cast
 
+from anydataset import Lang
 from anydataset.dataset import (
     DatasetUniverse,
     IndexIdentity,
@@ -46,20 +47,18 @@ from .translation import (
 )
 from .translation import (
     WMT19TranslationLanguage,
+    WMT19Translations,
+    translations,
 )
 
 DEFAULT_SPEAKERS = ("vivian", "ryan")
+DEFAULT_SPEAKER_SEED = 0
 DEFAULT_BATCH_SIZE = 32
 DEFAULT_FRAGMENT_SAMPLES = 64
 DEFAULT_WRITE_WORKERS = 1
-_RESOURCE_DIR = (
-    Path("wmt19")
-    / "qwen_tts"
-    / "machine_translation"
-    / "qwen3-0.6b"
-)
-_INPUT_SCHEMA = "workspace-wmt19-translation-speech-input-v1"
-_DATASET_ID = "wmt19-qwen-translation-speech-v1"
+_RESOURCE_DIR = Path("wmt19") / "qwen_tts" / "machine_translation" / "qwen3-0.6b-random-speaker-v1"
+_INPUT_SCHEMA = "workspace-wmt19-translation-speech-input-v2"
+_DATASET_ID = "wmt19-qwen-translation-speech-v2"
 
 
 class SpeechProviderFactory(Protocol):
@@ -77,6 +76,7 @@ class WMT19TranslationSpeech:
     root: str | PathLike[str] | None = None
     staging_dir: str | PathLike[str] | None = None
     speaker_ids: tuple[str, ...] = DEFAULT_SPEAKERS
+    speaker_seed: int = DEFAULT_SPEAKER_SEED
     _bound_provider: SpeechProviderFactory | None = field(
         default=None,
         repr=False,
@@ -88,13 +88,14 @@ class WMT19TranslationSpeech:
             raise TypeError("translation speech source must be a language branch.")
         if not isinstance(self.speaker_ids, tuple) or not self.speaker_ids:
             raise ValueError("translation speech speaker_ids must be a non-empty tuple.")
-        if any(
-            not isinstance(speaker, str) or not speaker
-            for speaker in self.speaker_ids
-        ):
+        if any(not isinstance(speaker, str) or not speaker for speaker in self.speaker_ids):
             raise ValueError("translation speech speaker ids must be non-empty strings.")
         if len(set(self.speaker_ids)) != len(self.speaker_ids):
             raise ValueError("translation speech speaker ids must be unique.")
+        if isinstance(self.speaker_seed, bool) or not isinstance(self.speaker_seed, int):
+            raise TypeError("translation speech speaker_seed must be an integer.")
+        if self.speaker_seed < 0:
+            raise ValueError("translation speech speaker_seed must be non-negative.")
         if self._bound_provider is not None:
             _provider_contract(self._bound_provider)
 
@@ -105,9 +106,7 @@ class WMT19TranslationSpeech:
         base = (
             Path(self.root).expanduser()
             if self.root is not None
-            else datasets_home()
-            / _RESOURCE_DIR
-            / _path_component(self.source.resource.split)
+            else datasets_home() / _RESOURCE_DIR / _path_component(self.source.resource.split)
         )
         return base / "branches" / self.source.branch_id
 
@@ -227,6 +226,7 @@ class WMT19TranslationSpeech:
             source=self.source,
             roles=self._roles(),
             speaker_ids=self.speaker_ids,
+            speaker_seed=self.speaker_seed,
         )
 
     def _selection_factory(self) -> Callable[[], Any] | None:
@@ -249,7 +249,8 @@ class WMT19TranslationSpeech:
                 "request_id": branch.request_factory.input_id,
             },
             "speaker_assignment": {
-                "mode": "pair-cycle",
+                "mode": "pair-random-v1",
+                "seed": self.speaker_seed,
                 "speaker_ids": self.speaker_ids,
             },
         }
@@ -259,7 +260,7 @@ class WMT19TranslationSpeech:
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
-        return f"wmt19-translation-speech-v1:{hashlib.sha256(encoded).hexdigest()}"
+        return f"wmt19-translation-speech-v2:{hashlib.sha256(encoded).hexdigest()}"
 
     def _staging_dir(self) -> Path:
         base = (
@@ -275,19 +276,157 @@ class WMT19TranslationSpeech:
 
 
 @dataclass(frozen=True)
+class WMT19TranslationSpeechCollection:
+    """Fixed waveform view over selected generated-translation directions."""
+
+    source: WMT19Translations
+    target_languages: tuple[Lang, ...] = (Lang.EN, Lang.ZH)
+    root: str | PathLike[str] | None = None
+    staging_dir: str | PathLike[str] | None = None
+    speaker_ids: tuple[str, ...] = DEFAULT_SPEAKERS
+    speaker_seed: int = DEFAULT_SPEAKER_SEED
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.source, WMT19Translations):
+            raise TypeError("translation speech collection source must be WMT19Translations.")
+        if not isinstance(self.target_languages, tuple) or not self.target_languages:
+            raise ValueError("translation speech target_languages must be a non-empty tuple.")
+        if any(not isinstance(language, Lang) for language in self.target_languages):
+            raise TypeError("translation speech target_languages must contain Lang values.")
+        if len(set(self.target_languages)) != len(self.target_languages):
+            raise ValueError("translation speech target_languages must be unique.")
+
+    def load(self) -> MapStyleABC:
+        """Open one fixed committed prefix across the requested directions."""
+
+        datasets: list[tuple[str, MapStyleABC]] = []
+        try:
+            for language in self.target_languages:
+                speech = self.source.language(language).synthesize(
+                    root=self.root,
+                    staging_dir=self.staging_dir,
+                    speaker_ids=self.speaker_ids,
+                    speaker_seed=self.speaker_seed,
+                )
+                datasets.append((speech.source.branch_id, speech.load()))
+            return _DirectionalDataset(tuple(datasets))
+        except BaseException:
+            for _branch_id, dataset in datasets:
+                _close(dataset)
+            raise
+
+
+def translation_speech_dataset(
+    *,
+    root: str | PathLike[str] | None = None,
+    translation_root: str | PathLike[str] | None = None,
+    staging_dir: str | PathLike[str] | None = None,
+    translation_staging_dir: str | PathLike[str] | None = None,
+    split: str = "train",
+    filter: str | None = "default",
+    target_languages: Sequence[Lang | str] = (Lang.EN, Lang.ZH),
+    speaker_ids: Sequence[str] = DEFAULT_SPEAKERS,
+    speaker_seed: int = DEFAULT_SPEAKER_SEED,
+) -> WMT19TranslationSpeechCollection:
+    """Build the training-facing bidirectional Qwen translation speech resource."""
+
+    return WMT19TranslationSpeechCollection(
+        source=translations(
+            root=translation_root,
+            staging_dir=translation_staging_dir,
+            split=split,
+            filter=filter,
+        ),
+        target_languages=tuple(Lang(language) for language in target_languages),
+        root=root,
+        staging_dir=staging_dir,
+        speaker_ids=tuple(speaker_ids),
+        speaker_seed=speaker_seed,
+    )
+
+
+class _DirectionalDataset(MapStyleABC):
+    """Concatenate fixed direction prefixes without hiding their identities."""
+
+    def __init__(self, datasets: tuple[tuple[str, MapStyleABC], ...]) -> None:
+        if not datasets:
+            raise ValueError("directional speech dataset requires at least one branch.")
+        self._datasets = datasets
+        self._lengths = tuple(len(dataset) for _branch_id, dataset in datasets)
+        self._closed = False
+
+    def __len__(self) -> int:
+        self._ensure_open()
+        return sum(self._lengths)
+
+    def __getitem__(self, index: int) -> Sample:
+        _branch_id, dataset, local_index = self._locate(index)
+        return dataset[local_index]
+
+    def cost_row(self, index: int) -> Any:
+        _branch_id, dataset, local_index = self._locate(index)
+        method = getattr(dataset, "cost_row", None)
+        return method(local_index) if callable(method) else dataset[local_index]
+
+    def sample_id(self, index: int) -> str:
+        branch_id, dataset, local_index = self._locate(index)
+        identity = cast(SampleIdentity, dataset)
+        value = identity.sample_id(local_index)
+        if not isinstance(value, str) or not value:
+            raise ValueError("translation speech sample_id() must be a non-empty string.")
+        return f"{branch_id}:{value}"
+
+    @property
+    def sealed(self) -> bool:
+        self._ensure_open()
+        return all(bool(getattr(dataset, "sealed", True)) for _, dataset in self._datasets)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        for _branch_id, dataset in self._datasets:
+            _close(dataset)
+
+    def _locate(self, index: int) -> tuple[str, MapStyleABC, int]:
+        self._ensure_open()
+        count = sum(self._lengths)
+        if index < 0:
+            index += count
+        if index < 0 or index >= count:
+            raise IndexError(index)
+        for (branch_id, dataset), length in zip(
+            self._datasets,
+            self._lengths,
+            strict=True,
+        ):
+            if index < length:
+                return branch_id, dataset, index
+            index -= length
+        raise AssertionError("directional speech index resolution failed.")
+
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("translation speech dataset is closed.")
+
+
+@dataclass(frozen=True)
 class _SpeechInputFactory:
     source: WMT19TranslationLanguage
     roles: tuple[Role, Role]
     speaker_ids: tuple[str, ...]
+    speaker_seed: int
 
     def __call__(self) -> DatasetUniverse:
         dataset = self.source.open_live()
         try:
             if not isinstance(dataset, SampleIdentity):
-                raise TypeError(
-                    "translation speech input must provide stable sample_id()."
-                )
-            assignment = SpeakerAssignment(self.speaker_ids, mode="cycle")
+                raise TypeError("translation speech input must provide stable sample_id().")
+            assignment = SpeakerAssignment(
+                self.speaker_ids,
+                mode="random",
+                seed=self.speaker_seed,
+            )
             wrapped = SpeakerIdDataset(
                 dataset,
                 {
@@ -296,9 +435,7 @@ class _SpeechInputFactory:
                 },
             )
             index_identity = (
-                cast(IndexIdentity, dataset)
-                if isinstance(dataset, IndexIdentity)
-                else None
+                cast(IndexIdentity, dataset) if isinstance(dataset, IndexIdentity) else None
             )
             result = DatasetUniverse(
                 wrapped,
@@ -463,14 +600,8 @@ def _decode_sample(sample: Sample, roles: Sequence[Role]) -> Sample:
             )
             sample_rate = DEFAULT_SAMPLE_RATE
         duration = item.meta.get(AudioMeta.DURATION)
-        if (
-            isinstance(duration, bool)
-            or not isinstance(duration, (int, float))
-            or duration < 0
-        ):
-            raise ValueError(
-                f"translation speech audio at {ref!r} has invalid duration metadata."
-            )
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)) or duration < 0:
+            raise ValueError(f"translation speech audio at {ref!r} has invalid duration metadata.")
         expected_samples = round(float(duration) * sample_rate)
         if waveform.shape[-1] < expected_samples:
             raise ValueError(
@@ -524,5 +655,8 @@ __all__ = [
     "DEFAULT_BATCH_SIZE",
     "DEFAULT_FRAGMENT_SAMPLES",
     "DEFAULT_SPEAKERS",
+    "DEFAULT_SPEAKER_SEED",
+    "WMT19TranslationSpeechCollection",
     "WMT19TranslationSpeech",
+    "translation_speech_dataset",
 ]

@@ -29,7 +29,7 @@ from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_manifest_path
 
 
 def test_wmt19_tts_family_modules_expose_semantic_entrances() -> None:
-    assert loader.Codec("longcat") is loader.Codec.LONGCAT
+    assert loader.Tokenizer("longcat") is loader.Tokenizer.LONGCAT
     assert loader.speaker_grid.__name__ == "speaker_grid"
     assert isinstance(loader.speaker_grid(), loader.SpeakerGridView)
     assert not hasattr(loader, "speaker_grid_grid")
@@ -520,7 +520,7 @@ def test_qwen_tts_speaker_grid_loader_requires_cell_language(
         grid.select(source=0, text=Role.SOURCE, speaker="Vivian").load()
 
 
-def test_qwen_tts_speaker_grid_codec_view_uses_the_same_selection_contract(
+def test_qwen_tts_speaker_grid_tokenizer_view_uses_the_same_selection_contract(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -547,7 +547,7 @@ def test_qwen_tts_speaker_grid_codec_view_uses_the_same_selection_contract(
     monkeypatch.setattr(loader, "AnyDataset", _any_dataset(cells))
 
     grid = loader.speaker_grid(
-        codec=loader.Codec.LONGCAT,
+        tokenizer=loader.Tokenizer.LONGCAT,
         root=tmp_path,
     ).load()
     cell = grid.select(source=0, text=Role.TARGET, speaker="Vivian").load(
@@ -563,7 +563,7 @@ def test_qwen_tts_speaker_grid_codec_view_uses_the_same_selection_contract(
     assert torch.equal(cell.audio.views[AudioView.LONGCAT], torch.tensor([[[[3]]]]))
 
 
-def test_qwen_tts_speaker_grid_codec_view_uses_unified_loader(
+def test_qwen_tts_speaker_grid_tokenizer_view_uses_unified_loader(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -588,7 +588,7 @@ def test_qwen_tts_speaker_grid_codec_view_uses_unified_loader(
     monkeypatch.setattr(loader, "AnyDataset", _any_dataset(cells))
 
     grid = loader.speaker_grid(
-        codec=loader.Codec.LONGCAT,
+        tokenizer=loader.Tokenizer.LONGCAT,
         root=tmp_path,
     ).load()
 

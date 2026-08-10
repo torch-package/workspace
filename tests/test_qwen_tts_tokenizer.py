@@ -4,10 +4,9 @@ import json
 from pathlib import Path
 
 import pytest
-import torch
 from anydataset.types import AudioView, Modality, Role, TextMeta, TextView
 
-from scripts.wmt19.qwen_tts import codec_view as script
+from scripts.wmt19.qwen_tts import tokenizer as script
 from zhuyin.datasets.wmt19 import _qwen_tts_resource as resource
 from zhuyin.datasets.wmt19 import qwen_tts
 from zhuyin.datasets.wmt19.qwen_tts import (
@@ -15,29 +14,7 @@ from zhuyin.datasets.wmt19.qwen_tts import (
 )
 
 
-def test_bicodec_provider_writes_named_audio_view() -> None:
-    class FakeTokenizer:
-        code_spec = object()
-
-        def tokenize(self, audio: torch.Tensor, sample_rate: int) -> dict[str, torch.Tensor]:
-            assert audio.shape == (1, 1, 4)
-            assert sample_rate == 16_000
-            return {
-                "semantic": torch.tensor([[1, 2]]),
-                "global": torch.tensor([[3, 4, 5]]),
-            }
-
-    provider = script.BiCodecProvider(FakeTokenizer())
-
-    value = provider({AudioView.WAVEFORM: (torch.ones(1, 4), 16_000)})
-
-    assert provider.output is AudioView.BICODEC
-    assert set(value) == {"semantic", "global"}
-    assert torch.equal(value["semantic"], torch.tensor([[1], [2]]))
-    assert torch.equal(value["global"], torch.tensor([[3], [4], [5]]))
-
-
-def test_ready_codec_view_copies_and_validates_grid_manifest(
+def test_ready_tokenizer_copies_and_validates_grid_manifest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -46,8 +23,8 @@ def test_ready_codec_view_copies_and_validates_grid_manifest(
     input_root.mkdir()
     output_root.mkdir()
     _write_manifest(input_root)
-    (output_root / "manifest.json").write_text("{}", encoding="utf-8")
-    (output_root / "_READY").touch()
+    (output_root / "dataset.json").write_text("{}", encoding="utf-8")
+    (output_root / ".ready").touch()
     calls: list[dict[str, object]] = []
     selections: list[tuple[int, Role, str | None]] = []
     loads: list[AudioView | None] = []
@@ -86,7 +63,7 @@ def test_ready_codec_view_copies_and_validates_grid_manifest(
 
     class FailingMaterializer:
         def __init__(self, *args: object, **kwargs: object) -> None:
-            raise AssertionError("ready codec view should not be rematerialized")
+            raise AssertionError("ready tokenizer view should not be rematerialized")
 
     monkeypatch.setattr(script, "ViewMaterializer", FailingMaterializer)
     monkeypatch.setattr(
@@ -95,10 +72,10 @@ def test_ready_codec_view_copies_and_validates_grid_manifest(
         lambda **kwargs: calls.append(kwargs) or FakeView(),
     )
 
-    output = script.materialize_qwen_tts_codec_grid(
+    output = script.materialize_qwen_tts_tokenizer_grid(
         input_root=input_root,
         output_root=output_root,
-        codec="bicodec",
+        tokenizer="bicodec",
     )
 
     assert output == output_root
@@ -106,40 +83,44 @@ def test_ready_codec_view_copies_and_validates_grid_manifest(
         speaker_grid_manifest_path(input_root).read_bytes()
     )
     assert calls == [
-        {"codec": qwen_tts.Codec.BICODEC, "root": output_root, "split": "train"}
+        {
+            "tokenizer": qwen_tts.Tokenizer.BICODEC,
+            "root": output_root,
+            "split": "train",
+        }
     ]
     assert selections == [(0, Role.SOURCE, "vivian")]
     assert loads == [AudioView.BICODEC]
 
 
-def test_prepare_codec_view_delegates_to_typed_workflow(
+def test_prepare_tokenizer_delegates_to_typed_workflow(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[script.CodecViewConfig] = []
+    calls: list[script.TokenizerConfig] = []
 
-    def fake_materialize(config: script.CodecViewConfig) -> None:
+    def fake_materialize(config: script.TokenizerConfig) -> None:
         calls.append(config)
 
-    monkeypatch.setattr(script, "_materialize_codec_view", fake_materialize)
+    monkeypatch.setattr(script, "_materialize_tokenizer", fake_materialize)
     args = script.parse_args(
         [
             "--input-root",
             str(tmp_path / "base"),
             "--output-root",
             str(tmp_path / "codec"),
-            "--codec",
+            "--tokenizer",
             "longcat",
         ]
     )
     config = script.config_from_args(args)
 
-    assert script.prepare_codec_view(config) == tmp_path / "codec"
+    assert script.prepare_tokenizer(config) == tmp_path / "codec"
     assert calls == [config]
     assert script.run_config(config) == {
         "input_root": str(tmp_path / "base"),
         "output_root": str(tmp_path / "codec"),
-        "codec": "longcat",
+        "tokenizer": "longcat",
         "split": "train",
         "devices": "auto",
         "max_shard_samples": 100_000,
@@ -151,11 +132,11 @@ def test_prepare_codec_view_delegates_to_typed_workflow(
     }
 
 
-def test_codec_view_config_normalizes_execution_settings(tmp_path: Path) -> None:
-    config = script.codec_view_config(
+def test_tokenizer_config_normalizes_execution_settings(tmp_path: Path) -> None:
+    config = script.tokenizer_config(
         input_root=tmp_path / "base",
         output_root=tmp_path / "codec",
-        codec="bicodec",
+        tokenizer="bicodec",
         num_workers=0,
         read_prefetch=8,
         write_workers=0,
@@ -164,14 +145,14 @@ def test_codec_view_config_normalizes_execution_settings(tmp_path: Path) -> None
 
     assert config.input_root == tmp_path / "base"
     assert config.output_root == tmp_path / "codec"
-    assert config.codec is qwen_tts.Codec.BICODEC
+    assert config.tokenizer is qwen_tts.Tokenizer.BICODEC
     assert config.num_workers == 0
     assert config.read_prefetch is None
     assert config.write_workers == 0
     assert config.write_prefetch is None
 
 
-def test_ready_codec_view_rejects_empty_validated_grid(
+def test_ready_tokenizer_rejects_empty_validated_grid(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -180,8 +161,8 @@ def test_ready_codec_view_rejects_empty_validated_grid(
     input_root.mkdir()
     output_root.mkdir()
     _write_manifest(input_root)
-    (output_root / "manifest.json").write_text("{}", encoding="utf-8")
-    (output_root / "_READY").touch()
+    (output_root / "dataset.json").write_text("{}", encoding="utf-8")
+    (output_root / ".ready").touch()
 
     class FakeGrid:
         cells: tuple[object, ...] = ()
@@ -204,21 +185,21 @@ def test_ready_codec_view_rejects_empty_validated_grid(
     )
 
     with pytest.raises(ValueError, match="grid is empty"):
-        script.materialize_qwen_tts_codec_grid(
+        script.materialize_qwen_tts_tokenizer_grid(
             input_root=input_root,
             output_root=output_root,
-            codec="bicodec",
+            tokenizer="bicodec",
         )
 
 
-def test_codec_view_keeps_grid_text_metadata() -> None:
+def test_tokenizer_keeps_grid_text_metadata() -> None:
     requirement = script.flat_text_schema()[(Role.DEFAULT, Modality.TEXT)]
 
     assert requirement.views == frozenset({TextView.TEXT, TextView.SPEAKERS})
     assert requirement.meta == frozenset({TextMeta.SOURCE_INDEX, TextMeta.LANG})
 
 
-def test_codec_view_parser_has_no_fixed_speaker_filters(tmp_path: Path) -> None:
+def test_tokenizer_parser_has_no_fixed_speaker_filters(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         script.parse_args(
             [
@@ -226,7 +207,7 @@ def test_codec_view_parser_has_no_fixed_speaker_filters(tmp_path: Path) -> None:
                 str(tmp_path / "base"),
                 "--output-root",
                 str(tmp_path / "codec"),
-                "--codec",
+                "--tokenizer",
                 "bicodec",
                 "--speaker-id",
                 "vivian",
@@ -234,14 +215,14 @@ def test_codec_view_parser_has_no_fixed_speaker_filters(tmp_path: Path) -> None:
         )
 
 
-def test_codec_view_parser_uses_parallel_defaults(tmp_path: Path) -> None:
+def test_tokenizer_parser_uses_parallel_defaults(tmp_path: Path) -> None:
     args = script.parse_args(
         [
             "--input-root",
             str(tmp_path / "base"),
             "--output-root",
             str(tmp_path / "codec"),
-            "--codec",
+            "--tokenizer",
             "bicodec",
         ]
     )
@@ -253,7 +234,7 @@ def test_codec_view_parser_uses_parallel_defaults(tmp_path: Path) -> None:
     assert args.write_prefetch == 8
 
 
-def test_codec_view_parser_defaults_roots_from_resource_contract(
+def test_tokenizer_parser_defaults_roots_from_resource_contract(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -261,7 +242,7 @@ def test_codec_view_parser_defaults_roots_from_resource_contract(
 
     args = script.parse_args(
         [
-            "--codec",
+            "--tokenizer",
             "longcat",
             "--variant",
             "train_2_3",
@@ -278,7 +259,7 @@ def test_codec_view_parser_defaults_roots_from_resource_contract(
     assert config.output_root == (
         tmp_path
         / "datasets"
-        / "wmt19/qwen_tts/speaker_grid/codec/longcat"
+        / "wmt19/qwen_tts/speaker_grid/tokenizer/longcat"
         / "train_2_3"
     )
 

@@ -1,6 +1,6 @@
-"""Train semantic-only CodecBPE for a materialized BiCodec speaker grid.
+"""Train semantic-only CodecBPE for a materialized BiCodec tokenizer grid.
 
-The input store remains the raw structured BiCodec view. This workflow reads
+The input store remains the raw structured BiCodec tokenizer view. This workflow reads
 only ``AudioView.BICODEC["semantic"]`` from each flat speaker-grid cell and
 writes an external tokenizer artifact; fixed-length global codes never enter
 the BPE corpus.
@@ -74,12 +74,12 @@ def run(config: BPEConfig) -> dict[str, object]:
 
     store_root = speaker_grid_root(
         config.root,
-        codec=qwen_tts.Codec.BICODEC.value,
+        tokenizer=qwen_tts.Tokenizer.BICODEC.value,
         variant=config.variant,
     )
     grid = qwen_tts.speaker_grid(
         root=store_root,
-        codec=qwen_tts.Codec.BICODEC,
+        tokenizer=qwen_tts.Tokenizer.BICODEC,
         split=config.split,
     ).load()
     dataset = cast(Sequence[Sample], grid.cells)

@@ -129,13 +129,16 @@ def test_grid_filter_none_is_noop_and_missing_revision_fails(tmp_path: Path) -> 
         qwen_tts.speaker_grid(root=root).filter("missing").load()
 
 
-def test_grid_selection_applies_to_codec_store(tmp_path: Path) -> None:
+def test_grid_selection_applies_to_tokenizer_store(tmp_path: Path) -> None:
     root = _write_grid_store(
         tmp_path / "longcat-grid",
         durations=(1.0, 2.0, 3.0, 4.0, 5.0, 12.0, 7.0, 8.0),
         audio_view=AudioView.LONGCAT,
     )
-    raw = qwen_tts.speaker_grid(root=root, codec=qwen_tts.Codec.LONGCAT).load()
+    raw = qwen_tts.speaker_grid(
+        root=root,
+        tokenizer=qwen_tts.Tokenizer.LONGCAT,
+    ).load()
     workflow.publish_max_duration_selection(
         root,
         raw,
@@ -145,7 +148,7 @@ def test_grid_selection_applies_to_codec_store(tmp_path: Path) -> None:
     )
 
     selected = (
-        qwen_tts.speaker_grid(root=root, codec=qwen_tts.Codec.LONGCAT)
+        qwen_tts.speaker_grid(root=root, tokenizer=qwen_tts.Tokenizer.LONGCAT)
         .filter(_REVISION)
         .load()
     )

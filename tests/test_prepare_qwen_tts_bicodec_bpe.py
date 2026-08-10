@@ -129,7 +129,7 @@ def test_run_trains_semantic_bpe_under_nested_artifact_path(
     assert calls == [
         {
             "root": root,
-            "codec": script.qwen_tts.Codec.BICODEC,
+            "tokenizer": script.qwen_tts.Tokenizer.BICODEC,
             "split": "train",
         }
     ]

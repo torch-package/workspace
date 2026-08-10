@@ -1,6 +1,6 @@
 # Fudan Asset Registry
 
-Last audited: 2026-08-07.
+Last audited: 2026-08-10.
 
 This registry separates assets used by current workspace loaders from staging and scratch outputs.
 Consumer defaults should point only at **Published** assets.
@@ -11,8 +11,8 @@ Consumer defaults should point only at **Published** assets.
 |---|---|---|---|
 | LongCat BPE | `/mnt/pami202/zhuyin/bpe/longcat` | `vocab_1k`, `vocab_10k`, `vocab_100k` artifacts present | `zhuyin.audio_tokenizers.bpe("longcat", ...)` |
 | Qwen-TTS speaker grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000` | ready, manifest present | `qwen_tts.speaker_grid()` waveform variant |
-| Qwen-TTS BiCodec speaker grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/codec/bicodec/train_0_10000` | ready, manifest present | `qwen_tts.speaker_grid(codec="bicodec")` |
-| Qwen-TTS LongCat speaker grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/codec/longcat/train_0_10000` | ready, manifest present | `qwen_tts.speaker_grid(codec="longcat")` |
+| Qwen-TTS BiCodec tokenizer grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/bicodec/train_0_10000` | ready, `semantic/global`, manifest present | `qwen_tts.speaker_grid(tokenizer="bicodec")` |
+| Qwen-TTS LongCat tokenizer grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/longcat/train_0_10000` | ready, manifest present | `qwen_tts.speaker_grid(tokenizer="longcat")` |
 
 ## Staging
 
@@ -32,6 +32,7 @@ Consumer defaults should point only at **Published** assets.
 |---|---|---|---|
 | WMT19 MOSS waveform view | `$STATIC_HOME/datasets/wmt19/moss_tts/waveform/<split>` | source-owned speech view | produce with `WMT19(...).synthesize("moss").produce(...)` |
 | WMT19 LongCat token view | `$STATIC_HOME/datasets/wmt19/moss_tts/longcat/<split>` | aligned source-owned token view | produce after waveform with `.tokenize("longcat").produce(...)` |
+| Qwen-TTS GLM4 tokenizer grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/glm4/train_0_10000` | new tokenizer resource | produce with `jobs/wmt19/qwen_tts/speaker_grid/glm4.sh`, then verify the manifest |
 
 ## Promotion Rules
 
@@ -39,6 +40,9 @@ Consumer defaults should point only at **Published** assets.
   staging roots are never searched as compatibility fallbacks.
 - Historical `/mnt/pami202/zhuyin/datasets/wmt19_tts/{base,longcat,...}` data may remain on disk,
   but workspace no longer registers, probes, builds or reads it.
+- The former flat Qwen-TTS roots were moved into the canonical `wmt19/qwen_tts/speaker_grid`
+  hierarchy. The legacy BiCodec `semantic/acoustic` root is retained as the hidden
+  `.bicodec-semantic-acoustic-20260810` rollback backup; it is not a loader fallback.
 
 The public source-owned WMT19 chain is `WMT19().synthesize("moss").tokenize(...)`. It uses
 `wmt19/moss_tts/{waveform,<tokenizer>}/<split>` stores exclusively.

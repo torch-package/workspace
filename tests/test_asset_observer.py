@@ -60,7 +60,10 @@ def test_asset_registry_is_complete_and_stable() -> None:
 
     assets = observer._ASSETS.assets()
     names = tuple(asset.name for asset in assets)
-    qwen_views = tuple(f"datasets/wmt19/qwen_tts/{codec.value}" for codec in qwen_tts.Codec)
+    qwen_views = tuple(
+        f"datasets/wmt19/qwen_tts/{tokenizer.value}"
+        for tokenizer in qwen_tts.Tokenizer
+    )
 
     assert names == (
         "datasets/common_voice",
@@ -70,7 +73,9 @@ def test_asset_registry_is_complete_and_stable() -> None:
         *(f"audio_tokenizers/longcat/bpe/{config.name}" for config in CONFIGS),
     )
     assert len(names) == len(set(names))
-    assert len(observer._ASSETS.select("datasets")) == 1 + 1 + 1 + len(qwen_tts.Codec)
+    assert len(observer._ASSETS.select("datasets")) == 1 + 1 + 1 + len(
+        qwen_tts.Tokenizer
+    )
     assert tuple(asset.name for asset in observer._ASSETS.select("audio_tokenizers")) == tuple(
         f"audio_tokenizers/longcat/bpe/{config.name}" for config in CONFIGS
     )
@@ -475,7 +480,7 @@ def test_qwen_sample_reads_one_explicit_view() -> None:
         def select(self, **kwargs: object) -> Selection:
             return Selection(kwargs)
 
-    value = observer._sample_qwen(Grid(), 1, codec="bicodec")
+    value = observer._sample_qwen(Grid(), 1, tokenizer="bicodec")
 
     assert value == "one-cell"
     assert calls == [
@@ -528,7 +533,8 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
     assets = {asset["name"]: asset for asset in _assets(report)}
     assert all(asset["status"] == "missing" for asset in assets.values())
     assert assets["datasets/wmt19/qwen_tts/longcat"]["path"] == str(
-        tmp_path / "static/datasets/wmt19/qwen_tts/speaker_grid/codec/longcat/train_0_10000"
+        tmp_path
+        / "static/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/longcat/train_0_10000"
     )
     tokenizer = assets[f"audio_tokenizers/longcat/bpe/{DEFAULT_CONFIG.name}"]
     assert tokenizer["path"] == str(
@@ -824,7 +830,7 @@ def test_audio_preview_is_bounded_by_time_and_bytes(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.parametrize(
-    ("codec", "value", "paths"),
+    ("tokenizer", "value", "paths"),
     (
         (
             "longcat",
@@ -850,9 +856,9 @@ def test_audio_preview_is_bounded_by_time_and_bytes(monkeypatch: pytest.MonkeyPa
         ),
     ),
 )
-def test_qwen_codec_preview_preserves_structured_native_shapes(
+def test_qwen_tokenizer_preview_preserves_structured_native_shapes(
     monkeypatch: pytest.MonkeyPatch,
-    codec: str,
+    tokenizer: str,
     value: dict[str, torch.Tensor],
     paths: dict[str, list[int]],
 ) -> None:
@@ -862,7 +868,7 @@ def test_qwen_codec_preview_preserves_structured_native_shapes(
 
     sample = {
         (Role.DEFAULT, Modality.AUDIO): AudioItem(
-            views={AudioView(codec): value},
+            views={AudioView(tokenizer): value},
             meta={AudioMeta.SPEAKER_ID: "speaker-a"},
         )
     }
@@ -874,7 +880,7 @@ def test_qwen_codec_preview_preserves_structured_native_shapes(
         audio_ref=(Role.DEFAULT, Modality.AUDIO),
         cells=[sample],
     )
-    monkeypatch.setattr(observer, "_load_qwen", lambda _split, *, codec: grid)
+    monkeypatch.setattr(observer, "_load_qwen", lambda _split, *, tokenizer: grid)
 
     output = observer._preview_qwen(
         {
@@ -883,7 +889,7 @@ def test_qwen_codec_preview_preserves_structured_native_shapes(
             "text_role": "source",
             "speaker_id": "speaker-a",
         },
-        codec=codec,
+        tokenizer=tokenizer,
     )
 
     assert output["kind"] == "structure"
@@ -912,7 +918,7 @@ def test_qwen_waveform_preview_encodes_selected_raw_cell(
         audio_ref=(Role.DEFAULT, Modality.AUDIO),
         cells=[sample],
     )
-    monkeypatch.setattr(observer, "_load_qwen", lambda _split, *, codec: grid)
+    monkeypatch.setattr(observer, "_load_qwen", lambda _split, *, tokenizer: grid)
 
     output = observer._preview_qwen(
         {
@@ -921,7 +927,7 @@ def test_qwen_waveform_preview_encodes_selected_raw_cell(
             "text_role": "target",
             "speaker_id": "speaker-b",
         },
-        codec=None,
+        tokenizer=None,
     )
 
     assert output["kind"] == "audio"

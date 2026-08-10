@@ -36,26 +36,26 @@ _WAVEFORM_RESOURCE = SpeakerGridResource(
     name="waveform",
     relative_dir=Path("speaker_grid") / "waveform",
 )
-_CODEC_RESOURCES = {
+_TOKENIZER_RESOURCES = {
     name: SpeakerGridResource(
         name=name,
-        relative_dir=Path("speaker_grid") / "codec" / name,
+        relative_dir=Path("speaker_grid") / "tokenizer" / name,
     )
-    for name in ("bicodec", "longcat")
+    for name in ("bicodec", "glm4", "longcat")
 }
 
 
-def speaker_grid_resource(codec: str | None = None) -> SpeakerGridResource:
-    """Return the resource contract for the waveform store or one codec view."""
+def speaker_grid_resource(tokenizer: str | None = None) -> SpeakerGridResource:
+    """Return the resource contract for the waveform store or one tokenizer view."""
 
-    if codec is None:
+    if tokenizer is None:
         return _WAVEFORM_RESOURCE
     try:
-        return _CODEC_RESOURCES[codec]
+        return _TOKENIZER_RESOURCES[tokenizer]
     except KeyError as error:
-        expected = ", ".join(sorted(_CODEC_RESOURCES))
+        expected = ", ".join(sorted(_TOKENIZER_RESOURCES))
         raise ValueError(
-            f"unsupported Qwen TTS speaker-grid codec {codec!r}; expected one of: "
+            f"unsupported Qwen TTS speaker-grid tokenizer {tokenizer!r}; expected one of: "
             f"{expected}."
         ) from error
 
@@ -84,14 +84,14 @@ def speaker_grid_datasets_root() -> Path:
 def speaker_grid_root(
     root: str | PathLike[str] | None = None,
     *,
-    codec: str | None = None,
+    tokenizer: str | None = None,
     variant: str = SPEAKER_GRID_DEFAULT_VARIANT,
 ) -> Path:
-    """Resolve the physical root for a waveform or codec speaker-grid store."""
+    """Resolve the physical root for a waveform or tokenizer speaker-grid store."""
 
     if root is not None:
         return Path(root).expanduser()
-    resource = speaker_grid_resource(codec)
+    resource = speaker_grid_resource(tokenizer)
     return speaker_grid_datasets_root() / resource.relative_dir / _non_empty_value(
         variant,
         name="variant",
@@ -118,7 +118,7 @@ def copy_speaker_grid_manifest(input_root: Path, output_root: Path) -> None:
     payload = source.read_bytes()
     if target.exists() and target.read_bytes() != payload:
         raise ValueError(
-            f"codec grid manifest differs from source grid manifest: {target}."
+            f"tokenizer grid manifest differs from source grid manifest: {target}."
         )
     if not target.exists():
         target.write_bytes(payload)

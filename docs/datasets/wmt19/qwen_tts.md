@@ -6,9 +6,9 @@ Qwen TTS speech 由四层独立能力组合：
    `TextView.SPEAKERS`。
 2. `scripts.wmt19.qwen_tts.speech` 选择参与 TTS 的 text references，并使用
    `QwenTTSProvider` 和 `ModalityMaterializer` 生成同 role audio。
-3. `scripts.wmt19.qwen_tts.codec_view` 从 prepared waveform store 物化完整 grid 的
-   codec audio view。
-4. `zhuyin.datasets.wmt19.qwen_tts` 用同一个 grid 接口读取 waveform 或 codec store。
+3. `scripts.wmt19.qwen_tts.tokenizer` 从 prepared waveform store 物化完整 grid 的
+   tokenizer audio view。
+4. `zhuyin.datasets.wmt19.qwen_tts` 用同一个 grid 接口读取 waveform 或 tokenizer store。
 
 通用 speaker 条件、assignment、flat speaker grid、`SpeakerAudioGrid` 选择和
 `AudioView.SPEAKERS` / `AudioView.SPEAKER_LENGTHS` 契约属于 `anydataset`，见
@@ -87,7 +87,7 @@ BiCodec store 是独立物理 store，需要分别迁移。
 
 正式 WMT19/Qwen 入口默认把 Qwen 输出编码为 Ogg/Opus，并作为 `AudioView.FILE` 存入
 anydataset store，避免把 float waveform 直接写盘。`speaker_grid()` 会在 cell 读取时
-透明解码并恢复标准 `AudioView.WAVEFORM`，所以训练和 grid API 不需要区分物理格式；codec
+透明解码并恢复标准 `AudioView.WAVEFORM`，所以训练和 grid API 不需要区分物理格式；tokenizer
 物化也通过同一 flat cells 读取。默认压缩级别 0.8 在现有 Qwen 样本上约为 58 kbps；Opus
 编解码依赖 `soundfile>=0.13.1`。
 
@@ -123,8 +123,8 @@ source sample × 2 个 text row（role metadata 为 source/target）× 2 个 spe
 只有 Qwen-TTS 支持 speaker list，因此这里暴露的是 WMT19 语义 grid view。公开调用顺序是
 `resource.view(...).load()`：
 
-- `qwen_tts.speaker_grid(codec=None).load()`：waveform view，shape 是 `source × text × speaker`。
-- `qwen_tts.speaker_grid(codec=...).load()`：codec view，同样是 `source × text × speaker`。
+- `qwen_tts.speaker_grid(tokenizer=None).load()`：waveform view，shape 是 `source × text × speaker`。
+- `qwen_tts.speaker_grid(tokenizer=...).load()`：tokenizer view，同样是 `source × text × speaker`。
 
 普通 WMT19 MOSS waveform/token 数据使用公开的 source-owned 链
 `WMT19().synthesize("moss").tokenize(...)`，不暴露 speaker grid。历史
@@ -133,14 +133,14 @@ Qwen prepare 直接读取原生 WMT19 text source。
 
 Qwen grid loader 读取已经物化好的 generated grid，不复用 WMT19 source filter。
 `qwen_tts.speaker_grid(...).filter(None)` 是 no-op；非空 revision 读取该物理 waveform 或
-codec store 自己的 immutable source-level selection artifact。artifact 同时绑定 anydataset
+tokenizer store 自己的 immutable source-level selection artifact。artifact 同时绑定 anydataset
 store snapshot 和 `speaker_grid_manifest.jsonl` checksum，选择后仍保留每个 source 的完整
 `text × speaker` 矩形。revision 缺失、store 被改写或 grid manifest 漂移都会明确失败。
 需要控制哪些 WMT19 source 进入 Qwen 生成时，仍使用 prepare 入口的
 `--source-filter` / `--raw-source`；这和生成后的 grid quality revision 是两套独立契约。
 
 默认 duration 过滤 workflow 只扫描 sample manifest 的 `AudioMeta.DURATION` cost row，不读取
-waveform/codec payload。阈值必须显式以秒配置；任一必需 cell 超阈值时拒绝整个 source，并把
+waveform/tokenizer payload。阈值必须显式以秒配置；任一必需 cell 超阈值时拒绝整个 source，并把
 counts、异常 flat cell、role、speaker 和 duration 写入 artifact 的 checksum-bound
 `audit.json`：
 
@@ -152,8 +152,8 @@ python -m scripts.wmt19.qwen_tts.speaker_grid_selection \
   --max-duration-seconds "$MAX_DURATION_SECONDS"
 ```
 
-codec store 是独立物理 snapshot，需要对对应 codec root 单独发布 revision，例如增加
-`--codec bicodec --root /data/qwen-grid-bicodec`。训练侧再通过
+tokenizer store 是独立物理 snapshot，需要对对应 tokenizer root 单独发布 revision，例如增加
+`--tokenizer bicodec --root /data/qwen-grid-bicodec`。训练侧再通过
 `qwen_tts.speaker_grid(...).filter("max_duration_v1").load()` 使用；不要把训练的 token/frame
 cost budget（例如 4800）当作 duration 秒阈值。
 
@@ -209,58 +209,59 @@ Smoke 入口会生成 2 条文本 × 2 个 speaker，写入 default-role manifes
 jobs/wmt19/qwen_tts/speaker_grid/smoke.sh
 ```
 
-## Codec Views
+## Tokenizer Views
 
-codec 是同一逻辑 speaker grid 的另一个 audio view，不是独立 fixed-speaker dataset。物化入口
+tokenizer 是同一逻辑 speaker grid 的另一个 audio view，不是独立 fixed-speaker dataset。物化入口
 遍历完整 flat grid，不接受 source、text 或 speaker 过滤；输出 store 复制并校验同一份
 `speaker_grid_manifest.jsonl`：
 
 ```bash
 PYTHONPATH=src:../third_party/anydataset/src:../third_party/anytrain/src \
-python -m scripts.wmt19.qwen_tts.codec_view \
-  --codec bicodec \
+python -m scripts.wmt19.qwen_tts.tokenizer \
+  --tokenizer bicodec \
   --input-root /data/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000 \
-  --output-root /data/wmt19/qwen_tts/speaker_grid/codec/bicodec/train_0_10000
+  --output-root /data/wmt19/qwen_tts/speaker_grid/tokenizer/bicodec/train_0_10000
 ```
 
-正式 LongCat 和 BiCodec job 使用同一入口：
+正式 LongCat、BiCodec 和 GLM4 job 使用同一入口：
 
 ```text
 jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
 jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
+jobs/wmt19/qwen_tts/speaker_grid/glm4.sh
 ```
 
-waveform 和 codec 都使用同一个 source × text × speaker grid：
+waveform 和 tokenizer 都使用同一个 source × text × speaker grid：
 
 ```python
 from anydataset.types import AudioView, Role
 from zhuyin.datasets.wmt19 import qwen_tts
 
 wav_grid = qwen_tts.speaker_grid(root="/data/qwen-grid").load()
-codec_grid = qwen_tts.speaker_grid(
-    codec=qwen_tts.Codec.BICODEC,
+token_grid = qwen_tts.speaker_grid(
+    tokenizer=qwen_tts.Tokenizer.BICODEC,
     root="/data/qwen-grid-bicodec",
 ).load()
 
 wav = wav_grid.select(source=0, text=Role.SOURCE, speaker="vivian").load(
     view=AudioView.WAVEFORM,
 )
-codec = codec_grid.select(source=0, text=Role.SOURCE, speaker="vivian").load(
+tokens = token_grid.select(source=0, text=Role.SOURCE, speaker="vivian").load(
     view=AudioView.BICODEC,
 )
 
 waveforms, sample_rate = wav.audio.views[AudioView.WAVEFORM]
-semantic = codec.audio.views[AudioView.BICODEC]["semantic"]
-global_codes = codec.audio.views[AudioView.BICODEC]["global"]
-assert wav.text_indices == codec.text_indices
-assert wav.source_indices == codec.source_indices
-assert wav.roles == codec.roles
-assert wav.texts == codec.texts
+semantic = tokens.audio.views[AudioView.BICODEC]["semantic"]
+global_codes = tokens.audio.views[AudioView.BICODEC]["global"]
+assert wav.text_indices == tokens.text_indices
+assert wav.source_indices == tokens.source_indices
+assert wav.roles == tokens.roles
+assert wav.texts == tokens.texts
 ```
 
 LongCat selection block 是 `[selected_text, speaker, frame, codebook]` Tensor。
 如果需要完整 source/target 配对 tensor，可以按 `grid.source_indices` / `grid.text_roles` 在训练采样器中
-组合。BiCodec view 保留独立的 `semantic` 和 `global`
+组合。BiCodec tokenizer view 保留独立的 `semantic` 和 `global`
 `[selected_text, speaker, unit, codebook]` Tensor；固定 global unit 不广播
 到 semantic frame。需要“同 speaker、不同 text”时直接取 column block，再由训练采样器在
 text 轴选择 target/reference，不再维护第二套 paired dataset。
@@ -270,7 +271,7 @@ text 轴选择 target/reference，不再维护第二套 paired dataset。
 迁移会复制并校验 speaker-grid manifest，但不会复制绑定旧 snapshot 的 `.selections`；新 root
 需要重新发布 grid revision。
 
-BiCodec BPE 在 codec view 物化之后单独训练，只读取每个 flat cell 的
+BiCodec BPE 在 tokenizer view 物化之后单独训练，只读取每个 flat cell 的
 `AudioView.BICODEC["semantic"]`。`global` 保持原始 32-slot structured IDs，既不进入
 BPE corpus，也不写回 anydataset store：
 

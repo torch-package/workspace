@@ -7,7 +7,7 @@ roles and two speakers, 10,000 WMT19 samples become 40,000 generated audio rows.
 The output store is intentionally flat for robust parallel materialization and
 resume. Production defaults encode Ogg/Opus file payloads and expand 10,000
 WMT19 samples into 40,000 source/target-by-speaker rows. A side manifest records
-the source sample, role, and speaker for every flat row so downstream codec
+the source sample, role, and speaker for every flat row so downstream tokenizer
 preparation can regroup rows by source_index.
 """
 

@@ -17,6 +17,9 @@ quality accepted both pairs. Speech quality rejected both pairs with the
 recorded reason `target_chrf_low`; the decision indexes, labels, reason flags
 and metrics remain readable from the immutable filter generations. No sample
 landed in the `review` partition in this two-row smoke.
+Follow-up ASR and a paired-seed TTS probe showed that the English waveform
+failure is reproducible when this short year question is passed to Qwen as raw
+digits; it is not only a numeric text-normalization false rejection.
 
 ## Setup
 
@@ -69,6 +72,40 @@ through a temporary HTTP server after the SSH data channel reset. Local and
 remote SHA-256 values match for every file, and the temporary server was
 stopped after verification.
 
+## English numeric TTS follow-up
+
+A forced-English Whisper large-v3 transcription confirmed that the committed
+English source waveform was not merely penalized by a text-normalization
+mismatch. Its hypothesis began with `19292` and then continued with unrelated
+romanized syllables, while the Chinese source control transcribed exactly as
+`1929年还是1989年`.
+
+A controlled in-memory probe on Fudan `145` then changed only the TTS input
+text. It used the same Qwen3 CustomVoice model revision
+`0c0e3051f131929182e2c023b9537f8b1c68adfe`, speaker `vivian`, model language
+`English`, `batch_size=1`, `max_new_tokens=96` and `temperature=0.7`. Each
+condition was generated independently with paired Torch seeds `17`, `29` and
+`43`, then transcribed with forced-English Whisper large-v3:
+
+| TTS input | Seed 17 ASR | Seed 29 ASR | Seed 43 ASR |
+| --- | --- | --- | --- |
+| `1929 or 1989?` | `You want a minor 1690?` | `1629 dial or 9099.` | `一到二九 or 一到八九` |
+| `nineteen twenty-nine or nineteen eighty-nine?` | `1929 or 1989` | `1929 or 1989?` | `1929 or 1989` |
+| `the weather is nice today.` | exact | exact | exact |
+
+For this short numeric phrase and voice configuration, raw digits caused an
+incorrect synthesis in all three trials. Spelling the years out produced the
+intended speech in all three trials, and the plain-English control shows that
+the failure is not a general inability of `vivian` to synthesize English.
+
+This also separates two issues. TTS-facing English number verbalization can
+fix synthesis while the logical text remains `1929 or 1989?`. Whisper normally
+canonicalizes the correctly spoken years back to digits; comparing that ASR
+output against a written-out reference produced WER `0.8` and chrF `1.5597`
+with the current text evaluator. Replacing the logical reference with written
+number words would therefore create a separate false rejection. The probe did
+not write a new S2ST snapshot.
+
 ## Provider migration validation
 
 The local AnyDataset provider/materializer changes passed `979` tests plus
@@ -96,3 +133,7 @@ speech-quality attempt OOMed while loading Whisper/UTMOS, so the successful
 functional speech filter ran on CPU. This validates persistence, decision
 metrics, selection and preview behavior, but it does not establish a clean-GPU
 memory requirement or throughput recommendation for the speech-quality stage.
+The numeric follow-up covers one English phrase, one Qwen model revision, one
+speaker and three paired seeds. It establishes a reproducible cause for this
+sample, not a universal claim about every digit-bearing English sentence or
+Qwen voice.

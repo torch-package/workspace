@@ -125,10 +125,9 @@ sample 的 source text 是待翻译 seed；target text item 只保留目标语�
 WMT19 对侧文本。这个诊断入口独立于 `__getitem__`：reference 不会随 seed sample 进入 store、
 collate 或训练标签；合成 producer 应把它写入独立 sidecar，再与模型生成的 target text 对比。
 
-`translation_seed` 只提供生成 seed 和审计 reference，不定义另一套 WMT19 speech store 或
-dataset 入口。WMT19 waveform/token 数据只通过 source-owned
-`WMT19().synthesize(...).tokenize(...)` 链访问。持续增长的多源 synthetic S2ST 使用
-[`zhuyin.datasets.s2st`](s2st.md)；其中 WMT19 只是一种可选 text source。
+`translation_seed` 只提供生成 seed 和审计 reference。面向翻译监督的 waveform 数据由下述
+Qwen machine translation speech 分支提供；原生 WMT19 TTS waveform/token 仍通过 source-owned
+`WMT19().synthesize(...).tokenize(...)` 链访问。
 
 ## Qwen machine translation
 
@@ -164,7 +163,7 @@ speaker 展开成额外的 dataset row：
 
 ```python
 from anydataset import Lang
-from zhuyin.datasets.wmt19 import translations
+from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
 
 resource = translations()
 zh_en = resource.language(Lang.EN).synthesize()
@@ -173,12 +172,20 @@ en_zh = resource.language(Lang.ZH).synthesize()
 zh_en_fixed = zh_en.load()
 zh_en_live = zh_en.open_live()
 en_zh_live = en_zh.open_live()
+
+# Training-facing fixed prefix over both directions.
+training_data = translation_speech_dataset(split="train").load()
 ```
+
+Hydra/外部数据调用方使用 `zhuyin.datasets.wmt19:translation_speech_dataset`。该 factory 在
+每次 `load()` 时捕获两个方向当前已提交的 waveform prefix，并用方向 id 扩展 sample identity；
+它不在 workspace 生成 codec codes，训练侧从 waveform 在线编码。
 
 `Lang.EN` 仍表示 `zh-en`，`Lang.ZH` 仍表示 `en-zh`。两个 speech branch 使用不同物理
 root、producer lock 和 committed watermark，可以分别放到不同设备生产。默认 speaker 是
-`vivian` / `ryan` 按 sample index 轮换，同一条 pair 的 source/target 使用同一 speaker；
-`speaker_ids=` 可以显式覆写这个固定输入 identity。
+从 `vivian` / `ryan` 中按 sample index 和 `speaker_seed=0` 做确定性伪随机选择，同一条 pair
+的 source/target 使用同一 speaker；`speaker_ids=` 和 `speaker_seed=` 都属于固定输入 identity。
+选择不依赖进程 RNG 状态，因此 resume、多 worker 和跨机器读取保持一致。
 
 物理 segment 存 Ogg/Opus，控制全量语音存储体积；`load()` / `open_live()` 在读取单条 sample
 时解码成 `AudioView.WAVEFORM`。只有 source/target 两个音频都成功后，这条 sample 才会进入
@@ -193,8 +200,9 @@ jobs/wmt19/qwen_tts/translation_speech.sh en-zh --device cuda:6
 ```
 
 每完成一个 `fragment_samples` fragment 就发布新的可读 segment。默认输出位于
-`$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train`，默认 staging
-位于 `$DYNAMIC_HOME/anydataset/staging/wmt19-qwen-translation-speech/train`；可以通过
+`$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-random-speaker-v1/train`，
+默认 staging 位于
+`$DYNAMIC_HOME/anydataset/staging/wmt19-qwen-translation-speech-random-speaker-v1/train`；可以通过
 `WMT19_TRANSLATION_SPEECH_ROOT` 和 `WMT19_TRANSLATION_SPEECH_STAGING_DIR` 覆写。
 
 batch 上限为 1024 rows，同时用 exact Qwen chat prompt tokens 加 256 个最大生成 tokens 作为

@@ -7,8 +7,8 @@ source "${JOB_DIR}/env.sh"
 
 cd "$WORKSPACE_ROOT"
 
-"$WORKSPACE_PYTHON" -m scripts.wmt19.qwen_tts.codec_view \
-  --codec bicodec \
+"$WORKSPACE_PYTHON" -m scripts.wmt19.qwen_tts.tokenizer \
+  --tokenizer bicodec \
   --variant "$QWEN_TTS_SPEAKER_GRID_VARIANT" \
   --batch-size "${QWEN_TTS_BICODEC_BATCH_SIZE:-8}" \
   --num-workers "${QWEN_TTS_BICODEC_NUM_WORKERS:-4}" \

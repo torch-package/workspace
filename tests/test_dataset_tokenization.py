@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pickle
 from builtins import __import__ as builtins_import
-from dataclasses import FrozenInstanceError, dataclass
+from dataclasses import FrozenInstanceError, dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -19,7 +19,7 @@ from anydataset.types import (
     TextView,
 )
 
-from zhuyin.datasets._audio_tokenizers import BICODEC, audio_tokenizer
+from zhuyin.datasets._audio_tokenizers import BICODEC, GLM4, LONGCAT, audio_tokenizer
 from zhuyin.datasets._tokenization import (
     AudioTokenizerSpec,
     PinnedAudioTokenizerFactory,
@@ -29,9 +29,15 @@ from zhuyin.datasets._tokenization import (
 )
 
 
-def test_shared_audio_tokenizer_registry_pins_bicodec_contract() -> None:
+def test_shared_audio_tokenizer_registry_pins_supported_contracts() -> None:
     assert audio_tokenizer("bicodec") is BICODEC
+    assert audio_tokenizer("glm4") is GLM4
+    assert audio_tokenizer("longcat") is LONGCAT
     assert BICODEC.output is AudioView.BICODEC
+    assert GLM4.output is AudioView.GLM4
+    assert LONGCAT.output is AudioView.LONGCAT
+    assert GLM4.implementation_id == "anytrain-glm4-true-padded-batch-v1"
+    assert GLM4.provider_id != replace(GLM4, implementation_id=None).provider_id
 
 
 @dataclass(frozen=True)

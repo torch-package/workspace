@@ -8,8 +8,8 @@ source "${JOB_DIR}/env.sh"
 
 cd "$WORKSPACE_ROOT"
 
-"$WORKSPACE_PYTHON" -m scripts.wmt19.qwen_tts.codec_view \
-  --codec longcat \
+"$WORKSPACE_PYTHON" -m scripts.wmt19.qwen_tts.tokenizer \
+  --tokenizer longcat \
   --variant "$QWEN_TTS_SPEAKER_GRID_VARIANT" \
   --batch-size "${QWEN_TTS_LONGCAT_BATCH_SIZE:-1}" \
   --num-workers "${QWEN_TTS_LONGCAT_NUM_WORKERS:-4}" \

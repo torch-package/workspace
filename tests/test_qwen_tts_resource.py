@@ -24,10 +24,10 @@ def test_speaker_grid_root_uses_shared_dataset_home(
         / "wmt19/qwen_tts/speaker_grid/waveform"
         / SPEAKER_GRID_DEFAULT_VARIANT
     )
-    assert speaker_grid_root(codec="bicodec", variant="train_2_3") == (
+    assert speaker_grid_root(tokenizer="bicodec", variant="train_2_3") == (
         tmp_path
         / "datasets"
-        / "wmt19/qwen_tts/speaker_grid/codec/bicodec"
+        / "wmt19/qwen_tts/speaker_grid/tokenizer/bicodec"
         / "train_2_3"
     )
     assert speaker_grid_variant(offset=2, limit=3) == "train_2_3"
@@ -35,11 +35,11 @@ def test_speaker_grid_root_uses_shared_dataset_home(
 
 def test_speaker_grid_root_accepts_explicit_standard_store(tmp_path: Path) -> None:
     assert speaker_grid_root(tmp_path / "waveform") == tmp_path / "waveform"
-    assert speaker_grid_root(tmp_path / "longcat", codec="longcat") == (
+    assert speaker_grid_root(tmp_path / "longcat", tokenizer="longcat") == (
         tmp_path / "longcat"
     )
     assert qwen_tts.DEFAULT_VARIANT == SPEAKER_GRID_DEFAULT_VARIANT
     assert speaker_grid_resource().relative_dir == Path("speaker_grid") / "waveform"
     assert speaker_grid_resource("longcat").relative_dir == (
-        Path("speaker_grid") / "codec" / "longcat"
+        Path("speaker_grid") / "tokenizer" / "longcat"
     )

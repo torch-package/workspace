@@ -75,7 +75,7 @@ def select_sources_by_max_duration(
     """Reject a source when any required grid cell exceeds the duration limit.
 
     The scan only calls ``cost_row`` and reads ``AudioMeta.DURATION`` from the
-    sample manifest; waveform or codec payloads are never materialized.
+    sample manifest; waveform or tokenizer payloads are never materialized.
     """
 
     threshold = _positive_finite(max_duration_seconds, name="max_duration_seconds")
@@ -223,14 +223,14 @@ def publish_max_duration_selection(
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
-    codec = None if args.codec is None else qwen_tts.Codec(args.codec)
+    tokenizer = None if args.tokenizer is None else qwen_tts.Tokenizer(args.tokenizer)
     root = speaker_grid_root(
         args.root,
-        codec=None if codec is None else codec.value,
+        tokenizer=None if tokenizer is None else tokenizer.value,
     )
     grid = qwen_tts.speaker_grid(
         root=root,
-        codec=codec,
+        tokenizer=tokenizer,
         split=args.split,
     ).filter(None).load()
     output, selection = publish_max_duration_selection(
@@ -257,7 +257,10 @@ def main(argv: Sequence[str] | None = None) -> None:
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=None)
-    parser.add_argument("--codec", choices=tuple(codec.value for codec in qwen_tts.Codec))
+    parser.add_argument(
+        "--tokenizer",
+        choices=tuple(tokenizer.value for tokenizer in qwen_tts.Tokenizer),
+    )
     parser.add_argument("--split", default="train")
     parser.add_argument("--revision", required=True)
     parser.add_argument("--max-duration-seconds", type=float, required=True)
