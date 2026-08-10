@@ -42,7 +42,7 @@ GLM4 = PinnedAudioTokenizerFactory(
         frame_rates=(12.5,),
     ),
     output=AudioView.GLM4,
-    implementation_id="anytrain-glm4-true-padded-batch-v1",
+    implementation_id="anytrain-glm4-chunked-padded-batch-v2",
 )
 
 
