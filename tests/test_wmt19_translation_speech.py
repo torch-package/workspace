@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
 
 import pytest
 import torch
@@ -297,8 +298,8 @@ def test_translation_speech_tokenizer_views_share_one_aligned_input(
     assert glm4.output is AudioView.GLM4
     assert bicodec.selection_factory is not None
     assert glm4.selection_factory is not None
-    assert bicodec.dataset_factory.source.source.resource.filter_revision is None
-    assert glm4.dataset_factory.source.source.resource.filter_revision is None
+    assert cast(Any, bicodec.dataset_factory).source.source.resource.filter_revision is None
+    assert cast(Any, glm4.dataset_factory).source.source.resource.filter_revision is None
     for role in (Role.SOURCE, Role.TARGET):
         assert bicodec.schema[role, Modality.AUDIO].views == frozenset(
             {AudioView.BICODEC}
@@ -327,10 +328,11 @@ def test_translation_speech_tokenizer_root_is_exact_and_path_isolated(
     binding = speech.tokenize("glm4", root=output)._binding()
 
     assert binding.output_dir == output
-    assert binding.staging_dir.parent.name == "en-zh"
-    assert binding.staging_dir.parent.parent.name == "branches"
-    assert binding.staging_dir.parent.parent.parent.name == "glm4"
-    assert binding.staging_dir.name.startswith("root-")
+    staging_dir = Path(binding.staging_dir)
+    assert staging_dir.parent.name == "en-zh"
+    assert staging_dir.parent.parent.name == "branches"
+    assert staging_dir.parent.parent.parent.name == "glm4"
+    assert staging_dir.name.startswith("root-")
     assert binding.selection_factory is None
 
 
