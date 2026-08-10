@@ -156,6 +156,13 @@ def _read(
                 poll_interval=min(args.poll_interval, 1.0),
             )
         initial = {branch: len(reader) for branch, reader in readers.items()}
+        print(
+            json.dumps(
+                {"event": "opened", "initial_samples": initial},
+                sort_keys=True,
+            ),
+            flush=True,
+        )
         opened_at = time.monotonic()
         for reader in readers.values():
             reader.wait_until(args.samples, timeout=args.timeout)
