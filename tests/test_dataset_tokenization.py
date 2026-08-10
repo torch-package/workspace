@@ -36,6 +36,10 @@ def test_shared_audio_tokenizer_registry_pins_supported_contracts() -> None:
     assert BICODEC.output is AudioView.BICODEC
     assert GLM4.output is AudioView.GLM4
     assert LONGCAT.output is AudioView.LONGCAT
+    assert GLM4.revision == (
+        "a5f2404e63c84e92f5238908e1706316324ebafa"
+        "+anytrain-batched-chunked-v1"
+    )
     assert GLM4.implementation_id == "anytrain-glm4-chunked-padded-batch-v2"
     assert GLM4.provider_id != replace(GLM4, implementation_id=None).provider_id
 

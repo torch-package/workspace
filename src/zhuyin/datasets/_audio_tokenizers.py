@@ -33,7 +33,10 @@ BICODEC = PinnedAudioTokenizerFactory(
 GLM4 = PinnedAudioTokenizerFactory(
     preset="glm4",
     artifact="zai-org/glm-4-voice-tokenizer",
-    revision="a5f2404e63c84e92f5238908e1706316324ebafa",
+    revision=(
+        "a5f2404e63c84e92f5238908e1706316324ebafa"
+        "+anytrain-batched-chunked-v1"
+    ),
     spec=AudioTokenizerSpec(
         view=AudioView.GLM4.value,
         names=("rvq_0",),
