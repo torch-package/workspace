@@ -22,11 +22,15 @@ if [[ ! -x "$factory_python" ]]; then
   exit 2
 fi
 
-translation_root="${WMT19_TRANSLATION_ROOT:-${QWEN_TTS_DATASETS_HOME}/wmt19/machine_translation/qwen3-0.6b/train}"
 arguments=(
   --branch "$branch"
-  --translation-root "$translation_root"
 )
+if [[ -n "${WMT19_TRANSLATION_ROOT:-}" ]]; then
+  arguments+=(--translation-root "$WMT19_TRANSLATION_ROOT")
+fi
+if [[ -n "${WMT19_TRANSLATION_STAGING_DIR:-}" ]]; then
+  arguments+=(--translation-staging-dir "$WMT19_TRANSLATION_STAGING_DIR")
+fi
 if [[ -n "${WMT19_TRANSLATION_SPEECH_ROOT:-}" ]]; then
   arguments+=(--root "$WMT19_TRANSLATION_SPEECH_ROOT")
 fi

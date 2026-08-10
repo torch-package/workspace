@@ -23,6 +23,8 @@ from anydataset.translation import TranslationBranch, TranslationSource
 from anydataset.types import Role
 
 from zhuyin.assets import asset
+from zhuyin.datasets._tokenization import staging_dir as materialization_staging_dir
+from zhuyin.env import dynamic_home
 
 from . import wmt19
 from ._cosyvoice import DEFAULT_PROMPT_ID
@@ -65,6 +67,16 @@ class WMT19Translations:
         if self.root is not None:
             return Path(self.root).expanduser()
         return qwen_tts_datasets_home() / RESOURCE_DIR / self.split
+
+    @property
+    def materialization_staging_dir(self) -> Path:
+        """Return the canonical staging root without exposing it to wrappers."""
+
+        if self.staging_dir is not None:
+            return Path(self.staging_dir).expanduser()
+        base = dynamic_home() / "anydataset" / "materialize" / RESOURCE_DIR / self.split
+        custom_root = None if self.root is None else self.output_dir
+        return materialization_staging_dir(base, custom_root=custom_root)
 
     def filter(self, revision: wmt19.Filter | str | None) -> WMT19Translations:
         """Return a view using one read-time WMT19 selection or the raw universe."""
@@ -119,7 +131,7 @@ class WMT19Translations:
             )
         collection = machine_translation(
             output_dir=self.output_dir,
-            staging_dir=(None if self.staging_dir is None else Path(self.staging_dir).expanduser()),
+            staging_dir=self.materialization_staging_dir,
             provider_factory=provider_factory,
             provider_id=DEFAULT_PROVIDER_ID,
             dataset_id=DEFAULT_DATASET_ID,
@@ -197,6 +209,7 @@ class WMT19TranslationLanguage:
         staging_dir: str | PathLike[str] | None = None,
         speaker_ids: Sequence[str] | None = None,
         speaker_seed: int | None = None,
+        qwen_lineage: str | None = None,
         reference_seconds: float | None = None,
         reference_audio: str | PathLike[str] | None = None,
         reference_text: str | None = None,
@@ -215,6 +228,7 @@ class WMT19TranslationLanguage:
             staging_dir=staging_dir,
             speaker_ids=(None if speaker_ids is None else tuple(speaker_ids)),
             speaker_seed=speaker_seed,
+            qwen_lineage=qwen_lineage,
             reference_seconds=reference_seconds,
             reference_audio=reference_audio,
             reference_text=reference_text,

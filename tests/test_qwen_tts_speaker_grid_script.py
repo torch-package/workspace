@@ -34,6 +34,15 @@ def test_parser_does_not_resolve_default_root_when_output_dirs_are_supplied(
     assert args.write_prefetch == 4
 
 
+def test_parser_derives_output_dirs_from_explicit_root(tmp_path: Path) -> None:
+    root = tmp_path / "smoke"
+
+    args = speaker_grid.parse_args(["--root", str(root)])
+
+    assert args.output_dir == root / "store"
+    assert args.export_dir == root / "wavs"
+
+
 def test_writes_default_speaker_grid_manifest(tmp_path: Path) -> None:
     path = speaker_grid.write_speaker_grid_manifest(
         tmp_path,

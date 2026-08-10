@@ -624,7 +624,7 @@ def _resolve_materialized(
 ) -> dict[str, object]:
     del split
     observation = registered.observe()
-    return {
+    result: dict[str, object] = {
         "kind": "dataset",
         "family": registered.family,
         "parameters": dict(registered.parameters),
@@ -634,6 +634,13 @@ def _resolve_materialized(
         "sealed": observation.sealed,
         **_path_info(observation.output_dir),
     }
+    resource = registered.build()
+    qwen_lineage = getattr(resource, "resolved_qwen_lineage", None)
+    if qwen_lineage is not None:
+        if not isinstance(qwen_lineage, str) or not qwen_lineage:
+            raise ValueError("materialized Qwen lineage must be a non-empty string.")
+        result["qwen_lineage"] = qwen_lineage
+    return result
 
 
 def _load_materialized(

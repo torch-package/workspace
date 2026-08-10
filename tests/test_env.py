@@ -26,6 +26,7 @@ def _jobs_environment(**overrides: str) -> dict[str, str]:
         "STATIC_HOME",
         "DYNAMIC_HOME",
         "WORKSPACE_CONDA_ENV",
+        "WORKSPACE_ENV_INITIALIZED",
         "WORKSPACE_ENV_HOME",
         "WORKSPACE_LOCATION_EXPLICIT",
         "WORKSPACE_PYTHON",
@@ -428,6 +429,8 @@ def test_jobs_env_excludes_downstream_project_and_device_defaults() -> None:
     assert "CUDA_VISIBLE_DEVICES" not in source
     assert "HF_HOME" in source
     assert "DYNAMIC_HOME" in source
+    assert "export WORKSPACE_LOCATION_EXPLICIT" not in source
+    assert "/home/zhuyin" not in source
 
 
 def test_jobs_env_centralizes_environment_cache_homes() -> None:

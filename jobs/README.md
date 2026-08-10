@@ -46,6 +46,8 @@ mirrors, and workspace-owned dataset defaults; currently only
 `LOCATION=fudan` has concrete path defaults. It does not choose visible GPUs or
 define downstream-project helpers. Each downstream project composes this entry
 through its own `jobs/env.sh` and owns those launch defaults.
+Callers set overrides before the first source. Re-sourcing an initialized
+workspace environment is a no-op and does not reconfigure the active runtime.
 Do not put location-specific launch defaults in `scripts/`, and do not split
 ordinary job wrappers by location.
 
@@ -121,10 +123,10 @@ The filter scans each complete growing branch; selected labels affect only the
 returned reader and do not reduce later speech production.
 
 The explicit cycle-speaker v1 translation-speech audit reads the committed
-lineage that predates the random-speaker v2 public entrance. It first applies
+lineage selected by Fudan's Qwen default. It first applies
 the model-v2 translation selection, then evaluates the requested fixed prefix
-with pinned Whisper large-v3 and UTMOS22 metrics. This workflow is an audit;
-it does not add a v1 fallback to the current public loader:
+with pinned Whisper large-v3 and UTMOS22 metrics. This workflow is an audit and
+does not alter the public loader's location-owned default:
 
 ```bash
 jobs/wmt19/translation/speech/filter/audit_v1.sh status --branch both --samples 1000
@@ -201,8 +203,9 @@ COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
 
 Pass `--provider cosyvoice2` for CosyVoice2. The retained
 `jobs/wmt19/qwen_tts/translation_speech.sh` wrapper always passes
-`--provider qwen`, so existing Qwen stores and resumable jobs do not follow the
-new default. CosyVoice concurrency submits scalar upstream requests in parallel
+`--provider qwen`; Fudan therefore selects `cycle_v1`. Set
+`WMT19_QWEN_SPEECH_LINEAGE=random_v2` explicitly when resuming the older random
+store. A root override never selects a lineage implicitly. CosyVoice concurrency submits scalar upstream requests in parallel
 so vLLM can dynamically batch the LLM stage; Flow/HiFT decoding remains
 per-request. Source and target are two separate concurrent phases. When
 `--batch-size` is omitted, it follows `--max-concurrency`; explicit batch size

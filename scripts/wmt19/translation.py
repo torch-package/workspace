@@ -246,7 +246,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--branch", choices=("zh-en", "en-zh"), required=True)
     parser.add_argument("--root", type=Path)
-    parser.add_argument("--staging-dir", type=Path, required=True)
+    parser.add_argument("--staging-dir", type=Path)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--device", default="cuda:0")

@@ -12,10 +12,8 @@ from zhuyin.datasets.wmt19 import translations
 # pyright: reportPrivateUsage=false
 
 
-def test_parse_args_requires_explicit_cycle_v1_root() -> None:
-    with pytest.raises(SystemExit):
-        script.parse_args(["status"])
-
+def test_parse_args_accepts_resource_default_cycle_v1_root() -> None:
+    defaults = script.parse_args(["status"])
     args = script.parse_args(
         [
             "status",
@@ -28,6 +26,7 @@ def test_parse_args_requires_explicit_cycle_v1_root() -> None:
         ]
     )
 
+    assert defaults.root is None
     assert args.root == Path("/data/speech")
     assert args.branch == "zh-en"
     assert args.samples == 32

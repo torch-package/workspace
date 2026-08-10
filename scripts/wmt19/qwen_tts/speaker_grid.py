@@ -208,6 +208,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--text", action="append", type=_non_empty_str, default=None)
     parser.add_argument("--speaker-id", action="append", type=_non_empty_str, default=None)
+    parser.add_argument("--root", type=Path, default=None)
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--export-dir", type=Path, default=None)
     parser.add_argument("--split", default="train")
@@ -230,7 +231,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args(argv)
     if args.output_dir is None or args.export_dir is None:
-        default_root = dynamic_home() / "debug" / "qwen_tts_speaker_grid_smoke"
+        default_root = (
+            dynamic_home() / "debug" / "qwen_tts_speaker_grid_smoke"
+            if args.root is None
+            else args.root
+        )
         if args.output_dir is None:
             args.output_dir = default_root / "store"
         if args.export_dir is None:

@@ -20,8 +20,8 @@ from zhuyin.datasets.wmt19._qwen_translation_speech import QwenSpeechPromptCost
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_FRAGMENT_SAMPLES,
     DEFAULT_QWEN_COST_BATCHING,
-    DEFAULT_SPEAKER_SEED,
     DEFAULT_SPEAKERS,
+    QWEN_LINEAGES,
 )
 from zhuyin.env import context
 
@@ -43,6 +43,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 staging_dir=args.staging_dir,
                 speaker_ids=args.speaker_ids,
                 speaker_seed=args.speaker_seed,
+                qwen_lineage=args.qwen_lineage,
             )
         elif args.provider == "moss":
             speech = translation.synthesize(
@@ -149,6 +150,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "output_dir": str(speech.output_dir),
             "speaker_ids": list(args.speaker_ids),
             "speaker_seed": args.speaker_seed,
+            "qwen_lineage": args.qwen_lineage,
         }
         if args.report is not None:
             _write_json(args.report, report)
@@ -193,10 +195,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=True,
     )
     parser.add_argument("--speaker-id", action="append", dest="speaker_ids")
+    parser.add_argument("--qwen-lineage", choices=QWEN_LINEAGES)
     parser.add_argument(
         "--speaker-seed",
         type=_non_negative_int,
-        default=DEFAULT_SPEAKER_SEED,
     )
     parser.add_argument(
         "--batch-size",
@@ -254,6 +256,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("--max-concurrency greater than 1 requires --load-vllm")
     if args.provider != "qwen" and requested_speakers is not None:
         parser.error("--speaker-id requires --provider qwen")
+    if args.provider != "qwen" and args.qwen_lineage is not None:
+        parser.error("--qwen-lineage requires --provider qwen")
+    if args.qwen_lineage == "cycle_v1" and args.speaker_seed is not None:
+        parser.error("--speaker-seed is not valid with --qwen-lineage cycle_v1")
     if args.provider != "qwen" and args.max_batch_memory is not None:
         parser.error("--max-batch-memory requires --provider qwen")
     if not args.status and not args.device.startswith("cuda:"):

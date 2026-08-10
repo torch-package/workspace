@@ -238,7 +238,11 @@ CosyVoice 的 source 使用 `reference_audio` + `reference_text`，target 使用
 waveform + source text；未显式传 `reference_audio` 时读取 `COSYVOICE_PROMPT_AUDIO`，默认 prompt
 text 与 source-owned WMT19 链一致。自定义 seed audio 必须给稳定 `reference_id`，它会进入
 provider/input identity，音频内容变化时也必须更新。Qwen 从 `speaker_ids` 中为每条 pair 确定性选择一个 speaker，
-source/target 使用同一 speaker。MOSS 不接受 speaker 参数：它先无 reference 生成 source，再只对
+source/target 使用同一 speaker。Qwen speech 的 lineage 是独立逻辑参数，不从 `root` 推断：
+`cycle_v1` 使用 cycle assignment、v1 dataset/input identity 和 `qwen3-0.6b` store；
+`random_v2` 使用带 seed 的 random assignment、v2 identity 和
+`qwen3-0.6b-random-speaker-v1` store。复旦 location 默认选择 `cycle_v1`，其他 location 默认
+选择 `random_v2`；复现旧任务时显式传 `qwen_lineage="random_v2"`。MOSS 不接受 speaker 参数：它先无 reference 生成 source，再只对
 target 使用 generated source reference。`en-zh` branch 的 source role 是 `Role.TARGET`、target
 role 是 `Role.SOURCE`，实现按 branch 契约解析角色，不假设固定方向。
 
@@ -246,7 +250,7 @@ role 是 `Role.SOURCE`，实现按 branch 契约解析角色，不假设固定�
 时，Qwen 保持现有 `root/branches/...` 布局，reference-conditioned provider 使用
 `root/<provider>/branches/...`，不会写入同一个 canonical store。
 
-Hydra/外部数据调用方使用 `zhuyin.datasets.wmt19:translation_speech_dataset`。该 factory 默认
+Hydra/外部 waveform 数据调用方使用 `zhuyin.datasets.wmt19:translation_speech_dataset`。该 factory 默认
 组合 CosyVoice3，在每次 `load()` 时捕获两个方向当前已提交的 waveform prefix，
 并用方向 id 扩展 sample identity。每个 speech branch 还可以从同一 waveform prefix 派生独立、
 对齐的 tokenizer view：
@@ -266,10 +270,13 @@ source 的 GLM4 semantic 与 BiCodec global，以及 target 的 BiCodec semantic
 branch 的训练便捷组合，不注册为额外资产；资产注册只覆盖带 `split/source/target` identity 的
 `translation()` 和 `translation_speech()`。
 
+`translation_speech(...)` 原子资产入口显式选择 Qwen，observer 因而报告当前 location 解析出的
+`qwen_lineage`；它不跟随 provider-neutral collection 的 CosyVoice3 默认值。
+
 `Lang.EN` 仍表示 `zh-en`，`Lang.ZH` 仍表示 `en-zh`。两个 speech branch 使用不同物理 root、
 producer lock 和 committed watermark，可以分别放到不同设备生产。只有显式 Qwen provider 使用
-`vivian` / `ryan` 与 `speaker_seed=0` 的确定性 speaker assignment；reference-conditioned provider
-不接受 speaker 参数。
+`vivian` / `ryan`；`random_v2` 在未显式给 seed 时使用 `speaker_seed=0`，`cycle_v1` 不接受 seed。
+reference-conditioned provider 不接受 speaker 参数。
 
 Qwen 物理 segment 存 Ogg/Opus，控制已有 legacy 数据体积；CosyVoice、MOSS 和 Spark segment
 直接存 waveform。`load()` / `open_live()` 对所有 provider 都返回 `AudioView.WAVEFORM`。只有 source/target 两个
@@ -290,9 +297,11 @@ COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
   --load-vllm --max-concurrency 4 --device cuda:6
 ```
 
-传 `--provider cosyvoice2` 可切换版本。已有 Qwen 生产仍使用
-`jobs/wmt19/qwen_tts/translation_speech.sh`，该 wrapper 显式传 `--provider qwen`，因此默认值变化
-不会改变正在运行或 resume 的 Qwen store。每完成一个 `fragment_samples` fragment 就发布新的
+传 `--provider cosyvoice2` 可切换版本。Qwen 生产使用
+`jobs/wmt19/qwen_tts/translation_speech.sh`，该 wrapper 显式传 `--provider qwen`，并让 workspace
+按 location 选择 lineage。旧 random-v2 任务必须显式设置
+`WMT19_QWEN_SPEECH_LINEAGE=random_v2` 后再 resume；同时覆写 root 时也必须显式给 lineage，代码
+不会根据目录名猜版本。每完成一个 `fragment_samples` fragment 就发布新的
 可读 segment；`WMT19_TRANSLATION_SPEECH_ROOT` 和
 `WMT19_TRANSLATION_SPEECH_STAGING_DIR` 可以覆写 provider-specific root。
 

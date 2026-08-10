@@ -3,7 +3,6 @@ set -euo pipefail
 
 JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
-source "${JOB_DIR}/env.sh"
 
 cd "$WORKSPACE_ROOT"
 

@@ -8,7 +8,14 @@ from anydataset.dataset import MapStyleABC
 from anydataset.provider import TranslationProviderFactory
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextView
 
-from scripts.wmt19.translation import QwenOutputTokens, QwenPromptCost, _new_sample_limit
+from scripts.wmt19.translation import (
+    QwenOutputTokens,
+    QwenPromptCost,
+    _new_sample_limit,
+)
+from scripts.wmt19.translation import (
+    parse_args as parse_translation_args,
+)
 from scripts.wmt19.translation_filter import parse_args as parse_filter_args
 from zhuyin.datasets.wmt19 import translation as resource_module
 from zhuyin.datasets.wmt19 import translations
@@ -205,6 +212,13 @@ def test_output_metric_counts_actual_target_tokens() -> None:
 def test_default_production_limit_covers_all_remaining_samples() -> None:
     assert _new_sample_limit(expected=100, completed=12, requested=None) == 88
     assert _new_sample_limit(expected=100, completed=12, requested=10) == 10
+
+
+def test_translation_cli_leaves_physical_paths_to_resource_defaults() -> None:
+    args = parse_translation_args(["--branch", "zh-en"])
+
+    assert args.root is None
+    assert args.staging_dir is None
 
 
 def test_translation_filter_window_matches_materialization_fragments() -> None:

@@ -51,6 +51,7 @@ jobs/wmt19_tts/dynamic/moss_longcat_probe.sh --split 'train[:4]'
 ```
 
 - `LOCATION` 描述 location profile，不描述某台服务器。
+- 所有 override 必须在首次 source `jobs/env.sh` 前设置；同一 shell 后续重复 source 是 no-op，不用于重新配置已经建立的 runtime。
 - 显式 `LOCATION=fudan` 表示提交到 Fudan 共享 runtime，必须满足上述共享 prefix 契约；显式设置的本地 `STATIC_HOME` 或 `DYNAMIC_HOME` 不会把它降级成本地 runtime。
 - 未显式设置 `LOCATION` 时，`DYNAMIC_HOME` 位于 `/mnt` 或检测到共享环境目录才启用 Fudan 共享 runtime。没有这些物理证据时使用本地 `py312`，即使逻辑 location 最终回退为当前唯一已实现的 `fudan` profile。
 - `WORKSPACE_CONDA_ENV` 是 conda 环境名称或 prefix；Fudan 任务必须使用共享 `/mnt` 完整 prefix。

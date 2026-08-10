@@ -42,12 +42,27 @@ def test_cost_budget_enables_qwen_prompt_cost(tmp_path) -> None:
 
 
 def test_fixed_batch_leaves_qwen_prompt_cost_disabled() -> None:
-    args = script.parse_args(["--branch", "en-zh", "--provider", "qwen", "--batch-size", "16"])
+    args = script.parse_args(
+        [
+            "--branch",
+            "en-zh",
+            "--provider",
+            "qwen",
+            "--qwen-lineage",
+            "random_v2",
+            "--speaker-seed",
+            "7",
+            "--batch-size",
+            "16",
+        ]
+    )
 
     assert script._costs(args) is None
     assert script._cost_batching(args) is None
     assert args.max_batch_memory is None
     assert args.oldest_pending_policy == "include"
+    assert args.qwen_lineage == "random_v2"
+    assert args.speaker_seed == 7
 
 
 def test_cost_budget_defaults_to_include_oldest_pending_sample() -> None:
@@ -101,11 +116,25 @@ def test_legacy_provider_rejects_reference_identity() -> None:
         )
 
 
-def test_concurrent_batching_requires_cosyvoice_vllm() -> None:
+def test_cycle_lineage_rejects_random_speaker_seed() -> None:
     with pytest.raises(SystemExit):
         script.parse_args(
-            ["--branch", "zh-en", "--max-concurrency", "2"]
+            [
+                "--branch",
+                "zh-en",
+                "--provider",
+                "qwen",
+                "--qwen-lineage",
+                "cycle_v1",
+                "--speaker-seed",
+                "0",
+            ]
         )
+
+
+def test_concurrent_batching_requires_cosyvoice_vllm() -> None:
+    with pytest.raises(SystemExit):
+        script.parse_args(["--branch", "zh-en", "--max-concurrency", "2"])
     with pytest.raises(SystemExit):
         script.parse_args(
             [

@@ -617,6 +617,40 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
     }
 
 
+def test_materialized_translation_speech_reports_fudan_qwen_lineage(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from zhuyin.assets import AssetObservation, RegisteredAsset, registered_assets
+
+    monkeypatch.setenv("LOCATION", "fudan")
+    monkeypatch.setenv("QWEN_TTS_DATASETS_HOME", str(tmp_path / "datasets"))
+    registered = next(
+        asset
+        for asset in registered_assets()
+        if asset.family == "datasets/wmt19/translation/speech"
+    )
+    monkeypatch.setattr(
+        RegisteredAsset,
+        "observe",
+        lambda self: AssetObservation(
+            output_dir=self.build().output_dir,
+            state="generating",
+            completed_samples=3,
+            expected_samples=None,
+            sealed=False,
+        ),
+    )
+
+    resolved = observer._resolve_materialized(registered=registered, split="train")
+
+    assert resolved["qwen_lineage"] == "cycle_v1"
+    assert resolved["state"] == "generating"
+    assert resolved["path"] == str(
+        tmp_path / "datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/branches/zh-en"
+    )
+
+
 def test_asset_preview_is_exact_lazy_and_normalizes_generic_selections(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

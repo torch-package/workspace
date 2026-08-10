@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-WORKSPACE_JOBS_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if [[ -z "${WORKSPACE_LOCATION_EXPLICIT+x}" ]]; then
-  if [[ -n "${LOCATION+x}" ]]; then
-    WORKSPACE_LOCATION_EXPLICIT=1
-  else
-    WORKSPACE_LOCATION_EXPLICIT=0
-  fi
+if [[ "${WORKSPACE_ENV_INITIALIZED:-}" == 1 ]]; then
+  return 0 2>/dev/null || exit 0
 fi
-export WORKSPACE_LOCATION_EXPLICIT
+
+WORKSPACE_JOBS_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+unset WORKSPACE_LOCATION_EXPLICIT
+if [[ -n "${LOCATION+x}" ]]; then
+  workspace_location_explicit=1
+else
+  workspace_location_explicit=0
+fi
 if [[ -n "${WORKSPACE_ROOT+x}" ]]; then
   WORKSPACE_ROOT_EXPLICIT=1
 else
@@ -24,7 +26,7 @@ export WORKSPACE_ROOT="${WORKSPACE_ROOT:-$(cd -- "$WORKSPACE_JOBS_DIR/.." && pwd
 export REPOS_ROOT="${REPOS_ROOT:-$(cd -- "$WORKSPACE_ROOT/.." && pwd)}"
 
 workspace_uses_shared_fudan_runtime() {
-  if [[ "$WORKSPACE_LOCATION_EXPLICIT" == 1 ]]; then
+  if [[ "$workspace_location_explicit" == 1 ]]; then
     [[ "$LOCATION" == "fudan" ]]
     return
   fi
@@ -84,10 +86,6 @@ workspace_conda_activate() {
     eval "$("$CONDA_EXE" shell.bash hook)"
   elif command -v conda >/dev/null 2>&1; then
     eval "$(conda shell.bash hook)"
-  elif [[ -x /home/zhuyin/anaconda3/bin/conda ]]; then
-    eval "$(/home/zhuyin/anaconda3/bin/conda shell.bash hook)"
-  elif [[ -x /home/zhuyin/miniconda3/bin/conda ]]; then
-    eval "$(/home/zhuyin/miniconda3/bin/conda shell.bash hook)"
   else
     if [[ "$restore_nounset" == 1 ]]; then
       set -u
@@ -188,3 +186,8 @@ if [[ "$LOCATION" == "fudan" ]]; then
 else
   export QWEN_TTS_DATASETS_HOME="${QWEN_TTS_DATASETS_HOME:-${STATIC_HOME}/datasets}"
 fi
+
+export QWEN_TTS_SPEAKER_GRID_OFFSET="${QWEN_TTS_SPEAKER_GRID_OFFSET:-${QWEN_TTS_OFFSET:-0}}"
+export QWEN_TTS_SPEAKER_GRID_LIMIT="${QWEN_TTS_SPEAKER_GRID_LIMIT:-${QWEN_TTS_LIMIT:-10000}}"
+export QWEN_TTS_SPEAKER_GRID_VARIANT="${QWEN_TTS_SPEAKER_GRID_VARIANT:-train_${QWEN_TTS_SPEAKER_GRID_OFFSET}_${QWEN_TTS_SPEAKER_GRID_LIMIT}}"
+WORKSPACE_ENV_INITIALIZED=1

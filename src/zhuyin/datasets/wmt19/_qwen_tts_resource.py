@@ -7,12 +7,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from os import PathLike, environ
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from anydataset.dataset.speaker import SpeakerAudioRow
 from anydataset.types import Role
 
-from zhuyin.env import datasets_home
+from zhuyin.env import Location, datasets_home, location
 
 SPEAKER_GRID_MANIFEST_NAME = "speaker_grid_manifest.jsonl"
 SPEAKER_GRID_SUMMARY_MANIFEST_NAME = "speaker_grid_manifest.json"
@@ -21,6 +21,7 @@ SPEAKER_GRID_DEFAULT_OFFSET = 0
 SPEAKER_GRID_DEFAULT_LIMIT = 10_000
 SPEAKER_GRID_DEFAULT_VARIANT = "train_0_10000"
 QWEN_TTS_RESOURCE_DIR = Path("wmt19") / "qwen_tts"
+QWEN_TRANSLATION_SPEECH_LINEAGES = ("cycle_v1", "random_v2")
 _FIELDS = frozenset({"flat_index", "source_index", "role", "speaker_id"})
 
 
@@ -30,6 +31,20 @@ class SpeakerGridResource:
 
     name: str
     relative_dir: Path
+
+
+@dataclass(frozen=True)
+class TranslationSpeechResource:
+    """Logical identity and physical path for one Qwen speech lineage."""
+
+    lineage: str
+    relative_dir: Path
+    dataset_id: str
+    input_schema: str
+    input_prefix: str
+    speaker_mode: Literal["cycle", "random"]
+    speaker_identity_mode: str
+    speaker_seeded: bool
 
 
 _WAVEFORM_RESOURCE = SpeakerGridResource(
@@ -42,6 +57,30 @@ _TOKENIZER_RESOURCES = {
         relative_dir=Path("speaker_grid") / "tokenizer" / name,
     )
     for name in ("bicodec", "glm4", "longcat")
+}
+_TRANSLATION_SPEECH_RESOURCES = {
+    "cycle_v1": TranslationSpeechResource(
+        lineage="cycle_v1",
+        relative_dir=QWEN_TTS_RESOURCE_DIR / "machine_translation" / "qwen3-0.6b",
+        dataset_id="wmt19-qwen-translation-speech-v1",
+        input_schema="workspace-wmt19-translation-speech-input-v1",
+        input_prefix="wmt19-translation-speech-v1",
+        speaker_mode="cycle",
+        speaker_identity_mode="pair-cycle",
+        speaker_seeded=False,
+    ),
+    "random_v2": TranslationSpeechResource(
+        lineage="random_v2",
+        relative_dir=(
+            QWEN_TTS_RESOURCE_DIR / "machine_translation" / "qwen3-0.6b-random-speaker-v1"
+        ),
+        dataset_id="wmt19-qwen-translation-speech-v2",
+        input_schema="workspace-wmt19-translation-speech-input-v2",
+        input_prefix="wmt19-translation-speech-v2",
+        speaker_mode="random",
+        speaker_identity_mode="pair-random-v1",
+        speaker_seeded=True,
+    ),
 }
 
 
@@ -84,6 +123,30 @@ def qwen_tts_datasets_home() -> Path:
             raise ValueError("QWEN_TTS_DATASETS_HOME must not be empty when set.")
         return Path(configured).expanduser()
     return datasets_home()
+
+
+def translation_speech_resource(
+    lineage: str | None = None,
+) -> TranslationSpeechResource:
+    """Resolve one Qwen speech lineage without inspecting a physical root."""
+
+    selected = _default_translation_speech_lineage() if lineage is None else lineage
+    if not isinstance(selected, str):
+        raise TypeError("Qwen translation speech lineage must be a string or None.")
+    try:
+        return _TRANSLATION_SPEECH_RESOURCES[selected]
+    except KeyError as error:
+        expected = ", ".join(QWEN_TRANSLATION_SPEECH_LINEAGES)
+        raise ValueError(
+            f"unsupported Qwen translation speech lineage {selected!r}; "
+            f"expected one of: {expected}."
+        ) from error
+
+
+def _default_translation_speech_lineage() -> str:
+    if location() is Location.FUDAN:
+        return "cycle_v1"
+    return "random_v2"
 
 
 def speaker_grid_datasets_root() -> Path:
@@ -269,6 +332,7 @@ def _positive_int(value: object, *, name: str) -> int:
 
 __all__ = [
     "QWEN_TTS_RESOURCE_DIR",
+    "QWEN_TRANSLATION_SPEECH_LINEAGES",
     "SPEAKER_GRID_DEFAULT_LIMIT",
     "SPEAKER_GRID_DEFAULT_OFFSET",
     "SPEAKER_GRID_DEFAULT_SPLIT",
@@ -276,6 +340,7 @@ __all__ = [
     "SPEAKER_GRID_MANIFEST_NAME",
     "SPEAKER_GRID_SUMMARY_MANIFEST_NAME",
     "SpeakerGridResource",
+    "TranslationSpeechResource",
     "copy_speaker_grid_manifest",
     "load_speaker_grid_manifest",
     "speaker_grid_datasets_root",
@@ -285,4 +350,5 @@ __all__ = [
     "speaker_grid_root",
     "speaker_grid_summary_manifest_path",
     "speaker_grid_variant",
+    "translation_speech_resource",
 ]

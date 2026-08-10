@@ -15,8 +15,8 @@ from anydataset import Lang
 from zhuyin.datasets._audio_tokenizers import audio_tokenizer
 from zhuyin.datasets.wmt19 import translations
 from zhuyin.datasets.wmt19.translation_speech import (
-    DEFAULT_SPEAKER_SEED,
     DEFAULT_SPEAKERS,
+    QWEN_LINEAGES,
 )
 from zhuyin.env import context
 
@@ -35,7 +35,8 @@ class TokenizerConfig:
     split: str
     device: str
     speaker_ids: tuple[str, ...]
-    speaker_seed: int
+    speaker_seed: int | None
+    qwen_lineage: str | None
     max_new_samples: int | None
     max_shard_samples: int
     batch_size: int
@@ -76,6 +77,7 @@ def run(config: TokenizerConfig) -> dict[str, object]:
         staging_dir=config.speech_staging_dir,
         speaker_ids=config.speaker_ids,
         speaker_seed=config.speaker_seed,
+        qwen_lineage=config.qwen_lineage,
     )
     view = speech.tokenize(config.tokenizer, root=config.token_root)
 
@@ -142,6 +144,7 @@ def run(config: TokenizerConfig) -> dict[str, object]:
     return {
         "branch": config.branch,
         "tokenizer": config.tokenizer,
+        "qwen_lineage": config.qwen_lineage,
         "device": config.device,
         "elapsed_seconds": time.monotonic() - started,
         "events": events,
@@ -164,6 +167,7 @@ def config_from_args(args: argparse.Namespace) -> TokenizerConfig:
         device=args.device,
         speaker_ids=tuple(args.speaker_ids or DEFAULT_SPEAKERS),
         speaker_seed=args.speaker_seed,
+        qwen_lineage=args.qwen_lineage,
         max_new_samples=args.max_new_samples,
         max_shard_samples=args.max_shard_samples,
         batch_size=(
@@ -196,7 +200,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--split", default="train")
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--speaker-id", action="append", dest="speaker_ids")
-    parser.add_argument("--speaker-seed", type=_non_negative_int, default=DEFAULT_SPEAKER_SEED)
+    parser.add_argument("--speaker-seed", type=_non_negative_int)
+    parser.add_argument("--qwen-lineage", choices=QWEN_LINEAGES)
     parser.add_argument("--max-new-samples", type=_positive_int)
     parser.add_argument("--max-shard-samples", type=_positive_int, default=100_000)
     parser.add_argument("--batch-size", type=_positive_int)
@@ -209,6 +214,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--status", action="store_true")
     args = parser.parse_args(argv)
+    if args.qwen_lineage == "cycle_v1" and args.speaker_seed is not None:
+        parser.error("--speaker-seed is not valid with --qwen-lineage cycle_v1")
     if not args.status and not args.device.startswith("cuda:"):
         parser.error("production requires a cuda device")
     return args
@@ -223,6 +230,7 @@ def _status_report(
     return {
         "branch": config.branch,
         "tokenizer": config.tokenizer,
+        "qwen_lineage": config.qwen_lineage,
         "output": output,
         "speech": _status_value(speech_status),
         "tokenizer_view": _status_value(token_status),

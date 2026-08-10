@@ -113,10 +113,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--write-workers", type=_non_negative_int, default=1)
     parser.add_argument("--write-prefetch", type=_optional_positive_int)
     parser.add_argument("--reports-dir", type=Path)
-    args = parser.parse_args(argv)
-    if args.root is None:
-        parser.error("--root is required for the explicit cycle-speaker v1 store")
-    return args
+    return parser.parse_args(argv)
 
 
 @dataclass(frozen=True)
@@ -162,7 +159,7 @@ class SpeechDatasetFactory:
     branch: str
     translation_root: Path | None
     translation_staging_dir: Path | None
-    speech_root: Path
+    speech_root: Path | None
     split: str
     samples: int
 

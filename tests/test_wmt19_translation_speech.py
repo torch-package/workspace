@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 import torch
@@ -159,9 +159,15 @@ class _PromptTokenizer:
         return {"input_ids": list(range(len(text)))}
 
 
+@pytest.mark.parametrize(
+    ("qwen_lineage", "speaker_mode"),
+    (("cycle_v1", "cycle"), ("random_v2", "random")),
+)
 def test_translation_speech_grows_by_committed_branch_segments(
     tmp_path,
     monkeypatch,
+    qwen_lineage: str,
+    speaker_mode: Literal["cycle", "random"],
 ) -> None:
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
     monkeypatch.setattr(translation_module.wmt19, "raw", lambda **_options: _Pairs())
@@ -186,6 +192,7 @@ def test_translation_speech_grows_by_committed_branch_segments(
             root=tmp_path / "speech",
             staging_dir=tmp_path / "speech-staging",
             speaker_ids=("Vivian", "Ryan"),
+            qwen_lineage=qwen_lineage,
         )
         .bind(_SpeechProviderFactory())
     )
@@ -193,7 +200,7 @@ def test_translation_speech_grows_by_committed_branch_segments(
         speaker_for_index(
             index,
             ("Vivian", "Ryan"),
-            "random",
+            speaker_mode,
             seed=DEFAULT_SPEAKER_SEED,
         )
         for index in range(2)
@@ -294,7 +301,7 @@ def test_translation_speech_tokenizer_views_share_one_aligned_input(
     assert bicodec.output_dir == (tmp_path / "speech/tokenizer/bicodec/branches/zh-en")
     assert glm4.output_dir == tmp_path / "speech/tokenizer/glm4/branches/zh-en"
     assert bicodec.input_id == glm4.input_id
-    assert bicodec.dataset_id == glm4.dataset_id == ("wmt19-qwen-translation-speech-v2:zh-en")
+    assert bicodec.dataset_id == glm4.dataset_id == ("wmt19-qwen-translation-speech-v1:zh-en")
     assert bicodec.output is AudioView.BICODEC
     assert glm4.output is AudioView.GLM4
     assert bicodec.selection_factory is not None
@@ -518,8 +525,14 @@ def test_translation_speech_rejects_backend_specific_option_mixing(tmp_path) -> 
         resource.synthesize("other")
     with pytest.raises(ValueError, match="does not accept speaker options"):
         resource.synthesize("moss", speaker_ids=("vivian",))
+    with pytest.raises(ValueError, match="does not accept qwen_lineage"):
+        resource.synthesize("moss", qwen_lineage="cycle_v1")
     with pytest.raises(ValueError, match="does not accept reference_seconds"):
         resource.synthesize("qwen", reference_seconds=1.0)
+    with pytest.raises(ValueError, match="does not accept speaker_seed"):
+        resource.synthesize("qwen", qwen_lineage="cycle_v1", speaker_seed=0)
+    with pytest.raises(ValueError, match="unsupported Qwen translation speech lineage"):
+        resource.synthesize("qwen", qwen_lineage="unknown")
     with pytest.raises(ValueError, match="requires reference_audio"):
         resource.synthesize("spark", reference_text="reference")
     with pytest.raises(TypeError, match="requires string reference_text"):
@@ -555,12 +568,66 @@ def test_translation_speech_seed_changes_input_identity(tmp_path) -> None:
         filter=None,
     ).language(Lang.EN)
 
-    first = resource.synthesize("qwen", root=tmp_path / "speech", speaker_seed=7)
-    repeated = resource.synthesize("qwen", root=tmp_path / "speech", speaker_seed=7)
-    changed = resource.synthesize("qwen", root=tmp_path / "speech", speaker_seed=8)
+    first = resource.synthesize(
+        "qwen",
+        root=tmp_path / "speech",
+        qwen_lineage="random_v2",
+        speaker_seed=7,
+    )
+    repeated = resource.synthesize(
+        "qwen",
+        root=tmp_path / "speech",
+        qwen_lineage="random_v2",
+        speaker_seed=7,
+    )
+    changed = resource.synthesize(
+        "qwen",
+        root=tmp_path / "speech",
+        qwen_lineage="random_v2",
+        speaker_seed=8,
+    )
 
     assert first._input_id() == repeated._input_id()
     assert first._input_id() != changed._input_id()
+
+
+def test_fudan_defaults_qwen_translation_speech_to_cycle_v1(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("LOCATION", "fudan")
+    monkeypatch.setenv("QWEN_TTS_DATASETS_HOME", str(tmp_path / "datasets"))
+    speech = (
+        translations(root=tmp_path / "translation", split="train", filter=None)
+        .language(Lang.EN)
+        .synthesize("qwen")
+    )
+
+    assert speech._qwen_resource().lineage == "cycle_v1"
+    assert speech.output_dir == (
+        tmp_path / "datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/branches/zh-en"
+    )
+    assert speech._dataset_id() == "wmt19-qwen-translation-speech-v1"
+    assert speech._input_id().startswith("wmt19-translation-speech-v1:")
+    input_factory = cast(Any, speech._input_factory())
+    assert input_factory.speaker_mode == "cycle"
+    assert input_factory.speaker_seed is None
+
+
+def test_explicit_qwen_lineage_is_independent_of_physical_root(tmp_path) -> None:
+    language = translations(
+        root=tmp_path / "translation",
+        split="train",
+        filter=None,
+    ).language(Lang.EN)
+    root = tmp_path / "speech"
+    cycle = language.synthesize("qwen", root=root, qwen_lineage="cycle_v1")
+    random = language.synthesize("qwen", root=root, qwen_lineage="random_v2")
+
+    assert cycle.output_dir == random.output_dir
+    assert cycle._dataset_id() == "wmt19-qwen-translation-speech-v1"
+    assert random._dataset_id() == "wmt19-qwen-translation-speech-v2"
+    assert cycle._input_id() != random._input_id()
 
 
 def test_cosyvoice_reference_id_changes_input_identity(tmp_path) -> None:
