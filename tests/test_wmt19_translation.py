@@ -8,7 +8,7 @@ from anydataset.dataset import MapStyleABC
 from anydataset.provider import TranslationProviderFactory
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextView
 
-from scripts.wmt19.translation import QwenPromptCost, _new_sample_limit
+from scripts.wmt19.translation import QwenOutputTokens, QwenPromptCost, _new_sample_limit
 from scripts.wmt19.translation_filter import parse_args as parse_filter_args
 from zhuyin.datasets.wmt19 import translation as resource_module
 from zhuyin.datasets.wmt19 import translations
@@ -185,6 +185,17 @@ def test_prompt_cost_reads_lightweight_wmt19_row() -> None:
     value = cost({"translation": {"zh": "unused", "en": "source sentence"}})
 
     assert value > 256
+
+
+def test_output_metric_counts_actual_target_tokens() -> None:
+    metric = QwenOutputTokens(Role.TARGET, Lang.EN, None, True)
+    metric._tokenizer = _Tokenizer()
+
+    value = metric(
+        {(Role.TARGET, Modality.TEXT): _item("translated text", Lang.EN)}
+    )
+
+    assert value == 2
 
 
 def test_default_production_limit_covers_all_remaining_samples() -> None:

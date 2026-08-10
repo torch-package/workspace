@@ -44,6 +44,7 @@ DEFAULT_PROVIDER_ID = (
 RESOURCE_DIR = Path("wmt19") / "machine_translation" / "qwen3-0.6b"
 
 Cost = Sequence[int] | Callable[[Any], int] | None
+WorkMetric = Callable[[Any], int | float]
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,8 @@ class WMT19Translations:
         provider_factory: TranslationProviderFactory,
         *,
         costs: Mapping[str, Cost] | None = None,
+        cost_name: str = "cost",
+        work_metrics: Mapping[str, Mapping[str, WorkMetric]] | None = None,
         max_batch_memory: int = DEFAULT_MAX_BATCH_MEMORY,
         batch_size: int = DEFAULT_BATCH_SIZE,
         fragment_samples: int = DEFAULT_FRAGMENT_SAMPLES,
@@ -105,9 +108,13 @@ class WMT19Translations:
         """Bind provider and execution options for a production workflow."""
 
         values = {} if costs is None else dict(costs)
-        unexpected = sorted(set(values) - {"zh-en", "en-zh"})
+        metrics = {} if work_metrics is None else dict(work_metrics)
+        unexpected = sorted((set(values) | set(metrics)) - {"zh-en", "en-zh"})
         if unexpected:
-            raise ValueError("unexpected WMT19 translation cost branches: " + ", ".join(unexpected))
+            raise ValueError(
+                "unexpected WMT19 translation execution branches: "
+                + ", ".join(unexpected)
+            )
         collection = machine_translation(
             output_dir=self.output_dir,
             staging_dir=(None if self.staging_dir is None else Path(self.staging_dir).expanduser()),
@@ -130,7 +137,9 @@ class WMT19Translations:
             branch_id="zh-en",
             selection_factory=_selection_factory(self.split, self.filter_revision),
             costs=values.get("zh-en"),
+            cost_name=cost_name,
             max_batch_memory=(max_batch_memory if values.get("zh-en") is not None else None),
+            work_metrics=metrics.get("zh-en"),
         )
         source.lang(
             Lang.ZH,
@@ -139,7 +148,9 @@ class WMT19Translations:
             branch_id="en-zh",
             selection_factory=_selection_factory(self.split, self.filter_revision),
             costs=values.get("en-zh"),
+            cost_name=cost_name,
             max_batch_memory=(max_batch_memory if values.get("en-zh") is not None else None),
+            work_metrics=metrics.get("en-zh"),
         )
         return source
 

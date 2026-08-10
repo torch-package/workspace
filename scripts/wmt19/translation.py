@@ -93,13 +93,7 @@ class QwenPromptCost:
             target_language=self.target_language.value,
             tokenizer=tokenizer,
         )
-        encoded = tokenizer(prompt, add_special_tokens=True)
-        if not isinstance(encoded, Mapping):
-            raise TypeError("Qwen tokenizer output must be a mapping.")
-        input_ids = encoded.get("input_ids")
-        if not isinstance(input_ids, Sequence) or isinstance(input_ids, (str, bytes)):
-            raise TypeError("Qwen tokenizer input_ids must be a sequence.")
-        return len(input_ids) + DEFAULT_MAX_NEW_TOKENS
+        return _token_count(tokenizer, prompt) + DEFAULT_MAX_NEW_TOKENS
 
     def _text(self, row: Any) -> object:
         if not isinstance(row, Mapping):
@@ -134,6 +128,51 @@ class QwenPromptCost:
         return self._tokenizer
 
 
+@dataclass
+class QwenOutputTokens:
+    target_role: Role
+    target_language: Lang
+    cache_dir: Path | None
+    local_files_only: bool
+    _tokenizer: Any = field(default=None, init=False, repr=False)
+
+    def __call__(self, sample: Any) -> int:
+        if not isinstance(sample, Mapping):
+            raise TypeError("WMT19 translation output must be a mapping.")
+        item = sample.get((self.target_role, Modality.TEXT))
+        if not isinstance(item, TextItem):
+            raise TypeError(
+                f"WMT19 {self.target_role.value} output must contain text."
+            )
+        language = item.meta.get(TextMeta.LANG)
+        if language is not self.target_language:
+            raise ValueError(
+                f"WMT19 {self.target_role.value} output must declare "
+                f"{self.target_language.value}."
+            )
+        text = item.views.get(TextView.TEXT)
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(
+                f"WMT19 {self.target_role.value} output text must be non-empty."
+            )
+        return _token_count(self._load_tokenizer(), text)
+
+    def _load_tokenizer(self) -> Any:
+        if self._tokenizer is None:
+            transformers = importlib.import_module("transformers")
+            options: dict[str, object] = {
+                "local_files_only": self.local_files_only,
+                "revision": DEFAULT_MODEL_REVISION,
+            }
+            if self.cache_dir is not None:
+                options["cache_dir"] = str(self.cache_dir)
+            self._tokenizer = transformers.AutoTokenizer.from_pretrained(
+                DEFAULT_MODEL,
+                **options,
+            )
+        return self._tokenizer
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     with context():
@@ -150,6 +189,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                 QwenBackendFactory(args.cache_dir, args.local_files_only)
             ),
             costs=_costs(args),
+            cost_name="prompt_token_budget",
+            work_metrics=_work_metrics(args),
             max_batch_memory=args.max_batch_memory,
             batch_size=args.batch_size,
             fragment_samples=args.fragment_samples,
@@ -255,6 +296,39 @@ def _costs(args: argparse.Namespace) -> dict[str, QwenPromptCost]:
             args.local_files_only,
         ),
     }
+
+
+def _work_metrics(
+    args: argparse.Namespace,
+) -> dict[str, dict[str, QwenOutputTokens]]:
+    return {
+        "zh-en": {
+            "target_tokens": QwenOutputTokens(
+                Role.TARGET,
+                Lang.EN,
+                args.cache_dir,
+                args.local_files_only,
+            )
+        },
+        "en-zh": {
+            "target_tokens": QwenOutputTokens(
+                Role.SOURCE,
+                Lang.ZH,
+                args.cache_dir,
+                args.local_files_only,
+            )
+        },
+    }
+
+
+def _token_count(tokenizer: Any, text: str) -> int:
+    encoded = tokenizer(text, add_special_tokens=True)
+    if not isinstance(encoded, Mapping):
+        raise TypeError("Qwen tokenizer output must be a mapping.")
+    input_ids = encoded.get("input_ids")
+    if not isinstance(input_ids, Sequence) or isinstance(input_ids, (str, bytes)):
+        raise TypeError("Qwen tokenizer input_ids must be a sequence.")
+    return len(input_ids)
 
 
 def _new_sample_limit(
