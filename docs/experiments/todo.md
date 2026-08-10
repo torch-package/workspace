@@ -17,6 +17,24 @@
 - output_root: `$DYNAMIC_HOME/debug/wmt19-moss-translation-speech-performance`
 - task: Run 8--16 zh-en pairs at batch 1 and three-second target reference on one uncontended A100 40GB, then report cold wall time, pair/s, valid-audio realtime, codec-equivalent token/s, and peak process/device VRAM against the fixed Qwen batch-16 result.
 
+## P1: WMT19 include oldest-pending policy probe
+
+- id: workspace-wmt19-include-policy-probe
+- priority: P1
+- rationale: Verify the configurable `oldest_pending_policy=include` path on real translation-to-Qwen-TTS rows after the planner replay removed singleton fragmentation.
+- state: probe
+- entry: `scripts.wmt19.qwen_tts.translation_speech`
+- num_gpus: 1
+- gpu: 1xA100-40GB or 1xRTX-4090-24GB
+- min_vram_gb_per_gpu: 24
+- preferred_hosts: 121, 125, 145
+- estimated_hours: 0.5
+- monitor: no active job; constrained SDPA evidence is recorded in `docs/experiments/results/012-wmt19-translation-speech-performance.md`
+- ready_gate: 64-row include run on a clean 24GB-or-larger card, planned batches match the offline replay, output rows and peak memory are valid
+- output_root: `$DYNAMIC_HOME/debug/wmt19-translation-speech-include-<date>-<host>-gpu<index>`
+- observed: the full 64-row route completed on an otherwise empty 11GB RTX 2080 Ti with an SDPA override; planned batches were `28,20,14,2`, all rows validated, and three OOM fallbacks expanded them to seven successful provider calls. This proves correctness and removes singleton planner fragmentation, but is not throughput-comparable to the existing FlashAttention2 RTX 4090 D runs.
+- task: Repeat the same 64-row zh-en include configuration on a clean 24GB-or-larger FlashAttention2 card to decide whether lower prompt padding and four planned batches improve real production throughput.
+
 ## P1: WMT19 bidirectional Qwen translation
 
 - id: workspace-wmt19-bidirectional-translation

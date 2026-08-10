@@ -235,8 +235,53 @@ with budget 800, maximum 32 samples, planning window 256, sum aggregation, and
 `include` preserved index 0 in the first batch and removed the measured
 singleton fragmentation on this replay. `defer` postponed index 0 until the
 fourth batch and therefore is unsuitable when prompt dense-prefix publication
-latency matters. These are planner-only results: they do not revise the measured
-GPU throughput or peak-memory conclusion until a real synthesis rerun is made.
+latency matters.
+
+The same pair costs also give a prompt-padding proxy. Fixed batches of 16 have
+1,552 padded prompt tokens of overhead, or 39.1% of padded work. `singleton`
+reduces that to 410 and 14.5%; `include` uses 462 and 16.1%. Thus `include`
+reduces this prefix's prompt-padding overhead by 70.2% relative to fixed 16,
+while using four planned batches instead of `singleton`'s eight. It pays 52
+more padded prompt tokens than `singleton` to avoid the singleton calls.
+
+### Real `include` validation on constrained hardware
+
+A subsequent end-to-end rerun confirmed the planner result on the exact first
+64 zh-en rows. No suitable target card was available: repeated `121` SSH
+attempts timed out during banner exchange, `125` timed out, every `144` card
+already held 17.4--22.3 GiB, and the only low-memory `145` cards were running
+the existing translation-filter jobs. No existing process was stopped.
+
+The available `122 / GPU3` was an otherwise empty RTX 2080 Ti with 11,264 MiB.
+Turing cannot run the pinned FlashAttention2 path, so this isolated debug run
+used SDPA and a distinct debug provider identity. It is a correctness and
+planner-execution probe, not a throughput A/B against the RTX 4090 D rows
+above.
+
+| Policy | Planned batches | Successful provider batches | OOM splits | Audio seconds | Codec-token equivalent | Provider seconds | Wall seconds | Valid audio x realtime | Codec eq. token/s | Peak total VRAM | Mean GPU util. |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `include`, budget 800 | `28,20,14,2` | `14,14,10,10,7,7,2` | 3 | 1,436.32 | 17,233 | 1,262.47 | 1,299.21 | 1.11x | 13.26 | 10,817 MiB | 68.1% |
+
+The real loader planned exactly four batches with mean size 16.0, 75.5% mean
+budget utilization, and costs 784, 796, 697, and 139. The first three planned
+batches exceeded this 11 GiB card's output-side memory and were recovered as
+`28 -> 14 + 14`, `20 -> 10 + 10`, and `14 -> 7 + 7`; the final batch of two
+fit directly. There were 10 attempted provider calls, including three failed
+OOM attempts, and seven successful calls. All 64 rows were published in one
+fragment with no sample loss.
+
+Public-loader validation decoded all 128 audio items, confirmed finite mono
+24 kHz waveforms, and matched every stored source/target text to the live
+translation prefix. Total audio was 1,436.32 seconds, individual items ranged
+from 1.04 to 34.80 seconds, and the ordered text payload hash was
+`8fbc781a24964263c2a9cb6e2651d82f82ad0312a3dc85535f69e233cbc752cd`.
+
+This validates `include` end to end and confirms that it removes the measured
+singleton planner fragmentation. It does not establish a 24 GiB throughput
+gain: the constrained card converted four planned calls into seven successful
+provider calls, and the SDPA/Turing runtime is not comparable to the earlier
+FlashAttention2/RTX 4090 D measurements. A clean 24 GiB-or-larger rerun remains
+the gate for changing the production throughput recommendation.
 
 ## Live Reader
 
@@ -285,9 +330,24 @@ AnyTrain `41cdbe7`. Its artifacts are under
   `telemetry/cost-bs32-budget800.csv` (787 samples);
 - isolated stores and staging roots: `stores/<run>` and `staging/<run>`.
 
+The constrained real `include` validation used Fudan `122 / GPU3`, an RTX
+2080 Ti (`sm75`), Python 3.12.12, Torch `2.9.0+cu129`, Transformers `4.57.3`,
+and the same pinned Qwen model with a debug-only SDPA override. The long-lived
+shared checkout was at Workspace `9f18ff4` when the process started; the
+AnyDataset checkout contained the renamed include policy and had advanced to
+`2e604e2` by result collection. Artifacts are under
+`$DYNAMIC_HOME/debug/wmt19-translation-speech-include-20260810-122-gpu3-sdpa-full`:
+
+- workflow report: `reports/include-bs32-budget800.json`;
+- structured materializer summary: `anydataset-run/reports/materializer-run-summary-*.json`;
+- log and one-second telemetry: `logs/include-bs32-budget800.log` and
+  `telemetry/include-bs32-budget800.csv` (1,302 samples);
+- validation helper and isolated store/staging roots: `validate.py`,
+  `stores/include-bs32-budget800`, and `staging/include-bs32-budget800`.
+
 The isolated `py312-cu129-moss-tts` environment was not used because its Qwen
 configuration currently fails on a missing `pad_token_id`; the shared
 `py312-cu129/venv` path completed all real synthesis runs. The missing SoX
-warning did not affect the legacy TorchCodec Ogg/FLAC writes or reads. MFU is not reported:
-this is inference materialization and the provider does not expose a validated
-per-token FLOP count.
+warning did not affect either the legacy TorchCodec Ogg/FLAC paths or the
+corrected PyAV Opus run. MFU is not reported: this is inference materialization
+and the provider does not expose a validated per-token FLOP count.
