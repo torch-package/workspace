@@ -164,7 +164,7 @@ def test_wmt19_filter_is_immutable_and_owned_by_the_resource() -> None:
     source = wmt19_module.WMT19()
 
     filtered = source.filter(source_rule, labels=True)
-    synthesis = filtered.synthesize()
+    synthesis = filtered.synthesize("moss")
     speech_filtered = synthesis.filter(speech_rule, labels=True)
     tokenized = speech_filtered.tokenize("longcat")
     token_filtered = tokenized.filter(_rule("token-quality"), labels=True)
@@ -212,7 +212,7 @@ def test_wmt19_dynamic_split_keeps_hugging_face_slice_expression(
 ) -> None:
     monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
 
-    resource = wmt19_module.WMT19(split="train[:100]").synthesize()
+    resource = wmt19_module.WMT19(split="train[:100]").synthesize("moss")
 
     assert resource._output_dir() == (
         tmp_path / "static/datasets/wmt19/moss_tts/waveform/train[:100]"
@@ -227,8 +227,12 @@ def test_filters_do_not_change_synthesis_or_tokenization_physical_identity(
     dynamic_home = tmp_path / "dynamic"
     monkeypatch.setenv("STATIC_HOME", str(static_home))
     monkeypatch.setenv("DYNAMIC_HOME", str(dynamic_home))
-    raw = wmt19_module.WMT19().synthesize()
-    source_filtered = wmt19_module.WMT19().filter(_rule("source-path"), labels=True).synthesize()
+    raw = wmt19_module.WMT19().synthesize("moss")
+    source_filtered = (
+        wmt19_module.WMT19()
+        .filter(_rule("source-path"), labels=True)
+        .synthesize("moss")
+    )
     speech_filtered = source_filtered.filter(_rule("speech-path"), labels=True)
 
     resources = (raw, source_filtered, speech_filtered)
@@ -266,7 +270,7 @@ def test_filters_do_not_change_synthesis_or_tokenization_physical_identity(
     assert speech_binding.selection_factory is not None
     assert all(binding.schema == token_schema(AudioView.LONGCAT) for binding in bindings)
 
-    validation = wmt19_module.WMT19(split="validation").synthesize()
+    validation = wmt19_module.WMT19(split="validation").synthesize("moss")
     assert validation._output_dir() == (static_home / "datasets/wmt19/moss_tts/waveform/validation")
     assert validation._tokenization_binding("longcat").output_dir == (
         static_home / "datasets/wmt19/moss_tts/longcat/validation"
@@ -287,13 +291,13 @@ def test_wmt19_token_input_identity_is_static_and_execution_independent(
     first = (
         wmt19_module.WMT19()
         .filter(rule, labels=True)
-        .synthesize(root=tmp_path / "first")
+        .synthesize("moss", root=tmp_path / "first")
         .filter(rule, labels=True)
         ._tokenization_binding("longcat", root=tmp_path / "tokens-first")
     )
     second = (
         wmt19_module.WMT19()
-        .synthesize(root=tmp_path / "second")
+        .synthesize("moss", root=tmp_path / "second")
         ._tokenization_binding("longcat", root=tmp_path / "tokens-second")
     )
 
@@ -305,14 +309,14 @@ def test_wmt19_token_input_identity_is_static_and_execution_independent(
     assert first.dataset_id == second.dataset_id == "train"
     assert (
         wmt19_module.WMT19(revision="another-revision")
-        .synthesize(root=tmp_path / "third")
+        .synthesize("moss", root=tmp_path / "third")
         ._tokenization_binding("longcat")
         .input_id
         != first.input_id
     )
     assert (
         wmt19_module.WMT19()
-        .synthesize(root=tmp_path / "fourth", reference_seconds=3.0)
+        .synthesize("moss", root=tmp_path / "fourth", reference_seconds=3.0)
         ._tokenization_binding("longcat")
         .input_id
         != first.input_id
@@ -387,7 +391,7 @@ def test_source_and_post_synthesis_filters_each_scan_the_complete_universe(
     resource = (
         wmt19_module.WMT19()
         .filter(source_rule, labels=True)
-        .synthesize(root=tmp_path / "moss")
+        .synthesize("moss", root=tmp_path / "moss")
         .filter(speech_rule, labels=True)
     )
 
@@ -434,7 +438,7 @@ def test_tokenization_processes_both_waveforms_preserves_lineage_and_ready_is_la
         "__call__",
         lambda _self, _device: _TokenizerProvider(token_calls),
     )
-    speech = wmt19_module.WMT19().synthesize(root=tmp_path / "moss")
+    speech = wmt19_module.WMT19().synthesize("moss", root=tmp_path / "moss")
     speech.produce(write_workers=0)
     view = speech.tokenize("longcat")
     status = view.produce(write_workers=0)
@@ -529,7 +533,7 @@ def test_complete_filtered_chain_materializes_every_stage_before_returning_inter
     view = (
         wmt19_module.WMT19()
         .filter(source_rule, labels=True)
-        .synthesize(root=tmp_path / "moss")
+        .synthesize("moss", root=tmp_path / "moss")
         .filter(speech_rule, labels=True)
         .tokenize("longcat")
     )
@@ -606,7 +610,7 @@ def test_token_filter_scans_complete_token_universe_and_only_changes_returned_se
     unfiltered = (
         wmt19_module.WMT19()
         .filter(source_rule, labels=True)
-        .synthesize(root=tmp_path / "moss")
+        .synthesize("moss", root=tmp_path / "moss")
         .tokenize("longcat")
     )
     filtered = unfiltered.filter(token_rule, labels=True)

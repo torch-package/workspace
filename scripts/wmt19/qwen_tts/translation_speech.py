@@ -1,4 +1,4 @@
-"""Continuously advance one WMT19 translation-to-Qwen-speech branch."""
+"""Continuously advance one WMT19 translation-to-speech branch."""
 
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ from anydataset import Lang
 from anydataset.dataset import CostBatching
 
 from zhuyin.datasets.wmt19 import translations
+from zhuyin.datasets.wmt19._cosyvoice import DEFAULT_PROMPT_ID
 from zhuyin.datasets.wmt19._qwen_translation_speech import QwenSpeechPromptCost
 from zhuyin.datasets.wmt19.translation_speech import (
-    DEFAULT_BATCH_SIZE,
     DEFAULT_FRAGMENT_SAMPLES,
     DEFAULT_QWEN_COST_BATCHING,
     DEFAULT_SPEAKER_SEED,
@@ -36,12 +36,35 @@ def main(argv: Sequence[str] | None = None) -> None:
             split=args.split,
             filter=None,
         ).language(language)
-        speech = translation.synthesize(
-            root=args.root,
-            staging_dir=args.staging_dir,
-            speaker_ids=args.speaker_ids,
-            speaker_seed=args.speaker_seed,
-        )
+        if args.provider == "qwen":
+            speech = translation.synthesize(
+                "qwen",
+                root=args.root,
+                staging_dir=args.staging_dir,
+                speaker_ids=args.speaker_ids,
+                speaker_seed=args.speaker_seed,
+            )
+        elif args.provider == "moss":
+            speech = translation.synthesize(
+                "moss",
+                root=args.root,
+                staging_dir=args.staging_dir,
+                reference_seconds=args.reference_seconds,
+            )
+        elif args.provider in {"cosyvoice2", "cosyvoice3"}:
+            speech = translation.synthesize(
+                args.provider,
+                root=args.root,
+                staging_dir=args.staging_dir,
+                reference_seconds=args.reference_seconds,
+                reference_audio=args.reference_audio,
+                reference_text=args.reference_text,
+                reference_id=args.reference_id,
+                load_vllm=args.load_vllm,
+                max_concurrency=args.max_concurrency,
+            )
+        else:
+            raise ValueError(f"Unsupported translation speech provider: {args.provider!r}")
         if args.status:
             print(json.dumps(_report(translation.status(), speech.status()), indent=2))
             return
@@ -115,10 +138,13 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         report = {
             "branch": args.branch,
+            "provider": args.provider,
             "device": args.device,
             "elapsed_seconds": time.monotonic() - started,
             "events": events,
             "max_batch_memory": args.max_batch_memory,
+            "load_vllm": args.load_vllm,
+            "max_concurrency": args.max_concurrency,
             "cost_batching": (None if cost_batching is None else cost_batching.fields()),
             "output_dir": str(speech.output_dir),
             "speaker_ids": list(args.speaker_ids),
@@ -132,6 +158,11 @@ def main(argv: Sequence[str] | None = None) -> None:
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--branch", choices=("zh-en", "en-zh"), required=True)
+    parser.add_argument(
+        "--provider",
+        choices=("cosyvoice2", "cosyvoice3", "qwen", "moss"),
+        default="cosyvoice3",
+    )
     parser.add_argument("--translation-root", type=Path)
     parser.add_argument("--translation-staging-dir", type=Path)
     parser.add_argument("--root", type=Path)
@@ -142,6 +173,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--split", default="train")
     parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument("--reference-audio", type=Path)
+    parser.add_argument("--reference-text")
+    parser.add_argument("--reference-id", default=DEFAULT_PROMPT_ID)
+    parser.add_argument(
+        "--load-vllm",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+    )
+    parser.add_argument("--max-concurrency", type=_positive_int, default=1)
+    parser.add_argument(
+        "--reference-seconds",
+        type=_positive_float,
+        default=3.0,
+    )
     parser.add_argument(
         "--local-files-only",
         action=argparse.BooleanOptionalAction,
@@ -156,7 +201,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--batch-size",
         type=_positive_int,
-        default=DEFAULT_BATCH_SIZE,
+        default=None,
     )
     parser.add_argument(
         "--fragment-samples",
@@ -187,7 +232,30 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-new-samples", type=_positive_int)
     parser.add_argument("--poll-interval", type=_positive_float, default=30.0)
     args = parser.parse_args(argv)
-    args.speaker_ids = tuple(args.speaker_ids or DEFAULT_SPEAKERS)
+    requested_speakers = args.speaker_ids
+    args.speaker_ids = tuple(requested_speakers or DEFAULT_SPEAKERS)
+    if args.provider not in {"cosyvoice2", "cosyvoice3"} and (
+        args.reference_audio is not None or args.reference_text is not None
+    ):
+        parser.error(
+            "--reference-audio/--reference-text require --provider cosyvoice2 or cosyvoice3"
+        )
+    if args.provider not in {"cosyvoice2", "cosyvoice3"} and (
+        args.reference_id != DEFAULT_PROMPT_ID
+    ):
+        parser.error("--reference-id requires --provider cosyvoice2 or cosyvoice3")
+    if args.provider not in {"cosyvoice2", "cosyvoice3"} and (
+        args.load_vllm or args.max_concurrency != 1
+    ):
+        parser.error(
+            "--load-vllm/--max-concurrency require --provider cosyvoice2 or cosyvoice3"
+        )
+    if args.max_concurrency > 1 and not args.load_vllm:
+        parser.error("--max-concurrency greater than 1 requires --load-vllm")
+    if args.provider != "qwen" and requested_speakers is not None:
+        parser.error("--speaker-id requires --provider qwen")
+    if args.provider != "qwen" and args.max_batch_memory is not None:
+        parser.error("--max-batch-memory requires --provider qwen")
     if not args.status and not args.device.startswith("cuda:"):
         parser.error("production requires a cuda device")
     if args.root is not None and args.root == args.staging_dir:

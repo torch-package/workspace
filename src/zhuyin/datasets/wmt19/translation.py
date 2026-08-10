@@ -25,6 +25,7 @@ from anydataset.types import Role
 from zhuyin.assets import asset
 
 from . import wmt19
+from ._cosyvoice import DEFAULT_PROMPT_ID
 from ._qwen_tts_resource import qwen_tts_datasets_home
 
 if TYPE_CHECKING:
@@ -114,8 +115,7 @@ class WMT19Translations:
         unexpected = sorted((set(values) | set(metrics)) - {"zh-en", "en-zh"})
         if unexpected:
             raise ValueError(
-                "unexpected WMT19 translation execution branches: "
-                + ", ".join(unexpected)
+                "unexpected WMT19 translation execution branches: " + ", ".join(unexpected)
             )
         collection = machine_translation(
             output_dir=self.output_dir,
@@ -191,7 +191,7 @@ class WMT19TranslationLanguage:
 
     def synthesize(
         self,
-        provider: str = "qwen",
+        provider: str = "cosyvoice3",
         *,
         root: str | PathLike[str] | None = None,
         staging_dir: str | PathLike[str] | None = None,
@@ -200,8 +200,11 @@ class WMT19TranslationLanguage:
         reference_seconds: float | None = None,
         reference_audio: str | PathLike[str] | None = None,
         reference_text: str | None = None,
+        reference_id: str = DEFAULT_PROMPT_ID,
+        load_vllm: bool = False,
+        max_concurrency: int = 1,
     ) -> WMT19TranslationSpeech:
-        """Derive paired Qwen, MOSS, or explicit-reference Spark waveforms."""
+        """Derive paired CosyVoice or explicit legacy-provider waveforms."""
 
         from .translation_speech import WMT19TranslationSpeech
 
@@ -215,6 +218,9 @@ class WMT19TranslationLanguage:
             reference_seconds=reference_seconds,
             reference_audio=reference_audio,
             reference_text=reference_text,
+            reference_id=reference_id,
+            load_vllm=load_vllm,
+            max_concurrency=max_concurrency,
         )
 
     def _branch(self) -> TranslationBranch:
@@ -281,9 +287,7 @@ def translation(
     target_language = Lang(target)
     expected_source = Lang.ZH if target_language is Lang.EN else Lang.EN
     if source_language is not expected_source:
-        raise ValueError(
-            "WMT19 machine translation directions must be zh->en or en->zh."
-        )
+        raise ValueError("WMT19 machine translation directions must be zh->en or en->zh.")
     return translations(split=split).language(target_language)
 
 

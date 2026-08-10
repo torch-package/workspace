@@ -44,5 +44,6 @@ Consumer defaults should point only at **Published** assets.
   hierarchy. The legacy BiCodec `semantic/acoustic` root is retained as the hidden
   `.bicodec-semantic-acoustic-20260810` rollback backup; it is not a loader fallback.
 
-The public source-owned WMT19 chain is `WMT19().synthesize("moss").tokenize(...)`. It uses
-`wmt19/moss_tts/{waveform,<tokenizer>}/<split>` stores exclusively.
+The public source-owned WMT19 chain defaults to
+`WMT19().synthesize("cosyvoice3").tokenize(...)`; the rows above describe the
+still-pending explicit legacy MOSS assets and their unchanged paths.

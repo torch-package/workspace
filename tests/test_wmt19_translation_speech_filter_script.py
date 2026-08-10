@@ -33,6 +33,14 @@ def test_parse_args_requires_explicit_cycle_v1_root() -> None:
     assert args.samples == 32
 
 
+def test_parse_args_uses_profiled_filter_defaults() -> None:
+    args = script.parse_args(["audit", "--root", "/data/speech"])
+
+    assert args.batch_size == 16
+    assert args.num_workers == 1
+    assert args.prefetch_factor is None
+
+
 def test_cycle_v1_reader_matches_published_zh_en_input_identity(tmp_path: Path) -> None:
     source = translations(
         root=tmp_path / "translation",

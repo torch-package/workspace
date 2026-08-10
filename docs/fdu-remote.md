@@ -215,6 +215,35 @@ batch size，而不是增加 `num_workers` 或 `write_workers`。Transformers �
 完整对照、失败边界和证据见
 [`012-wmt19-translation-speech-performance.md`](experiments/results/012-wmt19-translation-speech-performance.md)。
 
+## WMT19 Translation-Speech Filter Performance
+
+Whisper large-v3 + UTMOS22 的 speech-quality filter 在 `145 / GPU6` RTX 4090 D
+上的生产默认是：
+
+~~~text
+batch_size=16
+num_workers=1
+write_workers=1
+commit_samples=64
+device=cuda:0
+~~~
+
+2026-08-11 使用最新 Workspace `fbbff80`、AnyDataset `8782e1e` 和 AnyTrain
+`5e5b61d` 的 batching 路径，对同一 32 pair / 726.0 秒有效音频做 matched sweep：
+batch-8 为 1.814 pair/s、41.15 音频秒/s，batch-16 为 2.450 pair/s、55.59
+音频秒/s，提升 35.1%。batch-16 Torch reserved 峰值 16.26 GB；batch-32
+在 24 GB 卡上 OOM，因此不要作为生产默认。
+
+`num_workers=1` 只负责 DataLoader 预取，不会复制 Whisper/UTMOS predicate。
+单独读取达到约 21 pair/s，比 batch-16 evaluator 快约 7.6 倍；继续增加 reader
+worker 不会成为主要性能杠杆。batch-8/16 telemetry 的活跃区间平均 SM 55.7%、
+memory utilization 32.4%、功耗 176 W，峰值板卡显存 15,963 MiB。该路径不使用
+FlashAttention2。
+
+AnyTrain `0517640` 已发布 `torch.cat` batch-shape 修复，使 UTMOS backend
+收到 `[B,T]`；生产 audit 必须使用该 revision 或更新版本。完整性能证据见
+[`013-wmt19-translation-speech-filter-performance.md`](experiments/results/013-wmt19-translation-speech-filter-performance.md)。
+
 ## Qwen-TTS WMT19 Speaker-Grid Job
 
 生产入口：

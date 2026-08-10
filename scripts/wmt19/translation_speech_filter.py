@@ -41,7 +41,8 @@ from zhuyin.datasets.wmt19.translation_speech import WMT19TranslationSpeech
 from zhuyin.env import context, dynamic_home
 
 DEFAULT_SAMPLES = 1_000
-DEFAULT_BATCH_SIZE = 1
+DEFAULT_BATCH_SIZE = 16
+DEFAULT_NUM_WORKERS = 1
 DEFAULT_COMMIT_SAMPLES = 64
 DEFAULT_MAX_SHARD_SAMPLES = 1_000
 
@@ -52,6 +53,7 @@ SPEECH_FILTER_VERSION = "1"
 _BRANCHES = ("zh-en", "en-zh")
 _LEGACY_DATASET_ID = "wmt19-qwen-translation-speech-v1"
 _LEGACY_INPUT_SCHEMA = "workspace-wmt19-translation-speech-input-v1"
+_LEGACY_PROVIDER = "qwen"
 _LEGACY_RESOURCE_DIR = Path("wmt19") / "qwen_tts" / "machine_translation" / "qwen3-0.6b"
 _WHISPER_MODEL = "large-v3"
 _UTMOS_REPO = "tarepan/SpeechMOS:v1.2.0"
@@ -92,7 +94,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--samples", type=_positive_int, default=DEFAULT_SAMPLES)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--batch-size", type=_positive_int, default=DEFAULT_BATCH_SIZE)
-    parser.add_argument("--num-workers", type=_non_negative_int, default=0)
+    parser.add_argument(
+        "--num-workers",
+        type=_non_negative_int,
+        default=DEFAULT_NUM_WORKERS,
+    )
     parser.add_argument("--prefetch-factor", type=_optional_positive_int)
     parser.add_argument(
         "--commit-samples",
@@ -233,8 +239,16 @@ def _translation_decisions(source: WMT19TranslationLanguage):
     )
 
 
+@dataclass(frozen=True)
 class _CycleV1Speech(WMT19TranslationSpeech):
     """Exact reader contract for the completed cycle-speaker v1 lineage."""
+
+    provider: str = _LEGACY_PROVIDER
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.provider != _LEGACY_PROVIDER:
+            raise ValueError("cycle-speaker v1 audit requires the Qwen speech provider.")
 
     def _resource_dir(self) -> Path:
         return _LEGACY_RESOURCE_DIR

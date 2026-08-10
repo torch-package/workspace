@@ -1,18 +1,14 @@
-"""Derive paired MOSS speech and audio-token views from native WMT19.
+"""Derive paired speech and aligned audio-token views from native WMT19.
 
-``MossSynthesis`` is an immutable logical resource owned by one :class:`WMT19`
-source.  Source and speech filters are decision selections only: paired waveform
-synthesis and later tokenization always cover their complete current universe,
-while the returned dataset applies the ordered intersection at its boundary.
+``SpeechSynthesis`` is an immutable logical resource owned by one
+:class:`WMT19` source. Source and speech filters remain decision selections;
+waveform synthesis and later tokenization each materialize their complete
+universe and apply selections only at the returned dataset boundary.
 
-The canonical path mirrors the logical transform chain.  ``moss_tts`` is a
-resource-family container, with concrete view roots at
-``datasets/wmt19/moss_tts/waveform`` and
-``datasets/wmt19/moss_tts/<tokenizer>``; each split is a canonical leaf below
-that root.  Separate leaves are required because an AnyDataset canonical store
- cannot also safely contain another canonical store. Consumers open only the
- fixed committed prefix. A separate ``produce`` call loads MOSS and advances
- durable coverage below the same root.
+New CosyVoice stores use provider-neutral roots below
+``datasets/wmt19/speech/<provider>``. Explicit legacy ``provider="moss"``
+continues to address the existing ``datasets/wmt19/moss_tts`` stores without
+changing their identity or layout.
 """
 
 from __future__ import annotations
@@ -23,23 +19,28 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 from anydataset.filter import FilterRule
 from anydataset.types import AudioView
 
 from zhuyin.datasets._audio_tokenizers import audio_tokenizer
 from zhuyin.datasets._filtering import FilterBinding, FilteredFactory, bind_filter
-from zhuyin.datasets._tokenization import (
-    TokenizationBinding,
-    TokenizedView,
-)
+from zhuyin.datasets._tokenization import TokenizationBinding, TokenizedView
 from zhuyin.datasets._tokenization import (
     staging_dir as materialization_staging_dir,
 )
 from zhuyin.env import datasets_home, dynamic_home
 
-from ._moss import MossProviderFactory, text_schema, token_schema, waveform_schema
+from ._cosyvoice import (
+    DEFAULT_PROMPT_ID,
+    DEFAULT_PROMPT_TEXT,
+    CosyVoiceProviderFactory,
+    text_schema,
+    token_schema,
+    waveform_schema,
+)
+from ._moss import MossProviderFactory
 
 if TYPE_CHECKING:
     from anydataset.dataset import MapStyleABC
@@ -49,10 +50,13 @@ if TYPE_CHECKING:
     from .wmt19 import WMT19, _DatasetFactory
 
 
-_PROVIDER = "moss"
-_RESOURCE_PATH = Path("wmt19") / "moss_tts"
+DEFAULT_PROVIDER = "cosyvoice3"
+_PROVIDERS = ("cosyvoice2", "cosyvoice3", "moss")
+_MOSS_PROVIDER = "moss"
+_MOSS_RESOURCE_PATH = Path("wmt19") / "moss_tts"
+_SPEECH_RESOURCE_PATH = Path("wmt19") / "speech"
 _WAVEFORM_VIEW = "waveform"
-_WAVEFORM_RECIPE_CONTRACT = {
+_MOSS_WAVEFORM_RECIPE = {
     "name": "wmt19-paired-moss-waveform",
     "revision": 1,
     "roles": ("source", "target"),
@@ -60,25 +64,58 @@ _WAVEFORM_RECIPE_CONTRACT = {
     "output": AudioView.WAVEFORM.value,
     "retained": "paired-text-v1",
 }
+_COSYVOICE_WAVEFORM_RECIPE = {
+    "name": "wmt19-paired-cosyvoice-waveform",
+    "revision": 1,
+    "roles": ("source", "target"),
+    "source_reference": "seed-prompt-audio-and-text",
+    "target_reference": "generated-source-waveform-and-text",
+    "output": AudioView.WAVEFORM.value,
+    "retained": "paired-text-v1",
+}
 
 DatasetFactory = Callable[[], Any]
 
 
+class SpeechProviderFactory(Protocol):
+    output: ClassVar[AudioView]
+
+    @property
+    def provider_id(self) -> str: ...
+
+    def __call__(self, device: str) -> Any: ...
+
+
 @dataclass(frozen=True)
-class MossSynthesis:
-    """Deferred paired MOSS waveform universe derived from one WMT19 source."""
+class SpeechSynthesis:
+    """Deferred provider-specific paired waveform universe."""
 
     source: WMT19
-    provider: str = _PROVIDER
+    provider: str = DEFAULT_PROVIDER
     root: str | PathLike[str] | None = None
     reference_seconds: float | None = None
+    model: str | None = None
+    revision: str | None = None
+    model_path: str | PathLike[str] | None = None
+    prompt_audio: str | PathLike[str] | None = None
+    prompt_text: str = DEFAULT_PROMPT_TEXT
+    prompt_id: str = DEFAULT_PROMPT_ID
+    cache_dir: str | PathLike[str] | None = None
+    local_files_only: bool = False
+    load_vllm: bool = False
+    max_concurrency: int = 1
+    load_trt: bool = False
+    fp16: bool = False
+    speed: float = 1.0
+    text_frontend: bool = True
     filters: tuple[FilterBinding, ...] = field(default=(), repr=False)
 
     def __post_init__(self) -> None:
-        if self.provider != _PROVIDER:
+        if self.provider not in _PROVIDERS:
+            available = ", ".join(_PROVIDERS)
             raise ValueError(
                 f"Unsupported WMT19 synthesis provider {self.provider!r}; "
-                f"available providers: {_PROVIDER}."
+                f"available providers: {available}."
             )
         if isinstance(self.root, str) and not self.root:
             raise ValueError("WMT19 synthesis root must not be empty.")
@@ -90,6 +127,27 @@ class MossSynthesis:
             raise ValueError("WMT19 synthesis reference_seconds must be positive or None.")
         if any(not isinstance(binding, FilterBinding) for binding in self.filters):
             raise TypeError("WMT19 synthesis filters must contain FilterBinding values.")
+        if self.provider == _MOSS_PROVIDER:
+            self._validate_moss_options()
+        else:
+            CosyVoiceProviderFactory(
+                provider=self.provider,
+                reference_seconds=self.reference_seconds,
+                model=self.model,
+                revision=self.revision,
+                model_path=self.model_path,
+                prompt_audio_path=self.prompt_audio,
+                prompt_text=self.prompt_text,
+                prompt_id=self.prompt_id,
+                cache_dir=self.cache_dir,
+                local_files_only=self.local_files_only,
+                load_vllm=self.load_vllm,
+                max_concurrency=self.max_concurrency,
+                load_trt=self.load_trt,
+                fp16=self.fp16,
+                speed=self.speed,
+                text_frontend=self.text_frontend,
+            )
 
     def load(self) -> MapStyleABC:
         """Open the fixed committed waveform prefix visible for this epoch."""
@@ -98,7 +156,7 @@ class MossSynthesis:
         return self._complete_factory()() if selected is None else selected()
 
     def status(self) -> MaterializationStatus:
-        """Inspect waveform canonical/staging coverage without loading MOSS."""
+        """Inspect canonical/staging coverage without loading a TTS backend."""
 
         provider = self._provider_factory()
         return self._materializer(provider).status(
@@ -108,23 +166,23 @@ class MossSynthesis:
     def produce(
         self,
         *,
-        device: str = "cpu",
+        device: str = "auto",
         max_new_samples: int | None = None,
         max_shard_samples: int = 100_000,
-        batch_size: int = 1,
+        batch_size: int | None = None,
         commit_samples: int | None = None,
         num_workers: int = 0,
         prefetch_factor: int | None = None,
         write_workers: int = 1,
         write_prefetch: int | None = None,
     ) -> MaterializationStatus:
-        """Run one explicit bounded MOSS synthesis step."""
+        """Run one explicit bounded provider-specific synthesis step."""
 
         provider = self._provider_factory()
         return self._materializer(
             provider,
             max_shard_samples=max_shard_samples,
-            batch_size=batch_size,
+            batch_size=self._batch_size(batch_size),
             fragment_samples=commit_samples,
             num_workers=num_workers,
             prefetch_factor=prefetch_factor,
@@ -137,12 +195,19 @@ class MossSynthesis:
             max_new_samples=max_new_samples,
         )
 
+    def _batch_size(self, batch_size: int | None) -> int:
+        if batch_size is not None:
+            return batch_size
+        if self.provider == _MOSS_PROVIDER:
+            return 1
+        return self.max_concurrency
+
     def filter(
         self,
         rule: FilterRule,
         *,
         labels: FilterLabel | Sequence[FilterLabel] | None = None,
-    ) -> MossSynthesis:
+    ) -> SpeechSynthesis:
         """Append one full-waveform decision selection."""
 
         return replace(self, filters=self.filters + (bind_filter(rule, labels),))
@@ -152,7 +217,7 @@ class MossSynthesis:
         tokenizer: str = "longcat",
         *,
         root: str | PathLike[str] | None = None,
-    ) -> TokenizedView[MossSynthesis]:
+    ) -> TokenizedView[SpeechSynthesis]:
         """Derive one aligned token view for both source and target waveforms."""
 
         canonical = None if root is None else Path(root).expanduser()
@@ -169,7 +234,11 @@ class MossSynthesis:
             raise TypeError("WMT19 audio tokenizer output must be an AudioView.")
         output_dir = self._token_output_dir(descriptor.preset, root=root)
         staging_base = _split_path(
-            dynamic_home() / "anydataset" / "materialize" / _RESOURCE_PATH / descriptor.preset,
+            dynamic_home()
+            / "anydataset"
+            / "materialize"
+            / self._resource_path()
+            / descriptor.preset,
             self.source.split,
         )
         custom_output = root is not None or self.root is not None
@@ -183,10 +252,7 @@ class MossSynthesis:
             dataset_id=self.source.split,
             dataset_factory=self._complete_factory(),
             selection_factory=self._selection_factory(),
-            input_id=_waveform_input_id(
-                self.source._dataset_factory(),
-                self._provider_factory(),
-            ),
+            input_id=self._waveform_input_id(),
             provider_factory=descriptor,
             provider_id=descriptor.provider_id,
             output=descriptor.output,
@@ -211,7 +277,9 @@ class MossSynthesis:
         dataset_factory = self.source._dataset_factory()
         return _SynthesisFactory(
             dataset_factory=dataset_factory,
-            selection_factory=(self.source._selection_factory() if with_source_selection else None),
+            selection_factory=(
+                self.source._selection_factory() if with_source_selection else None
+            ),
             output_dir=self._output_dir(),
             staging_dir=self._staging_dir(),
             split=self.source.split,
@@ -220,16 +288,37 @@ class MossSynthesis:
             provider_factory=provider,
         )
 
-    def _provider_factory(self) -> MossProviderFactory:
-        return MossProviderFactory(reference_seconds=self.reference_seconds)
+    def _provider_factory(self) -> SpeechProviderFactory:
+        if self.provider == _MOSS_PROVIDER:
+            return MossProviderFactory(reference_seconds=self.reference_seconds)
+        return CosyVoiceProviderFactory(
+            provider=self.provider,
+            reference_seconds=self.reference_seconds,
+            model=self.model,
+            revision=self.revision,
+            model_path=self.model_path,
+            prompt_audio_path=self.prompt_audio,
+            prompt_text=self.prompt_text,
+            prompt_id=self.prompt_id,
+            cache_dir=self.cache_dir,
+            local_files_only=self.local_files_only,
+            load_vllm=self.load_vllm,
+            max_concurrency=self.max_concurrency,
+            load_trt=self.load_trt,
+            fp16=self.fp16,
+            speed=self.speed,
+            text_frontend=self.text_frontend,
+        )
 
     def _materializer(
         self,
-        provider: MossProviderFactory,
+        provider: SpeechProviderFactory,
         **options: Any,
     ) -> SampleMaterializer:
         from anydataset.store import SampleMaterializer
 
+        if provider.output is not AudioView.WAVEFORM:
+            raise ValueError("WMT19 speech providers must output waveform audio.")
         return SampleMaterializer(
             self._output_dir(),
             staging_dir=self._staging_dir(),
@@ -238,7 +327,7 @@ class MossSynthesis:
             keep_schema=text_schema(),
             input_id=_wmt19_input_id(self.source._dataset_factory()),
             provider_id=provider.provider_id,
-            output=AudioView.WAVEFORM,
+            output=provider.output,
             schema=waveform_schema(),
             **options,
         )
@@ -251,7 +340,11 @@ class MossSynthesis:
 
     def _staging_dir(self) -> Path:
         base = _split_path(
-            dynamic_home() / "anydataset" / "materialize" / _RESOURCE_PATH / _WAVEFORM_VIEW,
+            dynamic_home()
+            / "anydataset"
+            / "materialize"
+            / self._resource_path()
+            / _WAVEFORM_VIEW,
             self.source.split,
         )
         custom_root = None if self.root is None else self._output_dir()
@@ -273,12 +366,52 @@ class MossSynthesis:
     def _resource_root(self) -> Path:
         if self.root is not None:
             return Path(self.root).expanduser()
-        return datasets_home() / _RESOURCE_PATH
+        return datasets_home() / self._resource_path()
+
+    def _resource_path(self) -> Path:
+        if self.provider == _MOSS_PROVIDER:
+            return _MOSS_RESOURCE_PATH
+        return _SPEECH_RESOURCE_PATH / self.provider
+
+    def _waveform_input_id(self) -> str:
+        return _waveform_input_id(
+            self.source._dataset_factory(),
+            self._provider_factory(),
+            provider=self.provider,
+        )
+
+    def _validate_moss_options(self) -> None:
+        configured = {
+            "model": self.model,
+            "revision": self.revision,
+            "model_path": self.model_path,
+            "prompt_audio": self.prompt_audio,
+            "cache_dir": self.cache_dir,
+            "local_files_only": self.local_files_only or None,
+            "load_vllm": self.load_vllm or None,
+            "max_concurrency": (
+                None if self.max_concurrency == 1 else self.max_concurrency
+            ),
+            "load_trt": self.load_trt or None,
+            "fp16": self.fp16 or None,
+            "speed": None if self.speed == 1.0 else self.speed,
+            "text_frontend": None if self.text_frontend else self.text_frontend,
+            "prompt_text": (
+                None if self.prompt_text == DEFAULT_PROMPT_TEXT else self.prompt_text
+            ),
+            "prompt_id": None if self.prompt_id == DEFAULT_PROMPT_ID else self.prompt_id,
+        }
+        names = sorted(name for name, value in configured.items() if value is not None)
+        if names:
+            raise ValueError(
+                "Legacy MOSS synthesis does not accept CosyVoice options: "
+                f"{', '.join(names)}."
+            )
 
 
 @dataclass(frozen=True)
 class _SynthesisFactory:
-    """Open one complete synthesis universe, optionally replaying source selection."""
+    """Open one complete synthesis universe, optionally replaying selection."""
 
     dataset_factory: DatasetFactory
     selection_factory: DatasetFactory | None
@@ -287,7 +420,7 @@ class _SynthesisFactory:
     split: str
     dataset_id: str
     input_id: str
-    provider_factory: MossProviderFactory
+    provider_factory: SpeechProviderFactory
 
     def __call__(self) -> MapStyleABC:
         from anydataset.store import SampleMaterializer
@@ -300,7 +433,7 @@ class _SynthesisFactory:
             keep_schema=text_schema(),
             input_id=self.input_id,
             provider_id=self.provider_factory.provider_id,
-            output=AudioView.WAVEFORM,
+            output=self.provider_factory.output,
             schema=waveform_schema(),
         ).open(
             dataset_factory=self.dataset_factory,
@@ -314,12 +447,19 @@ def _wmt19_input_id(factory: _DatasetFactory) -> str:
 
 def _waveform_input_id(
     factory: _DatasetFactory,
-    provider: MossProviderFactory,
+    provider_factory: SpeechProviderFactory,
+    *,
+    provider: str,
 ) -> str:
+    recipe = (
+        _MOSS_WAVEFORM_RECIPE
+        if provider == _MOSS_PROVIDER
+        else _COSYVOICE_WAVEFORM_RECIPE
+    )
     payload = {
         "source_spec": factory.spec_id,
-        "provider": provider.provider_id,
-        "recipe": _WAVEFORM_RECIPE_CONTRACT,
+        "provider": provider_factory.provider_id,
+        "recipe": recipe,
     }
     encoded = json.dumps(
         payload,
@@ -327,11 +467,19 @@ def _waveform_input_id(
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    return f"wmt19-moss-waveform-v1:{hashlib.sha256(encoded).hexdigest()}"
+    prefix = (
+        "wmt19-moss-waveform-v1"
+        if provider == _MOSS_PROVIDER
+        else f"wmt19-{provider}-waveform-v1"
+    )
+    return f"{prefix}:{hashlib.sha256(encoded).hexdigest()}"
 
 
 def _split_path(root: Path, split: str) -> Path:
     return root / split
 
 
-__all__ = ["MossSynthesis"]
+# Compatibility alias for callers that imported the old concrete class name.
+MossSynthesis = SpeechSynthesis
+
+__all__ = ["DEFAULT_PROVIDER", "MossSynthesis", "SpeechSynthesis"]

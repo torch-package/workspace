@@ -1,5 +1,22 @@
 # Experiment TODO
 
+## P1: WMT19 CosyVoice vLLM concurrency probe
+
+- id: workspace-wmt19-cosyvoice-vllm-concurrency
+- priority: P1
+- rationale: Real-device throughput and memory evidence is required before selecting a production concurrency for CosyVoice waveform materialization.
+- state: probe
+- entry: `jobs/wmt19/translation/speech/produce.sh zh-en --load-vllm --max-concurrency <1|2|4|8> --max-new-samples <bounded-prefix>`
+- num_gpus: 1
+- gpu: probe
+- min_vram_gb_per_gpu: unknown
+- preferred_hosts: 144,145
+- estimated_hours: 1
+- monitor: producer JSON events, elapsed time, committed samples, process logs, and `nvidia-smi`
+- ready_gate: local fake-model concurrency/order tests, focused workspace tests, Ruff, BasedPyright, and shell syntax pass; then verify the pinned CosyVoice runtime and prompt asset on the target host
+- output_root: `$DYNAMIC_HOME/debug/wmt19-cosyvoice-vllm-concurrency`
+- task: Run identical bounded CosyVoice2 and CosyVoice3 prefixes with max_concurrency 1/2/4/8, record pairs/s, generated audio seconds/s, peak VRAM, and failures, and recommend the best value per tested GPU while checking Flow/HiFT contention.
+
 ## P1: WMT19 bidirectional Qwen translation
 
 - id: workspace-wmt19-bidirectional-translation
@@ -32,13 +49,13 @@
 - entry: `jobs/wmt19/translation/speech/filter/audit_v1.sh audit --branch both --samples 1000`
 - num_gpus: 1
 - gpu: 1x4090-24GB
-- min_vram_gb_per_gpu: 11
+- min_vram_gb_per_gpu: 17
 - preferred_hosts: 144,145
-- estimated_hours: 3
+- estimated_hours: 0.5
 - monitor: per-branch AnyDataset filter progress, generated summary JSON, and `nvidia-smi`
-- ready_gate: local Ruff, BasedPyright, shell syntax, and focused tests pass; the formal cycle-speaker v1 prefixes contain 3,290 zh-en and 2,162 en-zh model-v2-selected pairs; pinned Whisper large-v3 and UTMOS22 passed a real three-pair smoke on an 11 GB card; publish the compatible workspace revision before launch
+- ready_gate: local Ruff, BasedPyright, shell syntax, and focused tests pass; the formal cycle-speaker v1 prefixes contain 3,290 zh-en and 2,162 en-zh model-v2-selected pairs; result 013 validates true SpeechQuality/Whisper batching through batch 16 on RTX 4090 D; AnyTrain `0517640` and AnyDataset `905a553` are published; publish the compatible Workspace revision before launch
 - output_root: `$DYNAMIC_HOME/debug/wmt19-translation-speech-audit-v1`
-- observed: 122 GPU5 RTX 2080 Ti smoke used no FlashAttention2; cold pair 37.3 s after cached artifacts were present, following warm pairs took 5.64 s and 5.52 s, peak CUDA allocated memory was 9.40 GB, and labels were reject/accept/accept.
+- observed: Result 013 recommends batch 16, one reader worker and one writer on a 24 GB card. On the matched 32-pair/726-audio-second range, batch 8 reached 1.814 pair/s and batch 16 reached 2.450 pair/s; batch 32 OOMed. Batch 16 reserved 16.26 GB Torch memory. Active GPU telemetry averaged 55.7% SM for the batch-8/16 run. No FlashAttention2 was used.
 - task: Publish the validated workspace revision, then audit the first 1,000 model-v2-selected pairs in each formal v1 branch on a 24 GB card and summarize labels, flags, WER/chrF/BLEU, UTMOS, and duration distributions.
 
 ## P0: Common Voice LongCat first committed prefix

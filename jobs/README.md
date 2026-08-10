@@ -56,10 +56,12 @@ jobs/wmt19/qwen_tts/speaker_grid/base.sh
 jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
 jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
 jobs/wmt19/qwen_tts/speaker_grid/glm4.sh
+jobs/wmt19/qwen_tts/translation_speech.sh
 jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh
 jobs/wmt19/filter/model_v1.sh
 jobs/wmt19/filter/model_v2.sh
 jobs/wmt19/translation/filter/model_v2.sh
+jobs/wmt19/translation/speech/produce.sh
 jobs/wmt19/translation/speech/filter/audit_v1.sh
 ```
 
@@ -126,6 +128,15 @@ jobs/wmt19/translation/speech/filter/audit_v1.sh audit --branch zh-en \
   --samples 1000 --device cuda:0
 ```
 
+The matched-device performance analysis in
+[`docs/experiments/results/013-wmt19-translation-speech-filter-performance.md`](../docs/experiments/results/013-wmt19-translation-speech-filter-performance.md)
+recommends `batch_size=16`, `num_workers=1`, and `write_workers=1` on a clean
+24 GB RTX 4090 D. True cross-sample Whisper batching sustained 2.45 pair/s and
+55.6 valid audio seconds/s on the matched 32-pair probe. Batch 32 OOMed; keep
+batch 16 as the production headroom point. The reader itself remained about
+7.6x faster than the evaluator, and its single worker only prefetches decoded
+samples; it does not duplicate the GPU predicate.
+
 BiCodec BPE reads only the semantic stream from the materialized Qwen TTS
 speaker grid. Acoustic speaker/style slots stay as raw structured IDs. The
 artifact is stored under `bicodec/semantic/`:
@@ -168,6 +179,31 @@ jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
 jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
 jobs/wmt19/qwen_tts/speaker_grid/glm4.sh
 ```
+
+The provider-neutral translation-speech producer defaults to CosyVoice3. It
+uses one seed prompt for source speech and the generated source waveform plus
+source text for the paired target. Supply the audio through
+`COSYVOICE_PROMPT_AUDIO` or `--reference-audio`; identify its content with a
+stable `--reference-id` and change that id when the audio changes:
+
+```bash
+COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
+  jobs/wmt19/translation/speech/produce.sh zh-en \
+  --reference-id speaker-a-v1 \
+  --load-vllm \
+  --max-concurrency 4 \
+  --device cuda:0
+```
+
+Pass `--provider cosyvoice2` for CosyVoice2. The retained
+`jobs/wmt19/qwen_tts/translation_speech.sh` wrapper always passes
+`--provider qwen`, so existing Qwen stores and resumable jobs do not follow the
+new default. CosyVoice concurrency submits scalar upstream requests in parallel
+so vLLM can dynamically batch the LLM stage; Flow/HiFT decoding remains
+per-request. Source and target are two separate concurrent phases. When
+`--batch-size` is omitted, it follows `--max-concurrency`; explicit batch size
+still wins. Benchmark `1/2/4/8` on the target GPU before selecting a production
+value.
 
 Translation-speech tokenizer views are separate canonical siblings of each
 branch's waveform store. They read the committed waveform prefix and keep the

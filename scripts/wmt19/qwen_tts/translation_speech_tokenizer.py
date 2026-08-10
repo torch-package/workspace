@@ -71,6 +71,7 @@ def run(config: TokenizerConfig) -> dict[str, object]:
         filter=None,
     ).language(language)
     speech = translation.synthesize(
+        "qwen",
         root=config.speech_root,
         staging_dir=config.speech_staging_dir,
         speaker_ids=config.speaker_ids,

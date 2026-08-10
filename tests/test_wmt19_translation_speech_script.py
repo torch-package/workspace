@@ -1,3 +1,4 @@
+import pytest
 from anydataset.dataset import CostBatching
 
 from scripts.wmt19.qwen_tts import translation_speech as script
@@ -9,6 +10,8 @@ def test_cost_budget_enables_qwen_prompt_cost(tmp_path) -> None:
         [
             "--branch",
             "zh-en",
+            "--provider",
+            "qwen",
             "--cache-dir",
             str(tmp_path / "cache"),
             "--max-batch-memory",
@@ -39,7 +42,7 @@ def test_cost_budget_enables_qwen_prompt_cost(tmp_path) -> None:
 
 
 def test_fixed_batch_leaves_qwen_prompt_cost_disabled() -> None:
-    args = script.parse_args(["--branch", "en-zh", "--batch-size", "16"])
+    args = script.parse_args(["--branch", "en-zh", "--provider", "qwen", "--batch-size", "16"])
 
     assert script._costs(args) is None
     assert script._cost_batching(args) is None
@@ -48,6 +51,70 @@ def test_fixed_batch_leaves_qwen_prompt_cost_disabled() -> None:
 
 
 def test_cost_budget_defaults_to_include_oldest_pending_sample() -> None:
-    args = script.parse_args(["--branch", "zh-en", "--max-batch-memory", "800"])
+    args = script.parse_args(
+        ["--branch", "zh-en", "--provider", "qwen", "--max-batch-memory", "800"]
+    )
 
     assert script._cost_batching(args) == CostBatching(oldest_pending_policy="include")
+
+
+def test_default_provider_is_cosyvoice3() -> None:
+    args = script.parse_args(["--branch", "zh-en"])
+
+    assert args.provider == "cosyvoice3"
+    assert args.reference_seconds == 3.0
+
+
+def test_cosyvoice_accepts_explicit_reference_identity(tmp_path) -> None:
+    args = script.parse_args(
+        [
+            "--branch",
+            "zh-en",
+            "--reference-audio",
+            str(tmp_path / "reference.wav"),
+            "--reference-text",
+            "reference transcript",
+            "--reference-id",
+            "speaker-a-v1",
+            "--load-vllm",
+            "--max-concurrency",
+            "4",
+        ]
+    )
+
+    assert args.reference_id == "speaker-a-v1"
+    assert args.load_vllm
+    assert args.max_concurrency == 4
+
+
+def test_legacy_provider_rejects_reference_identity() -> None:
+    with pytest.raises(SystemExit):
+        script.parse_args(
+            [
+                "--branch",
+                "zh-en",
+                "--provider",
+                "qwen",
+                "--reference-id",
+                "speaker-a-v1",
+            ]
+        )
+
+
+def test_concurrent_batching_requires_cosyvoice_vllm() -> None:
+    with pytest.raises(SystemExit):
+        script.parse_args(
+            ["--branch", "zh-en", "--max-concurrency", "2"]
+        )
+    with pytest.raises(SystemExit):
+        script.parse_args(
+            [
+                "--branch",
+                "zh-en",
+                "--provider",
+                "qwen",
+                "--load-vllm",
+                "--max-concurrency",
+                "2",
+            ]
+        )

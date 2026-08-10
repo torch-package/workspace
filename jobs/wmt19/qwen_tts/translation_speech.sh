@@ -29,6 +29,7 @@ staging_dir="${WMT19_TRANSLATION_SPEECH_STAGING_DIR:-${DYNAMIC_HOME}/anydataset/
 cd "$WORKSPACE_ROOT"
 exec "$factory_python" -m scripts.wmt19.qwen_tts.translation_speech \
   --branch "$branch" \
+  --provider qwen \
   --translation-root "$translation_root" \
   --root "$speech_root" \
   --staging-dir "$staging_dir" \

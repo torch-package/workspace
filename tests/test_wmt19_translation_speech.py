@@ -26,8 +26,10 @@ from anydataset.types import (
 
 from zhuyin.datasets.wmt19 import translation as translation_module
 from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
+from zhuyin.datasets.wmt19._cosyvoice import CosyVoiceProviderFactory
 from zhuyin.datasets.wmt19._moss import MossProviderFactory
 from zhuyin.datasets.wmt19._qwen_translation_speech import QwenSpeechPromptCost
+from zhuyin.datasets.wmt19._spark import SparkProviderFactory
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_SPEAKER_SEED,
     WMT19TranslationSpeech,
@@ -180,6 +182,7 @@ def test_translation_speech_grows_by_committed_branch_segments(
     speech = (
         resource.language(Lang.EN)
         .synthesize(
+            "qwen",
             root=tmp_path / "speech",
             staging_dir=tmp_path / "speech-staging",
             speaker_ids=("Vivian", "Ryan"),
@@ -260,8 +263,8 @@ def test_translation_directions_have_independent_speech_roots(
     source.branch("zh-en").produce(device="cpu", max_new_samples=2)
     source.branch("en-zh").produce(device="cpu", max_new_samples=2)
 
-    english = resource.language(Lang.EN).synthesize(root=tmp_path / "speech")
-    chinese = resource.language(Lang.ZH).synthesize(root=tmp_path / "speech")
+    english = resource.language(Lang.EN).synthesize("qwen", root=tmp_path / "speech")
+    chinese = resource.language(Lang.ZH).synthesize("qwen", root=tmp_path / "speech")
 
     assert english.output_dir == tmp_path / "speech/branches/zh-en"
     assert chinese.output_dir == tmp_path / "speech/branches/en-zh"
@@ -280,6 +283,7 @@ def test_translation_speech_tokenizer_views_share_one_aligned_input(
         filter="default",
     ).language(Lang.EN)
     speech = resource.synthesize(
+        "qwen",
         root=tmp_path / "speech",
         staging_dir=tmp_path / "speech-staging",
     )
@@ -287,14 +291,10 @@ def test_translation_speech_tokenizer_views_share_one_aligned_input(
     bicodec = speech.tokenize("bicodec")._binding()
     glm4 = speech.tokenize("glm4")._binding()
 
-    assert bicodec.output_dir == (
-        tmp_path / "speech/tokenizer/bicodec/branches/zh-en"
-    )
+    assert bicodec.output_dir == (tmp_path / "speech/tokenizer/bicodec/branches/zh-en")
     assert glm4.output_dir == tmp_path / "speech/tokenizer/glm4/branches/zh-en"
     assert bicodec.input_id == glm4.input_id
-    assert bicodec.dataset_id == glm4.dataset_id == (
-        "wmt19-qwen-translation-speech-v2:zh-en"
-    )
+    assert bicodec.dataset_id == glm4.dataset_id == ("wmt19-qwen-translation-speech-v2:zh-en")
     assert bicodec.output is AudioView.BICODEC
     assert glm4.output is AudioView.GLM4
     assert bicodec.selection_factory is not None
@@ -302,12 +302,8 @@ def test_translation_speech_tokenizer_views_share_one_aligned_input(
     assert cast(Any, bicodec.dataset_factory).source.source.resource.filter_revision is None
     assert cast(Any, glm4.dataset_factory).source.source.resource.filter_revision is None
     for role in (Role.SOURCE, Role.TARGET):
-        assert bicodec.schema[role, Modality.AUDIO].views == frozenset(
-            {AudioView.BICODEC}
-        )
-        assert glm4.schema[role, Modality.AUDIO].views == frozenset(
-            {AudioView.GLM4}
-        )
+        assert bicodec.schema[role, Modality.AUDIO].views == frozenset({AudioView.BICODEC})
+        assert glm4.schema[role, Modality.AUDIO].views == frozenset({AudioView.GLM4})
 
 
 def test_translation_speech_tokenizer_root_is_exact_and_path_isolated(
@@ -322,7 +318,7 @@ def test_translation_speech_tokenizer_root_is_exact_and_path_isolated(
             filter=None,
         )
         .language(Lang.ZH)
-        .synthesize(root=tmp_path / "speech")
+        .synthesize("qwen", root=tmp_path / "speech")
     )
     output = tmp_path / "custom/glm4"
 
@@ -337,7 +333,7 @@ def test_translation_speech_tokenizer_root_is_exact_and_path_isolated(
     assert binding.selection_factory is None
 
 
-def test_translation_speech_switches_qwen_and_moss_backends(tmp_path) -> None:
+def test_translation_speech_switches_all_supported_backends(tmp_path) -> None:
     resource = translations(
         root=tmp_path / "translation",
         staging_dir=tmp_path / "translation-staging",
@@ -355,10 +351,38 @@ def test_translation_speech_switches_qwen_and_moss_backends(tmp_path) -> None:
         staging_dir=tmp_path / "speech-staging",
         reference_seconds=3.0,
     )
+    spark = resource.language(Lang.EN).synthesize(
+        "spark",
+        root=tmp_path / "speech",
+        staging_dir=tmp_path / "speech-staging",
+        reference_audio=tmp_path / "reference.wav",
+        reference_text="reference transcript",
+    )
+    cosyvoice2 = resource.language(Lang.EN).synthesize(
+        "cosyvoice2",
+        root=tmp_path / "speech",
+        staging_dir=tmp_path / "speech-staging",
+        reference_audio=tmp_path / "reference.wav",
+        reference_text="reference transcript",
+        reference_id="seed-v1",
+        reference_seconds=3.0,
+        load_vllm=True,
+        max_concurrency=4,
+    )
+    cosyvoice3 = resource.language(Lang.EN).synthesize(
+        root=tmp_path / "speech",
+        staging_dir=tmp_path / "speech-staging",
+        reference_audio=tmp_path / "reference.wav",
+        reference_text="reference transcript",
+    )
 
     assert qwen.output_dir == tmp_path / "speech/branches/zh-en"
     assert moss.output_dir == tmp_path / "speech/moss/branches/zh-en"
+    assert spark.output_dir == tmp_path / "speech/spark/branches/zh-en"
+    assert cosyvoice2.output_dir == tmp_path / "speech/cosyvoice2/branches/zh-en"
+    assert cosyvoice3.output_dir == tmp_path / "speech/cosyvoice3/branches/zh-en"
     assert qwen.output_dir != moss.output_dir
+    assert spark.output_dir not in {qwen.output_dir, moss.output_dir}
     assert isinstance(qwen._materializer(qwen._provider()), ModalityMaterializer)
     moss_provider = moss._provider()
     assert isinstance(moss_provider, MossProviderFactory)
@@ -371,6 +395,36 @@ def test_translation_speech_switches_qwen_and_moss_backends(tmp_path) -> None:
     for role in (Role.SOURCE, Role.TARGET):
         requirement = materializer.schema[role, Modality.AUDIO]
         assert requirement.meta == frozenset({AudioMeta.DURATION})
+    spark_provider = spark._provider()
+    assert isinstance(spark_provider, SparkProviderFactory)
+    assert spark_provider.reference_audio == tmp_path / "reference.wav"
+    assert spark_provider.reference_text == "reference transcript"
+    spark_materializer = spark._materializer(spark_provider)
+    assert isinstance(spark_materializer, SampleMaterializer)
+    assert spark_materializer.schema is not None
+    for role in (Role.SOURCE, Role.TARGET):
+        requirement = spark_materializer.schema[role, Modality.AUDIO]
+        assert requirement.meta == frozenset({AudioMeta.DURATION})
+    cosyvoice_provider = cosyvoice2._provider()
+    assert isinstance(cosyvoice_provider, CosyVoiceProviderFactory)
+    assert cosyvoice_provider.provider == "cosyvoice2"
+    assert cosyvoice_provider.reference_seconds == 3.0
+    assert cosyvoice_provider.prompt_audio_path == tmp_path / "reference.wav"
+    assert cosyvoice_provider.prompt_text == "reference transcript"
+    assert cosyvoice_provider.prompt_id == "seed-v1"
+    assert cosyvoice_provider.load_vllm
+    assert cosyvoice_provider.max_concurrency == 4
+    assert cosyvoice2._batch_size(None) == 4
+    assert cosyvoice_provider.source_role is Role.SOURCE
+    assert cosyvoice_provider.target_role is Role.TARGET
+    assert isinstance(
+        cosyvoice2._materializer(cosyvoice_provider),
+        SampleMaterializer,
+    )
+    assert cosyvoice3.provider == "cosyvoice3"
+    assert cosyvoice3._input_id().startswith(
+        "wmt19-translation-cosyvoice3-speech-v1:"
+    )
 
 
 def test_moss_translation_speech_uses_reverse_branch_roles(tmp_path) -> None:
@@ -457,12 +511,40 @@ def test_translation_speech_rejects_backend_specific_option_mixing(tmp_path) -> 
         filter=None,
     ).language(Lang.EN)
 
-    with pytest.raises(ValueError, match="available providers: qwen, moss"):
+    with pytest.raises(
+        ValueError,
+        match="available providers: qwen, moss, spark, cosyvoice2, cosyvoice3",
+    ):
         resource.synthesize("other")
     with pytest.raises(ValueError, match="does not accept speaker options"):
         resource.synthesize("moss", speaker_ids=("vivian",))
     with pytest.raises(ValueError, match="does not accept reference_seconds"):
         resource.synthesize("qwen", reference_seconds=1.0)
+    with pytest.raises(ValueError, match="requires reference_audio"):
+        resource.synthesize("spark", reference_text="reference")
+    with pytest.raises(TypeError, match="requires string reference_text"):
+        resource.synthesize(
+            "spark",
+            reference_audio=tmp_path / "reference.wav",
+        )
+    with pytest.raises(ValueError, match="does not accept speaker options"):
+        resource.synthesize(
+            "spark",
+            reference_audio=tmp_path / "reference.wav",
+            reference_text="reference",
+            speaker_ids=("vivian",),
+        )
+    with pytest.raises(ValueError, match="does not accept reference_seconds"):
+        resource.synthesize(
+            "spark",
+            reference_audio=tmp_path / "reference.wav",
+            reference_text="reference",
+            reference_seconds=1.0,
+        )
+    with pytest.raises(ValueError, match="requires load_vllm=True"):
+        resource.synthesize("cosyvoice3", max_concurrency=2)
+    with pytest.raises(ValueError, match="does not accept CosyVoice batching options"):
+        resource.synthesize("qwen", load_vllm=True)
 
 
 def test_translation_speech_seed_changes_input_identity(tmp_path) -> None:
@@ -473,9 +555,25 @@ def test_translation_speech_seed_changes_input_identity(tmp_path) -> None:
         filter=None,
     ).language(Lang.EN)
 
-    first = resource.synthesize(root=tmp_path / "speech", speaker_seed=7)
-    repeated = resource.synthesize(root=tmp_path / "speech", speaker_seed=7)
-    changed = resource.synthesize(root=tmp_path / "speech", speaker_seed=8)
+    first = resource.synthesize("qwen", root=tmp_path / "speech", speaker_seed=7)
+    repeated = resource.synthesize("qwen", root=tmp_path / "speech", speaker_seed=7)
+    changed = resource.synthesize("qwen", root=tmp_path / "speech", speaker_seed=8)
+
+    assert first._input_id() == repeated._input_id()
+    assert first._input_id() != changed._input_id()
+
+
+def test_cosyvoice_reference_id_changes_input_identity(tmp_path) -> None:
+    resource = translations(
+        root=tmp_path / "translation",
+        staging_dir=tmp_path / "translation-staging",
+        split="train[:2]",
+        filter=None,
+    ).language(Lang.EN)
+
+    first = resource.synthesize("cosyvoice3", reference_id="seed-v1")
+    repeated = resource.synthesize("cosyvoice3", reference_id="seed-v1")
+    changed = resource.synthesize("cosyvoice3", reference_id="seed-v2")
 
     assert first._input_id() == repeated._input_id()
     assert first._input_id() != changed._input_id()
@@ -542,7 +640,7 @@ def test_translation_speech_produce_forwards_cost_options(tmp_path, monkeypatch)
             filter=None,
         )
         .language(Lang.EN)
-        .synthesize(root=tmp_path / "speech")
+        .synthesize("qwen", root=tmp_path / "speech")
         .bind(_SpeechProviderFactory())
     )
     costs = (13, 21)
@@ -605,7 +703,7 @@ def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
             filter=None,
         )
         .language(Lang.EN)
-        .synthesize(root=tmp_path / "speech")
+        .synthesize("qwen", root=tmp_path / "speech")
         .bind(_SpeechProviderFactory())
     )
 
@@ -653,6 +751,7 @@ def test_translation_speech_dataset_combines_fixed_directions(
 
     monkeypatch.setattr(WMT19TranslationSpeech, "load", load)
     resource = translation_speech_dataset(
+        provider="qwen",
         root=tmp_path / "speech",
         translation_root=tmp_path / "translation",
         target_languages=(Lang.ZH, Lang.EN),

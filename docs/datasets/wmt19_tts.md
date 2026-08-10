@@ -5,7 +5,7 @@ WMT19 的 speech 资源只通过 source-owned 动态链访问：
 ```python
 from zhuyin.datasets.wmt19 import WMT19
 
-speech = WMT19(split="train").synthesize("moss")
+speech = WMT19(split="train").synthesize()  # CosyVoice 3
 tokens = speech.tokenize("longcat")
 ```
 
@@ -16,9 +16,24 @@ selection artifact、prepare/codec/filter/BPE workflow 以及对应 jobs 已删�
 当前 canonical 布局由逻辑链直接决定：
 
 ```text
+$STATIC_HOME/datasets/wmt19/speech/cosyvoice3/waveform/<split>
+$STATIC_HOME/datasets/wmt19/speech/cosyvoice3/longcat/<split>
+
+# Explicit legacy MOSS provider only.
 $STATIC_HOME/datasets/wmt19/moss_tts/waveform/<split>
 $STATIC_HOME/datasets/wmt19/moss_tts/longcat/<split>
 ```
+
+CosyVoice source synthesis requires `prompt_audio=...` or
+`COSYVOICE_PROMPT_AUDIO`; custom prompt content must also use a stable
+`prompt_id`. Explicit `.synthesize("cosyvoice2")` shares the same lifecycle,
+while `.synthesize("moss")` retains the existing MOSS store identity.
+
+CosyVoice 的上游公开推理入口仍是单条文本。设置 `load_vllm=True, max_concurrency=N`
+后，AnyTrain 并发提交最多 `N` 条请求，让上游 vLLM queue 对 LLM 阶段做
+dynamic batching；Flow/HiFT 仍逐条解码。未显式传 `batch_size` 时，`speech.produce()` 会使用
+`max_concurrency`，显式值仍优先。`max_concurrency` 只影响执行吞吐，不进入 provider/store
+identity；大于 1 时必须同时启用 vLLM。
 
 `load()` 只读打开当前 epoch 固定的 committed prefix；`speech.produce(...)` 和
 `tokens.produce(...)` 是唯一会加载模型、写入 staging 并推进 committed coverage 的显式 producer。

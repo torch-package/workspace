@@ -1,7 +1,7 @@
 """Load native WMT19 text pairs and derive aligned dynamic views.
 
-``WMT19`` is the immutable chain entrance.  Text filters remain logical
-selections, while ``synthesize("moss")`` and later ``tokenize("longcat")``
+``WMT19`` is the immutable chain entrance. Text filters remain logical
+selections, while ``synthesize("cosyvoice3")`` and later ``tokenize("longcat")``
 materialize their complete universes independently of those selections.
 
 ``load()`` reads the canonical Hugging Face WMT19 preset and keeps samples
@@ -44,11 +44,13 @@ from zhuyin.datasets._wmt19_model_v2_quality import (
     model_v2_filter_rule,
 )
 
+from ._cosyvoice import DEFAULT_PROMPT_ID, DEFAULT_PROMPT_TEXT
+
 if TYPE_CHECKING:
     from anydataset.dataset import MapStyleABC
     from anydataset.filter import DecisionView, FilterLabel
 
-    from .synthesis import MossSynthesis
+    from .synthesis import SpeechSynthesis
 
 DEFAULT_SPLIT = "train"
 DEFAULT_SOURCE_LANG = Lang.ZH
@@ -73,7 +75,7 @@ class WMT19:
 
     ``filter()`` only appends a decision selection over the native text universe.
     ``synthesize()`` owns the physical transform independently, so changing a
-    selection never changes the MOSS waveform store or provider identity.
+    selection never changes the waveform store or provider identity.
     """
 
     split: str = DEFAULT_SPLIT
@@ -120,25 +122,55 @@ class WMT19:
 
     def synthesize(
         self,
-        provider: str = "moss",
+        provider: str = "cosyvoice3",
         *,
         root: str | PathLike[str] | None = None,
         reference_seconds: float | None = None,
-    ) -> MossSynthesis:
+        model: str | None = None,
+        revision: str | None = None,
+        model_path: str | PathLike[str] | None = None,
+        prompt_audio: str | PathLike[str] | None = None,
+        prompt_text: str = DEFAULT_PROMPT_TEXT,
+        prompt_id: str = DEFAULT_PROMPT_ID,
+        cache_dir: str | PathLike[str] | None = None,
+        local_files_only: bool = False,
+        load_vllm: bool = False,
+        max_concurrency: int = 1,
+        load_trt: bool = False,
+        fp16: bool = False,
+        speed: float = 1.0,
+        text_frontend: bool = True,
+    ) -> SpeechSynthesis:
         """Derive a paired source/target waveform universe.
 
-        ``root`` names the ``moss_tts`` resource-family directory. Concrete
-        waveform and tokenizer stores live in separate view/split leaves below
-        it, so replacing one canonical store cannot overwrite another.
+        CosyVoice2/3 use one fixed seed prompt for source speech, then use the
+        generated source waveform and source text as the pair-local target
+        prompt. ``prompt_audio`` may also be supplied through
+        ``COSYVOICE_PROMPT_AUDIO`` when the provider is CosyVoice. Explicit
+        ``provider="moss"`` keeps the legacy store and provider contract.
         """
 
-        from .synthesis import MossSynthesis
+        from .synthesis import SpeechSynthesis
 
-        return MossSynthesis(
+        return SpeechSynthesis(
             source=self,
             provider=provider,
             root=root,
             reference_seconds=reference_seconds,
+            model=model,
+            revision=revision,
+            model_path=model_path,
+            prompt_audio=prompt_audio,
+            prompt_text=prompt_text,
+            prompt_id=prompt_id,
+            cache_dir=cache_dir,
+            local_files_only=local_files_only,
+            load_vllm=load_vllm,
+            max_concurrency=max_concurrency,
+            load_trt=load_trt,
+            fp16=fp16,
+            speed=speed,
+            text_frontend=text_frontend,
         )
 
     def _dataset_factory(self) -> _DatasetFactory:

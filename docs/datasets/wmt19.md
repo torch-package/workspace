@@ -9,7 +9,7 @@ store：
 from zhuyin.datasets.wmt19 import WMT19
 
 source = WMT19()
-speech = source.synthesize("moss")
+speech = source.synthesize()  # CosyVoice 3
 tokens = speech.tokenize("longcat")
 
 # Each call handles a bounded amount of new work; producer jobs repeat explicitly.
@@ -22,7 +22,7 @@ token_rule.bind(dataset_factory=tokens.load).produce(device="cpu")
 
 selected_tokens = (
     source.filter(text_rule)
-    .synthesize("moss")
+    .synthesize("cosyvoice3")
     .filter(speech_rule)
     .tokenize("longcat")
     .filter(token_rule)
@@ -34,8 +34,8 @@ with selected_tokens.load() as dataset:
 这里的 transform 和 selection 是两层契约：
 
 - WMT 文本 filter 会扫描完整原生 WMT19 universe。
-- MOSS 为完整 WMT19 universe 生成 source/target 两个 waveform；source filter 不减少生成量。
-- speech filter 会扫描完整 MOSS waveform universe。
+- CosyVoice3 为完整 WMT19 universe 生成 source/target 两个 waveform；source filter 不减少生成量。
+- speech filter 会扫描完整 CosyVoice waveform universe。
 - LongCat 会处理完整 waveform universe 中 source/target 两个 audio role；两个 filter 都不减少
   tokenization 量。
 - token filter 同样扫描完整 token universe，只在最终返回边界追加 selection；它不改变 token
@@ -53,45 +53,57 @@ materializer 和 filter 都是一进一出：前者为每个输入 sample 增加
 尚未完成的输入 coverage，`load()` 不运行 predicate。decision 默认选择 `accept`，可通过
 `DecisionView.select(...)` 改选标签而不重跑 filter。
 
-默认物理布局把 `moss_tts` 当作资源族、view 当作独立目录、split 当作 canonical leaf：
+默认 provider 是 `cosyvoice3`。新 store 使用 provider-neutral speech 资源族，view 是独立目录，
+split 是 canonical leaf；显式 `provider="moss"` 仍保留原有 legacy 路径和 identity：
 
 ```text
+$STATIC_HOME/datasets/wmt19/speech/cosyvoice3/waveform/train
+$STATIC_HOME/datasets/wmt19/speech/cosyvoice3/longcat/train
+
+$DYNAMIC_HOME/anydataset/materialize/wmt19/speech/cosyvoice3/waveform/train
+$DYNAMIC_HOME/anydataset/materialize/wmt19/speech/cosyvoice3/longcat/train
+
+# Explicit legacy provider only.
 $STATIC_HOME/datasets/wmt19/moss_tts/waveform/train
 $STATIC_HOME/datasets/wmt19/moss_tts/longcat/train
-
-$DYNAMIC_HOME/anydataset/materialize/wmt19/moss_tts/waveform/train
-$DYNAMIC_HOME/anydataset/materialize/wmt19/moss_tts/longcat/train
 ```
 
 不能让 waveform canonical store 本身再包含 `longcat` 子 store：AnyDataset 替换 canonical root
 时需要原子替换该目录，这样组织会让两个 store 互相覆盖。因此这里没有含糊的 `base`，而是
-明确使用 `waveform` 与 tokenizer 名作为 sibling view。`synthesize(root=...)` 的 `root` 是
-`moss_tts` 资源族目录；`tokenize(root=...)` 仍表示该 token view 的精确 canonical store。
+明确使用 `waveform` 与 tokenizer 名作为 sibling view。`synthesize(root=...)` 的 `root` 是已选
+provider 的资源族目录；`tokenize(root=...)` 仍表示该 token view 的精确 canonical store。
 
-filter 不进入 transform path、MOSS provider identity 或 LongCat provider identity，因此改变
-source/speech selection 不会复制 waveform/token store。MOSS `provider_id` 只描述 AnyTrain
-backend、生成参数和 paired-source-reference adapter；LongCat 复用与 Common Voice 相同的全局
-AnyTrain tokenizer descriptor。WMT token view 使用可静态推导的显式 `input_id`：它由 pinned
-WMT source `Spec.id`、MOSS provider semantic identity 和 paired-waveform recipe contract 组成，
+filter 不进入 transform path、TTS provider identity 或 LongCat provider identity，因此改变
+source/speech selection 不会复制 waveform/token store。CosyVoice `provider_id` 描述 AnyTrain
+backend、模型版本、生成参数、seed prompt identity 和 AnyDataset paired-reference adapter；LongCat
+复用与 Common Voice 相同的全局 AnyTrain tokenizer descriptor。WMT token view 使用可静态推导的
+显式 `input_id`：它由 pinned WMT source `Spec.id`、TTS provider semantic identity 和
+paired-waveform recipe contract 组成，
 不需要打开 WMT 数据，也不受 selection、物理 root 或执行 device 影响。waveform/token store
 都显式使用逻辑 split 作为 `dataset_id`，所以 exact custom root 的 basename 不会改变 universe
 identity。
 
-MOSS 默认模型固定为 `OpenMOSS-Team/MOSS-TTS-v1.5` revision
-`cdd3b911b1585e3f2dbc7775ef10f9926f58850a`，audio tokenizer 固定为
-`OpenMOSS-Team/MOSS-Audio-Tokenizer` revision
-`3cd226ba2947efa357ef453bcad111b6eafba782`。远程 codec source 在构造 provider 时先解析到该
-snapshot，再把本地 snapshot 路径交给 AnyTrain；显式 `codec_model_path` 则按调用方声明直接
-使用。model/codec revision、dtype 和 attention implementation 进入 `provider_id`；设备、cache
-目录和本地物理路径不进入。
+CosyVoice2/3 默认模型分别是 `FunAudioLLM/CosyVoice2-0.5B` 和
+`FunAudioLLM/Fun-CosyVoice3-0.5B`。source 使用固定 seed audio + prompt text 做 zero-shot 合成；
+target 再使用 pair-local 的 generated source waveform + source text。seed audio 通过
+`prompt_audio=...` 或 `COSYVOICE_PROMPT_AUDIO` 提供，缺失时在模型加载前明确失败。物理音频路径
+不进入 provider identity；调用方必须用稳定 `prompt_id` 描述音频内容，并在内容变化时更新它。
+Qwen-TTS 与 MOSS 不再是该链的默认 provider，但已有 store 和显式 provider 入口不会被删除或
+静默迁移。
+
+CosyVoice 上游没有端到端的 `list[str]` batch API。`load_vllm=True, max_concurrency=N`
+会并发提交最多 `N` 个上游标量请求，让 vLLM request queue 对 LLM 阶段做
+dynamic batching；Flow/HiFT 仍逐条解码。source-owned `speech.produce()` 未显式传
+`batch_size` 时使用 `max_concurrency`，显式值优先。`max_concurrency` 是执行参数，不进入
+provider/store identity；大于 1 时必须同时启用 vLLM。
 
 动态入口的 split 同时是 canonical store leaf，只接受单个相对 Hugging Face split expression。
 `train[:100]` 这类 slice 合法；绝对路径、`.`、`..`、正反斜杠路径会直接拒绝。
 
 历史 `$STATIC_HOME/datasets/wmt19_tts/{base,longcat,...}` prepared-store loader、selection 和
 维护 workflow 已删除。新的 `.tokenize("longcat")` 只使用 AnyTrain native
-semantic/acoustic contract 与 `wmt19/moss_tts/longcat/<split>`；不会搜索、迁移或 fallback 到旧
-目录。
+semantic/acoustic contract 与当前 provider 的 canonical sibling view；不会搜索、迁移或
+fallback 到旧目录。
 
 原生 WMT19 文本对入口位于 `zhuyin.datasets.wmt19.wmt19`，与准备后的
 `wmt19_tts` 物理 store 分开：
@@ -187,9 +199,10 @@ jobs/wmt19/translation/qwen3.sh en-zh --device cuda:5
 
 ### Speech over generated translations
 
-每个翻译方向可以继续派生为独立的 Qwen 或 MOSS speech branch。一个 speech sample 保留同一条
-translation sample 的 source/target 文本，并原子增加两个 role 的 waveform；不会把 role 或
-speaker 展开成额外的 dataset row。默认 backend 仍是 Qwen：
+每个翻译方向可以继续派生为独立的 speech branch。默认 provider 是 `cosyvoice3`；
+`cosyvoice2` 使用同一接口，Qwen、MOSS 和 Spark 只保留为显式 legacy provider。一个 speech
+sample 保留同一条 translation sample 的 source/target 文本，并原子增加两个 role 的 waveform；
+不会把 role 或 speaker 展开成额外的 dataset row：
 
 ```python
 from anydataset import Lang
@@ -199,6 +212,14 @@ from zhuyin.datasets.wmt19.translation_speech import translation_speech
 resource = translations()
 zh_en = resource.language(Lang.EN).synthesize()
 en_zh = resource.language(Lang.ZH).synthesize()
+cosyvoice2_zh_en = resource.language(Lang.EN).synthesize(
+    "cosyvoice2",
+    reference_audio="/path/to/seed.wav",
+    reference_text="seed transcript",
+    reference_id="speaker-a-v1",
+    reference_seconds=3.0,
+)
+qwen_zh_en = resource.language(Lang.EN).synthesize("qwen")
 moss_zh_en = resource.language(Lang.EN).synthesize(
     "moss",
     reference_seconds=10.0,
@@ -213,18 +234,20 @@ atomic_zh_en = translation_speech(split="train", source="zh", target="en")
 training_data = translation_speech_dataset(split="train").load()
 ```
 
-Qwen 从 `speaker_ids` 中为每条 pair 确定性选择一个 speaker，source/target 使用同一 speaker。
-MOSS 不接受 speaker 参数：它先无 reference 生成 translation branch 的 source waveform，再只对
-target 使用该 source waveform 作为 reference；`reference_seconds` 可限制用于 target 的 source
-片段长度。`en-zh` branch 的 source role 是 `Role.TARGET`、target role 是 `Role.SOURCE`，实现按
-branch 契约解析角色，不假设固定的 `Role.SOURCE -> Role.TARGET` 方向。
+CosyVoice 的 source 使用 `reference_audio` + `reference_text`，target 使用刚生成的 source
+waveform + source text；未显式传 `reference_audio` 时读取 `COSYVOICE_PROMPT_AUDIO`，默认 prompt
+text 与 source-owned WMT19 链一致。自定义 seed audio 必须给稳定 `reference_id`，它会进入
+provider/input identity，音频内容变化时也必须更新。Qwen 从 `speaker_ids` 中为每条 pair 确定性选择一个 speaker，
+source/target 使用同一 speaker。MOSS 不接受 speaker 参数：它先无 reference 生成 source，再只对
+target 使用 generated source reference。`en-zh` branch 的 source role 是 `Role.TARGET`、target
+role 是 `Role.SOURCE`，实现按 branch 契约解析角色，不假设固定方向。
 
-两种 backend 的默认 store、dataset identity 和 provider identity 独立。显式传入同一个 `root`
-时，Qwen 保持现有 `root/branches/...` 布局，MOSS 使用 `root/moss/branches/...`，不会写入同一个
-canonical store。
+所有 provider 的 store、dataset identity 和 provider identity 独立。显式传入同一个 `root`
+时，Qwen 保持现有 `root/branches/...` 布局，reference-conditioned provider 使用
+`root/<provider>/branches/...`，不会写入同一个 canonical store。
 
-Hydra/外部数据调用方使用 `zhuyin.datasets.wmt19:translation_speech_dataset`。该 factory 当前
-固定组合默认 Qwen backend，在每次 `load()` 时捕获两个方向当前已提交的 waveform prefix，
+Hydra/外部数据调用方使用 `zhuyin.datasets.wmt19:translation_speech_dataset`。该 factory 默认
+组合 CosyVoice3，在每次 `load()` 时捕获两个方向当前已提交的 waveform prefix，
 并用方向 id 扩展 sample identity。每个 speech branch 还可以从同一 waveform prefix 派生独立、
 对齐的 tokenizer view：
 
@@ -243,31 +266,43 @@ source 的 GLM4 semantic 与 BiCodec global，以及 target 的 BiCodec semantic
 branch 的训练便捷组合，不注册为额外资产；资产注册只覆盖带 `split/source/target` identity 的
 `translation()` 和 `translation_speech()`。
 
-`Lang.EN` 仍表示 `zh-en`，`Lang.ZH` 仍表示 `en-zh`。两个 speech branch 使用不同物理
-root、producer lock 和 committed watermark，可以分别放到不同设备生产。默认 speaker 是
-从 `vivian` / `ryan` 中按 sample index 和 `speaker_seed=0` 做确定性伪随机选择，同一条 pair
-的 source/target 使用同一 speaker；`speaker_ids=` 和 `speaker_seed=` 都属于固定输入 identity。
-选择不依赖进程 RNG 状态，因此 resume、多 worker 和跨机器读取保持一致。
+`Lang.EN` 仍表示 `zh-en`，`Lang.ZH` 仍表示 `en-zh`。两个 speech branch 使用不同物理 root、
+producer lock 和 committed watermark，可以分别放到不同设备生产。只有显式 Qwen provider 使用
+`vivian` / `ryan` 与 `speaker_seed=0` 的确定性 speaker assignment；reference-conditioned provider
+不接受 speaker 参数。
 
-Qwen 物理 segment 存 Ogg/Opus，控制全量语音存储体积；MOSS segment 直接存 waveform。
-`load()` / `open_live()` 对两种 backend 都返回 `AudioView.WAVEFORM`。只有 source/target 两个
+Qwen 物理 segment 存 Ogg/Opus，控制已有 legacy 数据体积；CosyVoice、MOSS 和 Spark segment
+直接存 waveform。`load()` / `open_live()` 对所有 provider 都返回 `AudioView.WAVEFORM`。只有 source/target 两个
 音频都成功后，这条 sample 才会进入 committed prefix，因此 reader 不会看到半条 speech pair。
 `load()` 应用翻译资源的读取时 selection，`open_live()` 与生产一样覆盖完整未过滤 universe。
 
-生产入口会追随对应 translation branch，直到上游和 speech 都 sealed；两条命令可以并发运行：
+provider-neutral 生产入口默认运行 CosyVoice3，并追随对应 translation branch，直到上游和 speech
+都 sealed；两条命令可以并发运行：
 
 ```bash
-jobs/wmt19/qwen_tts/translation_speech.sh zh-en --device cuda:1
-jobs/wmt19/qwen_tts/translation_speech.sh en-zh --device cuda:6
+COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
+  jobs/wmt19/translation/speech/produce.sh zh-en \
+  --reference-id speaker-a-v1 \
+  --load-vllm --max-concurrency 4 --device cuda:1
+COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
+  jobs/wmt19/translation/speech/produce.sh en-zh \
+  --reference-id speaker-a-v1 \
+  --load-vllm --max-concurrency 4 --device cuda:6
 ```
 
-每完成一个 `fragment_samples` fragment 就发布新的可读 segment。默认输出位于
-`$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-random-speaker-v1/train`，
-默认 staging 位于
-`$DYNAMIC_HOME/anydataset/staging/wmt19-qwen-translation-speech-random-speaker-v1/train`；可以通过
-`WMT19_TRANSLATION_SPEECH_ROOT` 和 `WMT19_TRANSLATION_SPEECH_STAGING_DIR` 覆写。
+传 `--provider cosyvoice2` 可切换版本。已有 Qwen 生产仍使用
+`jobs/wmt19/qwen_tts/translation_speech.sh`，该 wrapper 显式传 `--provider qwen`，因此默认值变化
+不会改变正在运行或 resume 的 Qwen store。每完成一个 `fragment_samples` fragment 就发布新的
+可读 segment；`WMT19_TRANSLATION_SPEECH_ROOT` 和
+`WMT19_TRANSLATION_SPEECH_STAGING_DIR` 可以覆写 provider-specific root。
 
-speech producer 默认仍使用固定 `batch_size`。显式传入 `--max-batch-memory` 时，producer
+translation-speech 的 paired provider 先对一个 materializer batch 并发生成全部 source，再以各自
+source waveform 为 reference 并发生成全部 target；两个阶段各自利用上游 vLLM dynamic batching，
+不会把 source 和 target 混成一个请求队列。未显式传 `--batch-size` 时，CosyVoice materializer
+batch 使用 `--max-concurrency`；显式 `--batch-size` 仍优先。真实 GPU 的最佳并发度尚需按设备测
+吞吐、峰值显存以及 Flow/HiFT 竞争，当前不把 4 作为生产推荐值。
+
+显式 Qwen speech producer 默认仍使用固定 `batch_size`。传入 `--max-batch-memory` 时，producer
 会用每个 pair 的 source/target Qwen assistant-prompt token 数较大值作为 cost，通过
 AnyDataset planner 限制变长 prompt 工作量；Qwen 输出长度是随机的，cost 不是显存上界，
 因此仍保留 materializer 的 OOM split/fallback。cost-aware 路径还可显式配置
