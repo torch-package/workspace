@@ -281,7 +281,51 @@ singleton planner fragmentation. It does not establish a 24 GiB throughput
 gain: the constrained card converted four planned calls into seven successful
 provider calls, and the SDPA/Turing runtime is not comparable to the earlier
 FlashAttention2/RTX 4090 D measurements. A clean 24 GiB-or-larger rerun remains
-the gate for changing the production throughput recommendation.
+the gate for changing the production throughput recommendation; the same-card
+rerun below completes that gate.
+
+### Clean 24 GiB same-card A/B
+
+The formal follow-up ran sequentially on an otherwise idle Fudan `145 / GPU6`,
+an RTX 4090 D with 24,564 MiB. All cases used FlashAttention2, the exact first
+64 zh-en rows, speaker seed 0, process RNG seed 20260810, independent stores,
+and the same model/cache/runtime. A final warm fixed-16 control removes the
+first run's cold-cache setup penalty.
+
+| Planner | Realized batches | Audio seconds | Codec-token equivalent | Provider seconds | Wall seconds | Valid audio x realtime | Codec eq. token/s | Peak total VRAM | Mean GPU util. | OOM |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed 16, cold first run | `16,16,16,16` | 1,436.32 | 17,240 | 365.46 | 427.27 | 3.36x | 40.35 | 22,567 MiB | 16.22% | 0 |
+| Fixed 16, warm control | `16,16,16,16` | 1,436.32 | 17,240 | 366.89 | 391.86 | 3.67x | 44.00 | 21,473 MiB | 18.68% | 0 |
+| `singleton`, budget 800 | `1,25,1,1,20,9,6,1` | 1,501.76 | 18,024 | 608.97 | 633.89 | 2.37x | 28.43 | 24,073 MiB | 17.05% | 0 |
+| `include`, budget 800 | `28,20,14,2` | 1,494.72 | 17,936 | 382.75 | 405.04 | 3.69x | 44.28 | 23,287 MiB | 17.40% | 0 |
+
+`include` is the correct cost-aware policy for this route. It halved planned
+and provider calls from eight to four, cut wall time by 36.1%, increased both
+audio- and codec-normalized throughput by 55.8%, and reduced peak observed VRAM
+by 786 MiB relative to `singleton`. Its generated audio workload was only 0.47%
+smaller, so normalization is not hiding a material workload difference.
+
+Cost-aware batching still does not beat the simple production default. Against
+the warm fixed-16 control, `include` generated 4.07% more audio and took 3.36%
+more wall time. Its normalized audio throughput was only 0.68% higher and its
+provider-normalized throughput was 0.25% lower, which is practical parity in a
+single stochastic run. It also used 1,814 MiB more peak observed VRAM, leaving
+about 1.28 GiB of board headroom instead of fixed 16's 3.02 GiB.
+
+Therefore keep fixed `batch_size=16` as the general clean-card 24 GiB starting
+point. When this route explicitly enables `max_batch_memory=800`, use
+`oldest_pending_policy=include`, not `singleton`: it preserves dense-prefix
+publication without the singleton fragmentation penalty. The 70.2% prompt
+padding reduction versus fixed 16 does not materially accelerate Qwen's
+provider because sampled autoregressive output remains the dominant work.
+
+Public-loader verification decoded all four stores. Every case contained 64
+rows and 128 finite mono 24 kHz waveforms, and every stored text matched the
+same translation prefix with ordered text hash
+`8fbc781a24964263c2a9cb6e2651d82f82ad0312a3dc85535f69e233cbc752cd`.
+The cold and warm fixed controls produced identical audio totals under the
+shared seed; changing batch geometry still changed sampled output lengths, so
+the normalized metrics above remain the comparison basis.
 
 ## Live Reader
 
@@ -344,6 +388,18 @@ AnyDataset checkout contained the renamed include policy and had advanced to
   `telemetry/include-bs32-budget800.csv` (1,302 samples);
 - validation helper and isolated store/staging roots: `validate.py`,
   `stores/include-bs32-budget800`, and `staging/include-bs32-budget800`.
+
+The clean same-card A/B used Workspace `333240e`, AnyDataset `2e604e2`, RNG
+seed 20260810, and Fudan `145 / GPU6`. Artifacts are under
+`$DYNAMIC_HOME/debug/wmt19-translation-speech-include-ab-20260810-145-gpu6`:
+
+- aggregate validation and metrics: `summary.json` and `analyze.py`;
+- per-case workflow and structured materializer reports:
+  `<case>/reports/workflow.json` and
+  `<case>/anydataset-run/reports/materializer-run-summary-*.json`;
+- per-case logs, one-second telemetry, stores and staging roots under
+  `fixed-bs16`, `fixed-bs16-warm`, `singleton-bs32-budget800`, and
+  `include-bs32-budget800`.
 
 The isolated `py312-cu129-moss-tts` environment was not used because its Qwen
 configuration currently fails on a missing `pad_token_id`; the shared
