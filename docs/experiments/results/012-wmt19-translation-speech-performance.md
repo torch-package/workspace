@@ -152,12 +152,12 @@ budget. The follow-up above shows that budget 800 did not reduce peak memory on
 its stochastic prefix, so output sampling still requires the existing OOM
 fallback.
 
-### Configurable oldest-record policy
+### Configurable oldest-pending policy
 
 The cost-aware materializer now accepts the typed AnyDataset `CostBatching`
 configuration (`cost_aggregation`, `planning_window`, `max_padding_ratio`, and
-`oldest_policy`) while retaining ownership of sampler, collate, resume, and
-distributed-tail behavior. `oldest_policy` supports:
+`oldest_pending_policy`) while retaining ownership of sampler, collate, resume,
+and distributed-tail behavior. `oldest_pending_policy` supports:
 
 - `singleton`: the backward-compatible dense-prefix rule measured above;
 - `include`: force the oldest pending record into a feasible filled batch;

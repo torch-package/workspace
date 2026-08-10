@@ -258,13 +258,14 @@ speech producer 默认仍使用固定 `batch_size`。显式传入 `--max-batch-m
 会用每个 pair 的 source/target Qwen assistant-prompt token 数较大值作为 cost，通过
 AnyDataset planner 限制变长 prompt 工作量；Qwen 输出长度是随机的，cost 不是显存上界，
 因此仍保留 materializer 的 OOM split/fallback。cost-aware 路径还可显式配置
-`--cost-aggregation`、`--planning-window`、`--max-padding-ratio` 和 `--oldest-policy`。
+`--cost-aggregation`、`--planning-window`、`--max-padding-ratio` 和
+`--oldest-pending-policy`。
 `singleton` 保持历史发布行为；`include` 把最老 sample 装入 filled batch 并继续推进 dense
 prefix；`defer` 吞吐优先，但可能延迟前缀发布。比如：
 
 ```bash
 jobs/wmt19/qwen_tts/translation_speech.sh zh-en \
-  --batch-size 32 --max-batch-memory 800 --oldest-policy include \
+  --batch-size 32 --max-batch-memory 800 --oldest-pending-policy include \
   --max-new-samples 64
 ```
 

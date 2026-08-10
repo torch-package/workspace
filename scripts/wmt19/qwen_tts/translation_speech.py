@@ -175,7 +175,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=0.2,
     )
     parser.add_argument(
-        "--oldest-policy",
+        "--oldest-pending-policy",
         choices=("singleton", "include", "defer"),
         default="singleton",
     )
@@ -232,7 +232,7 @@ def _cost_batching(args: argparse.Namespace) -> CostBatching | None:
         cost_aggregation=args.cost_aggregation,
         planning_window=args.planning_window,
         max_padding_ratio=args.max_padding_ratio,
-        oldest_policy=args.oldest_policy,
+        oldest_pending_policy=args.oldest_pending_policy,
     )
 
 

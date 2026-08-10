@@ -19,7 +19,7 @@ def test_cost_budget_enables_qwen_prompt_cost(tmp_path) -> None:
             "64",
             "--max-padding-ratio",
             "0.1",
-            "--oldest-policy",
+            "--oldest-pending-policy",
             "include",
         ]
     )
@@ -34,7 +34,7 @@ def test_cost_budget_enables_qwen_prompt_cost(tmp_path) -> None:
         cost_aggregation="padded_max",
         planning_window=64,
         max_padding_ratio=0.1,
-        oldest_policy="include",
+        oldest_pending_policy="include",
     )
 
 

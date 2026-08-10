@@ -479,7 +479,7 @@ def test_translation_speech_produce_forwards_cost_options(tmp_path, monkeypatch)
         cost_aggregation="padded_max",
         planning_window=64,
         max_padding_ratio=0.1,
-        oldest_policy="include",
+        oldest_pending_policy="include",
     )
 
     result = speech.produce(
