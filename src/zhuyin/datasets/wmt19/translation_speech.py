@@ -45,6 +45,9 @@ from anydataset.types import (
 )
 
 from zhuyin.assets import asset
+from zhuyin.datasets._audio_tokenizers import audio_tokenizer
+from zhuyin.datasets._tokenization import TokenizationBinding, TokenizedView
+from zhuyin.datasets._tokenization import staging_dir as tokenization_staging_dir
 from zhuyin.env import datasets_home, dynamic_home
 
 from ._moss import MossProviderFactory
@@ -79,6 +82,7 @@ _MOSS_RESOURCE_DIR = (
 )
 _INPUT_SCHEMA = "workspace-wmt19-translation-speech-input-v2"
 _MOSS_INPUT_SCHEMA = "workspace-wmt19-translation-moss-speech-input-v1"
+_TOKEN_INPUT_SCHEMA = "workspace-wmt19-translation-speech-token-input-v1"
 _DATASET_ID = "wmt19-qwen-translation-speech-v2"
 _MOSS_DATASET_ID = "wmt19-moss-translation-speech-v1"
 _PROMPT_COST_NAME = "qwen_pair_max_prompt_tokens"
@@ -146,6 +150,17 @@ class WMT19TranslationSpeech:
         _provider_contract(provider_factory)
         return replace(self, _bound_provider=provider_factory)
 
+    def tokenize(
+        self,
+        tokenizer: str = "bicodec",
+        *,
+        root: str | PathLike[str] | None = None,
+    ) -> TokenizedView[WMT19TranslationSpeech]:
+        """Derive one aligned source/target tokenizer view from this speech branch."""
+
+        canonical = None if root is None else Path(root).expanduser()
+        return TokenizedView(self, tokenizer, canonical)
+
     def load(self) -> MapStyleABC:
         """Open the fixed, read-filtered waveform prefix visible now."""
 
@@ -175,6 +190,53 @@ class WMT19TranslationSpeech:
 
         return self._materializer(self._provider()).status(
             dataset_factory=self._input_factory(),
+        )
+
+    def _tokenization_binding(
+        self,
+        tokenizer: str,
+        *,
+        root: str | Path | None = None,
+    ) -> TokenizationBinding:
+        descriptor = audio_tokenizer(tokenizer)
+        output_dir = self._token_output_dir(descriptor.preset, root=root)
+        staging_base = (
+            dynamic_home()
+            / "anydataset"
+            / "materialize"
+            / self._resource_dir()
+            / _path_component(self.source.resource.split)
+            / "tokenizer"
+            / descriptor.preset
+            / "branches"
+            / self.source.branch_id
+        )
+        complete = self._without_filter()
+        roles = self._roles()
+        return TokenizationBinding(
+            output_dir=output_dir,
+            staging_dir=tokenization_staging_dir(
+                staging_base,
+                custom_root=(
+                    output_dir
+                    if root is not None or self.root is not None
+                    else None
+                ),
+            ),
+            split=self.source.resource.split,
+            dataset_id=f"{self._dataset_id()}:{self.source.branch_id}",
+            dataset_factory=_TranslationSpeechFactory(complete),
+            selection_factory=(
+                None
+                if self.source.resource.filter_revision is None
+                else _TranslationSpeechFactory(self)
+            ),
+            input_id=_token_input_id(complete),
+            provider_factory=descriptor,
+            provider_id=descriptor.provider_id,
+            output=descriptor.output,
+            keep_schema=_text_schema(roles),
+            schema=_speech_schema(roles, descriptor.output, speaker=False),
         )
 
     def produce(
@@ -360,6 +422,28 @@ class WMT19TranslationSpeech:
     def _default_root(self) -> Path:
         home = qwen_tts_datasets_home() if self.provider == _QWEN_PROVIDER else datasets_home()
         return home / self._resource_dir() / _path_component(self.source.resource.split)
+
+    def _token_output_dir(
+        self,
+        tokenizer: str,
+        *,
+        root: str | Path | None,
+    ) -> Path:
+        if root is not None:
+            return Path(root).expanduser()
+        base = self._default_root() if self.root is None else Path(self.root).expanduser()
+        if self.provider == _MOSS_PROVIDER and self.root is not None:
+            base /= _MOSS_PROVIDER
+        return base / "tokenizer" / tokenizer / "branches" / self.source.branch_id
+
+    def _without_filter(self) -> WMT19TranslationSpeech:
+        if self.source.resource.filter_revision is None:
+            return self
+        source = replace(
+            self.source,
+            resource=self.source.resource.filter(None),
+        )
+        return replace(self, source=source)
 
     def _resource_dir(self) -> Path:
         return _RESOURCE_DIR if self.provider == _QWEN_PROVIDER else _MOSS_RESOURCE_DIR
@@ -586,6 +670,14 @@ class _TranslationInputFactory:
 
 
 @dataclass(frozen=True)
+class _TranslationSpeechFactory:
+    source: WMT19TranslationSpeech
+
+    def __call__(self) -> MapStyleABC:
+        return self.source.load()
+
+
+@dataclass(frozen=True)
 class _TranslationSelectionFactory:
     source: WMT19TranslationLanguage
 
@@ -689,6 +781,27 @@ def _provider_contract(
     if not callable(provider):
         raise TypeError("speech provider factory must be callable.")
     return output, provider_id
+
+
+def _token_input_id(source: WMT19TranslationSpeech) -> str:
+    output, provider_id = _provider_contract(source._provider())
+    payload = {
+        "schema": _TOKEN_INPUT_SCHEMA,
+        "speech": {
+            "dataset_id": f"{source._dataset_id()}:{source.source.branch_id}",
+            "input_id": source._input_id(),
+            "provider_id": provider_id,
+            "output": output.value,
+        },
+        "reader": "decoded-waveform-v1",
+    }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"wmt19-translation-speech-token-input-v1:{hashlib.sha256(encoded).hexdigest()}"
 
 
 def _text_schema(roles: Iterable[Role]) -> Schema:

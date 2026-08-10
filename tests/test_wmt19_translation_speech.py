@@ -266,6 +266,74 @@ def test_translation_directions_have_independent_speech_roots(
     assert english.output_dir != chinese.output_dir
 
 
+def test_translation_speech_tokenizer_views_share_one_aligned_input(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    resource = translations(
+        root=tmp_path / "translation",
+        staging_dir=tmp_path / "translation-staging",
+        split="train[:2]",
+        filter="default",
+    ).language(Lang.EN)
+    speech = resource.synthesize(
+        root=tmp_path / "speech",
+        staging_dir=tmp_path / "speech-staging",
+    )
+
+    bicodec = speech.tokenize("bicodec")._binding()
+    glm4 = speech.tokenize("glm4")._binding()
+
+    assert bicodec.output_dir == (
+        tmp_path / "speech/tokenizer/bicodec/branches/zh-en"
+    )
+    assert glm4.output_dir == tmp_path / "speech/tokenizer/glm4/branches/zh-en"
+    assert bicodec.input_id == glm4.input_id
+    assert bicodec.dataset_id == glm4.dataset_id == (
+        "wmt19-qwen-translation-speech-v2:zh-en"
+    )
+    assert bicodec.output is AudioView.BICODEC
+    assert glm4.output is AudioView.GLM4
+    assert bicodec.selection_factory is not None
+    assert glm4.selection_factory is not None
+    assert bicodec.dataset_factory.source.source.resource.filter_revision is None
+    assert glm4.dataset_factory.source.source.resource.filter_revision is None
+    for role in (Role.SOURCE, Role.TARGET):
+        assert bicodec.schema[role, Modality.AUDIO].views == frozenset(
+            {AudioView.BICODEC}
+        )
+        assert glm4.schema[role, Modality.AUDIO].views == frozenset(
+            {AudioView.GLM4}
+        )
+
+
+def test_translation_speech_tokenizer_root_is_exact_and_path_isolated(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    speech = (
+        translations(
+            root=tmp_path / "translation",
+            split="train[:2]",
+            filter=None,
+        )
+        .language(Lang.ZH)
+        .synthesize(root=tmp_path / "speech")
+    )
+    output = tmp_path / "custom/glm4"
+
+    binding = speech.tokenize("glm4", root=output)._binding()
+
+    assert binding.output_dir == output
+    assert binding.staging_dir.parent.name == "en-zh"
+    assert binding.staging_dir.parent.parent.name == "branches"
+    assert binding.staging_dir.parent.parent.parent.name == "glm4"
+    assert binding.staging_dir.name.startswith("root-")
+    assert binding.selection_factory is None
+
+
 def test_translation_speech_switches_qwen_and_moss_backends(tmp_path) -> None:
     resource = translations(
         root=tmp_path / "translation",
