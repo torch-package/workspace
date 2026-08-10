@@ -44,3 +44,10 @@ def test_fixed_batch_leaves_qwen_prompt_cost_disabled() -> None:
     assert script._costs(args) is None
     assert script._cost_batching(args) is None
     assert args.max_batch_memory is None
+    assert args.oldest_pending_policy == "include"
+
+
+def test_cost_budget_defaults_to_include_oldest_pending_sample() -> None:
+    args = script.parse_args(["--branch", "zh-en", "--max-batch-memory", "800"])
+
+    assert script._cost_batching(args) == CostBatching(oldest_pending_policy="include")

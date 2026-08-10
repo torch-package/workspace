@@ -577,6 +577,68 @@ def test_translation_speech_produce_forwards_cost_options(tmp_path, monkeypatch)
     }
 
 
+def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    class _Materializer:
+        def produce(self, **_kwargs: Any) -> object:
+            return object()
+
+    def materializer(
+        _self: WMT19TranslationSpeech,
+        _provider: _SpeechProviderFactory,
+        **options: Any,
+    ) -> _Materializer:
+        captured.update(options)
+        return _Materializer()
+
+    monkeypatch.setattr(WMT19TranslationSpeech, "_materializer", materializer)
+    speech = (
+        translations(
+            root=tmp_path / "translation",
+            staging_dir=tmp_path / "translation-staging",
+            split="train[:2]",
+            filter=None,
+        )
+        .language(Lang.EN)
+        .synthesize(root=tmp_path / "speech")
+        .bind(_SpeechProviderFactory())
+    )
+
+    speech.produce(
+        device="cpu",
+        max_new_samples=2,
+        costs=(13, 21),
+        max_batch_memory=800,
+    )
+
+    assert captured["cost_batching"] == CostBatching(oldest_pending_policy="include")
+
+    captured.clear()
+    moss = (
+        translations(
+            root=tmp_path / "translation",
+            staging_dir=tmp_path / "translation-staging",
+            split="train[:2]",
+            filter=None,
+        )
+        .language(Lang.EN)
+        .synthesize("moss", root=tmp_path / "speech")
+        .bind(_SpeechProviderFactory())
+    )
+    moss.produce(
+        device="cpu",
+        max_new_samples=2,
+        costs=(13, 21),
+        max_batch_memory=800,
+    )
+
+    assert "cost_batching" not in captured
+
+
 def test_translation_speech_dataset_combines_fixed_directions(
     tmp_path,
     monkeypatch,

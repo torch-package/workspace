@@ -73,6 +73,7 @@ DEFAULT_SPEAKER_SEED = 0
 DEFAULT_BATCH_SIZE = 32
 DEFAULT_FRAGMENT_SAMPLES = 64
 DEFAULT_WRITE_WORKERS = 1
+DEFAULT_QWEN_COST_BATCHING = CostBatching(oldest_pending_policy="include")
 DEFAULT_PROVIDER = "qwen"
 _QWEN_PROVIDER = "qwen"
 _MOSS_PROVIDER = "moss"
@@ -275,7 +276,13 @@ class WMT19TranslationSpeech:
             options["cost_name"] = self._cost_name()
         if max_batch_memory is not None:
             options["max_batch_memory"] = max_batch_memory
-        if cost_batching is not None:
+        if (
+            cost_batching is None
+            and max_batch_memory is not None
+            and self.provider == _QWEN_PROVIDER
+        ):
+            options["cost_batching"] = DEFAULT_QWEN_COST_BATCHING
+        elif cost_batching is not None:
             options["cost_batching"] = cost_batching
         return self._materializer(provider, **options).produce(
             dataset_factory=self._input_factory(),

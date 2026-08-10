@@ -273,12 +273,13 @@ AnyDataset planner 限制变长 prompt 工作量；Qwen 输出长度是随机的
 因此仍保留 materializer 的 OOM split/fallback。cost-aware 路径还可显式配置
 `--cost-aggregation`、`--planning-window`、`--max-padding-ratio` 和
 `--oldest-pending-policy`。
-`singleton` 保持历史发布行为；`include` 把最老 sample 装入 filled batch 并继续推进 dense
-prefix；`defer` 吞吐优先，但可能延迟前缀发布。比如：
+这条 Qwen speech 路线的 `oldest_pending_policy` 默认是 `include`：它把最老 sample 装入
+filled batch 并继续推进 dense prefix；`singleton` 保持 AnyDataset 的全局历史行为，
+`defer` 吞吐优先，但可能延迟前缀发布。比如：
 
 ```bash
 jobs/wmt19/qwen_tts/translation_speech.sh zh-en \
-  --batch-size 32 --max-batch-memory 800 --oldest-pending-policy include \
+  --batch-size 32 --max-batch-memory 800 \
   --max-new-samples 64
 ```
 
@@ -288,9 +289,9 @@ jobs/wmt19/qwen_tts/translation_speech.sh zh-en \
 `wall_clock_units_per_second` 分别就是有效音频实时倍数和 12 Hz codec 等价 token/s；Qwen
 prompt 构造和 12 Hz 换算仍由 workspace 定义，AnyDataset 只负责通用汇总。
 
-上面的 800 budget 只用于显式性能实验，不是生产默认。145 的同 prefix 实测中，它把实际
-batch 均值从 16 降到 8，归一化吞吐下降 33.1%，且没有降低峰值显存；24 GiB 独占卡仍从固定
-`batch_size=16` 开始。完整数据见
+上面的 800 budget 只用于显式性能实验，不是生产默认。145 的同 prefix 实测中，`include`
+相对 `singleton` 提升归一化吞吐 55.8%，但相对 warm fixed-16 只快 0.65%，峰值显存反而高
+1,814 MiB；24 GiB 独占卡仍从固定 `batch_size=16` 开始。完整数据见
 [`012-wmt19-translation-speech-performance.md`](../experiments/results/012-wmt19-translation-speech-performance.md)。
 
 `wmt19.load()` 默认读取 `AnyDataset.preset(Preset.WMT19)` 的 zh-en `train` split，

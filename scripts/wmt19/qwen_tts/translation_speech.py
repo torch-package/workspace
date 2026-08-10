@@ -19,6 +19,7 @@ from zhuyin.datasets.wmt19._qwen_translation_speech import QwenSpeechPromptCost
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_BATCH_SIZE,
     DEFAULT_FRAGMENT_SAMPLES,
+    DEFAULT_QWEN_COST_BATCHING,
     DEFAULT_SPEAKER_SEED,
     DEFAULT_SPEAKERS,
 )
@@ -177,7 +178,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--oldest-pending-policy",
         choices=("singleton", "include", "defer"),
-        default="singleton",
+        default=DEFAULT_QWEN_COST_BATCHING.oldest_pending_policy,
     )
     parser.add_argument("--write-workers", type=_non_negative_int, default=1)
     parser.add_argument("--write-prefetch", type=_optional_positive_int)
