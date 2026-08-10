@@ -67,8 +67,8 @@ def test_asset_registry_is_complete_and_stable() -> None:
     materialized = (
         "datasets/wmt19/translation/split=train,source=zh,target=en",
         "datasets/wmt19/translation/split=train,source=en,target=zh",
-        "datasets/wmt19/translation_speech/split=train,source=zh,target=en",
-        "datasets/wmt19/translation_speech/split=train,source=en,target=zh",
+        "datasets/wmt19/translation/speech/split=train,source=zh,target=en",
+        "datasets/wmt19/translation/speech/split=train,source=en,target=zh",
     )
 
     assert names == (

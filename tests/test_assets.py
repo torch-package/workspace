@@ -101,8 +101,8 @@ def test_wmt19_read_modules_register_only_atomic_resources() -> None:
     assert tuple(asset.family for asset in assets) == (
         "datasets/wmt19/translation",
         "datasets/wmt19/translation",
-        "datasets/wmt19/translation_speech",
-        "datasets/wmt19/translation_speech",
+        "datasets/wmt19/translation/speech",
+        "datasets/wmt19/translation/speech",
     )
     assert all("Collection" not in asset.entry for asset in assets)
     assert all("translation_speech_dataset" not in asset.entry for asset in assets)

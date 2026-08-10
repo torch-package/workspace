@@ -351,7 +351,7 @@ def translation_speech_dataset(
 
 
 @asset(
-    "datasets/wmt19/translation_speech",
+    "datasets/wmt19/translation/speech",
     variants=(
         {"split": "train", "source": "zh", "target": "en"},
         {"split": "train", "source": "en", "target": "zh"},
