@@ -32,6 +32,7 @@ def test_migration_adds_lang_without_rewriting_payload(tmp_path: Path) -> None:
             for text, (source_index, _role, speaker_id) in zip(
                 ("你好", "你好", "hello", "hello"),
                 entries,
+                strict=True,
             )
         ]
     )

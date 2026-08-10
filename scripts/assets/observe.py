@@ -22,7 +22,7 @@ from functools import partial
 from io import BytesIO
 from os import PathLike
 from pathlib import Path
-from typing import Any, NamedTuple, Protocol, Union, cast
+from typing import Any, NamedTuple, Protocol, cast
 
 from zhuyin.assets import RegisteredAsset as MaterializedRegistration
 from zhuyin.tokenizers.codec_bpe import CONFIGS as CODEC_BPE_CONFIGS
@@ -1166,7 +1166,7 @@ def _decode_audio_payload(payload: object) -> tuple[object, int]:
     elif isinstance(payload, (bytes, bytearray, memoryview)):
         source = BytesIO(bytes(payload))
     elif isinstance(payload, (str, PathLike)):
-        path = Path(cast(Union[str, PathLike[str]], payload)).expanduser()
+        path = Path(cast(str | PathLike[str], payload)).expanduser()
         if not path.is_file():
             raise FileNotFoundError(f"audio file does not exist: {path}")
         source = str(path)

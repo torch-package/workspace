@@ -263,7 +263,7 @@ SourceT = TypeVar("SourceT", bound=TokenizationSource)
 
 
 @dataclass(frozen=True)
-class TokenizedView(Generic[SourceT]):
+class TokenizedView(Generic[SourceT]):  # noqa: UP046
     """Deferred tokenized view derived from one immutable dataset resource.
 
     The view itself owns no open dataset, model or writer. Each operation lazily

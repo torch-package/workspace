@@ -299,6 +299,7 @@ def test_qwen_tts_speaker_grid_exposes_row_metadata_and_speaker_axis(
         for text, (source_index, role, speaker_id) in zip(
             ("你好", "你好", "hello", "hello", "世界", "世界", "world", "world"),
             entries,
+            strict=True,
         )
     ]
     _write_speaker_grid_manifest(tmp_path, entries)
@@ -398,7 +399,7 @@ def test_qwen_tts_speaker_grid_preserves_wmt_rows(
             speaker_id=speaker_id,
             role=role,
         )
-        for text, (source_index, role, speaker_id) in zip(texts, entries)
+        for text, (source_index, role, speaker_id) in zip(texts, entries, strict=True)
     ]
     _write_speaker_grid_manifest(tmp_path, entries)
     monkeypatch.setattr(loader, "AnyDataset", _any_dataset(cells))
@@ -540,7 +541,7 @@ def test_qwen_tts_speaker_grid_tokenizer_view_uses_the_same_selection_contract(
             audio_value=torch.tensor([[index + 1]]),
         )
         for index, (text, (source_index, role, speaker_id)) in enumerate(
-            zip(("source", "source", "target", "target"), entries)
+            zip(("source", "source", "target", "target"), entries, strict=True)
         )
     ]
     _write_speaker_grid_manifest(tmp_path, entries)
@@ -581,7 +582,7 @@ def test_qwen_tts_speaker_grid_tokenizer_view_uses_unified_loader(
             audio_value=torch.tensor([[index + 1]]),
         )
         for index, (text, (source_index, role, speaker_id)) in enumerate(
-            zip(("source", "target"), entries)
+            zip(("source", "target"), entries, strict=True)
         )
     ]
     _write_speaker_grid_manifest(tmp_path, entries)

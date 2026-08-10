@@ -74,7 +74,11 @@ class _MissingDurationDataset(MapStyleABC):
 
 
 def _index(sample: Sample) -> int:
-    return sample[Role.SOURCE, Modality.AUDIO].views[AudioView.WAVEFORM]
+    audio = sample[Role.SOURCE, Modality.AUDIO]
+    assert isinstance(audio, AudioItem)
+    value = audio.views[AudioView.WAVEFORM]
+    assert isinstance(value, int)
+    return value
 
 
 def test_max_duration_accepts_within_limit() -> None:

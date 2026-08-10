@@ -6,10 +6,9 @@ import json
 from collections.abc import Iterable, Mapping
 from itertools import islice
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, NotRequired, TypedDict, cast
 
 from anydataset.store.reader import read_store_manifest
-from typing_extensions import NotRequired
 
 
 class Stage(TypedDict):

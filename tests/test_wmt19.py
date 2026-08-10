@@ -81,9 +81,13 @@ def test_load_uses_default_anydataset_wmt19_quality_filter(
     equivalent = predicate(_text_pair("人口达到6.8亿。", "The population reached 680 million."))
     mismatch = predicate(_text_pair("价值1.5亿美元。", "It was worth $1.5 trillion."))
     assert equivalent.label == QualityLabel.ACCEPT
-    assert "number_surface_mismatch" in equivalent.metrics["flags"]
+    equivalent_flags = equivalent.metrics["flags"]
+    assert isinstance(equivalent_flags, list)
+    assert "number_surface_mismatch" in equivalent_flags
     assert mismatch.label == QualityLabel.REJECT
-    assert "number_value_mismatch" in mismatch.metrics["flags"]
+    mismatch_flags = mismatch.metrics["flags"]
+    assert isinstance(mismatch_flags, list)
+    assert "number_value_mismatch" in mismatch_flags
 
 
 def test_load_forwards_split_and_hugging_face_options(

@@ -16,7 +16,6 @@ from contextlib import contextmanager
 from enum import auto
 from os import PathLike
 from pathlib import Path
-from typing import Union
 
 from ._compat import StrEnum
 from ._locations import DEFAULT_LOCATION, implemented_profiles, markers, names
@@ -30,7 +29,7 @@ WORKSPACE_ENV_NAMES = (
     STATIC_HOME_ENV,
     DYNAMIC_HOME_ENV,
 )
-EnvValue = Union[str, PathLike[str], None]
+EnvValue = str | PathLike[str] | None
 
 
 class Location(StrEnum):

@@ -178,7 +178,8 @@ def test_write_speaker_grid_store_materializes_flat_grid_and_manifest(
         def write(self, **kwargs: object) -> None:
             write_calls.append(kwargs)
             dataset_factory = kwargs["dataset_factory"]
-            dataset = dataset_factory()
+            assert callable(dataset_factory)
+            dataset = cast(script.SpeakerGridDataset, dataset_factory())
             first = cast(TextItem, dataset[0][Role.DEFAULT, Modality.TEXT])
             assert len(dataset) == 1
             assert first.views[TextView.TEXT] == "s1"

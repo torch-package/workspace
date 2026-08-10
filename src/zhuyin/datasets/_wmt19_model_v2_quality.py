@@ -218,7 +218,7 @@ class ModelV2Quality:
             english = tuple(states[index].target for index in selected)
             chinese = tuple(states[index].source for index in selected)
             values = self._bicleaner()(english, chinese)
-            scores.update(zip(selected, values))
+            scores.update(zip(selected, values, strict=True))
         return tuple(_decision(state, scores.get(index)) for index, state in enumerate(states))
 
     def _state(self, sample: Sample) -> _State:

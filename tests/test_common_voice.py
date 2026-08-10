@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import cast
 
 import pytest
-from anydataset.types import AudioMeta, Modality, Role
+from anydataset import AnyDataset
+from anydataset.types import AudioItem, AudioMeta, Modality, Role
 
 from zhuyin._locations import fudan
 from zhuyin.datasets.common_voice import CommonVoice, dataset_root
@@ -22,7 +24,7 @@ def test_common_voice_builds_split(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
 
-    dataset = CommonVoice(root=tmp_path).load()
+    dataset = cast(AnyDataset, CommonVoice(root=tmp_path).load())
 
     assert dataset.spec.path == str(corpus.parent)
     assert dataset.spec.split == "train"
@@ -41,7 +43,7 @@ def test_common_voice_accepts_args(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
 
-    dataset = CommonVoice(root=tmp_path, split="dev").load()
+    dataset = cast(AnyDataset, CommonVoice(root=tmp_path, split="dev").load())
 
     assert dataset.spec.path == str(corpus.parent)
     assert dataset.spec.split == "dev"
@@ -68,7 +70,7 @@ def test_common_voice_infers_language_from_language_root(
 
     monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
 
-    dataset = CommonVoice(root=corpus).load()
+    dataset = cast(AnyDataset, CommonVoice(root=corpus).load())
 
     assert dataset.spec.path == str(corpus.parent)
     assert dataset.spec.version == "24.0-2025-12-05"
@@ -116,6 +118,7 @@ def test_common_voice_sample_contains_speaker_label(
     assert "ANYDATASET_HOME" not in os.environ
     audio = sample[(Role.DEFAULT, Modality.AUDIO)]
 
+    assert isinstance(audio, AudioItem)
     assert audio.meta[AudioMeta.SPEAKER_ID] == "speaker-1"
     assert "client_id" not in audio.meta[AudioMeta.LABELS]
 

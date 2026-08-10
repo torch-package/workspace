@@ -62,6 +62,7 @@ def test_corpus_rejects_legacy_acoustic_field() -> None:
         global_codes=[[3, 4]],
     )
     audio = sample_value[Role.DEFAULT, Modality.AUDIO]
+    assert isinstance(audio, AudioItem)
     legacy = {
         (Role.DEFAULT, Modality.AUDIO): AudioItem(
             views={

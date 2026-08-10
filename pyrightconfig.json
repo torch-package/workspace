@@ -1,6 +1,10 @@
 {
   "$schema": "https://raw.githubusercontent.com/DetachHead/basedpyright/main/packages/pyright-internal/src/schemas/pyrightconfig.schema.json",
-  "include": ["src", "scripts"],
+  "include": ["src", "scripts", "tests"],
+  "strict": [
+    "scripts/wmt19/translation_speech_filter.py",
+    "tests/test_wmt19_translation_speech_filter_script.py"
+  ],
   "extraPaths": [
     "src",
     "../third_party/anydataset/src",

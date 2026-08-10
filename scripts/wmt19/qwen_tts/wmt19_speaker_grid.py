@@ -17,10 +17,10 @@ import argparse
 import errno
 import json
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, cast
+from typing import Any, cast
 
 from anydataset.dataset import MapStyleABC
 from anydataset.store import ModalityMaterializer

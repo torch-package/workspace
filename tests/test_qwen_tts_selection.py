@@ -256,7 +256,9 @@ def _write_grid_store(
             duration=duration,
             audio_view=audio_view,
         )
-        for (source_index, role, speaker_id), duration in zip(entries, durations)
+        for (source_index, role, speaker_id), duration in zip(
+            entries, durations, strict=True
+        )
     ]
     DatasetWriter(root, dataset_id="wmt19.qwen_tts.selection.unit", split="train").write(samples)
     lines = [

@@ -8,7 +8,7 @@ from typing import Any, cast
 import pytest
 import torch
 from anydataset import Lang
-from anydataset.dataset import CostBatching, MapStyleABC
+from anydataset.dataset import CostBatching, MapStyleABC, SampleIdentity
 from anydataset.dataset.speaker import speaker_for_index
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import ModalityMaterializer, SampleMaterializer
@@ -206,6 +206,7 @@ def test_translation_speech_grows_by_committed_branch_segments(
 
     live = speech.open_live(timeout=2.0, poll_interval=0.01)
     try:
+        assert isinstance(live, SampleIdentity)
         assert len(live) == 1
         assert live.sample_id(0) == "pair-0"
         _assert_pair(live[0], speaker=expected_speakers[0])
@@ -224,7 +225,7 @@ def test_translation_speech_grows_by_committed_branch_segments(
         assert live.sample_id(1) == "pair-1"
         _assert_pair(live[1], speaker=expected_speakers[1])
     finally:
-        live.close()
+        _close(live)
 
     status = speech.status()
     assert status.expected_samples == 2
@@ -236,7 +237,7 @@ def test_translation_speech_grows_by_committed_branch_segments(
         assert len(fixed) == 2
         _assert_pair(fixed[1], speaker=expected_speakers[1])
     finally:
-        fixed.close()
+        _close(fixed)
 
 
 def test_translation_directions_have_independent_speech_roots(
@@ -445,7 +446,7 @@ def test_moss_translation_speech_materializes_reverse_pair_atomically(
         assert AudioMeta.SPEAKER_ID not in source_audio.meta
         assert AudioMeta.SPEAKER_ID not in target_audio.meta
     finally:
-        dataset.close()
+        _close(dataset)
 
 
 def test_translation_speech_rejects_backend_specific_option_mixing(tmp_path) -> None:
@@ -658,12 +659,13 @@ def test_translation_speech_dataset_combines_fixed_directions(
     )
 
     dataset = resource.load()
+    assert isinstance(dataset, SampleIdentity)
     assert len(dataset) == 2
     assert dataset.sample_id(0) == "en-zh:row-0"
     assert dataset.sample_id(1) == "zh-en:row-0"
     assert dataset[-1] == dataset[1]
 
-    dataset.close()
+    _close(dataset)
     assert all(branch.closed for branch in opened)
 
 
@@ -676,6 +678,12 @@ def _assert_pair(sample: Sample, *, speaker: str) -> None:
         assert TextView.SPEAKERS not in text.views
         assert AudioView.WAVEFORM in audio.views
         assert audio.meta[AudioMeta.SPEAKER_ID] == speaker
+
+
+def _close(value: object) -> None:
+    close = getattr(value, "close", None)
+    assert callable(close)
+    close()
 
 
 def _text(value: str, language: Lang) -> TextItem:

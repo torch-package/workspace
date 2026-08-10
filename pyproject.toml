@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "zhuyin-workspace"
 version = "0.1.0"
 description = "Reusable local workspace loading entrances."
-requires-python = ">=3.9"
+requires-python = ">=3.12"
 dependencies = ["anydataset[huggingface]", "av>=14", "torch>=2.0", "torchaudio>=2.0", "torchcodec"]
 
 [project.optional-dependencies]
@@ -18,7 +18,7 @@ where = ["src"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]

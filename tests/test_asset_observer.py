@@ -285,7 +285,7 @@ def test_observe_isolates_failures_and_keeps_resolved_metadata(
     )
     registered = tuple(
         observer.RegisteredAsset((name,), probe)
-        for name, probe in zip(("missing", "ready"), probes)
+        for name, probe in zip(("missing", "ready"), probes, strict=True)
     )
     monkeypatch.setattr(observer, "registered_assets", lambda _selectors=None: registered)
     monkeypatch.setattr(observer, "_environment", lambda: {"status": "ready"})

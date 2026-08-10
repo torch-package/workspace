@@ -126,7 +126,7 @@ class BatchedChineseGEC:
                 num_beams=1,
             )
             values = _generated_texts(outputs, len(texts))
-            corrected.update(zip(selected, values))
+            corrected.update(zip(selected, values, strict=True))
 
         return tuple(
             _gec_decision(state, corrected.get(index)) for index, state in enumerate(states)
@@ -170,7 +170,7 @@ class BatchedTextAcceptability:
                 top_k=None,
             )
             values = _acceptability_scores(outputs, len(texts))
-            scores.update(zip(selected, values))
+            scores.update(zip(selected, values, strict=True))
 
         return tuple(
             _acceptability_decision(state, scores.get(index)) for index, state in enumerate(states)
