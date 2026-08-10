@@ -60,6 +60,7 @@ jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh
 jobs/wmt19/filter/model_v1.sh
 jobs/wmt19/filter/model_v2.sh
 jobs/wmt19/translation/filter/model_v2.sh
+jobs/wmt19/translation/speech/filter/audit_v1.sh
 ```
 
 The Common Voice wrapper materializes the native AnyTrain LongCat token contract
@@ -112,6 +113,18 @@ The default decision window matches the translation materializer's fragment size
 so each durable translation fragment can become readable independently.
 The filter scans each complete growing branch; selected labels affect only the
 returned reader and do not reduce later speech production.
+
+The explicit cycle-speaker v1 translation-speech audit reads the committed
+lineage that predates the random-speaker v2 public entrance. It first applies
+the model-v2 translation selection, then evaluates the requested fixed prefix
+with pinned Whisper large-v3 and UTMOS22 metrics. This workflow is an audit;
+it does not add a v1 fallback to the current public loader:
+
+```bash
+jobs/wmt19/translation/speech/filter/audit_v1.sh status --branch both --samples 1000
+jobs/wmt19/translation/speech/filter/audit_v1.sh audit --branch zh-en \
+  --samples 1000 --device cuda:0
+```
 
 BiCodec BPE reads only the semantic stream from the materialized Qwen TTS
 speaker grid. Acoustic speaker/style slots stay as raw structured IDs. The

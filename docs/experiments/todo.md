@@ -5,7 +5,7 @@
 - id: workspace-wmt19-moss-translation-speech-benchmark
 - priority: P1
 - rationale: MOSS now has the required source-reference translation path, but production selection needs uncontended normalized throughput after 24 GiB singleton OOM and generic sharding failure.
-- state: probe
+- state: running
 - entry: `WMT19TranslationLanguage.synthesize("moss").produce` via the isolated translation-speech benchmark harness
 - num_gpus: 1
 - gpu: 1xA100-40GB
@@ -39,6 +39,24 @@
 - batch_budget: `max_batch_memory=55,000` exact prompt-plus-generation cost; `batch_size=1024`; `fragment_samples=1024`
 - observed: resumed from staging at 107,520 (zh-en) and 99,328 (en-zh); after the planner fix, public status advanced to 112,273 and 104,937, confirming dense catalog publication past the former 5,446 zh-en gap; both producers remain active. The earlier live-reader probe opened both branches in 0.16s and batch-read 256 rows in 0.28s. Producer model/tokenizer loading is verified; only the standalone profiler's direct Hub lookup failed offline.
 - task: Monitor both full-corpus producers through completion, then seal the source and record actual prompt/generated token throughput, peak memory, and final read verification. Token-count profiling must use the producer's resolved local Qwen snapshot rather than a bare Hub repo id.
+
+## P1: WMT19 translation speech quality audit
+
+- id: workspace-wmt19-translation-speech-quality-audit
+- priority: P1
+- rationale: The two formal launch-time-default Qwen speech branches now expose more than 1,000 committed pairs, so ASR and MOS distributions can gate downstream filtering before codec consumption expands.
+- state: probe
+- entry: `jobs/wmt19/translation/speech/filter/audit_v1.sh audit --branch both --samples 1000`
+- num_gpus: 1
+- gpu: 1x4090-24GB
+- min_vram_gb_per_gpu: 11
+- preferred_hosts: 144,145
+- estimated_hours: 3
+- monitor: per-branch AnyDataset filter progress, generated summary JSON, and `nvidia-smi`
+- ready_gate: local Ruff, BasedPyright, shell syntax, and focused tests pass; the formal cycle-speaker v1 prefixes contain 3,290 zh-en and 2,162 en-zh model-v2-selected pairs; pinned Whisper large-v3 and UTMOS22 passed a real three-pair smoke on an 11 GB card; publish the compatible workspace revision before launch
+- output_root: `$DYNAMIC_HOME/debug/wmt19-translation-speech-audit-v1`
+- observed: 122 GPU5 RTX 2080 Ti smoke used no FlashAttention2; cold pair 37.3 s after cached artifacts were present, following warm pairs took 5.64 s and 5.52 s, peak CUDA allocated memory was 9.40 GB, and labels were reject/accept/accept.
+- task: Publish the validated workspace revision, then audit the first 1,000 model-v2-selected pairs in each formal v1 branch on a 24 GB card and summarize labels, flags, WER/chrF/BLEU, UTMOS, and duration distributions.
 
 ## P0: Common Voice LongCat first committed prefix
 
