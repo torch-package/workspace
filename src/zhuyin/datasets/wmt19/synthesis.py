@@ -125,7 +125,7 @@ class MossSynthesis:
             provider,
             max_shard_samples=max_shard_samples,
             batch_size=batch_size,
-            commit_samples=commit_samples,
+            fragment_samples=commit_samples,
             num_workers=num_workers,
             prefetch_factor=prefetch_factor,
             write_workers=write_workers,

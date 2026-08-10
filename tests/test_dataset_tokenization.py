@@ -287,7 +287,7 @@ def test_status_and_produce_share_binding_and_forward_execution_options(
     }
     assert produce_materializer.kwargs["max_shard_samples"] == 64
     assert produce_materializer.kwargs["batch_size"] == 4
-    assert produce_materializer.kwargs["commit_samples"] == 8
+    assert produce_materializer.kwargs["fragment_samples"] == 8
     assert produce_materializer.kwargs["num_workers"] == 2
     assert produce_materializer.kwargs["prefetch_factor"] == 3
     assert produce_materializer.kwargs["write_workers"] == 0

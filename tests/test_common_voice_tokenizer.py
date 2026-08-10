@@ -255,7 +255,7 @@ def test_status_and_produce_use_tokenized_view_contract(
     status_materializer, produce_materializer = _FakeMaterializer.instances
     assert status_materializer.status_kwargs is not None
     assert produce_materializer.kwargs["batch_size"] == 4
-    assert produce_materializer.kwargs["commit_samples"] == 8
+    assert produce_materializer.kwargs["fragment_samples"] == 8
     assert produce_materializer.kwargs["costs"] == (3, 4, 5, 6)
     assert produce_materializer.kwargs["max_batch_memory"] == 12
     assert produce_materializer.kwargs["write_workers"] == 0
