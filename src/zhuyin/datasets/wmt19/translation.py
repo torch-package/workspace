@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from anydataset import Lang, machine_translation
-from anydataset.dataset import MapStyleABC
+from anydataset.dataset import CostBatching, MapStyleABC
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import MaterializationStatus
 from anydataset.translation import TranslationBranch, TranslationSource
@@ -36,6 +36,7 @@ DEFAULT_MAX_NEW_TOKENS = 256
 DEFAULT_BATCH_SIZE = 1024
 DEFAULT_MAX_BATCH_MEMORY = 55_000
 DEFAULT_FRAGMENT_SAMPLES = 1024
+DEFAULT_COST_BATCHING = CostBatching(oldest_pending_policy="include")
 DEFAULT_DATASET_ID = "wmt19-qwen-machine-translation-v1"
 DEFAULT_PROVIDER_ID = (
     f"qwen-translation-v1:{DEFAULT_MODEL}:{DEFAULT_MODEL_REVISION}:"
@@ -101,6 +102,7 @@ class WMT19Translations:
         work_metrics: Mapping[str, Mapping[str, WorkMetric]] | None = None,
         max_batch_memory: int = DEFAULT_MAX_BATCH_MEMORY,
         batch_size: int = DEFAULT_BATCH_SIZE,
+        cost_batching: CostBatching = DEFAULT_COST_BATCHING,
         fragment_samples: int = DEFAULT_FRAGMENT_SAMPLES,
         num_workers: int = 0,
         write_workers: int = 1,
@@ -122,6 +124,7 @@ class WMT19Translations:
             provider_id=DEFAULT_PROVIDER_ID,
             dataset_id=DEFAULT_DATASET_ID,
             batch_size=batch_size,
+            cost_batching=cost_batching,
             fragment_samples=fragment_samples,
             num_workers=num_workers,
             write_workers=write_workers,
