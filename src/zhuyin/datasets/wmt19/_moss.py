@@ -6,10 +6,9 @@ adapter; dataset, filter, sample, device and physical cache paths belong to
 other layers.  AnyDataset's MOSS provider and AnyTrain are imported only when
 the factory is called.
 
-``PairedMossProvider`` consumes source/target text pairs.  It first synthesizes
-the source waveform, then uses that role-local waveform as the target
-reference. Batched calls synthesize all sources together, then synthesize all
-targets together with aligned pair-local references. It returns only the two
+``PairedMossProvider`` binds MOSS batch/reference conversion to AnyDataset's
+shared source-reference provider. The shared provider synthesizes all sources,
+then all targets with aligned pair-local references. It returns only the two
 generated audio items; a
 ``SampleMaterializer`` should retain source text with :func:`text_schema`.
 """
@@ -25,6 +24,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Protocol, cast
 
 from anydataset.dataset.collate import Batch, collate_fn
+from anydataset.provider import SourceReferenceTTSProvider
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -53,8 +53,6 @@ _PAIRED_ADAPTER_ID = "anydataset-paired-moss-reference-v1"
 
 class _MossProvider(Protocol):
     reference_role: Role | None
-
-    def __call__(self, views: Mapping[Any, Any]) -> AudioItem: ...
 
     def call_batch(
         self,
@@ -248,79 +246,68 @@ class MossProviderFactory:
 
 
 @dataclass
-class PairedMossProvider:
-    """Generate a source waveform and its pair-local referenced target."""
-
+class _MossSourceReferenceBackend:
     provider: _MossProvider
-    reference_seconds: float | None = None
-    source_role: Role = Role.SOURCE
-    target_role: Role = Role.TARGET
+    reference_seconds: float | None
+    source_role: Role
+    target_role: Role
 
-    output = AudioView.WAVEFORM
-
-    def __post_init__(self) -> None:
-        if not callable(self.provider):
-            raise TypeError("Paired MOSS provider must be callable.")
-        _positive_float("reference_seconds", self.reference_seconds)
-        _roles(self.source_role, self.target_role)
-
-    def __call__(self, sample: Sample) -> Sample:
-        return self.call_batch((sample,))[0]
-
-    def call_batch(self, samples: Sequence[Sample]) -> tuple[Sample, ...]:
-        """Batch sources, then batch targets with aligned pair-local references."""
-
-        if isinstance(samples, (str, bytes)) or not isinstance(samples, Sequence):
-            raise TypeError("Paired MOSS call_batch expects a sample sequence.")
-        if not samples:
-            return ()
-        for sample in samples:
-            _text(sample, self.source_role)
-            _text(sample, self.target_role)
-
-        source_audio = self._synthesize_batch(
-            samples,
+    def synthesize_source_batch(
+        self,
+        texts: Sequence[str],
+    ) -> Sequence[AudioItem]:
+        return self._synthesize_batch(
+            texts,
             role=self.source_role,
             reference_role=None,
+            reference_audio=None,
         )
-        target_samples = tuple(
-            {
-                **sample,
-                (self.source_role, Modality.AUDIO): _reference(
-                    audio,
-                    self.reference_seconds,
-                ),
-            }
-            for sample, audio in zip(samples, source_audio, strict=True)
-        )
-        target_audio = self._synthesize_batch(
-            target_samples,
+
+    def synthesize_target_batch(
+        self,
+        texts: Sequence[str],
+        *,
+        source_texts: Sequence[str],
+        source_audio: Sequence[AudioItem],
+    ) -> Sequence[AudioItem]:
+        del source_texts
+        return self._synthesize_batch(
+            texts,
             role=self.target_role,
             reference_role=self.source_role,
-        )
-        return tuple(
-            {
-                (self.source_role, Modality.AUDIO): source,
-                (self.target_role, Modality.AUDIO): target,
-            }
-            for source, target in zip(source_audio, target_audio, strict=True)
+            reference_audio=tuple(
+                _reference(audio, self.reference_seconds) for audio in source_audio
+            ),
         )
 
     def _synthesize_batch(
         self,
-        samples: Sequence[Sample],
+        texts: Sequence[str],
         *,
         role: Role,
         reference_role: Role | None,
-    ) -> tuple[AudioItem, ...]:
+        reference_audio: Sequence[AudioItem] | None,
+    ) -> Sequence[AudioItem]:
         text_ref = (role, Modality.TEXT)
         schema: dict[Reference, Requirement] = {
             text_ref: TextReq(views=frozenset({TextView.TEXT})),
         }
+        samples: tuple[Sample, ...]
         if reference_role is not None:
             schema[reference_role, Modality.AUDIO] = AudioReq(
                 views=frozenset({AudioView.WAVEFORM}),
             )
+            if reference_audio is None:
+                raise ValueError("MOSS target synthesis requires reference audio.")
+            samples = tuple(
+                {
+                    text_ref: TextItem(views={TextView.TEXT: text}),
+                    (reference_role, Modality.AUDIO): audio,
+                }
+                for text, audio in zip(texts, reference_audio, strict=True)
+            )
+        else:
+            samples = tuple({text_ref: TextItem(views={TextView.TEXT: text})} for text in texts)
         batch = collate_fn(schema)(samples)
         previous_role = self.provider.reference_role
         self.provider.reference_role = reference_role
@@ -328,7 +315,34 @@ class PairedMossProvider:
             outputs = self.provider.call_batch(batch)
         finally:
             self.provider.reference_role = previous_role
-        return _batch_audio(outputs, text_ref, len(samples))
+        return _batch_audio(outputs, text_ref)
+
+
+class PairedMossProvider(SourceReferenceTTSProvider):
+    """Bind MOSS reference conversion to shared source-reference orchestration."""
+
+    def __init__(
+        self,
+        provider: _MossProvider,
+        reference_seconds: float | None = None,
+        source_role: Role = Role.SOURCE,
+        target_role: Role = Role.TARGET,
+    ) -> None:
+        if not callable(getattr(provider, "call_batch", None)):
+            raise TypeError("Paired MOSS provider must define call_batch().")
+        _positive_float("reference_seconds", reference_seconds)
+        self.provider = provider
+        self.reference_seconds = reference_seconds
+        super().__init__(
+            backend=_MossSourceReferenceBackend(
+                provider=provider,
+                reference_seconds=reference_seconds,
+                source_role=source_role,
+                target_role=target_role,
+            ),
+            source_role=source_role,
+            target_role=target_role,
+        )
 
 
 def text_schema(
@@ -386,23 +400,6 @@ def _audio_schema(
     }
 
 
-def _text(sample: Sample, role: Role) -> str:
-    ref = (role, Modality.TEXT)
-    try:
-        item = sample[ref]
-    except KeyError as exc:
-        raise ValueError(f"MOSS sample is missing {role.value!r} text.") from exc
-    if not isinstance(item, TextItem):
-        raise TypeError(f"MOSS {role.value} text must be a TextItem.")
-    try:
-        text = item.views[TextView.TEXT]
-    except KeyError as exc:
-        raise ValueError(f"MOSS {role.value} text is missing TextView.TEXT.") from exc
-    if not isinstance(text, str):
-        raise TypeError(f"MOSS {role.value} text view must be a string.")
-    return text
-
-
 def _reference(item: AudioItem, seconds: float | None) -> AudioItem:
     if seconds is None:
         return item
@@ -424,8 +421,7 @@ def _reference(item: AudioItem, seconds: float | None) -> AudioItem:
 def _batch_audio(
     outputs: Sequence[Any] | Mapping[tuple[Role, Modality], Sequence[Any]],
     text_ref: tuple[Role, Modality],
-    expected: int,
-) -> tuple[AudioItem, ...]:
+) -> Sequence[AudioItem]:
     if isinstance(outputs, Mapping):
         try:
             values = outputs[text_ref]
@@ -433,21 +429,7 @@ def _batch_audio(
             raise ValueError(f"MOSS batch output is missing {text_ref!r}.") from exc
     else:
         values = outputs
-    if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
-        raise TypeError("MOSS batch provider must return an audio sequence.")
-    if len(values) != expected:
-        raise ValueError(
-            f"MOSS batch provider returned {len(values)} outputs for {expected} inputs."
-        )
-    return tuple(_audio(output) for output in values)
-
-
-def _audio(output: Any) -> AudioItem:
-    if not isinstance(output, AudioItem):
-        raise TypeError("MOSS provider must return an AudioItem.")
-    if AudioView.WAVEFORM not in output.views:
-        raise ValueError("MOSS provider output is missing waveform audio.")
-    return output
+    return cast(Sequence[AudioItem], values)
 
 
 def _waveform(item: AudioItem) -> tuple[Any, int]:

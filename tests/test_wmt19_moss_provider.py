@@ -292,6 +292,9 @@ def test_moss_provider_factory_loads_backend_only_when_called(
         def __call__(self, _views: dict[Any, Any]) -> AudioItem:
             raise AssertionError("factory test must not synthesize")
 
+        def call_batch(self, _batch: Any) -> list[AudioItem]:
+            raise AssertionError("factory test must not synthesize")
+
     monkeypatch.setattr(
         provider_module,
         "MossTTSProvider",
@@ -342,6 +345,9 @@ def test_moss_provider_factory_resolves_remote_artifacts_to_pinned_snapshots(
             calls.append(kwargs)
 
         def __call__(self, _views: dict[Any, Any]) -> AudioItem:
+            raise AssertionError("factory test must not synthesize")
+
+        def call_batch(self, _batch: Any) -> list[AudioItem]:
             raise AssertionError("factory test must not synthesize")
 
     monkeypatch.setattr(provider_module, "MossTTSProvider", FakeMossTTSProvider)
