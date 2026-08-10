@@ -14,7 +14,10 @@ from anydataset.dataset import MapStyleABC, SampleIdentity
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextView
 
 from zhuyin.datasets.wmt19 import translations, wmt19
-from zhuyin.datasets.wmt19.translation import WMT19TranslationLanguage
+from zhuyin.datasets.wmt19.translation import (
+    DEFAULT_FRAGMENT_SAMPLES,
+    WMT19TranslationLanguage,
+)
 from zhuyin.env import context
 
 _BRANCHES = ("zh-en", "en-zh")
@@ -56,7 +59,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--split", default="train")
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--batch-size", type=_positive_int, default=64)
-    parser.add_argument("--decision-window", type=_positive_int, default=100_000)
+    parser.add_argument(
+        "--decision-window",
+        type=_positive_int,
+        default=DEFAULT_FRAGMENT_SAMPLES,
+    )
     parser.add_argument("--commit-samples", type=_positive_int, default=1024)
     parser.add_argument("--max-shard-samples", type=_positive_int, default=100_000)
     parser.add_argument("--num-workers", type=_non_negative_int, default=0)

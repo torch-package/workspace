@@ -155,7 +155,7 @@ def test_materialize_qwen_tts_speech_builds_multi_ref_schema(
     assert calls["init"]["prefetch_factor"] == 2
     assert calls["init"]["write_workers"] == 4
     assert calls["init"]["write_prefetch"] == 8
-    assert calls["init"]["commit_samples"] == 64
+    assert calls["init"]["fragment_samples"] == 64
 
 
 def test_materialize_qwen_tts_speaker_grid_keeps_source_index(

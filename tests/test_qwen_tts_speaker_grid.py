@@ -241,6 +241,7 @@ def test_write_speaker_grid_store_materializes_flat_grid_and_manifest(
     assert materializer_calls[0]["kwargs"]["prefetch_factor"] is None
     assert materializer_calls[0]["kwargs"]["write_workers"] == 0
     assert materializer_calls[0]["kwargs"]["write_prefetch"] is None
+    assert materializer_calls[0]["kwargs"]["fragment_samples"] == 64
     assert materializer_calls[0]["kwargs"]["input_id"] == (
         "wmt19-qwen-speaker-grid-dev-default-1-1-source-vivian"
     )

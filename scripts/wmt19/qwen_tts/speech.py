@@ -193,7 +193,7 @@ def materialize_qwen_tts_speech(
             prefetch_factor=prefetch_factor,
             write_workers=write_workers,
             write_prefetch=write_prefetch,
-            commit_samples=commit_samples,
+            fragment_samples=commit_samples,
             keep_schema=_text_schema(assignments),
         ).write(
             dataset_factory=SpeakerDatasetFactory(
@@ -247,7 +247,7 @@ def materialize_qwen_tts_speaker_grid(
             prefetch_factor=prefetch_factor,
             write_workers=write_workers,
             write_prefetch=write_prefetch,
-            commit_samples=commit_samples,
+            fragment_samples=commit_samples,
             keep_schema={
                 text_ref: TextReq(
                     views=frozenset({TextView.TEXT, TextView.SPEAKERS}),

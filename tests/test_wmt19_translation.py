@@ -9,6 +9,7 @@ from anydataset.provider import TranslationProviderFactory
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextView
 
 from scripts.wmt19.translation import QwenPromptCost, _new_sample_limit
+from scripts.wmt19.translation_filter import parse_args as parse_filter_args
 from zhuyin.datasets.wmt19 import translation as resource_module
 from zhuyin.datasets.wmt19 import translations
 
@@ -189,6 +190,12 @@ def test_prompt_cost_reads_lightweight_wmt19_row() -> None:
 def test_default_production_limit_covers_all_remaining_samples() -> None:
     assert _new_sample_limit(expected=100, completed=12, requested=None) == 88
     assert _new_sample_limit(expected=100, completed=12, requested=10) == 10
+
+
+def test_translation_filter_window_matches_materialization_fragments() -> None:
+    args = parse_filter_args(["produce", "--branch", "zh-en"])
+
+    assert args.decision_window == resource_module.DEFAULT_FRAGMENT_SAMPLES
 
 
 def _item(text: str, language: Lang) -> TextItem:

@@ -129,7 +129,7 @@ def write_speaker_grid_store(config: SpeakerGridConfig) -> Stage:
             config.output_dir,
             split=config.split,
             max_shard_samples=config.max_shard_samples,
-            commit_samples=config.commit_samples,
+            fragment_samples=config.commit_samples,
             batch_size=config.batch_size,
             num_workers=config.num_workers,
             prefetch_factor=config.prefetch_factor,

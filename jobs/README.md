@@ -106,6 +106,8 @@ jobs/wmt19/translation/filter/model_v2.sh read --branch both --samples 2
 
 Both directions preserve canonical `SOURCE=zh` and `TARGET=en` roles, so they
 share the pinned model-v2 rule while retaining independent decision generations.
+The default decision window matches the translation materializer's fragment size,
+so each durable translation fragment can become readable independently.
 The filter scans each complete growing branch; selected labels affect only the
 returned reader and do not reduce later speech production.
 
