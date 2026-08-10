@@ -24,6 +24,7 @@ from os import PathLike
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol, Union, cast
 
+from zhuyin.assets import RegisteredAsset as MaterializedRegistration
 from zhuyin.tokenizers.codec_bpe import CONFIGS as CODEC_BPE_CONFIGS
 from zhuyin.tokenizers.codec_bpe import CodecBPEConfig
 
@@ -484,7 +485,14 @@ def _observe_asset(
         try:
             result.update(probe.resolve(split))
             if level == "resolve":
-                _classify_resolved_path(result)
+                if "state" not in result:
+                    _classify_resolved_path(result)
+            elif result.get("state") == "empty":
+                phase = "open"
+                result["phase"] = phase
+                result["empty"] = True
+                if level == "sample":
+                    result["sample"] = None
             else:
                 phase = "open"
                 result["phase"] = phase
@@ -596,6 +604,61 @@ def _qwen_probe(tokenizer: str | None) -> AssetProbe:
             partial(_describe_qwen, tokenizer=tokenizer),
             partial(_preview_qwen, tokenizer=tokenizer),
         ),
+    )
+
+
+def _materialized_probe(registered: MaterializedRegistration) -> AssetProbe:
+    return AssetProbe(
+        f"{registered.entry}(...).load()",
+        partial(_resolve_materialized, registered=registered),
+        partial(_load_materialized, registered=registered),
+        _inspect_dataset,
+        _sample_dataset,
+    )
+
+
+def _resolve_materialized(
+    split: str,
+    *,
+    registered: MaterializedRegistration,
+) -> dict[str, object]:
+    del split
+    observation = registered.observe()
+    return {
+        "kind": "dataset",
+        "family": registered.family,
+        "parameters": dict(registered.parameters),
+        "state": observation.state,
+        "completed_samples": observation.completed_samples,
+        "expected_samples": observation.expected_samples,
+        "sealed": observation.sealed,
+        **_path_info(observation.output_dir),
+    }
+
+
+def _load_materialized(
+    split: str,
+    *,
+    registered: MaterializedRegistration,
+) -> object:
+    del split
+    return registered.build().load()
+
+
+def _materialized_leaf(registered: MaterializedRegistration) -> str:
+    return ",".join(
+        f"{_asset_parameter(name)}={_asset_parameter(value)}"
+        for name, value in registered.parameters
+    )
+
+
+def _asset_parameter(value: object) -> str:
+    rendered = json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+    return "".join(
+        character
+        if character.isascii() and (character.isalnum() or character in "-_")
+        else f"%{ord(character):02X}"
+        for character in rendered.strip('"')
     )
 
 
@@ -1535,6 +1598,12 @@ def _register_assets() -> None:
 
     for tokenizer in qwen_tts.Tokenizer:
         qwen.asset(tokenizer.value, _qwen_probe(tokenizer.value))
+
+    from zhuyin.assets import registered_assets as materialized_assets
+
+    for registered in materialized_assets():
+        family = _ASSETS.group(*registered.family.split("/"))
+        family.asset(_materialized_leaf(registered), _materialized_probe(registered))
 
     audio_tokenizers = _ASSETS.group("audio_tokenizers")
     for config in CODEC_BPE_CONFIGS:

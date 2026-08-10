@@ -22,9 +22,10 @@ from anydataset.store import MaterializationStatus
 from anydataset.translation import TranslationBranch, TranslationSource
 from anydataset.types import Role
 
-from zhuyin.env import datasets_home
+from zhuyin.assets import asset
 
 from . import wmt19
+from ._qwen_tts_resource import qwen_tts_datasets_home
 
 if TYPE_CHECKING:
     from .translation_speech import WMT19TranslationSpeech
@@ -60,7 +61,7 @@ class WMT19Translations:
 
         if self.root is not None:
             return Path(self.root).expanduser()
-        return datasets_home() / RESOURCE_DIR / self.split
+        return qwen_tts_datasets_home() / RESOURCE_DIR / self.split
 
     def filter(self, revision: wmt19.Filter | str | None) -> WMT19Translations:
         """Return a view using one read-time WMT19 selection or the raw universe."""
@@ -239,6 +240,31 @@ def translations(
     )
 
 
+@asset(
+    "datasets/wmt19/translation",
+    variants=(
+        {"split": wmt19.DEFAULT_SPLIT, "source": "zh", "target": "en"},
+        {"split": wmt19.DEFAULT_SPLIT, "source": "en", "target": "zh"},
+    ),
+)
+def translation(
+    *,
+    split: str,
+    source: Lang | str,
+    target: Lang | str,
+) -> WMT19TranslationLanguage:
+    """Select one independently materialized WMT19 translation direction."""
+
+    source_language = Lang(source)
+    target_language = Lang(target)
+    expected_source = Lang.ZH if target_language is Lang.EN else Lang.EN
+    if source_language is not expected_source:
+        raise ValueError(
+            "WMT19 machine translation directions must be zh->en or en->zh."
+        )
+    return translations(split=split).language(target_language)
+
+
 def _selection_factory(
     split: str,
     revision: wmt19.Filter | None,
@@ -269,5 +295,6 @@ __all__ = [
     "DEFAULT_MODEL_REVISION",
     "WMT19TranslationLanguage",
     "WMT19Translations",
+    "translation",
     "translations",
 ]

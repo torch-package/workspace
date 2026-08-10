@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from os import PathLike
+from os import PathLike, environ
 from pathlib import Path
 from typing import Any, cast
 
@@ -75,10 +75,21 @@ def speaker_grid_variant(
     )
 
 
+def qwen_tts_datasets_home() -> Path:
+    """Resolve the datasets home shared by Qwen translation and speech assets."""
+
+    configured = environ.get("QWEN_TTS_DATASETS_HOME")
+    if configured is not None:
+        if not configured:
+            raise ValueError("QWEN_TTS_DATASETS_HOME must not be empty when set.")
+        return Path(configured).expanduser()
+    return datasets_home()
+
+
 def speaker_grid_datasets_root() -> Path:
     """Resolve the canonical ``wmt19/qwen_tts`` datasets root."""
 
-    return datasets_home() / QWEN_TTS_RESOURCE_DIR
+    return qwen_tts_datasets_home() / QWEN_TTS_RESOURCE_DIR
 
 
 def speaker_grid_root(
@@ -269,6 +280,7 @@ __all__ = [
     "load_speaker_grid_manifest",
     "speaker_grid_datasets_root",
     "speaker_grid_manifest_path",
+    "qwen_tts_datasets_home",
     "speaker_grid_resource",
     "speaker_grid_root",
     "speaker_grid_summary_manifest_path",

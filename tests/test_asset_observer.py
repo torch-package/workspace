@@ -64,18 +64,25 @@ def test_asset_registry_is_complete_and_stable() -> None:
         f"datasets/wmt19/qwen_tts/{tokenizer.value}"
         for tokenizer in qwen_tts.Tokenizer
     )
+    materialized = (
+        "datasets/wmt19/translation/split=train,source=zh,target=en",
+        "datasets/wmt19/translation/split=train,source=en,target=zh",
+        "datasets/wmt19/translation_speech/split=train,source=zh,target=en",
+        "datasets/wmt19/translation_speech/split=train,source=en,target=zh",
+    )
 
     assert names == (
         "datasets/common_voice",
         "datasets/wmt19",
         "datasets/wmt19/qwen_tts",
         *qwen_views,
+        *materialized,
         *(f"audio_tokenizers/longcat/bpe/{config.name}" for config in CONFIGS),
     )
     assert len(names) == len(set(names))
     assert len(observer._ASSETS.select("datasets")) == 1 + 1 + 1 + len(
         qwen_tts.Tokenizer
-    )
+    ) + len(materialized)
     assert tuple(asset.name for asset in observer._ASSETS.select("audio_tokenizers")) == tuple(
         f"audio_tokenizers/longcat/bpe/{config.name}" for config in CONFIGS
     )
@@ -342,6 +349,67 @@ def test_resolve_level_does_not_open_asset(
     asset = _assets(report)[0]
     assert asset["status"] == "ready"
     assert asset["phase"] == "resolve"
+
+
+def test_resolve_uses_source_inferred_materialization_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def blocked(_split: str) -> object:
+        raise AssertionError("resolve level must not call the loader")
+
+    probe = observer.AssetProbe(
+        "tests.materialized",
+        lambda _split: {
+            "path": "/not-mounted-here",
+            "path_type": "missing",
+            "state": "generating",
+            "completed_samples": 12,
+            "expected_samples": 20,
+            "sealed": False,
+        },
+        blocked,
+        observer._inspect_dataset,
+        observer._sample_dataset,
+    )
+    monkeypatch.setattr(
+        observer,
+        "registered_assets",
+        lambda _selectors=None: (observer.RegisteredAsset(("materialized",), probe),),
+    )
+    monkeypatch.setattr(observer, "_environment", lambda: {"status": "ready"})
+
+    asset = _assets(observer.observe(level="resolve"))[0]
+
+    assert asset["status"] == "ready"
+    assert asset["state"] == "generating"
+    assert asset["completed_samples"] == 12
+    assert "error" not in asset
+
+
+def test_open_skips_empty_materialized_asset(monkeypatch: pytest.MonkeyPatch) -> None:
+    def blocked(_split: str) -> object:
+        raise AssertionError("empty materialization must not be opened")
+
+    probe = observer.AssetProbe(
+        "tests.materialized",
+        lambda _split: {"state": "empty", "completed_samples": 0, "sealed": False},
+        blocked,
+        observer._inspect_dataset,
+        observer._sample_dataset,
+    )
+    monkeypatch.setattr(
+        observer,
+        "registered_assets",
+        lambda _selectors=None: (observer.RegisteredAsset(("materialized",), probe),),
+    )
+    monkeypatch.setattr(observer, "_environment", lambda: {"status": "ready"})
+
+    asset = _assets(observer.observe(level="sample"))[0]
+
+    assert asset["status"] == "ready"
+    assert asset["state"] == "empty"
+    assert asset["empty"] is True
+    assert asset["sample"] is None
 
 
 def test_sample_level_skips_empty_dataset(monkeypatch: pytest.MonkeyPatch) -> None:

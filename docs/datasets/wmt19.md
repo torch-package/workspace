@@ -137,10 +137,12 @@ universe；质量规则只在 fixed read 时投影 selection，不会减少或�
 ```python
 from anydataset import Lang
 from zhuyin.datasets.wmt19 import translations
+from zhuyin.datasets.wmt19.translation import translation
 
 both = translations().load()
 english = translations().language(Lang.EN).load()
 growing_chinese = translations().language(Lang.ZH).open_live()
+atomic_english = translation(split="train", source="zh", target="en")
 ```
 
 `load()` 捕获当前 committed segment prefix，并默认应用 WMT19 lightweight `accept`
@@ -192,6 +194,7 @@ speaker 展开成额外的 dataset row：
 ```python
 from anydataset import Lang
 from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
+from zhuyin.datasets.wmt19.translation_speech import translation_speech
 
 resource = translations()
 zh_en = resource.language(Lang.EN).synthesize()
@@ -200,6 +203,7 @@ en_zh = resource.language(Lang.ZH).synthesize()
 zh_en_fixed = zh_en.load()
 zh_en_live = zh_en.open_live()
 en_zh_live = en_zh.open_live()
+atomic_zh_en = translation_speech(split="train", source="zh", target="en")
 
 # Training-facing fixed prefix over both directions.
 training_data = translation_speech_dataset(split="train").load()
@@ -207,7 +211,9 @@ training_data = translation_speech_dataset(split="train").load()
 
 Hydra/外部数据调用方使用 `zhuyin.datasets.wmt19:translation_speech_dataset`。该 factory 在
 每次 `load()` 时捕获两个方向当前已提交的 waveform prefix，并用方向 id 扩展 sample identity；
-它不在 workspace 生成 codec codes，训练侧从 waveform 在线编码。
+它不在 workspace 生成 codec codes，训练侧从 waveform 在线编码。它只是两个原子 speech
+branch 的训练便捷组合，不注册为额外资产；资产注册只覆盖带 `split/source/target` identity 的
+`translation()` 和 `translation_speech()`。
 
 `Lang.EN` 仍表示 `zh-en`，`Lang.ZH` 仍表示 `en-zh`。两个 speech branch 使用不同物理
 root、producer lock 和 committed watermark，可以分别放到不同设备生产。默认 speaker 是

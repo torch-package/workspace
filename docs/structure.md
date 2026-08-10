@@ -199,10 +199,16 @@ loader、selection 和 workflow 已删除；新动态链不会搜索、迁移或
 ```python
 from anydataset import Lang
 from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
+from zhuyin.datasets.wmt19.translation import translation
+from zhuyin.datasets.wmt19.translation_speech import translation_speech
 
 zh_en = translations().language(Lang.EN).synthesize()
 zh_en.produce(device="cuda:0")
 fixed_branch = zh_en.load()
+
+# Atomic read entrances used by source-owned asset registration.
+translation(split="train", source="zh", target="en").load()
+translation_speech(split="train", source="zh", target="en").load()
 
 # Training-facing fixed prefix over zh-en and en-zh.
 training_data = translation_speech_dataset().load()
@@ -264,9 +270,12 @@ tokenizer = audio_tokenizers.bpe("longcat")
 ### Asset Observer
 
 跨资源资产检查使用 `AssetRegistry` 维护逻辑资产树：一个节点可以同时注册自身 loader probe
-并挂接派生 view。观察入口只遍历树，不扫描函数名，也不进入 `zhuyin.env.context()` 修改当前
-环境。`datasets/wmt19/qwen_tts` 自身表示 waveform，tokenizer view 直接从公开 loader 的枚举展开为
-下一层；已经删除 loader 的历史 prepared stores 不进入资产清单：
+并挂接派生 view。独立物化资源在公开原子 read entrance 上使用 `zhuyin.assets.asset` 装饰器声明
+family 和完整参数 variant；observer 导入 read module 后自动取得注册实例。组合链和
+training convenience factory 不注册额外资产。观察入口不扫描函数名，也不进入
+`zhuyin.env.context()` 修改当前环境。`datasets/wmt19/qwen_tts` 自身表示 waveform，tokenizer
+view 直接从公开 loader 的枚举展开为下一层；已经删除 loader 的历史 prepared stores 不进入
+资产清单：
 
 ```bash
 python -m scripts.assets.observe
@@ -280,6 +289,9 @@ tokenizer metadata；`resolve` 只检查入口、路径解析及路径存在性�
 样本并只输出结构信息（字段、view、type、length，以及 tensor dtype、shape、device），不展开
 文本、音频或 tensor 内容。每个资产单独捕获并报告 `empty`、`missing`、`unsupported` 或
 `error`，所以一个入口失败不会阻断后续入口。
+原子 materialization 另外发布结构化 `parameters`、`completed_samples`、
+`expected_samples`、`sealed` 和数据状态：零提交且未 sealed 为 `empty`，存在 committed prefix
+且未 sealed 为 `generating`，sealed 为 `completed`。该状态不推断 producer 进程是否存活。
 `--strict` 会在完整 JSON 输出后，因任意资产未 ready 而返回非零状态。动态 MOSS/LongCat
 链的生命周期和性能检查使用 `scripts.wmt19_tts.dynamic_view`。
 

@@ -36,9 +36,11 @@ from anydataset.types import (
     TextView,
 )
 
-from zhuyin.env import datasets_home, dynamic_home
+from zhuyin.assets import asset
+from zhuyin.env import dynamic_home
 
 from ._qwen_translation_speech import DEFAULT_SAMPLE_RATE, QwenSpeechProviderFactory
+from ._qwen_tts_resource import qwen_tts_datasets_home
 from .translation import (
     DEFAULT_DATASET_ID as TRANSLATION_DATASET_ID,
 )
@@ -48,6 +50,7 @@ from .translation import (
 from .translation import (
     WMT19TranslationLanguage,
     WMT19Translations,
+    translation,
     translations,
 )
 
@@ -106,7 +109,9 @@ class WMT19TranslationSpeech:
         base = (
             Path(self.root).expanduser()
             if self.root is not None
-            else datasets_home() / _RESOURCE_DIR / _path_component(self.source.resource.split)
+            else qwen_tts_datasets_home()
+            / _RESOURCE_DIR
+            / _path_component(self.source.resource.split)
         )
         return base / "branches" / self.source.branch_id
 
@@ -343,6 +348,24 @@ def translation_speech_dataset(
         speaker_ids=tuple(speaker_ids),
         speaker_seed=speaker_seed,
     )
+
+
+@asset(
+    "datasets/wmt19/translation_speech",
+    variants=(
+        {"split": "train", "source": "zh", "target": "en"},
+        {"split": "train", "source": "en", "target": "zh"},
+    ),
+)
+def translation_speech(
+    *,
+    split: str,
+    source: Lang | str,
+    target: Lang | str,
+) -> WMT19TranslationSpeech:
+    """Select one independently materialized WMT19 translation-speech branch."""
+
+    return translation(split=split, source=source, target=target).synthesize()
 
 
 class _DirectionalDataset(MapStyleABC):
@@ -659,4 +682,5 @@ __all__ = [
     "WMT19TranslationSpeechCollection",
     "WMT19TranslationSpeech",
     "translation_speech_dataset",
+    "translation_speech",
 ]
