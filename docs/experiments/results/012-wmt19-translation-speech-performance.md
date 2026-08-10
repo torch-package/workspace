@@ -75,6 +75,64 @@ failed because the pinned FlashAttention2 runtime requires Ampere or newer.
 `144` remained heavily occupied. A later `145` snapshot exposed idle GPUs 6
 and 7, which allowed this uncontended comparison.
 
+## MOSS Capacity and Comparison Probe
+
+The unified translation-speech resource at Workspace `881a36b` was probed with
+MOSS-TTS v1.5 at its default `dtype="auto"`, SDPA attention, batch 1 and a
+three-second source-waveform reference for the target. The source role was
+generated without a reference. No dtype, sampling, generation-limit or
+reference semantic was reduced to make the backend fit.
+
+A clean Fudan `145` RTX 4090 D with 24,564 MiB loaded both the pinned MOSS model
+and audio tokenizer, then OOMed during the first source generation. It committed
+no waveform. This establishes that the default MOSS pair path does not fit a
+24 GiB production card even at batch 1; batching fallback cannot help because
+the failing batch is already a singleton.
+
+Generic Hugging Face sharding is not a usable escape hatch for this checkpoint.
+A two-device `device_map="balanced"` probe loaded the model and codec, then
+failed on the first forward pass because the custom model's 32 extension
+embeddings were split across devices while their sum requires one device:
+
+```text
+RuntimeError: Expected all tensors to be on the same device, but found at least
+two devices, cuda:0 and cuda:1!
+```
+
+That probe used isolated debug storage below
+`$DYNAMIC_HOME/debug/moss-tts-compare-20260810-145-gpu6/sharded-smoke-v3`.
+It is failure evidence only, not a throughput result. Supporting runtime setup
+also confirmed that the Transformers dynamic-module cache must contain the
+pinned checkpoint's `tts_robust_normalizer_single_script.py`; the copied file
+has SHA-256
+`b7c1fab4fd7bdc8c779df99f6af310fd8cd0746b759db684bf147e0c182b3183`.
+
+No uncontended 40 GiB card was available for a new production-quality MOSS
+throughput run. When `121` was briefly reachable, its four A100-PCIE-40GB cards
+already used 19,311, 19,076, 21,813 and 13,202 MiB. The only card with enough
+remaining memory for the observed MOSS footprint was GPU3, and it was at 100%
+utilization under unrelated jobs. Running there would only reproduce the
+contention problem in the older lifecycle probe.
+
+The current comparison boundary is therefore:
+
+| Backend/result | Hardware and condition | Batch | Pairs | Measured interval | Pair/s | Valid audio realtime | Peak process/total VRAM | Interpretation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Qwen fixed | clean RTX 4090 D | 16 | 64 | 497.53 s wall | 0.1286 | 2.97x | 22,435 MiB total | Valid production reference |
+| [MOSS historical lifecycle](004-wmt19-dynamic-view-performance.md) | contended A100 40GB | 1 | 4 | 101.27 s provider transform | 0.0395 | not recorded | 24,734 MiB process | Lower-bound lifecycle evidence only |
+| MOSS current singleton | clean RTX 4090 D | 1 | 0 | first source generation | n/a | n/a | exceeds 24,564 MiB | OOM; unsupported on 24 GiB defaults |
+| MOSS generic sharding | 2 x RTX 4090 D | 1 | 0 | first model forward | n/a | n/a | model loaded | Invalid placement; cross-device embedding error |
+
+Qwen's 0.1286 pair/s is 3.26 times the historical MOSS transform pair rate,
+even though the Qwen interval includes end-to-end materialization while the MOSS
+interval isolates transform work. This is still not a clean model ranking:
+the MOSS card was heavily contended, the hardware differs, Qwen used batch 16,
+and the old MOSS run did not retain audio-duration totals for normalization.
+The defensible conclusions are narrower: Qwen has a validated 24 GiB production
+configuration; MOSS requires a clean card larger than 24 GiB; and a clean
+8--16-pair A100/H100 batch-1 run is still required before quoting MOSS realtime
+or codec-equivalent throughput.
+
 ## Concurrent Direction Runs
 
 Both directions started together as independent processes. Each pair contains

@@ -1,5 +1,22 @@
 # Experiment TODO
 
+## P1: WMT19 MOSS translation-speech clean throughput
+
+- id: workspace-wmt19-moss-translation-speech-benchmark
+- priority: P1
+- rationale: MOSS now has the required source-reference translation path, but production selection needs uncontended normalized throughput after 24 GiB singleton OOM and generic sharding failure.
+- state: probe
+- entry: `WMT19TranslationLanguage.synthesize("moss").produce` via the isolated translation-speech benchmark harness
+- num_gpus: 1
+- gpu: 1xA100-40GB
+- min_vram_gb_per_gpu: 30
+- preferred_hosts: 121
+- estimated_hours: 0.5
+- monitor: benchmark JSON, provider log, and one-second `nvidia-smi dmon` telemetry
+- ready_gate: Workspace `881a36b`; pinned MOSS model and codec snapshots verified; Transformers dynamic-module normalizer restored; 24 GiB singleton OOM and invalid generic two-card placement recorded in result 012; require one clean 40 GiB card before launch
+- output_root: `$DYNAMIC_HOME/debug/wmt19-moss-translation-speech-performance`
+- task: Run 8--16 zh-en pairs at batch 1 and three-second target reference on one uncontended A100 40GB, then report cold wall time, pair/s, valid-audio realtime, codec-equivalent token/s, and peak process/device VRAM against the fixed Qwen batch-16 result.
+
 ## P1: WMT19 bidirectional Qwen translation
 
 - id: workspace-wmt19-bidirectional-translation
