@@ -2,6 +2,19 @@
 
 ## Outcome
 
+Encoding correction: the files produced during this benchmark were Ogg/FLAC,
+not Ogg/Opus. TorchAudio 2.9 delegated writes to TorchCodec, which ignored the
+requested `format="ogg"` and `encoding="OPUS"`; their payloads contain the
+`fLaC` marker instead of `OpusHead`. The generation throughput, GPU memory and
+audio-duration measurements below remain valid because they measure the same
+Qwen waveforms. File-size and codec-efficiency conclusions do not, and the live
+reader rows measure legacy Ogg/FLAC decode performance.
+
+The corrected v2 provider uses PyAV's explicit `libopus` encoder at 64 kbps,
+stores `.opus` payloads, and resamples Opus's 48 kHz decoded waveform back to
+Qwen's public 24 kHz contract. Its provider identity differs from v1 so a
+writer cannot append corrected Opus payloads to a legacy Ogg/FLAC store.
+
 On one otherwise idle Fudan `145` RTX 4090 D (24,564 MiB), the largest tested
 successful fixed Qwen-TTS pair batch was 16. It reached 23,915 MiB in the
 same-prefix control, leaving only 649 MiB. A requested batch of 32 OOMed and
@@ -93,9 +106,9 @@ Each 64-pair run contains 128 text/audio items. The zh-en prompt lengths were
 
 `codec-token equivalent` is `round(stored_audio_duration * 12)` per audio
 item. It measures valid 12 Hz output work from the actual waveform but is not
-an exact raw code count: the current provider stores Ogg/Opus waveforms and
-does not retain Qwen's generated codes. The exact equivalents were 17,738 for
-zh-en and 15,914 for en-zh.
+an exact raw code count: the provider does not retain Qwen's generated codes.
+The benchmark payloads were the legacy Ogg/FLAC files described above. The
+exact equivalents were 17,738 for zh-en and 15,914 for en-zh.
 
 Prompt length is a useful future planning signal. Across the 128 audio items
 per direction, prompt length versus codec-token equivalent had Pearson
@@ -106,8 +119,8 @@ requires the existing OOM fallback.
 
 ## Live Reader
 
-A separate CPU process opened and batch-read both committed branch fragments
-through the public `open_live()` waveform API:
+A separate CPU process opened and batch-read both committed legacy Ogg/FLAC
+branch fragments through the public `open_live()` waveform API:
 
 | Direction | Open seconds | Pairs read | Audio items | Decode seconds | Pair/s | Valid audio seconds/read second |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -142,6 +155,6 @@ per fragment, so this is a metadata/latency choice rather than a compute one.
 The isolated `py312-cu129-moss-tts` environment was not used because its Qwen
 configuration currently fails on a missing `pad_token_id`; the shared
 `py312-cu129/venv` path completed all real synthesis runs. The missing SoX
-warning did not affect TorchCodec Ogg/Opus writes or reads. MFU is not reported:
+warning did not affect the legacy TorchCodec Ogg/FLAC writes or reads. MFU is not reported:
 this is inference materialization and the provider does not expose a validated
 per-token FLOP count.

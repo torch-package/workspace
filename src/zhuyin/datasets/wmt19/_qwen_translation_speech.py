@@ -6,9 +6,9 @@ import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from io import BytesIO
 from os import PathLike
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any, ClassVar
 
 from anydataset.provider import QwenTTSProvider
@@ -19,9 +19,10 @@ DEFAULT_MODEL_REVISION = "0c0e3051f131929182e2c023b9537f8b1c68adfe"
 DEFAULT_SAMPLE_RATE = 24_000
 DEFAULT_DTYPE = "bfloat16"
 DEFAULT_ATTN_IMPLEMENTATION = "flash_attention_2"
-DEFAULT_OPUS_COMPRESSION_LEVEL = 0.8
+DEFAULT_OPUS_SAMPLE_RATE = 48_000
+DEFAULT_OPUS_BIT_RATE = 64_000
 
-_ADAPTER_ID = "workspace-wmt19-translation-qwen-tts-pair-v1"
+_ADAPTER_ID = "workspace-wmt19-translation-qwen-tts-pair-v2"
 
 
 def _provider_id() -> str:
@@ -29,7 +30,8 @@ def _provider_id() -> str:
         "adapter": _ADAPTER_ID,
         "audio": {
             "format": "ogg-opus",
-            "compression_level": DEFAULT_OPUS_COMPRESSION_LEVEL,
+            "sample_rate": DEFAULT_OPUS_SAMPLE_RATE,
+            "bit_rate": DEFAULT_OPUS_BIT_RATE,
         },
         "backend": {
             "model": DEFAULT_MODEL,
@@ -48,7 +50,7 @@ def _provider_id() -> str:
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    return f"qwen-translation-speech-v1:{hashlib.sha256(encoded).hexdigest()}"
+    return f"qwen-translation-speech-v2:{hashlib.sha256(encoded).hexdigest()}"
 
 
 DEFAULT_PROVIDER_ID = _provider_id()
@@ -185,41 +187,69 @@ def _encode_opus(item: AudioItem) -> AudioItem:
     ):
         raise ValueError("Qwen waveform sample rate must be a positive integer.")
 
-    torchaudio = _torchaudio()
-    with NamedTemporaryFile(suffix=".ogg") as output:
-        torchaudio.save(
-            output.name,
-            waveform.detach()
-            .to(device="cpu", dtype=torch.float32)
-            .clamp(-1.0, 1.0),
-            sample_rate,
-            channels_first=True,
-            format="ogg",
-            encoding="OPUS",
-            compression=DEFAULT_OPUS_COMPRESSION_LEVEL,
-        )
-        output.seek(0)
-        payload = output.read()
+    channels = int(waveform.shape[0])
+    if channels == 1:
+        layout = "mono"
+    elif channels == 2:
+        layout = "stereo"
+    else:
+        raise ValueError("Qwen Opus encoding supports one or two channels.")
+
+    audio = (
+        waveform.detach()
+        .to(device="cpu", dtype=torch.float32)
+        .clamp(-1.0, 1.0)
+        .contiguous()
+    )
+    av = _av()
+    frame = av.AudioFrame.from_ndarray(
+        audio.numpy(),
+        format="fltp",
+        layout=layout,
+    )
+    frame.sample_rate = sample_rate
+    resampler = av.AudioResampler(
+        format="fltp",
+        layout=layout,
+        rate=DEFAULT_OPUS_SAMPLE_RATE,
+    )
+    output = BytesIO()
+    with av.open(output, mode="w", format="ogg") as container:
+        stream = container.add_stream("libopus", rate=DEFAULT_OPUS_SAMPLE_RATE)
+        stream.layout = layout
+        stream.bit_rate = DEFAULT_OPUS_BIT_RATE
+        for resampled in resampler.resample(frame):
+            for packet in stream.encode(resampled):
+                container.mux(packet)
+        for resampled in resampler.resample(None):
+            for packet in stream.encode(resampled):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    payload = output.getvalue()
     return AudioItem(
-        views={AudioView.FILE: FileBytes(payload, ".ogg")},
+        views={AudioView.FILE: FileBytes(payload, ".opus")},
         meta=item.meta,
     )
 
 
-def _torchaudio() -> Any:
+def _av() -> Any:
     try:
-        import torchaudio
+        import av
     except ImportError as exc:
         raise ImportError(
-            "Qwen Opus encoding requires torchaudio with Ogg/Opus support."
+            "Qwen Opus encoding requires PyAV with the libopus encoder."
         ) from exc
-    return torchaudio
+    return av
 
 
 __all__ = [
     "DEFAULT_MODEL",
     "DEFAULT_MODEL_REVISION",
+    "DEFAULT_OPUS_BIT_RATE",
+    "DEFAULT_OPUS_SAMPLE_RATE",
     "DEFAULT_PROVIDER_ID",
+    "DEFAULT_SAMPLE_RATE",
     "QwenOpusProvider",
     "QwenSpeechProviderFactory",
 ]

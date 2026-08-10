@@ -37,7 +37,7 @@ from anydataset.types import (
 
 from zhuyin.env import datasets_home, dynamic_home
 
-from ._qwen_translation_speech import QwenSpeechProviderFactory
+from ._qwen_translation_speech import DEFAULT_SAMPLE_RATE, QwenSpeechProviderFactory
 from .translation import (
     DEFAULT_DATASET_ID as TRANSLATION_DATASET_ID,
 )
@@ -449,13 +449,36 @@ def _decode_sample(sample: Sample, roles: Sequence[Role]) -> Sample:
         payload = item.views.get(AudioView.FILE)
         if payload is None:
             raise ValueError(f"translation speech audio at {ref!r} has no file view.")
-        waveform, sample_rate = _torchaudio().load(
+        torchaudio = _torchaudio()
+        waveform, sample_rate = torchaudio.load(
             _audio_source(payload),
-            format="ogg",
             channels_first=True,
         )
+        sample_rate = int(sample_rate)
+        if sample_rate != DEFAULT_SAMPLE_RATE:
+            waveform = torchaudio.functional.resample(
+                waveform,
+                sample_rate,
+                DEFAULT_SAMPLE_RATE,
+            )
+            sample_rate = DEFAULT_SAMPLE_RATE
+        duration = item.meta.get(AudioMeta.DURATION)
+        if (
+            isinstance(duration, bool)
+            or not isinstance(duration, (int, float))
+            or duration < 0
+        ):
+            raise ValueError(
+                f"translation speech audio at {ref!r} has invalid duration metadata."
+            )
+        expected_samples = round(float(duration) * sample_rate)
+        if waveform.shape[-1] < expected_samples:
+            raise ValueError(
+                f"translation speech audio at {ref!r} is shorter than its duration metadata."
+            )
+        waveform = waveform[..., :expected_samples]
         result[ref] = AudioItem(
-            views={AudioView.WAVEFORM: (waveform, int(sample_rate))},
+            views={AudioView.WAVEFORM: (waveform, sample_rate)},
             meta=item.meta,
         )
     return result
@@ -476,7 +499,7 @@ def _torchaudio() -> Any:
         import torchaudio
     except ImportError as exc:
         raise ImportError(
-            "Reading Qwen translation speech requires torchaudio with Ogg support."
+            "Reading Qwen translation speech requires torchaudio with Opus support."
         ) from exc
     return torchaudio
 
