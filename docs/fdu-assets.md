@@ -14,6 +14,8 @@ Consumer defaults should point only at **Published** assets.
 | Qwen-TTS BiCodec tokenizer grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/bicodec/train_0_10000` | ready, `semantic/global`, manifest present | `qwen_tts.speaker_grid(tokenizer="bicodec")` |
 | Qwen-TTS LongCat tokenizer grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/longcat/train_0_10000` | ready, manifest present | `qwen_tts.speaker_grid(tokenizer="longcat")` |
 | WMT19 Qwen cycle-v1 translation speech | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train` | published growing prefixes for `zh-en` and `en-zh`; Fudan default | `translations(...).language(...).synthesize("qwen")` with `LOCATION=fudan` |
+| WMT19 Qwen cycle-v1 BiCodec `zh-en` | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/tokenizer/bicodec/branches/zh-en` | 3,521 committed aligned pairs | `synthesize("qwen").tokenize("bicodec").load()` |
+| WMT19 Qwen cycle-v1 GLM4 `zh-en` | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/tokenizer/glm4/branches/zh-en` | 3,521 committed aligned pairs | `synthesize("qwen").tokenize("glm4").load()` |
 
 ## Staging
 
@@ -35,8 +37,6 @@ Consumer defaults should point only at **Published** assets.
 | WMT19 MOSS waveform view | `$STATIC_HOME/datasets/wmt19/moss_tts/waveform/<split>` | source-owned speech view | produce with `WMT19(...).synthesize("moss").produce(...)` |
 | WMT19 LongCat token view | `$STATIC_HOME/datasets/wmt19/moss_tts/longcat/<split>` | aligned source-owned token view | produce after waveform with `.tokenize("longcat").produce(...)` |
 | Qwen-TTS GLM4 tokenizer grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/glm4/train_0_10000` | new tokenizer resource | produce with `jobs/wmt19/qwen_tts/speaker_grid/glm4.sh`, then verify the manifest |
-| WMT19 Qwen cycle-v1 BiCodec views | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/tokenizer/bicodec/branches/{zh-en,en-zh}` | required S2ST output-code view is absent | materialize readable committed prefixes with `translation_speech_tokenizer.sh` |
-| WMT19 Qwen cycle-v1 GLM4 views | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/tokenizer/glm4/branches/{zh-en,en-zh}` | required S2ST input-code view is absent | materialize readable committed prefixes with `translation_speech_tokenizer.sh` |
 
 ## Promotion Rules
 
