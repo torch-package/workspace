@@ -42,21 +42,29 @@ def test_paired_moss_provider_generates_two_waveforms_with_source_reference() ->
             self.reference_role: Role | None = Role.TARGET
             self.calls: list[tuple[str, Role | None, int | None]] = []
 
-        def __call__(self, views: dict[Any, Any]) -> AudioItem:
-            text = cast(str, views[TextView.TEXT])
-            reference = views.get(AudioView.WAVEFORM)
+        def __call__(self, _views: dict[Any, Any]) -> AudioItem:
+            raise AssertionError("paired synthesis must use the backend batch API")
+
+        def call_batch(self, batch: Any) -> list[AudioItem]:
+            role = Role.SOURCE if self.reference_role is None else Role.TARGET
+            item = cast(TextItem, batch.sample[role, Modality.TEXT])
+            texts = cast(list[str], item.views[TextView.TEXT])
+            text = texts[0]
             reference_samples = None
-            if reference is not None:
-                waveform, _sample_rate = reference
-                reference_samples = int(torch.as_tensor(waveform).shape[-1])
+            if self.reference_role is not None:
+                audio = cast(AudioItem, batch.sample[Role.SOURCE, Modality.AUDIO])
+                waveforms, _sample_rates = audio.views[AudioView.WAVEFORM]
+                reference_samples = int(waveforms.shape[-1])
             self.calls.append((text, self.reference_role, reference_samples))
             waveform = (
                 torch.arange(20).reshape(1, 20) if text == "source" else torch.full((1, 4), 9)
             )
-            return AudioItem(
-                views={AudioView.WAVEFORM: (waveform, 10)},
-                meta={AudioMeta.DURATION: waveform.shape[-1] / 10},
-            )
+            return [
+                AudioItem(
+                    views={AudioView.WAVEFORM: (waveform, 10)},
+                    meta={AudioMeta.DURATION: waveform.shape[-1] / 10},
+                )
+            ]
 
     underlying = FakeProvider()
     provider = PairedMossProvider(cast(Any, underlying), reference_seconds=0.5)
@@ -89,23 +97,36 @@ def test_paired_moss_batch_keeps_references_pair_local() -> None:
     class FakeProvider:
         def __init__(self) -> None:
             self.reference_role: Role | None = None
-            self.calls: list[tuple[str, int | None]] = []
+            self.calls: list[tuple[list[str], Role | None, list[int] | None]] = []
 
-        def __call__(self, views: dict[Any, Any]) -> AudioItem:
-            text = cast(str, views[TextView.TEXT])
-            if text.startswith("source-"):
-                marker = int(text.removeprefix("source-"))
-                self.calls.append((text, None))
-                waveform = torch.full((1, 4), marker)
+        def __call__(self, _views: dict[Any, Any]) -> AudioItem:
+            raise AssertionError("paired batch must use the backend batch API")
+
+        def call_batch(self, batch: Any) -> list[AudioItem]:
+            role = Role.SOURCE if self.reference_role is None else Role.TARGET
+            item = cast(TextItem, batch.sample[role, Modality.TEXT])
+            texts = cast(list[str], item.views[TextView.TEXT])
+            references: list[int] | None = None
+            if self.reference_role is None:
+                markers = [int(text.removeprefix("source-")) for text in texts]
             else:
-                waveform, _sample_rate = views[AudioView.WAVEFORM]
-                marker = int(torch.as_tensor(waveform)[0, 0].item())
-                self.calls.append((text, marker))
-                waveform = torch.full((1, 4), marker + 10)
-            return AudioItem(
-                views={AudioView.WAVEFORM: (waveform, 10)},
-                meta={AudioMeta.DURATION: 0.4},
-            )
+                audio = cast(AudioItem, batch.sample[Role.SOURCE, Modality.AUDIO])
+                waveforms, _sample_rates = audio.views[AudioView.WAVEFORM]
+                markers = [int(value) for value in waveforms[:, 0, 0].tolist()]
+                references = markers
+            self.calls.append((texts, self.reference_role, references))
+            return [
+                AudioItem(
+                    views={
+                        AudioView.WAVEFORM: (
+                            torch.full((1, 4), marker + (10 if references else 0)),
+                            10,
+                        )
+                    },
+                    meta={AudioMeta.DURATION: 0.4},
+                )
+                for marker in markers
+            ]
 
     underlying = FakeProvider()
     provider = PairedMossProvider(cast(Any, underlying))
@@ -118,11 +139,10 @@ def test_paired_moss_batch_keeps_references_pair_local() -> None:
     )
 
     assert underlying.calls == [
-        ("source-1", None),
-        ("target-1", 1),
-        ("source-2", None),
-        ("target-2", 2),
+        (["source-1", "source-2"], None, None),
+        (["target-1", "target-2"], Role.SOURCE, [1, 2]),
     ]
+    assert underlying.reference_role is None
     target_markers = [
         int(
             cast(AudioItem, output[Role.TARGET, Modality.AUDIO])
@@ -140,20 +160,28 @@ def test_paired_moss_provider_uses_translation_branch_roles() -> None:
             self.reference_role: Role | None = None
             self.calls: list[tuple[str, Role | None, int | None]] = []
 
-        def __call__(self, views: dict[Any, Any]) -> AudioItem:
-            text = cast(str, views[TextView.TEXT])
-            reference = views.get(AudioView.WAVEFORM)
+        def __call__(self, _views: dict[Any, Any]) -> AudioItem:
+            raise AssertionError("paired synthesis must use the backend batch API")
+
+        def call_batch(self, batch: Any) -> list[AudioItem]:
+            role = Role.TARGET if self.reference_role is None else Role.SOURCE
+            item = cast(TextItem, batch.sample[role, Modality.TEXT])
+            texts = cast(list[str], item.views[TextView.TEXT])
+            text = texts[0]
             marker = None
-            if reference is not None:
-                waveform, _sample_rate = reference
-                marker = int(torch.as_tensor(waveform)[0, 0].item())
+            if self.reference_role is not None:
+                audio = cast(AudioItem, batch.sample[self.reference_role, Modality.AUDIO])
+                waveforms, _sample_rates = audio.views[AudioView.WAVEFORM]
+                marker = int(waveforms[0, 0, 0].item())
             self.calls.append((text, self.reference_role, marker))
-            value = 7 if reference is None else 9
+            value = 7 if self.reference_role is None else 9
             waveform = torch.full((1, 4), value)
-            return AudioItem(
-                views={AudioView.WAVEFORM: (waveform, 10)},
-                meta={AudioMeta.DURATION: 0.4},
-            )
+            return [
+                AudioItem(
+                    views={AudioView.WAVEFORM: (waveform, 10)},
+                    meta={AudioMeta.DURATION: 0.4},
+                )
+            ]
 
     underlying = FakeProvider()
     provider = PairedMossProvider(
@@ -320,8 +348,10 @@ def test_moss_provider_factory_resolves_remote_artifacts_to_pinned_snapshots(
     monkeypatch.setattr(
         huggingface_hub,
         "snapshot_download",
-        lambda **kwargs: calls.append(kwargs)
-        or str(model_snapshot if kwargs["repo_id"] == DEFAULT_MODEL else codec_snapshot),
+        lambda **kwargs: (
+            calls.append(kwargs)
+            or str(model_snapshot if kwargs["repo_id"] == DEFAULT_MODEL else codec_snapshot)
+        ),
     )
     factory = MossProviderFactory(
         cache_dir=tmp_path / "cache",

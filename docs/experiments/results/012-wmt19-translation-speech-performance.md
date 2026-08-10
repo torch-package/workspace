@@ -41,6 +41,16 @@ pair/s, while the provider completed only 0.09-0.17 pair/s. Increasing loader
 or writer concurrency is therefore not a useful next optimization for this
 workload.
 
+The clean MOSS follow-up completed on `121 / GPU1`, an A100-PCIE-40GB. Keep
+MOSS at pair `batch_size=1` and use a 40 GiB card for the default
+source-reference route. Eight pairs produced 140.24 valid audio seconds with no
+OOM. Cold wall throughput was `0.3926x` realtime because model and codec setup
+took 241.99 of 357.24 seconds; provider-only throughput after setup was
+`1.2344x` realtime and 14.81 codec-token equivalents/s. Peak board memory was
+24,561 MiB, effectively the complete capacity of the 24,564 MiB card that
+previously OOMed. Treat 30 GiB as the minimum class with safety margin and
+40 GiB as the production recommendation.
+
 ## Cost-Aware Follow-Up
 
 The follow-up ran sequentially on Fudan `145 / GPU6`, an RTX 4090 D with
@@ -107,31 +117,78 @@ pinned checkpoint's `tts_robust_normalizer_single_script.py`; the copied file
 has SHA-256
 `b7c1fab4fd7bdc8c779df99f6af310fd8cd0746b759db684bf147e0c182b3183`.
 
-No uncontended 40 GiB card was available for a new production-quality MOSS
-throughput run. When `121` was briefly reachable, its four A100-PCIE-40GB cards
-already used 19,311, 19,076, 21,813 and 13,202 MiB. The only card with enough
-remaining memory for the observed MOSS footprint was GPU3, and it was at 100%
-utilization under unrelated jobs. Running there would only reproduce the
-contention problem in the older lifecycle probe.
+The clean follow-up used `121 / GPU1`, an otherwise idle A100-PCIE-40GB, with
+Workspace `333240e`, AnyDataset `2e604e2`, AnyTrain `41cdbe7`, Python 3.12,
+Torch `2.9.0+cu129`, Transformers 5.0.0, SDPA, default MOSS sampling, pair
+batch 1 and a three-second target reference. The first eight current zh-en
+translation pairs produced 16 finite mono 24 kHz waveforms, preserved all
+source/target text exactly and committed atomically without OOM.
 
-The current comparison boundary is therefore:
+Model and codec setup took 241.99 seconds, or 67.7% of the 357.24-second cold
+wall interval. The eight provider calls then took 113.61 seconds and generated
+140.24 valid audio seconds (1,682 codec-token equivalents). Cold throughput was
+0.02239 pair/s, `0.3926x` realtime and 4.71 codec-token equivalents/s. After
+setup, provider throughput was 0.07042 pair/s, `1.2344x` realtime and 14.81
+codec-token equivalents/s. Reader and writer service reached 34.94 and 26.41
+pair/s, so neither is a useful tuning target.
+
+Peak board memory was 24,561 MiB. Torch reported 24,431,477,760 allocated bytes
+and 25,199,378,432 reserved bytes at peak. During the post-load generation
+window, board memory averaged 24,447 MiB, GPU utilization averaged 46.0% and
+power averaged 114.6 W; utilization peaked at 75%. This directly explains the
+24 GiB singleton OOM: the clean A100 peak leaves only 3 MiB relative to the
+24,564 MiB RTX 4090 D capacity before device/runtime differences and allocator
+headroom. Use at least a 30 GiB class after safety margin, with A100 40GB as the
+current production recommendation.
+
+A follow-up provider-only sweep on the same `121 / GPU1` A100 used one loaded
+MOSS provider after changing the paired adapter to real source batch plus
+target-with-reference batch. The run reused the first eight current zh-en pairs,
+kept `reference_seconds=3.0`, and measured only the post-load provider interval.
+The artifacts are under
+`$DYNAMIC_HOME/debug/wmt19-moss-pair-batch-sweep-20260810-121-gpu1/run1`
+(`summary.json`, `sweep.log`, and `telemetry/gpu_bs{1,2,4}.csv`).
+
+| MOSS batch | Pairs | Provider interval | Pair/s | Valid audio realtime | Codec eq. token/s | Peak board VRAM |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 8 | 92.98 s | 0.0860 | 1.405x | 16.84 | 24,557 MiB |
+| 2 | 8 | 60.87 s | 0.1314 | 2.153x | 25.84 | 24,641 MiB |
+| 4 | 8 | 39.24 s | 0.2039 | 3.462x | 41.54 | 24,831 MiB |
+
+Use about 0.20 pair/s as the current verified single-A100 planning ceiling for
+the MOSS source-reference adapter. This is a measured capacity-planning cap, not
+a theoretical architecture limit: batch 8 and longer-prefix quality/OOM behavior
+still need separate validation before assuming higher throughput.
+
+The current production-path comparison is:
 
 | Backend/result | Hardware and condition | Batch | Pairs | Measured interval | Pair/s | Valid audio realtime | Peak process/total VRAM | Interpretation |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| Qwen fixed | clean RTX 4090 D | 16 | 64 | 497.53 s wall | 0.1286 | 2.97x | 22,435 MiB total | Valid production reference |
+| Qwen fixed warm | clean RTX 4090 D | 16 | 64 | 391.86 s wall | 0.1633 | 3.665x | 21,473 MiB total | Valid 24 GiB production reference |
+| Qwen fixed provider | same run | 16 | 64 | 366.89 s provider | 0.1744 | 3.915x | same | Steady provider boundary |
+| MOSS clean cold | clean A100 40GB | 1 | 8 | 357.24 s wall | 0.02239 | 0.3926x | 24,561 MiB total | Valid cold production-path result |
+| MOSS clean provider | same run | 1 | 8 | 113.61 s provider | 0.07042 | 1.234x | same | Steady provider boundary after 241.99 s setup |
+| MOSS true batch provider | clean A100 40GB | 4 | 8 | 39.24 s provider | 0.2039 | 3.462x | 24,831 MiB total | Current verified planning ceiling |
 | [MOSS historical lifecycle](004-wmt19-dynamic-view-performance.md) | contended A100 40GB | 1 | 4 | 101.27 s provider transform | 0.0395 | not recorded | 24,734 MiB process | Lower-bound lifecycle evidence only |
 | MOSS current singleton | clean RTX 4090 D | 1 | 0 | first source generation | n/a | n/a | exceeds 24,564 MiB | OOM; unsupported on 24 GiB defaults |
 | MOSS generic sharding | 2 x RTX 4090 D | 1 | 0 | first model forward | n/a | n/a | model loaded | Invalid placement; cross-device embedding error |
 
-Qwen's 0.1286 pair/s is 3.26 times the historical MOSS transform pair rate,
-even though the Qwen interval includes end-to-end materialization while the MOSS
-interval isolates transform work. This is still not a clean model ranking:
-the MOSS card was heavily contended, the hardware differs, Qwen used batch 16,
-and the old MOSS run did not retain audio-duration totals for normalization.
-The defensible conclusions are narrower: Qwen has a validated 24 GiB production
-configuration; MOSS requires a clean card larger than 24 GiB; and a clean
-8--16-pair A100/H100 batch-1 run is still required before quoting MOSS realtime
-or codec-equivalent throughput.
+Against the warm Qwen reference, the original MOSS cold pair rate was 7.29 times
+lower and audio-normalized wall throughput was 9.34 times lower. The large cold
+gap is mostly MOSS setup: its 241.99-second load was 15.81 times Qwen's
+15.31-second load. True MOSS batching removes the earlier serial adapter
+bottleneck, but does not make MOSS a 24 GiB route. At batch 4, MOSS pair/s is
+17% above the warm Qwen provider boundary on this short sample, while
+audio-normalized provider throughput is still 11.6% lower (41.54 vs 46.99 codec
+equivalent token/s) and requires a 40 GiB card.
+
+This remains a production-path comparison rather than a pure architecture
+ranking: hardware differs, Qwen uses native batch 16, and MOSS must generate
+source speech before referenced target speech. The actionable conclusion is
+stable. Qwen is the only validated 24 GiB route. MOSS is a 40 GiB-only route
+under current defaults, and production capacity planning should use batch 4 at
+about 0.20 pair/s unless batch 8 plus longer-prefix OOM and quality checks are
+completed.
 
 ## Concurrent Direction Runs
 
@@ -407,3 +464,16 @@ configuration currently fails on a missing `pad_token_id`; the shared
 warning did not affect either the legacy TorchCodec Ogg/FLAC paths or the
 corrected PyAV Opus run. MFU is not reported: this is inference materialization
 and the provider does not expose a validated per-token FLOP count.
+
+The clean MOSS follow-up used Fudan `121 / GPU1`, Workspace `333240e`,
+AnyDataset `2e604e2`, AnyTrain `41cdbe7`, and the shared
+`py312-cu129-moss-tts` environment. Artifacts are under
+`$DYNAMIC_HOME/debug/wmt19-moss-translation-speech-performance-20260810-121-gpu1-clean-a`:
+
+- aggregate metrics and validation: `run8/summary.json`;
+- workflow and structured materializer reports:
+  `run8/reports/workflow.json` and
+  `run8/anydataset-run/reports/materializer-run-summary-*.json`;
+- one-second telemetry: `run8/telemetry/gpu_moss_gpu1.csv`;
+- launch, generation and validation logs: `launcher.log`, `run8.log` and
+  `analyze8.log`.

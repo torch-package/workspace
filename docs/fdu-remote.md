@@ -179,6 +179,42 @@ host-local Python，也不要原地修改已验证的核心 runtime 组合。
 conda activate /mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda
 ```
 
+## WMT19 MOSS Translation-Speech Performance
+
+WMT19 translation-speech 的 MOSS source-reference 路径使用隔离的
+`py312-cu129-moss-tts` 环境。2026-08-10 在 `121 / GPU1` 的干净
+A100-PCIE-40GB 上，当前生产起点是：
+
+~~~text
+batch_size=4
+num_workers=0
+write_workers=1
+reference_seconds=3.0
+dtype=auto
+attn_implementation=sdpa
+~~~
+
+冷启动 batch-1 基线中，8 个 zh-en pair 生成 140.24 秒有效音频，无 OOM。总耗时 357.24
+秒，其中模型和 codec 加载 241.99 秒；加载后的 provider 吞吐是 0.07042 pair/s、
+1.234x realtime 和 14.81 个 12 Hz codec-equivalent token/s。峰值板卡显存 24,561
+MiB，几乎等于 RTX 4090 D 的 24,564 MiB 总容量，与 24 GiB 卡上的 batch-1 OOM 一致。
+按 10%-20% buffer，MOSS 至少需要 30 GiB 档位，正式运行优先使用 40 GiB A100；不要把
+24 GiB 卡作为可用配置。
+
+pair-aware batch adapter 打开后，同一张 40GB A100、单个已加载 provider 的后续 sweep 为：
+batch-1 0.0860 pair/s、batch-2 0.1314 pair/s、batch-4 0.2039 pair/s；batch-4 峰值板卡
+显存 24,831 MiB，realtime 3.462x，12 Hz codec-equivalent token/s 为 41.54。当前单卡容量
+规划按约 0.20 pair/s 作为已验证上限；这不是理论极限，除非补 batch-8 和更长 prefix 的
+OOM/质量验证，否则不要假设更高吞吐。batch_size=1 只作为 smoke 或最保守 fallback。
+
+短任务主要被 242 秒加载时间支配，正式物化应保持 provider 长驻并连续处理较长 prefix。
+reader/writer 分别达到 34.94/26.41 pair/s，不是瓶颈。当前有效性能杠杆已经是 provider
+batch size，而不是增加 `num_workers` 或 `write_workers`。Transformers 通用
+`device_map="balanced"` 会拆散 extension embeddings，不能作为多卡 fallback。
+
+完整对照、失败边界和证据见
+[`012-wmt19-translation-speech-performance.md`](experiments/results/012-wmt19-translation-speech-performance.md)。
+
 ## Qwen-TTS WMT19 Speaker-Grid Job
 
 生产入口：
