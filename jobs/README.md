@@ -34,6 +34,10 @@ Fudan does not have one implicit default family. Conda jobs must set the full
 `WORKSPACE_CONDA_ENV` prefix. Composed venv jobs set
 `WORKSPACE_SKIP_CONDA_ACTIVATE=1` and an executable shared `WORKSPACE_PYTHON`;
 `jobs/env.sh` derives `WORKSPACE_ENV_HOME` from either runtime path.
+An explicit `LOCATION=fudan` always selects this shared-runtime contract.
+When `LOCATION` is unset, only a `/mnt` dynamic home or the concrete shared
+environment marker selects it; a local fallback to the Fudan logical profile
+continues to use the local `py312` runtime.
 
 Root `jobs/env.sh` is the only shared workspace environment entry. It activates
 the selected conda environment, resolves `LOCATION` through `jobs/location.sh`

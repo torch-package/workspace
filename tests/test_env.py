@@ -27,6 +27,7 @@ def _jobs_environment(**overrides: str) -> dict[str, str]:
         "DYNAMIC_HOME",
         "WORKSPACE_CONDA_ENV",
         "WORKSPACE_ENV_HOME",
+        "WORKSPACE_LOCATION_EXPLICIT",
         "WORKSPACE_PYTHON",
         "WORKSPACE_SKIP_CONDA_ACTIVATE",
         "CONDA_DEFAULT_ENV",
@@ -36,11 +37,15 @@ def _jobs_environment(**overrides: str) -> dict[str, str]:
     return environment
 
 
-def _run_jobs_env(environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _run_jobs_env(
+    environment: dict[str, str],
+    *,
+    sources: int = 1,
+) -> subprocess.CompletedProcess[str]:
     root = Path(__file__).parents[1]
-    command = (
-        'source "$1"; '
-        'printf "%s\\n" "$WORKSPACE_CONDA_ENV" "$WORKSPACE_ENV_HOME" "$WORKSPACE_PYTHON"'
+    command = "".join('source "$1"; ' for _ in range(sources)) + (
+        'printf "%s\\n" "$WORKSPACE_CONDA_ENV" "$WORKSPACE_ENV_HOME" '
+        '"$WORKSPACE_PYTHON"'
     )
     return subprocess.run(
         ["bash", "-c", command, "workspace-env-test", str(root / "jobs" / "env.sh")],
@@ -461,11 +466,71 @@ def test_jobs_env_keeps_local_py312_default() -> None:
     ]
 
 
+def test_jobs_env_keeps_local_runtime_for_implicit_fudan_fallback() -> None:
+    root = Path(__file__).parents[1]
+    result = _run_jobs_env(
+        _jobs_environment(
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
+            WORKSPACE_PYTHON=sys.executable,
+        )
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Fudan WORKSPACE_ROOT should be a shared /mnt checkout" not in result.stderr
+    assert result.stdout.splitlines() == [
+        "py312",
+        "/private/tmp/workspace-dynamic/envs/py312",
+        sys.executable,
+    ]
+
+
+def test_jobs_env_preserves_implicit_location_across_repeated_source() -> None:
+    root = Path(__file__).parents[1]
+    result = _run_jobs_env(
+        _jobs_environment(
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
+            WORKSPACE_PYTHON=sys.executable,
+        ),
+        sources=2,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Fudan WORKSPACE_ROOT should be a shared /mnt checkout" not in result.stderr
+    assert result.stdout.splitlines() == [
+        "py312",
+        "/private/tmp/workspace-dynamic/envs/py312",
+        sys.executable,
+    ]
+
+
 def test_jobs_env_requires_explicit_shared_fudan_runtime() -> None:
     root = Path(__file__).parents[1]
     result = _run_jobs_env(
         _jobs_environment(
             LOCATION="fudan",
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+        )
+    )
+
+    assert result.returncode == 2
+    assert "Fudan jobs require WORKSPACE_CONDA_ENV=/mnt/.../envs/<family>/conda" in result.stderr
+
+
+def test_jobs_env_requires_shared_runtime_for_implicit_mnt_home() -> None:
+    root = Path(__file__).parents[1]
+    result = _run_jobs_env(
+        _jobs_environment(
             STATIC_HOME="/mnt/shared/static",
             DYNAMIC_HOME="/mnt/shared/dynamic",
             WORKSPACE_ROOT=str(root),

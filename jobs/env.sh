@@ -2,6 +2,14 @@
 set -euo pipefail
 
 WORKSPACE_JOBS_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -z "${WORKSPACE_LOCATION_EXPLICIT+x}" ]]; then
+  if [[ -n "${LOCATION+x}" ]]; then
+    WORKSPACE_LOCATION_EXPLICIT=1
+  else
+    WORKSPACE_LOCATION_EXPLICIT=0
+  fi
+fi
+export WORKSPACE_LOCATION_EXPLICIT
 if [[ -n "${WORKSPACE_ROOT+x}" ]]; then
   WORKSPACE_ROOT_EXPLICIT=1
 else
@@ -16,15 +24,9 @@ export WORKSPACE_ROOT="${WORKSPACE_ROOT:-$(cd -- "$WORKSPACE_JOBS_DIR/.." && pwd
 export REPOS_ROOT="${REPOS_ROOT:-$(cd -- "$WORKSPACE_ROOT/.." && pwd)}"
 
 workspace_uses_shared_fudan_runtime() {
-  if [[ "${LOCATION:-}" == "fudan" ]]; then
-    if [[ -n "${DYNAMIC_HOME:-}" ]]; then
-      [[ "$DYNAMIC_HOME" == /mnt/* ]]
-      return
-    fi
-    return 0
-  fi
-  if [[ -n "${LOCATION:-}" ]]; then
-    return 1
+  if [[ "$WORKSPACE_LOCATION_EXPLICIT" == 1 ]]; then
+    [[ "$LOCATION" == "fudan" ]]
+    return
   fi
   if [[ "${DYNAMIC_HOME:-}" == /mnt/* ]]; then
     return 0
@@ -144,7 +146,7 @@ for name, value in values.items():
 PY
 )"
 
-if [[ "$LOCATION" == "fudan" ]]; then
+if [[ "$WORKSPACE_SHARED_FUDAN_RUNTIME" == 1 ]]; then
   FUDAN_WORKSPACE_ROOT="${FUDAN_WORKSPACE_ROOT:-${DYNAMIC_HOME}/repos/workspace}"
   if [[ "$WORKSPACE_ROOT" != /mnt/* ]]; then
     if [[ "$WORKSPACE_ROOT_EXPLICIT" == 0 && -d "$FUDAN_WORKSPACE_ROOT/jobs" ]]; then
