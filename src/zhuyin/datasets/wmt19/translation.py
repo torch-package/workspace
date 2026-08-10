@@ -198,8 +198,10 @@ class WMT19TranslationLanguage:
         speaker_ids: Sequence[str] | None = None,
         speaker_seed: int | None = None,
         reference_seconds: float | None = None,
+        reference_audio: str | PathLike[str] | None = None,
+        reference_text: str | None = None,
     ) -> WMT19TranslationSpeech:
-        """Derive paired Qwen or source-referenced MOSS waveforms."""
+        """Derive paired Qwen, MOSS, or explicit-reference Spark waveforms."""
 
         from .translation_speech import WMT19TranslationSpeech
 
@@ -211,6 +213,8 @@ class WMT19TranslationLanguage:
             speaker_ids=(None if speaker_ids is None else tuple(speaker_ids)),
             speaker_seed=speaker_seed,
             reference_seconds=reference_seconds,
+            reference_audio=reference_audio,
+            reference_text=reference_text,
         )
 
     def _branch(self) -> TranslationBranch:
