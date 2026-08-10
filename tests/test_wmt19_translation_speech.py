@@ -4,11 +4,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import pytest
 import torch
 from anydataset import Lang
-from anydataset.dataset import MapStyleABC
+from anydataset.dataset import CostBatching, MapStyleABC
 from anydataset.dataset.speaker import speaker_for_index
 from anydataset.provider import TranslationProviderFactory
+from anydataset.store import ModalityMaterializer, SampleMaterializer
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -23,9 +25,13 @@ from anydataset.types import (
 
 from zhuyin.datasets.wmt19 import translation as translation_module
 from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
+from zhuyin.datasets.wmt19._moss import MossProviderFactory
+from zhuyin.datasets.wmt19._qwen_translation_speech import QwenSpeechPromptCost
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_SPEAKER_SEED,
     WMT19TranslationSpeech,
+    _speech_audio_seconds,
+    _speech_codec_token_equivalent,
 )
 
 
@@ -91,6 +97,33 @@ class _SpeechProvider:
         )
 
 
+@dataclass
+class _MossSpeechProvider:
+    source_role: Role
+    target_role: Role
+    calls: list[tuple[str, str, int]]
+
+    output = AudioView.WAVEFORM
+
+    def __call__(self, sample: Sample) -> Sample:
+        source = sample[self.source_role, Modality.TEXT]
+        target = sample[self.target_role, Modality.TEXT]
+        assert isinstance(source, TextItem)
+        assert isinstance(target, TextItem)
+        assert TextView.SPEAKERS not in source.views
+        assert TextView.SPEAKERS not in target.views
+        source_text = source.views[TextView.TEXT]
+        target_text = target.views[TextView.TEXT]
+        assert isinstance(source_text, str)
+        assert isinstance(target_text, str)
+        source_marker = len(source_text)
+        self.calls.append((source_text, target_text, source_marker))
+        return {
+            (self.source_role, Modality.AUDIO): _audio(source_marker),
+            (self.target_role, Modality.AUDIO): _audio(source_marker + len(target_text)),
+        }
+
+
 class _LoadedDirection(MapStyleABC):
     def __init__(self, branch_id: str) -> None:
         self.branch_id = branch_id
@@ -111,6 +144,16 @@ class _LoadedDirection(MapStyleABC):
 
     def close(self) -> None:
         self.closed = True
+
+
+class _PromptTokenizer:
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    def __call__(self, text: str, *, add_special_tokens: bool) -> dict[str, list[int]]:
+        assert add_special_tokens
+        self.prompts.append(text)
+        return {"input_ids": list(range(len(text)))}
 
 
 def test_translation_speech_grows_by_committed_branch_segments(
@@ -223,6 +266,134 @@ def test_translation_directions_have_independent_speech_roots(
     assert english.output_dir != chinese.output_dir
 
 
+def test_translation_speech_switches_qwen_and_moss_backends(tmp_path) -> None:
+    resource = translations(
+        root=tmp_path / "translation",
+        staging_dir=tmp_path / "translation-staging",
+        split="train[:2]",
+        filter=None,
+    )
+    qwen = resource.language(Lang.EN).synthesize(
+        "qwen",
+        root=tmp_path / "speech",
+        staging_dir=tmp_path / "speech-staging",
+    )
+    moss = resource.language(Lang.EN).synthesize(
+        "moss",
+        root=tmp_path / "speech",
+        staging_dir=tmp_path / "speech-staging",
+        reference_seconds=3.0,
+    )
+
+    assert qwen.output_dir == tmp_path / "speech/branches/zh-en"
+    assert moss.output_dir == tmp_path / "speech/moss/branches/zh-en"
+    assert qwen.output_dir != moss.output_dir
+    assert isinstance(qwen._materializer(qwen._provider()), ModalityMaterializer)
+    moss_provider = moss._provider()
+    assert isinstance(moss_provider, MossProviderFactory)
+    assert moss_provider.reference_seconds == 3.0
+    assert moss_provider.source_role is Role.SOURCE
+    assert moss_provider.target_role is Role.TARGET
+    materializer = moss._materializer(moss_provider)
+    assert isinstance(materializer, SampleMaterializer)
+    assert materializer.schema is not None
+    for role in (Role.SOURCE, Role.TARGET):
+        requirement = materializer.schema[role, Modality.AUDIO]
+        assert requirement.meta == frozenset({AudioMeta.DURATION})
+
+
+def test_moss_translation_speech_uses_reverse_branch_roles(tmp_path) -> None:
+    speech = (
+        translations(
+            root=tmp_path / "translation",
+            staging_dir=tmp_path / "translation-staging",
+            split="train[:2]",
+            filter=None,
+        )
+        .language(Lang.ZH)
+        .synthesize("moss", root=tmp_path / "speech")
+    )
+
+    provider = speech._provider()
+
+    assert isinstance(provider, MossProviderFactory)
+    assert provider.source_role is Role.TARGET
+    assert provider.target_role is Role.SOURCE
+    assert speech._input_id().startswith("wmt19-translation-moss-speech-v1:")
+
+
+def test_moss_translation_speech_materializes_reverse_pair_atomically(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
+    monkeypatch.setattr(translation_module.wmt19, "raw", lambda **_options: _Pairs())
+    calls: list[tuple[str, str, int]] = []
+    monkeypatch.setattr(
+        MossProviderFactory,
+        "__call__",
+        lambda factory, _device: _MossSpeechProvider(
+            factory.source_role,
+            factory.target_role,
+            calls,
+        ),
+    )
+    resource = translations(
+        root=tmp_path / "translation",
+        staging_dir=tmp_path / "translation-staging",
+        split="train[:2]",
+        filter=None,
+    )
+    translation_source = resource.bind(
+        TranslationProviderFactory(_TranslationBackendFactory()),
+        batch_size=1,
+        fragment_samples=1,
+    )
+    translation_source.branch("en-zh").produce(device="cpu", max_new_samples=1)
+    speech = resource.language(Lang.ZH).synthesize(
+        "moss",
+        root=tmp_path / "speech",
+        staging_dir=tmp_path / "speech-staging",
+    )
+
+    status = speech.produce(
+        device="cpu",
+        max_new_samples=1,
+        fragment_samples=1,
+        write_workers=0,
+    )
+
+    assert status.completed_samples == 1
+    assert calls == [("en-0", "zh:en-0", len("en-0"))]
+    dataset = speech.load()
+    try:
+        sample = dataset[0]
+        source_audio = sample[Role.TARGET, Modality.AUDIO]
+        target_audio = sample[Role.SOURCE, Modality.AUDIO]
+        assert isinstance(source_audio, AudioItem)
+        assert isinstance(target_audio, AudioItem)
+        assert AudioMeta.SPEAKER_ID not in source_audio.meta
+        assert AudioMeta.SPEAKER_ID not in target_audio.meta
+    finally:
+        dataset.close()
+
+
+def test_translation_speech_rejects_backend_specific_option_mixing(tmp_path) -> None:
+    resource = translations(
+        root=tmp_path / "translation",
+        staging_dir=tmp_path / "translation-staging",
+        split="train[:2]",
+        filter=None,
+    ).language(Lang.EN)
+
+    with pytest.raises(ValueError, match="available providers: qwen, moss"):
+        resource.synthesize("other")
+    with pytest.raises(ValueError, match="does not accept speaker options"):
+        resource.synthesize("moss", speaker_ids=("vivian",))
+    with pytest.raises(ValueError, match="does not accept reference_seconds"):
+        resource.synthesize("qwen", reference_seconds=1.0)
+
+
 def test_translation_speech_seed_changes_input_identity(tmp_path) -> None:
     resource = translations(
         root=tmp_path / "translation",
@@ -237,6 +408,103 @@ def test_translation_speech_seed_changes_input_identity(tmp_path) -> None:
 
     assert first._input_id() == repeated._input_id()
     assert first._input_id() != changed._input_id()
+
+
+def test_qwen_speech_prompt_cost_uses_larger_role_prompt() -> None:
+    cost = QwenSpeechPromptCost()
+    tokenizer = _PromptTokenizer()
+    cost._tokenizer = tokenizer
+
+    value = cost(
+        {
+            (Role.SOURCE, Modality.TEXT): _text("short", Lang.ZH),
+            (Role.TARGET, Modality.TEXT): _text("a longer target", Lang.EN),
+        }
+    )
+
+    assert value == max(len(prompt) for prompt in tokenizer.prompts)
+    assert tokenizer.prompts == [
+        "<|im_start|>assistant\nshort<|im_end|>\n<|im_start|>assistant\n",
+        "<|im_start|>assistant\na longer target<|im_end|>\n<|im_start|>assistant\n",
+    ]
+
+
+def test_translation_speech_work_metrics_sum_role_audio() -> None:
+    sample = {
+        (Role.SOURCE, Modality.AUDIO): AudioItem(
+            views={AudioView.WAVEFORM: (torch.zeros(1, 30_000), 24_000)},
+            meta={AudioMeta.DURATION: 1.25},
+        ),
+        (Role.TARGET, Modality.AUDIO): AudioItem(
+            views={AudioView.WAVEFORM: (torch.zeros(1, 48_000), 24_000)},
+            meta={AudioMeta.DURATION: 2.0},
+        ),
+    }
+
+    assert _speech_audio_seconds(sample) == 3.25
+    assert _speech_codec_token_equivalent(sample) == 39
+
+
+def test_translation_speech_produce_forwards_cost_options(tmp_path, monkeypatch) -> None:
+    captured: dict[str, Any] = {}
+    expected = object()
+
+    class _Materializer:
+        def produce(self, **kwargs: Any) -> object:
+            captured["produce"] = kwargs
+            return expected
+
+    def materializer(
+        _self: WMT19TranslationSpeech,
+        _provider: _SpeechProviderFactory,
+        **options: Any,
+    ) -> _Materializer:
+        captured["options"] = options
+        return _Materializer()
+
+    monkeypatch.setattr(WMT19TranslationSpeech, "_materializer", materializer)
+    speech = (
+        translations(
+            root=tmp_path / "translation",
+            staging_dir=tmp_path / "translation-staging",
+            split="train[:2]",
+            filter=None,
+        )
+        .language(Lang.EN)
+        .synthesize(root=tmp_path / "speech")
+        .bind(_SpeechProviderFactory())
+    )
+    costs = (13, 21)
+    cost_batching = CostBatching(
+        cost_aggregation="padded_max",
+        planning_window=64,
+        max_padding_ratio=0.1,
+        oldest_policy="include",
+    )
+
+    result = speech.produce(
+        device="cpu",
+        max_new_samples=2,
+        batch_size=32,
+        fragment_samples=2,
+        costs=costs,
+        max_batch_memory=512,
+        cost_batching=cost_batching,
+    )
+
+    assert result is expected
+    assert captured["options"] == {
+        "batch_size": 32,
+        "fragment_samples": 2,
+        "num_workers": 0,
+        "prefetch_factor": None,
+        "write_workers": 1,
+        "write_prefetch": None,
+        "costs": costs,
+        "cost_name": "qwen_pair_max_prompt_tokens",
+        "max_batch_memory": 512,
+        "cost_batching": cost_batching,
+    }
 
 
 def test_translation_speech_dataset_combines_fixed_directions(
@@ -282,4 +550,12 @@ def _text(value: str, language: Lang) -> TextItem:
     return TextItem(
         views={TextView.TEXT: value},
         meta={TextMeta.LANG: language},
+    )
+
+
+def _audio(marker: int) -> AudioItem:
+    waveform = torch.full((1, 4), marker, dtype=torch.float32)
+    return AudioItem(
+        views={AudioView.WAVEFORM: (waveform, 4)},
+        meta={AudioMeta.DURATION: 1.0},
     )

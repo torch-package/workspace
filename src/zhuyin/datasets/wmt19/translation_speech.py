@@ -1,26 +1,34 @@
-"""Derive independently growing Qwen speech branches from WMT19 translations."""
+"""Derive independently growing Qwen or MOSS speech from WMT19 translations.
+
+Qwen materializes both translation roles independently from deterministic
+speaker assignments. MOSS materializes each complete pair atomically: it first
+generates the branch source without a reference, then uses that generated
+waveform as the reference for the branch target. The public resource is shared,
+while each backend keeps its own provider, schema and physical store identity.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from io import BytesIO
 from os import PathLike
 from pathlib import Path
 from types import TracebackType
-from typing import Any, ClassVar, Protocol, cast
+from typing import Any, Protocol, cast
 
 from anydataset import Lang
 from anydataset.dataset import (
+    CostBatching,
     DatasetUniverse,
     IndexIdentity,
     MapStyleABC,
     SampleIdentity,
 )
 from anydataset.dataset.speaker import SpeakerAssignment, SpeakerIdDataset
-from anydataset.store import MaterializationStatus, ModalityMaterializer
+from anydataset.store import MaterializationStatus, ModalityMaterializer, SampleMaterializer
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -37,8 +45,11 @@ from anydataset.types import (
 )
 
 from zhuyin.assets import asset
-from zhuyin.env import dynamic_home
+from zhuyin.env import datasets_home, dynamic_home
 
+from ._moss import MossProviderFactory
+from ._moss import text_schema as moss_text_schema
+from ._moss import waveform_schema as moss_waveform_schema
 from ._qwen_translation_speech import DEFAULT_SAMPLE_RATE, QwenSpeechProviderFactory
 from ._qwen_tts_resource import qwen_tts_datasets_home
 from .translation import (
@@ -59,27 +70,37 @@ DEFAULT_SPEAKER_SEED = 0
 DEFAULT_BATCH_SIZE = 32
 DEFAULT_FRAGMENT_SAMPLES = 64
 DEFAULT_WRITE_WORKERS = 1
+DEFAULT_PROVIDER = "qwen"
+_QWEN_PROVIDER = "qwen"
+_MOSS_PROVIDER = "moss"
 _RESOURCE_DIR = Path("wmt19") / "qwen_tts" / "machine_translation" / "qwen3-0.6b-random-speaker-v1"
+_MOSS_RESOURCE_DIR = (
+    Path("wmt19") / "moss_tts" / "machine_translation" / "qwen3-0.6b-source-reference-v1"
+)
 _INPUT_SCHEMA = "workspace-wmt19-translation-speech-input-v2"
+_MOSS_INPUT_SCHEMA = "workspace-wmt19-translation-moss-speech-input-v1"
 _DATASET_ID = "wmt19-qwen-translation-speech-v2"
+_MOSS_DATASET_ID = "wmt19-moss-translation-speech-v1"
+_PROMPT_COST_NAME = "qwen_pair_max_prompt_tokens"
+
+CostSource = Sequence[int] | Callable[[Any], int]
 
 
 class SpeechProviderFactory(Protocol):
-    output: ClassVar[AudioView]
-    provider_id: ClassVar[str]
-
-    def __call__(self, device: str) -> Any: ...
+    def __call__(self, device: str, /) -> Any: ...
 
 
 @dataclass(frozen=True)
 class WMT19TranslationSpeech:
-    """One Qwen speech store aligned with one generated translation branch."""
+    """One backend-specific speech store aligned with one translation branch."""
 
     source: WMT19TranslationLanguage
     root: str | PathLike[str] | None = None
     staging_dir: str | PathLike[str] | None = None
-    speaker_ids: tuple[str, ...] = DEFAULT_SPEAKERS
-    speaker_seed: int = DEFAULT_SPEAKER_SEED
+    speaker_ids: tuple[str, ...] | None = None
+    speaker_seed: int | None = None
+    provider: str = DEFAULT_PROVIDER
+    reference_seconds: float | None = None
     _bound_provider: SpeechProviderFactory | None = field(
         default=None,
         repr=False,
@@ -89,16 +110,21 @@ class WMT19TranslationSpeech:
     def __post_init__(self) -> None:
         if not isinstance(self.source, WMT19TranslationLanguage):
             raise TypeError("translation speech source must be a language branch.")
-        if not isinstance(self.speaker_ids, tuple) or not self.speaker_ids:
-            raise ValueError("translation speech speaker_ids must be a non-empty tuple.")
-        if any(not isinstance(speaker, str) or not speaker for speaker in self.speaker_ids):
-            raise ValueError("translation speech speaker ids must be non-empty strings.")
-        if len(set(self.speaker_ids)) != len(self.speaker_ids):
-            raise ValueError("translation speech speaker ids must be unique.")
-        if isinstance(self.speaker_seed, bool) or not isinstance(self.speaker_seed, int):
-            raise TypeError("translation speech speaker_seed must be an integer.")
-        if self.speaker_seed < 0:
-            raise ValueError("translation speech speaker_seed must be non-negative.")
+        if not isinstance(self.provider, str):
+            raise TypeError("translation speech provider must be a string.")
+        if self.provider not in {_QWEN_PROVIDER, _MOSS_PROVIDER}:
+            raise ValueError(
+                f"Unsupported WMT19 translation speech provider {self.provider!r}; "
+                f"available providers: {_QWEN_PROVIDER}, {_MOSS_PROVIDER}."
+            )
+        if self.provider == _QWEN_PROVIDER:
+            _speaker_options(self.speaker_ids, self.speaker_seed)
+            if self.reference_seconds is not None:
+                raise ValueError("Qwen translation speech does not accept reference_seconds.")
+        else:
+            if self.speaker_ids is not None or self.speaker_seed is not None:
+                raise ValueError("MOSS translation speech does not accept speaker options.")
+            _positive_float("reference_seconds", self.reference_seconds)
         if self._bound_provider is not None:
             _provider_contract(self._bound_provider)
 
@@ -106,13 +132,12 @@ class WMT19TranslationSpeech:
     def output_dir(self) -> Path:
         """Return this branch's independent canonical speech root."""
 
-        base = (
-            Path(self.root).expanduser()
-            if self.root is not None
-            else qwen_tts_datasets_home()
-            / _RESOURCE_DIR
-            / _path_component(self.source.resource.split)
-        )
+        if self.root is None:
+            base = self._default_root()
+        else:
+            base = Path(self.root).expanduser()
+            if self.provider == _MOSS_PROVIDER:
+                base /= _MOSS_PROVIDER
         return base / "branches" / self.source.branch_id
 
     def bind(self, provider_factory: SpeechProviderFactory) -> WMT19TranslationSpeech:
@@ -146,7 +171,7 @@ class WMT19TranslationSpeech:
         return _WaveformDataset(dataset, self._roles())
 
     def status(self) -> MaterializationStatus:
-        """Inspect committed speech coverage without loading Qwen."""
+        """Inspect committed speech coverage without loading a TTS backend."""
 
         return self._materializer(self._provider()).status(
             dataset_factory=self._input_factory(),
@@ -157,8 +182,11 @@ class WMT19TranslationSpeech:
         *,
         device: str | Sequence[str] = "cpu",
         max_new_samples: int | None = None,
-        batch_size: int = DEFAULT_BATCH_SIZE,
+        batch_size: int | None = None,
         fragment_samples: int = DEFAULT_FRAGMENT_SAMPLES,
+        costs: CostSource | None = None,
+        max_batch_memory: int | None = None,
+        cost_batching: CostBatching | None = None,
         num_workers: int = 0,
         prefetch_factor: int | None = None,
         write_workers: int = DEFAULT_WRITE_WORKERS,
@@ -166,21 +194,28 @@ class WMT19TranslationSpeech:
         cache_dir: str | PathLike[str] | None = None,
         local_files_only: bool = True,
     ) -> MaterializationStatus:
-        """Run one bounded Qwen speech producer step for this branch."""
+        """Run one bounded backend-specific speech producer step."""
 
         provider = self._provider(
             cache_dir=cache_dir,
             local_files_only=local_files_only,
         )
-        return self._materializer(
-            provider,
-            batch_size=batch_size,
-            fragment_samples=fragment_samples,
-            num_workers=num_workers,
-            prefetch_factor=prefetch_factor,
-            write_workers=write_workers,
-            write_prefetch=write_prefetch,
-        ).produce(
+        options: dict[str, Any] = {
+            "batch_size": self._batch_size(batch_size),
+            "fragment_samples": fragment_samples,
+            "num_workers": num_workers,
+            "prefetch_factor": prefetch_factor,
+            "write_workers": write_workers,
+            "write_prefetch": write_prefetch,
+        }
+        if costs is not None:
+            options["costs"] = costs
+            options["cost_name"] = self._cost_name()
+        if max_batch_memory is not None:
+            options["max_batch_memory"] = max_batch_memory
+        if cost_batching is not None:
+            options["cost_batching"] = cost_batching
+        return self._materializer(provider, **options).produce(
             dataset_factory=self._input_factory(),
             provider_factory=provider,
             device=device,
@@ -199,8 +234,17 @@ class WMT19TranslationSpeech:
                     "cache options cannot override an explicitly bound speech provider."
                 )
             return self._bound_provider
-        return QwenSpeechProviderFactory(
-            self.speaker_ids,
+        if self.provider == _QWEN_PROVIDER:
+            return QwenSpeechProviderFactory(
+                self._speaker_ids(),
+                cache_dir=cache_dir,
+                local_files_only=local_files_only,
+            )
+        source_role, target_role = self._roles()
+        return MossProviderFactory(
+            reference_seconds=self.reference_seconds,
+            source_role=source_role,
+            target_role=target_role,
             cache_dir=cache_dir,
             local_files_only=local_files_only,
         )
@@ -209,29 +253,47 @@ class WMT19TranslationSpeech:
         self,
         provider: SpeechProviderFactory,
         **options: Any,
-    ) -> ModalityMaterializer:
+    ) -> ModalityMaterializer | SampleMaterializer:
         output, provider_id = _provider_contract(provider)
-        roles = frozenset(self._roles())
-        return ModalityMaterializer(
-            self.output_dir,
-            staging_dir=self._staging_dir(),
-            split=self.source.resource.split,
-            dataset_id=f"{_DATASET_ID}:{self.source.branch_id}",
-            keep_schema=_text_schema(roles),
-            input_id=self._input_id(),
-            provider_id=provider_id,
-            output=output,
-            schema=_speech_schema(roles, output),
-            roles=roles,
+        source_role, target_role = self._roles()
+        if self.provider == _MOSS_PROVIDER and output is not AudioView.WAVEFORM:
+            raise ValueError("MOSS translation speech providers must output waveform audio.")
+        common: dict[str, Any] = {
+            "output_dir": self.output_dir,
+            "staging_dir": self._staging_dir(),
+            "split": self.source.resource.split,
+            "dataset_id": f"{self._dataset_id()}:{self.source.branch_id}",
+            "input_id": self._input_id(),
+            "provider_id": provider_id,
+            "output": output,
+            "work_metrics": {
+                "audio_seconds": _speech_audio_seconds,
+                "codec_token_equivalent": _speech_codec_token_equivalent,
+            },
             **options,
+        }
+        if self.provider == _MOSS_PROVIDER:
+            return SampleMaterializer(
+                keep_schema=moss_text_schema(source_role, target_role),
+                schema=moss_waveform_schema(source_role, target_role),
+                **common,
+            )
+        roles = frozenset((source_role, target_role))
+        return ModalityMaterializer(
+            keep_schema=_text_schema(roles),
+            schema=_speech_schema(roles, output, speaker=True),
+            roles=roles,
+            **common,
         )
 
-    def _input_factory(self) -> _SpeechInputFactory:
+    def _input_factory(self) -> Callable[[], MapStyleABC]:
+        if self.provider == _MOSS_PROVIDER:
+            return _TranslationInputFactory(self.source)
         return _SpeechInputFactory(
             source=self.source,
             roles=self._roles(),
-            speaker_ids=self.speaker_ids,
-            speaker_seed=self.speaker_seed,
+            speaker_ids=self._speaker_ids(),
+            speaker_seed=self._speaker_seed(),
         )
 
     def _selection_factory(self) -> Callable[[], Any] | None:
@@ -246,38 +308,82 @@ class WMT19TranslationSpeech:
     def _input_id(self) -> str:
         branch = self.source._branch()
         payload = {
-            "schema": _INPUT_SCHEMA,
+            "schema": (_INPUT_SCHEMA if self.provider == _QWEN_PROVIDER else _MOSS_INPUT_SCHEMA),
             "translation": {
                 "dataset_id": TRANSLATION_DATASET_ID,
                 "provider_id": TRANSLATION_PROVIDER_ID,
                 "qualified_branch": branch.qualified_id,
                 "request_id": branch.request_factory.input_id,
             },
-            "speaker_assignment": {
-                "mode": "pair-random-v1",
-                "seed": self.speaker_seed,
-                "speaker_ids": self.speaker_ids,
-            },
         }
+        if self.provider == _QWEN_PROVIDER:
+            payload["speaker_assignment"] = {
+                "mode": "pair-random-v1",
+                "seed": self._speaker_seed(),
+                "speaker_ids": self._speaker_ids(),
+            }
+        else:
+            source_role, target_role = self._roles()
+            payload["paired_reference"] = {
+                "source_role": source_role.value,
+                "target_role": target_role.value,
+                "target_reference": "generated-source-waveform",
+            }
         encoded = json.dumps(
             payload,
             ensure_ascii=True,
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
-        return f"wmt19-translation-speech-v2:{hashlib.sha256(encoded).hexdigest()}"
+        prefix = (
+            "wmt19-translation-speech-v2"
+            if self.provider == _QWEN_PROVIDER
+            else "wmt19-translation-moss-speech-v1"
+        )
+        return f"{prefix}:{hashlib.sha256(encoded).hexdigest()}"
 
     def _staging_dir(self) -> Path:
-        base = (
-            Path(self.staging_dir).expanduser()
-            if self.staging_dir is not None
-            else dynamic_home()
-            / "anydataset"
-            / "materialize"
-            / _RESOURCE_DIR
-            / _path_component(self.source.resource.split)
-        )
+        if self.staging_dir is None:
+            base = (
+                dynamic_home()
+                / "anydataset"
+                / "materialize"
+                / self._resource_dir()
+                / _path_component(self.source.resource.split)
+            )
+        else:
+            base = Path(self.staging_dir).expanduser()
+            if self.provider == _MOSS_PROVIDER:
+                base /= _MOSS_PROVIDER
         return base / "branches" / self.source.branch_id
+
+    def _default_root(self) -> Path:
+        home = qwen_tts_datasets_home() if self.provider == _QWEN_PROVIDER else datasets_home()
+        return home / self._resource_dir() / _path_component(self.source.resource.split)
+
+    def _resource_dir(self) -> Path:
+        return _RESOURCE_DIR if self.provider == _QWEN_PROVIDER else _MOSS_RESOURCE_DIR
+
+    def _dataset_id(self) -> str:
+        return _DATASET_ID if self.provider == _QWEN_PROVIDER else _MOSS_DATASET_ID
+
+    def _speaker_ids(self) -> tuple[str, ...]:
+        if self.provider != _QWEN_PROVIDER:
+            raise RuntimeError("MOSS translation speech has no speaker ids.")
+        return DEFAULT_SPEAKERS if self.speaker_ids is None else self.speaker_ids
+
+    def _speaker_seed(self) -> int:
+        if self.provider != _QWEN_PROVIDER:
+            raise RuntimeError("MOSS translation speech has no speaker seed.")
+        return DEFAULT_SPEAKER_SEED if self.speaker_seed is None else self.speaker_seed
+
+    def _batch_size(self, value: int | None) -> int:
+        if value is not None:
+            return value
+        return DEFAULT_BATCH_SIZE if self.provider == _QWEN_PROVIDER else 1
+
+    def _cost_name(self) -> str:
+        return _PROMPT_COST_NAME if self.provider == _QWEN_PROVIDER else "moss_pair_cost"
 
 
 @dataclass(frozen=True)
@@ -472,6 +578,14 @@ class _SpeechInputFactory:
 
 
 @dataclass(frozen=True)
+class _TranslationInputFactory:
+    source: WMT19TranslationLanguage
+
+    def __call__(self) -> MapStyleABC:
+        return self.source.open_live()
+
+
+@dataclass(frozen=True)
 class _TranslationSelectionFactory:
     source: WMT19TranslationLanguage
 
@@ -585,16 +699,50 @@ def _text_schema(roles: Iterable[Role]) -> Schema:
     return {(role, Modality.TEXT): requirement for role in roles}
 
 
-def _speech_schema(roles: Iterable[Role], output: AudioView) -> Schema:
+def _speech_schema(
+    roles: Iterable[Role],
+    output: AudioView,
+    *,
+    speaker: bool,
+) -> Schema:
     values = tuple(roles)
+    meta = {AudioMeta.DURATION}
+    if speaker:
+        meta.add(AudioMeta.SPEAKER_ID)
     requirement = AudioReq(
         views=frozenset({output}),
-        meta=frozenset({AudioMeta.DURATION, AudioMeta.SPEAKER_ID}),
+        meta=frozenset(meta),
     )
     return {
         **_text_schema(values),
         **{(role, Modality.AUDIO): requirement for role in values},
     }
+
+
+def _speech_audio_seconds(sample: Any) -> float:
+    return sum(_speech_audio_durations(sample))
+
+
+def _speech_codec_token_equivalent(sample: Any) -> int:
+    return sum(round(duration * 12) for duration in _speech_audio_durations(sample))
+
+
+def _speech_audio_durations(sample: Any) -> tuple[float, ...]:
+    if not isinstance(sample, Mapping):
+        raise TypeError("translation speech work metric expects a sample mapping.")
+    durations: list[float] = []
+    for ref, item in sample.items():
+        if not isinstance(ref, tuple) or len(ref) != 2 or ref[1] is not Modality.AUDIO:
+            continue
+        if not isinstance(item, AudioItem):
+            raise TypeError(f"translation speech sample has invalid audio at {ref!r}.")
+        duration = item.meta.get(AudioMeta.DURATION)
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)) or duration < 0:
+            raise ValueError(f"translation speech audio at {ref!r} has invalid duration metadata.")
+        durations.append(float(duration))
+    if not durations:
+        raise ValueError("translation speech sample contains no audio duration metadata.")
+    return tuple(durations)
 
 
 def _decode_sample(sample: Sample, roles: Sequence[Role]) -> Sample:
@@ -658,6 +806,33 @@ def _torchaudio() -> Any:
     return torchaudio
 
 
+def _speaker_options(
+    speaker_ids: tuple[str, ...] | None,
+    speaker_seed: int | None,
+) -> None:
+    if speaker_ids is not None:
+        if not isinstance(speaker_ids, tuple) or not speaker_ids:
+            raise ValueError("translation speech speaker_ids must be a non-empty tuple.")
+        if any(not isinstance(speaker, str) or not speaker for speaker in speaker_ids):
+            raise ValueError("translation speech speaker ids must be non-empty strings.")
+        if len(set(speaker_ids)) != len(speaker_ids):
+            raise ValueError("translation speech speaker ids must be unique.")
+    if speaker_seed is not None:
+        if isinstance(speaker_seed, bool) or not isinstance(speaker_seed, int):
+            raise TypeError("translation speech speaker_seed must be an integer.")
+        if speaker_seed < 0:
+            raise ValueError("translation speech speaker_seed must be non-negative.")
+
+
+def _positive_float(name: str, value: float | None) -> None:
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"translation speech {name} must be numeric when set.")
+    if value <= 0:
+        raise ValueError(f"translation speech {name} must be positive when set.")
+
+
 def _path_component(value: str) -> str:
     component = "".join(character if character.isalnum() else "-" for character in value)
     result = component.strip("-")
@@ -675,8 +850,10 @@ def _close(value: object | None) -> None:
 
 
 __all__ = [
+    "CostSource",
     "DEFAULT_BATCH_SIZE",
     "DEFAULT_FRAGMENT_SAMPLES",
+    "DEFAULT_PROVIDER",
     "DEFAULT_SPEAKERS",
     "DEFAULT_SPEAKER_SEED",
     "WMT19TranslationSpeechCollection",

@@ -20,7 +20,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, ClassVar, Protocol, cast
 
 from anydataset.types import (
     AudioItem,
@@ -84,8 +84,13 @@ class MossProviderFactory:
     top_p: float | None = None
     seed: int | None = None
     do_sample: bool | None = None
+    source_role: Role = Role.SOURCE
+    target_role: Role = Role.TARGET
+
+    output: ClassVar[AudioView] = AudioView.WAVEFORM
 
     def __post_init__(self) -> None:
+        _roles(self.source_role, self.target_role)
         _non_empty("model", self.model)
         _non_empty("codec_model", self.codec_model)
         _non_empty("revision", self.revision)
@@ -121,8 +126,8 @@ class MossProviderFactory:
             "adapter": {
                 "name": _PAIRED_ADAPTER_ID,
                 "reference_seconds": _optional_float(self.reference_seconds),
-                "source_role": Role.SOURCE.value,
-                "target_role": Role.TARGET.value,
+                "source_role": self.source_role.value,
+                "target_role": self.target_role.value,
             },
             "backend": {
                 "name": _BACKEND_ID,
@@ -203,6 +208,8 @@ class MossProviderFactory:
         return PairedMossProvider(
             provider=cast(_MossProvider, provider),
             reference_seconds=self.reference_seconds,
+            source_role=self.source_role,
+            target_role=self.target_role,
         )
 
     def _model_source(self) -> str:
@@ -236,6 +243,8 @@ class PairedMossProvider:
 
     provider: _MossProvider
     reference_seconds: float | None = None
+    source_role: Role = Role.SOURCE
+    target_role: Role = Role.TARGET
 
     output = AudioView.WAVEFORM
 
@@ -243,18 +252,19 @@ class PairedMossProvider:
         if not callable(self.provider):
             raise TypeError("Paired MOSS provider must be callable.")
         _positive_float("reference_seconds", self.reference_seconds)
+        _roles(self.source_role, self.target_role)
 
     def __call__(self, sample: Sample) -> Sample:
-        source_text = _text(sample, Role.SOURCE)
-        target_text = _text(sample, Role.TARGET)
+        source_text = _text(sample, self.source_role)
+        target_text = _text(sample, self.target_role)
         source_audio = self._synthesize(source_text, reference=None)
         target_audio = self._synthesize(
             target_text,
             reference=_reference(source_audio, self.reference_seconds),
         )
         return {
-            (Role.SOURCE, Modality.AUDIO): source_audio,
-            (Role.TARGET, Modality.AUDIO): target_audio,
+            (self.source_role, Modality.AUDIO): source_audio,
+            (self.target_role, Modality.AUDIO): target_audio,
         }
 
     def call_batch(self, samples: Sequence[Sample]) -> tuple[Sample, ...]:
@@ -274,7 +284,7 @@ class PairedMossProvider:
         reference_role = None
         if reference is not None:
             views.update(reference.views)
-            reference_role = Role.SOURCE
+            reference_role = self.source_role
         previous_role = self.provider.reference_role
         self.provider.reference_role = reference_role
         try:
@@ -288,42 +298,58 @@ class PairedMossProvider:
         return output
 
 
-def text_schema() -> Schema:
+def text_schema(
+    source_role: Role = Role.SOURCE,
+    target_role: Role = Role.TARGET,
+) -> Schema:
     """Return the source/target text contract retained during synthesis."""
 
+    _roles(source_role, target_role)
     requirement = TextReq(
         views=frozenset({TextView.TEXT}),
         meta=frozenset({TextMeta.LANG}),
     )
     return {
-        (Role.SOURCE, Modality.TEXT): requirement,
-        (Role.TARGET, Modality.TEXT): requirement,
+        (source_role, Modality.TEXT): requirement,
+        (target_role, Modality.TEXT): requirement,
     }
 
 
-def waveform_schema() -> Schema:
+def waveform_schema(
+    source_role: Role = Role.SOURCE,
+    target_role: Role = Role.TARGET,
+) -> Schema:
     """Return the complete paired text plus waveform store contract."""
 
-    return _audio_schema(AudioView.WAVEFORM)
+    return _audio_schema(AudioView.WAVEFORM, source_role, target_role)
 
 
-def token_schema(output: AudioView) -> Schema:
+def token_schema(
+    output: AudioView,
+    source_role: Role = Role.SOURCE,
+    target_role: Role = Role.TARGET,
+) -> Schema:
     """Return the complete paired text plus one audio-token view contract."""
 
     if not isinstance(output, AudioView):
         raise TypeError("MOSS token output must be an AudioView.")
-    return _audio_schema(output)
+    return _audio_schema(output, source_role, target_role)
 
 
-def _audio_schema(output: AudioView) -> Schema:
+def _audio_schema(
+    output: AudioView,
+    source_role: Role,
+    target_role: Role,
+) -> Schema:
+    _roles(source_role, target_role)
     requirement = AudioReq(
         views=frozenset({output}),
         meta=frozenset({AudioMeta.DURATION}),
     )
     return {
-        **text_schema(),
-        (Role.SOURCE, Modality.AUDIO): requirement,
-        (Role.TARGET, Modality.AUDIO): requirement,
+        **text_schema(source_role, target_role),
+        (source_role, Modality.AUDIO): requirement,
+        (target_role, Modality.AUDIO): requirement,
     }
 
 
@@ -375,6 +401,13 @@ def _waveform(item: AudioItem) -> tuple[Any, int]:
     if sample_rate <= 0:
         raise ValueError("MOSS waveform sample rate must be positive.")
     return waveform, sample_rate
+
+
+def _roles(source_role: Role, target_role: Role) -> None:
+    if not isinstance(source_role, Role) or not isinstance(target_role, Role):
+        raise TypeError("MOSS source_role and target_role must be Role values.")
+    if source_role is target_role:
+        raise ValueError("MOSS source_role and target_role must differ.")
 
 
 def _non_empty(name: str, value: str) -> None:

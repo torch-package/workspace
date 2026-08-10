@@ -134,6 +134,56 @@ def test_paired_moss_batch_keeps_references_pair_local() -> None:
     assert target_markers == [11, 12]
 
 
+def test_paired_moss_provider_uses_translation_branch_roles() -> None:
+    class FakeProvider:
+        def __init__(self) -> None:
+            self.reference_role: Role | None = None
+            self.calls: list[tuple[str, Role | None, int | None]] = []
+
+        def __call__(self, views: dict[Any, Any]) -> AudioItem:
+            text = cast(str, views[TextView.TEXT])
+            reference = views.get(AudioView.WAVEFORM)
+            marker = None
+            if reference is not None:
+                waveform, _sample_rate = reference
+                marker = int(torch.as_tensor(waveform)[0, 0].item())
+            self.calls.append((text, self.reference_role, marker))
+            value = 7 if reference is None else 9
+            waveform = torch.full((1, 4), value)
+            return AudioItem(
+                views={AudioView.WAVEFORM: (waveform, 10)},
+                meta={AudioMeta.DURATION: 0.4},
+            )
+
+    underlying = FakeProvider()
+    provider = PairedMossProvider(
+        cast(Any, underlying),
+        source_role=Role.TARGET,
+        target_role=Role.SOURCE,
+    )
+    sample = {
+        (Role.TARGET, Modality.TEXT): TextItem(
+            views={TextView.TEXT: "english source"},
+            meta={TextMeta.LANG: Lang.EN},
+        ),
+        (Role.SOURCE, Modality.TEXT): TextItem(
+            views={TextView.TEXT: "chinese target"},
+            meta={TextMeta.LANG: Lang.ZH},
+        ),
+    }
+
+    output = provider(sample)
+
+    assert set(output) == {
+        (Role.TARGET, Modality.AUDIO),
+        (Role.SOURCE, Modality.AUDIO),
+    }
+    assert underlying.calls == [
+        ("english source", None, None),
+        ("chinese target", Role.TARGET, 7),
+    ]
+
+
 def test_moss_provider_factory_identity_is_global_and_lazy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -173,6 +223,10 @@ def test_moss_provider_factory_identity_is_global_and_lazy(
     assert "machine-a" not in first.provider_id
     assert MossProviderFactory(reference_seconds=4.0).provider_id != first.provider_id
     assert MossProviderFactory(reference_seconds=8).provider_id == first.provider_id
+    assert (
+        MossProviderFactory(source_role=Role.TARGET, target_role=Role.SOURCE).provider_id
+        != MossProviderFactory().provider_id
+    )
     assert (
         MossProviderFactory(model="another/moss").provider_id != MossProviderFactory().provider_id
     )

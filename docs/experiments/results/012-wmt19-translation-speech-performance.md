@@ -41,6 +41,40 @@ pair/s, while the provider completed only 0.09-0.17 pair/s. Increasing loader
 or writer concurrency is therefore not a useful next optimization for this
 workload.
 
+## Cost-Aware Follow-Up
+
+The follow-up ran sequentially on Fudan `145 / GPU6`, an RTX 4090 D with
+24,564 MiB. A fresh preflight showed 18 MiB allocated and 0% utilization, and
+the card returned to that state between runs. The first 64 zh-en text pairs
+were verified identical across the two isolated stores. Their pair costs were
+12--72 prompt tokens, with a 37.75 mean and 2,416 total; each cost is the larger
+of the source-role and target-role Qwen assistant prompt lengths.
+
+| Planner | Requested batch | Realized batches | Audio seconds | Codec-token equivalent | Provider seconds | Wall seconds | Valid audio x realtime | Codec eq. token/s | Peak total VRAM | Mean GPU util. | OOM |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed | 16 | `16,16,16,16` (mean 16.0) | 1,477.52 | 17,733 | 384.64 | 497.53 | 2.97x | 35.64 | 22,435 MiB | 15.74% | 0 |
+| Cost-aware, budget 800 | 32 | `1,25,1,1,20,9,6,1` (mean 8.0) | 1,546.40 | 18,559 | 748.25 | 777.85 | 1.99x | 23.86 | 23,115 MiB | 16.86% | 0 |
+
+Budget 800 is not a better 24 GiB production default. It doubled provider
+calls, increased wall time by 56.3%, and reduced codec-equivalent throughput by
+33.1%. The cost-aware run generated 4.7% more audio, but normalization does not
+close the gap. It also contained one 93.92-second sampled output versus a
+30.24-second maximum in the fixed run; that tail contributed a 247.96-second
+provider call and raised peak memory by 680 MiB despite the smaller mean batch.
+
+Prompt length is therefore useful for constraining input-side work, but it
+does not predict Qwen's sampled output length closely enough to replace the OOM
+fallback or improve this prefix at budget 800. Keep fixed `batch_size=16` as
+the clean-card 24 GiB starting point. The cost path remains available for
+explicit experiments, but should not be enabled by default from this result.
+
+Host selection was rechecked before the successful run. `121` still timed out
+during the SSH banner; `124` and `125` also timed out. The empty cards on `122`
+were RTX 2080 Ti devices, and a one-row real smoke reached Qwen generation but
+failed because the pinned FlashAttention2 runtime requires Ampere or newer.
+`144` remained heavily occupied. A later `145` snapshot exposed idle GPUs 6
+and 7, which allowed this uncontended comparison.
+
 ## Concurrent Direction Runs
 
 Both directions started together as independent processes. Each pair contains
@@ -110,12 +144,41 @@ an exact raw code count: the provider does not retain Qwen's generated codes.
 The benchmark payloads were the legacy Ogg/FLAC files described above. The
 exact equivalents were 17,738 for zh-en and 15,914 for en-zh.
 
-Prompt length is a useful future planning signal. Across the 128 audio items
-per direction, prompt length versus codec-token equivalent had Pearson
-correlation 0.839 for zh-en and 0.902 for en-zh; Spearman correlation was
-0.905 and 0.903. Exposing a prompt-length cost and memory budget through the
-speech materializer should reduce risky batches, but output sampling still
-requires the existing OOM fallback.
+Prompt length is a useful planning signal. Across the 128 audio items per
+direction, prompt length versus codec-token equivalent had Pearson correlation
+0.839 for zh-en and 0.902 for en-zh; Spearman correlation was 0.905 and 0.903.
+The speech materializer now exposes that signal as an optional cost and memory
+budget. The follow-up above shows that budget 800 did not reduce peak memory on
+its stochastic prefix, so output sampling still requires the existing OOM
+fallback.
+
+### Configurable oldest-record policy
+
+The cost-aware materializer now accepts the typed AnyDataset `CostBatching`
+configuration (`cost_aggregation`, `planning_window`, `max_padding_ratio`, and
+`oldest_policy`) while retaining ownership of sampler, collate, resume, and
+distributed-tail behavior. `oldest_policy` supports:
+
+- `singleton`: the backward-compatible dense-prefix rule measured above;
+- `include`: force the oldest pending record into a feasible filled batch;
+- `defer`: keep the unconstrained throughput-first candidate, which may delay
+  dense-prefix publication.
+
+An offline planner replay used the exact 64 prompt costs from the GPU follow-up,
+with budget 800, maximum 32 samples, planning window 256, sum aggregation, and
+20% padding bound:
+
+| Policy | Batch sizes | Batch costs | Batches | Mean samples/batch | Mean budget utilization |
+| --- | --- | --- | ---: | ---: | ---: |
+| `singleton` | 1, 25, 1, 1, 20, 9, 6, 1 | 21, 799, 51, 55, 798, 493, 127, 72 | 8 | 8.0 | 37.8% |
+| `include` | 28, 20, 14, 2 | 784, 796, 697, 139 | 4 | 16.0 | 75.5% |
+| `defer` | 25, 20, 11, 7, 1 | 799, 798, 599, 148, 72 | 5 | 12.8 | 60.4% |
+
+`include` preserved index 0 in the first batch and removed the measured
+singleton fragmentation on this replay. `defer` postponed index 0 until the
+fourth batch and therefore is unsuitable when prompt dense-prefix publication
+latency matters. These are planner-only results: they do not revise the measured
+GPU throughput or peak-memory conclusion until a real synthesis rerun is made.
 
 ## Live Reader
 
@@ -151,6 +214,18 @@ per fragment, so this is a metadata/latency choice rather than a compute one.
   `logs/zh-en-bs32.log`, and `logs/zh-en-bs16-control.log`;
 - telemetry: `logs/memory-bs8-16.csv` and
   `logs/zh-en-bs16-control.telemetry.csv`.
+
+The cost-aware follow-up used Workspace `6dfe640`, AnyDataset `19a6b05`, and
+AnyTrain `41cdbe7`. Its artifacts are under
+`$DYNAMIC_HOME/debug/wmt19-translation-speech-costs-20260810-145-gpu6`:
+
+- reports: `reports/fixed-bs16.json` and
+  `reports/cost-bs32-budget800.json`;
+- logs: `logs/fixed-bs16.log` and `logs/cost-bs32-budget800.log`;
+- approximately one-second device telemetry:
+  `telemetry/fixed-bs16.csv` (434 samples) and
+  `telemetry/cost-bs32-budget800.csv` (787 samples);
+- isolated stores and staging roots: `stores/<run>` and `staging/<run>`.
 
 The isolated `py312-cu129-moss-tts` environment was not used because its Qwen
 configuration currently fails on a missing `pad_token_id`; the shared

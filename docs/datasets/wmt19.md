@@ -185,11 +185,11 @@ jobs/wmt19/translation/qwen3.sh zh-en --device cuda:0
 jobs/wmt19/translation/qwen3.sh en-zh --device cuda:5
 ```
 
-### Qwen speech over generated translations
+### Speech over generated translations
 
-每个翻译方向可以继续派生为独立的 Qwen speech branch。一个 speech sample 保留同一条
+每个翻译方向可以继续派生为独立的 Qwen 或 MOSS speech branch。一个 speech sample 保留同一条
 translation sample 的 source/target 文本，并原子增加两个 role 的 waveform；不会把 role 或
-speaker 展开成额外的 dataset row：
+speaker 展开成额外的 dataset row。默认 backend 仍是 Qwen：
 
 ```python
 from anydataset import Lang
@@ -199,6 +199,10 @@ from zhuyin.datasets.wmt19.translation_speech import translation_speech
 resource = translations()
 zh_en = resource.language(Lang.EN).synthesize()
 en_zh = resource.language(Lang.ZH).synthesize()
+moss_zh_en = resource.language(Lang.EN).synthesize(
+    "moss",
+    reference_seconds=10.0,
+)
 
 zh_en_fixed = zh_en.load()
 zh_en_live = zh_en.open_live()
@@ -209,8 +213,19 @@ atomic_zh_en = translation_speech(split="train", source="zh", target="en")
 training_data = translation_speech_dataset(split="train").load()
 ```
 
-Hydra/外部数据调用方使用 `zhuyin.datasets.wmt19:translation_speech_dataset`。该 factory 在
-每次 `load()` 时捕获两个方向当前已提交的 waveform prefix，并用方向 id 扩展 sample identity；
+Qwen 从 `speaker_ids` 中为每条 pair 确定性选择一个 speaker，source/target 使用同一 speaker。
+MOSS 不接受 speaker 参数：它先无 reference 生成 translation branch 的 source waveform，再只对
+target 使用该 source waveform 作为 reference；`reference_seconds` 可限制用于 target 的 source
+片段长度。`en-zh` branch 的 source role 是 `Role.TARGET`、target role 是 `Role.SOURCE`，实现按
+branch 契约解析角色，不假设固定的 `Role.SOURCE -> Role.TARGET` 方向。
+
+两种 backend 的默认 store、dataset identity 和 provider identity 独立。显式传入同一个 `root`
+时，Qwen 保持现有 `root/branches/...` 布局，MOSS 使用 `root/moss/branches/...`，不会写入同一个
+canonical store。
+
+Hydra/外部数据调用方使用 `zhuyin.datasets.wmt19:translation_speech_dataset`。该 factory 当前
+固定组合默认 Qwen backend，在每次 `load()` 时捕获两个方向当前已提交的 waveform prefix，
+并用方向 id 扩展 sample identity；
 它不在 workspace 生成 codec codes，训练侧从 waveform 在线编码。它只是两个原子 speech
 branch 的训练便捷组合，不注册为额外资产；资产注册只覆盖带 `split/source/target` identity 的
 `translation()` 和 `translation_speech()`。
@@ -221,10 +236,10 @@ root、producer lock 和 committed watermark，可以分别放到不同设备生
 的 source/target 使用同一 speaker；`speaker_ids=` 和 `speaker_seed=` 都属于固定输入 identity。
 选择不依赖进程 RNG 状态，因此 resume、多 worker 和跨机器读取保持一致。
 
-物理 segment 存 Ogg/Opus，控制全量语音存储体积；`load()` / `open_live()` 在读取单条 sample
-时解码成 `AudioView.WAVEFORM`。只有 source/target 两个音频都成功后，这条 sample 才会进入
-committed prefix，因此 reader 不会看到半条 speech pair。`load()` 应用翻译资源的读取时
-selection，`open_live()` 与生产一样覆盖完整未过滤 universe。
+Qwen 物理 segment 存 Ogg/Opus，控制全量语音存储体积；MOSS segment 直接存 waveform。
+`load()` / `open_live()` 对两种 backend 都返回 `AudioView.WAVEFORM`。只有 source/target 两个
+音频都成功后，这条 sample 才会进入 committed prefix，因此 reader 不会看到半条 speech pair。
+`load()` 应用翻译资源的读取时 selection，`open_live()` 与生产一样覆盖完整未过滤 universe。
 
 生产入口会追随对应 translation branch，直到上游和 speech 都 sealed；两条命令可以并发运行：
 
@@ -239,9 +254,30 @@ jobs/wmt19/qwen_tts/translation_speech.sh en-zh --device cuda:6
 `$DYNAMIC_HOME/anydataset/staging/wmt19-qwen-translation-speech-random-speaker-v1/train`；可以通过
 `WMT19_TRANSLATION_SPEECH_ROOT` 和 `WMT19_TRANSLATION_SPEECH_STAGING_DIR` 覆写。
 
-batch 上限为 1024 rows，同时用 exact Qwen chat prompt tokens 加 256 个最大生成 tokens 作为
-cost，要求 `batch_size * max(cost) <= 55,000`。固定 row batch 只是第二上限，不能替代这个
-变长内存约束。
+speech producer 默认仍使用固定 `batch_size`。显式传入 `--max-batch-memory` 时，producer
+会用每个 pair 的 source/target Qwen assistant-prompt token 数较大值作为 cost，通过
+AnyDataset planner 限制变长 prompt 工作量；Qwen 输出长度是随机的，cost 不是显存上界，
+因此仍保留 materializer 的 OOM split/fallback。cost-aware 路径还可显式配置
+`--cost-aggregation`、`--planning-window`、`--max-padding-ratio` 和 `--oldest-policy`。
+`singleton` 保持历史发布行为；`include` 把最老 sample 装入 filled batch 并继续推进 dense
+prefix；`defer` 吞吐优先，但可能延迟前缀发布。比如：
+
+```bash
+jobs/wmt19/qwen_tts/translation_speech.sh zh-en \
+  --batch-size 32 --max-batch-memory 800 --oldest-policy include \
+  --max-new-samples 64
+```
+
+每次 producer 调用的 AnyDataset run report 会记录
+`cost_name=qwen_pair_max_prompt_tokens`、实际 planned batch cost/预算利用率，以及
+`work_units.audio_seconds` 和 `work_units.codec_token_equivalent`。其中两个 work unit 的
+`wall_clock_units_per_second` 分别就是有效音频实时倍数和 12 Hz codec 等价 token/s；Qwen
+prompt 构造和 12 Hz 换算仍由 workspace 定义，AnyDataset 只负责通用汇总。
+
+上面的 800 budget 只用于显式性能实验，不是生产默认。145 的同 prefix 实测中，它把实际
+batch 均值从 16 降到 8，归一化吞吐下降 33.1%，且没有降低峰值显存；24 GiB 独占卡仍从固定
+`batch_size=16` 开始。完整数据见
+[`012-wmt19-translation-speech-performance.md`](../experiments/results/012-wmt19-translation-speech-performance.md)。
 
 `wmt19.load()` 默认读取 `AnyDataset.preset(Preset.WMT19)` 的 zh-en `train` split，
 应用 anydataset 的 `TranslationQuality.from_preset(Preset.WMT19, zh, en)`，并只保留

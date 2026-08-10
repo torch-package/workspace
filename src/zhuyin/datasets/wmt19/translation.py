@@ -177,22 +177,26 @@ class WMT19TranslationLanguage:
 
     def synthesize(
         self,
+        provider: str = "qwen",
         *,
         root: str | PathLike[str] | None = None,
         staging_dir: str | PathLike[str] | None = None,
-        speaker_ids: Sequence[str] = ("vivian", "ryan"),
-        speaker_seed: int = 0,
+        speaker_ids: Sequence[str] | None = None,
+        speaker_seed: int | None = None,
+        reference_seconds: float | None = None,
     ) -> WMT19TranslationSpeech:
-        """Derive paired Qwen waveforms from this translation branch."""
+        """Derive paired Qwen or source-referenced MOSS waveforms."""
 
         from .translation_speech import WMT19TranslationSpeech
 
         return WMT19TranslationSpeech(
             source=self,
+            provider=provider,
             root=root,
             staging_dir=staging_dir,
-            speaker_ids=tuple(speaker_ids),
+            speaker_ids=(None if speaker_ids is None else tuple(speaker_ids)),
             speaker_seed=speaker_seed,
+            reference_seconds=reference_seconds,
         )
 
     def _branch(self) -> TranslationBranch:

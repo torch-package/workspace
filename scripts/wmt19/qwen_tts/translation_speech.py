@@ -7,12 +7,15 @@ import json
 import os
 import time
 from collections.abc import Mapping, Sequence
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
 from anydataset import Lang
+from anydataset.dataset import CostBatching
 
 from zhuyin.datasets.wmt19 import translations
+from zhuyin.datasets.wmt19._qwen_translation_speech import QwenSpeechPromptCost
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_BATCH_SIZE,
     DEFAULT_FRAGMENT_SAMPLES,
@@ -42,6 +45,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             print(json.dumps(_report(translation.status(), speech.status()), indent=2))
             return
 
+        costs = _costs(args)
+        cost_batching = _cost_batching(args)
         started = time.monotonic()
         events: list[dict[str, object]] = []
         while True:
@@ -64,6 +69,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                     max_new_samples=requested,
                     batch_size=args.batch_size,
                     fragment_samples=args.fragment_samples,
+                    costs=costs,
+                    max_batch_memory=args.max_batch_memory,
+                    cost_batching=cost_batching,
                     num_workers=args.num_workers,
                     prefetch_factor=args.prefetch_factor,
                     write_workers=args.write_workers,
@@ -77,6 +85,9 @@ def main(argv: Sequence[str] | None = None) -> None:
                     max_new_samples=1,
                     batch_size=args.batch_size,
                     fragment_samples=args.fragment_samples,
+                    costs=costs,
+                    max_batch_memory=args.max_batch_memory,
+                    cost_batching=cost_batching,
                     num_workers=args.num_workers,
                     prefetch_factor=args.prefetch_factor,
                     write_workers=args.write_workers,
@@ -106,6 +117,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             "device": args.device,
             "elapsed_seconds": time.monotonic() - started,
             "events": events,
+            "max_batch_memory": args.max_batch_memory,
+            "cost_batching": (None if cost_batching is None else cost_batching.fields()),
             "output_dir": str(speech.output_dir),
             "speaker_ids": list(args.speaker_ids),
             "speaker_seed": args.speaker_seed,
@@ -149,6 +162,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=_positive_int,
         default=DEFAULT_FRAGMENT_SAMPLES,
     )
+    parser.add_argument("--max-batch-memory", type=_positive_int)
+    parser.add_argument(
+        "--cost-aggregation",
+        choices=("sum", "padded_max"),
+        default="sum",
+    )
+    parser.add_argument("--planning-window", type=_positive_int, default=256)
+    parser.add_argument(
+        "--max-padding-ratio",
+        type=_non_negative_float,
+        default=0.2,
+    )
+    parser.add_argument(
+        "--oldest-policy",
+        choices=("singleton", "include", "defer"),
+        default="singleton",
+    )
     parser.add_argument("--write-workers", type=_non_negative_int, default=1)
     parser.add_argument("--write-prefetch", type=_optional_positive_int)
     parser.add_argument("--num-workers", type=_non_negative_int, default=0)
@@ -189,6 +219,23 @@ def _write_json(path: Path, value: Mapping[str, object]) -> None:
     os.replace(temporary, path)
 
 
+def _costs(args: argparse.Namespace) -> QwenSpeechPromptCost | None:
+    if args.max_batch_memory is None:
+        return None
+    return QwenSpeechPromptCost(args.cache_dir, args.local_files_only)
+
+
+def _cost_batching(args: argparse.Namespace) -> CostBatching | None:
+    if args.max_batch_memory is None:
+        return None
+    return CostBatching(
+        cost_aggregation=args.cost_aggregation,
+        planning_window=args.planning_window,
+        max_padding_ratio=args.max_padding_ratio,
+        oldest_policy=args.oldest_policy,
+    )
+
+
 def _positive_int(value: str) -> int:
     parsed = int(value)
     if parsed <= 0:
@@ -211,6 +258,13 @@ def _positive_float(value: str) -> float:
     parsed = float(value)
     if parsed <= 0:
         raise argparse.ArgumentTypeError("value must be positive")
+    return parsed
+
+
+def _non_negative_float(value: str) -> float:
+    parsed = float(value)
+    if not isfinite(parsed) or parsed < 0:
+        raise argparse.ArgumentTypeError("value must be finite and non-negative")
     return parsed
 
 

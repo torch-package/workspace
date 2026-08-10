@@ -5,14 +5,22 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO
 from os import PathLike
 from pathlib import Path
 from typing import Any, ClassVar
 
 from anydataset.provider import QwenTTSProvider
-from anydataset.types import AudioItem, AudioView, FileBytes
+from anydataset.types import (
+    AudioItem,
+    AudioView,
+    FileBytes,
+    Modality,
+    Role,
+    TextItem,
+    TextView,
+)
 
 DEFAULT_MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
 DEFAULT_MODEL_REVISION = "0c0e3051f131929182e2c023b9537f8b1c68adfe"
@@ -54,6 +62,64 @@ def _provider_id() -> str:
 
 
 DEFAULT_PROVIDER_ID = _provider_id()
+
+
+@dataclass
+class QwenSpeechPromptCost:
+    """Estimate one speech pair by its larger role-local Qwen prompt length."""
+
+    cache_dir: str | PathLike[str] | None = None
+    local_files_only: bool = True
+    _tokenizer: Any = field(default=None, init=False, repr=False)
+
+    def __call__(self, row: Any) -> int:
+        if not isinstance(row, Mapping):
+            raise TypeError("Qwen speech cost row must be a mapping.")
+        tokenizer = self._load_tokenizer()
+        costs: list[int] = []
+        for role in (Role.SOURCE, Role.TARGET):
+            item = row.get((role, Modality.TEXT))
+            if not isinstance(item, TextItem):
+                raise TypeError(
+                    f"Qwen speech cost row requires a TextItem for role {role.value!r}."
+                )
+            text = item.views.get(TextView.TEXT)
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(
+                    f"Qwen speech text for role {role.value!r} must be non-empty."
+                )
+            encoded = tokenizer(_assistant_prompt(text), add_special_tokens=True)
+            if not isinstance(encoded, Mapping):
+                raise TypeError("Qwen speech tokenizer output must be a mapping.")
+            input_ids = encoded.get("input_ids")
+            if isinstance(input_ids, (str, bytes)) or not isinstance(
+                input_ids,
+                Sequence,
+            ):
+                raise TypeError("Qwen speech tokenizer input_ids must be a sequence.")
+            costs.append(len(input_ids))
+        return max(costs)
+
+    def _load_tokenizer(self) -> Any:
+        if self._tokenizer is None:
+            try:
+                import transformers
+            except ImportError as exc:
+                raise ImportError(
+                    "Qwen speech prompt costs require transformers."
+                ) from exc
+            source = _snapshot_source(
+                DEFAULT_MODEL,
+                DEFAULT_MODEL_REVISION,
+                cache_dir=self.cache_dir,
+                local_files_only=self.local_files_only,
+            )
+            self._tokenizer = transformers.AutoTokenizer.from_pretrained(
+                source,
+                fix_mistral_regex=True,
+                local_files_only=True,
+            )
+        return self._tokenizer
 
 
 @dataclass(frozen=True)
@@ -167,6 +233,10 @@ def _snapshot_source(
     )
 
 
+def _assistant_prompt(text: str) -> str:
+    return f"<|im_start|>assistant\n{text}<|im_end|>\n<|im_start|>assistant\n"
+
+
 def _encode_opus(item: AudioItem) -> AudioItem:
     value = item.views.get(AudioView.WAVEFORM)
     if not isinstance(value, tuple) or len(value) != 2:
@@ -250,6 +320,7 @@ __all__ = [
     "DEFAULT_OPUS_SAMPLE_RATE",
     "DEFAULT_PROVIDER_ID",
     "DEFAULT_SAMPLE_RATE",
+    "QwenSpeechPromptCost",
     "QwenOpusProvider",
     "QwenSpeechProviderFactory",
 ]
