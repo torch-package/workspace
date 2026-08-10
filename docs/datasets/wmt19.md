@@ -225,8 +225,21 @@ canonical store。
 
 Hydra/外部数据调用方使用 `zhuyin.datasets.wmt19:translation_speech_dataset`。该 factory 当前
 固定组合默认 Qwen backend，在每次 `load()` 时捕获两个方向当前已提交的 waveform prefix，
-并用方向 id 扩展 sample identity；
-它不在 workspace 生成 codec codes，训练侧从 waveform 在线编码。它只是两个原子 speech
+并用方向 id 扩展 sample identity。每个 speech branch 还可以从同一 waveform prefix 派生独立、
+对齐的 tokenizer view：
+
+```python
+speech = translation_speech(split="train", source="zh", target="en")
+bicodec = speech.tokenize("bicodec")
+glm4 = speech.tokenize("glm4")
+
+bicodec.produce(device="cuda:0", batch_size=24)
+glm4.produce(device="cuda:1", batch_size=16)
+training_data = bicodec.load()
+```
+
+两个 view 的 input identity 相同，provider identity 分开；训练侧可以按 sample id 对齐后合并
+source 的 GLM4 semantic 与 BiCodec global，以及 target 的 BiCodec semantic/global。它只是两个原子 speech
 branch 的训练便捷组合，不注册为额外资产；资产注册只覆盖带 `split/source/target` identity 的
 `translation()` 和 `translation_speech()`。
 

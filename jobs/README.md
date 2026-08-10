@@ -55,6 +55,8 @@ jobs/wmt19/qwen_tts/speaker_grid/smoke.sh
 jobs/wmt19/qwen_tts/speaker_grid/base.sh
 jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
 jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
+jobs/wmt19/qwen_tts/speaker_grid/glm4.sh
+jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh
 jobs/wmt19/filter/model_v1.sh
 jobs/wmt19/filter/model_v2.sh
 jobs/wmt19/translation/filter/model_v2.sh
@@ -153,3 +155,19 @@ jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
 jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
 jobs/wmt19/qwen_tts/speaker_grid/glm4.sh
 ```
+
+Translation-speech tokenizer views are separate canonical siblings of each
+branch's waveform store. They read the committed waveform prefix and keep the
+tokenizer provider alive for the duration of each bounded producer call:
+
+```bash
+jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh zh-en bicodec \
+  --device cuda:0 --batch-size 24
+jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh zh-en glm4 \
+  --device cuda:1 --batch-size 16
+```
+
+Use `--status` for a read-only coverage check. The two views share the same
+translation-speech input identity and can be opened independently through
+`translation_speech(...).tokenize("bicodec").load()` and
+`translation_speech(...).tokenize("glm4").load()`.
