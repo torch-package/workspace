@@ -201,14 +201,21 @@ CosyVoice2 并发 2/4 分别为 0.6622/0.6988 pair/s，CosyVoice3 为
 双卡 data-parallel follow-up 使用 GPU6/7 各一个独立 provider 进程、每卡
 `max_concurrency=4`。两组 matched 对照得到 1.705x 和 1.854x 加速，均值 1.783x，
 双卡扩展效率约 89.1%；固定 seed 复测达到 1.8315 pair/s，每卡峰值 10,587 MiB。
-当前只把这个结果用于独立 branch/output root 的容量规划：每个进程必须在 Python 启动前只暴露
-一张物理卡。
 
-不要在 CosyVoice vLLM 正式任务里直接给同一个 materializer 传多设备 sequence。当前上游
-`load_vllm()` 没有给 `EngineArgs` 指定 worker device，spawn 出来的两个 engine-core 会同时选择
-父进程可见的第一张卡；实测 GPU6 峰值 21,637 MiB、GPU7 只有 371 MiB。它虽然完成了 16 pair
-和同一 store 的提交，但不是真双卡。修复每个 materializer worker 的 device visibility 前，
-同一 canonical store 仍保持单卡 producer；两个独立 branch 可以分别用单卡 job 并行。
+同一 canonical store 的双卡 materializer 已由 AnyDataset `5989c2f` 和 AnyTrain
+`888c74a` 完成真机验证。父进程只暴露提交到的物理卡，例如
+`CUDA_VISIBLE_DEVICES=6,7`；生产 CLI 保持默认 `device=auto`，或 Python API 显式传
+`device=("cuda:0", "cuda:1")`。AnyDataset 在每次 `spawn` 前把对应物理 token 单独交给
+worker，worker 内统一用 `cuda:0` 加载完整 provider 及其 vLLM engine-core。不要把物理编号
+`cuda:6/cuda:7` 再传进已经收窄的进程。local CUDA 多 worker 只支持默认
+`process_start_method="spawn"`；`fork` / `forkserver` 会直接报错。
+
+128 pair / 256 waveform 的 matched 对照中，单卡与双卡 AnyDataset wall 分别为
+290.33/193.34 秒，端到端加速 1.502x。去掉冷加载、写盘和 commit 后，双卡热 provider
+能力为 1.3098 pair/s，是单卡 0.6836 pair/s 的 1.916x，扩展效率 95.8%；audio realtime
+从 13.447x 提升到 26.074x。双卡峰值为 11,757/11,711 MiB，重叠驻留期平均 SM 为
+52.0%/50.8%，任务退出后都回到 18 MiB。短任务仍会被约 49--52 秒冷加载和 fragment
+提交成本主导；双卡用于长前缀容量，极短 probe 默认单卡。
 
 真实 Workspace -> AnyDataset -> AnyTrain paired provider smoke 也已在 `145 / GPU7`
 通过：2 pair/4 个 24 kHz waveform，加载 54.38 秒，加载后合成 3.69 秒。vLLM 使用

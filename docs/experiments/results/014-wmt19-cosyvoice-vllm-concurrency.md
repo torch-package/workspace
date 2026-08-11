@@ -20,6 +20,16 @@ CosyVoice2 and 10,515 MiB for CosyVoice3. Both leave substantial capacity on a
 24,564 MiB card. This result establishes a throughput default, not a quality
 comparison between model versions.
 
+CosyVoice3 same-store materialization is also validated on two RTX 4090 D
+cards after isolating the complete AnyDataset worker before process startup.
+On the matched 128-pair prefix, two cards provided `1.3098 pair/s` of summed
+hot provider capacity, `1.916x` the single-card rate and 95.8% two-card
+efficiency. End-to-end materializer wall time improved from 290.33 to 193.34
+seconds (`1.502x`) because provider loading, fragment writing and final commit
+remain fixed or partly serial costs. The production recommendation is therefore
+two cards for long prefixes; short bounded calls should stay on one card unless
+capacity matters more than launch latency.
+
 A separate real provider smoke passed the complete Workspace -> AnyDataset ->
 AnyTrain route. `CosyVoiceProviderFactory` constructed a
 `PairedCosyVoiceTTSProvider`, which generated a two-item source batch and then
@@ -109,20 +119,57 @@ parallelism. It does not make one request faster. The two observed speedups
 span 1.70x--1.85x; use about 1.78x per card pair for capacity planning until a
 longer-prefix repeat narrows run-to-run variance.
 
-The first same-store AnyDataset multi-device attempt is not a valid dual-card
-baseline. Its two materializer workers correctly received eight indexes each
-and committed all 16 pairs, but the upstream CosyVoice `load_vllm()` constructs
-`EngineArgs` without an explicit device. Both spawned engine-core processes
-therefore selected the first GPU visible to the parent. Telemetry peaked at
-21,637 MiB on GPU6 and only 371 MiB on GPU7. A single producer call with
-`device=("cuda:0", "cuda:1")` must not be used for CosyVoice vLLM production
-until every worker narrows device visibility before provider and engine-core
-startup.
+### Same-Store Materializer
 
-Independent one-card processes are usable now for distinct branches or output
-roots. They cannot concurrently publish one canonical store because the
-producer lease intentionally serializes writers; same-store data parallelism
-requires fixing the worker device-isolation boundary first.
+The final matched comparison used the first 128 WMT19 translation pairs and
+generated 256 waveforms per run. Both runs used batch 4, concurrency 4, no
+reader workers and one fragment writer per materializer worker. The source was
+growing between launches, but indexes 0--127 were already committed and did not
+change. Generated audio duration differed by only 1.2%: 2,517.88 seconds on one
+card and 2,548.44 seconds on two.
+
+| Metric | 1 x RTX 4090 D | 2 x RTX 4090 D | Two-card scaling |
+| --- | ---: | ---: | ---: |
+| AnyDataset wall | 290.33s | 193.34s | 1.502x |
+| Wall pair/s | 0.4409 | 0.6620 | 1.502x |
+| Max provider load | 48.59s | 51.67s | n/a |
+| Hot provider pair/s | 0.6836 | 1.3098 | 1.916x |
+| Hot audio realtime | 13.447x | 26.074x | 1.939x |
+| Peak board memory / card | 11,699 MiB | 11,757 / 11,711 MiB | n/a |
+| Mean active SM / card | 55.9% | 52.0% / 50.8% | n/a |
+| OOM count | 0 | 0 | n/a |
+
+The dual hot rates are the sum of the two simultaneously resident worker
+service rates. They were 0.6620 and 0.6478 pair/s, and their audio realtime
+rates were 13.042x and 13.033x. This is the production-capacity measure; the
+generic aggregate summary divides by summed device service seconds and is not
+a multi-device wall-throughput counter. Two-card hot efficiency was 95.8% by
+pair rate and 97.0% by generated audio duration. End-to-end efficiency was
+75.1% because the 128-pair probe still paid about 52 seconds of cold loading,
+34 seconds of summed fragment writing and 21 seconds of final commit work.
+
+The complete process mapping was also balanced. Materializer worker 2740415
+and vLLM engine-core 2741205 were resident only on physical GPU6; worker
+2740416 and engine-core 2741204 were resident only on physical GPU7. During
+the 150 telemetry samples where both cards held a provider, their peaks were
+11,757 and 11,711 MiB. Both returned to 18 MiB after exit.
+
+This path uses Workspace `4b24332a3819dc94644851317c33a15d0e063a3c`,
+AnyDataset `5989c2fb6cbb0970912d9488bd4622ba773eb546`, AnyTrain
+`888c74a4768a72323302a6a81825bfd06a46c706` and CosyVoice upstream
+`074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc`. The parent process exposed
+physical GPU6/7, while the public materializer assignment remained
+`("cuda:0", "cuda:1")`. AnyDataset mapped each spawned local CUDA worker to
+process-local `cuda:0`; the original assignment remains in logs and summaries.
+
+Two earlier diagnostics remain useful failure evidence. Before engine-core
+isolation, both vLLM children selected GPU6 and board memory peaked at
+21,637/371 MiB. Isolating only the engine-core moved those children correctly,
+but the second complete provider worker still initialized on GPU6; that run
+peaked at 17,766/5,967 MiB. Narrowing visibility at the AnyDataset outer-worker
+spawn boundary produced the balanced result above. Local CUDA multi-worker
+materialization consequently requires `process_start_method="spawn"`; fork and
+forkserver are rejected instead of silently losing isolation.
 
 ## Runtime Boundaries
 
@@ -158,6 +205,13 @@ Artifacts are under
 - the real provider smoke entry is `provider-smoke.py`;
 - the non-isolated materializer diagnostic is under
   `multigpu-2gpu-20260811-b`;
+- the engine-only isolation diagnostic is under
+  `same-store-isolated-2gpu-20260811-f`;
+- the complete 16-pair worker-isolation smoke is under
+  `same-store-isolated-2gpu-20260811-g`;
+- the matched 128-pair same-store and single-card runs are under
+  `same-store-isolated-2gpu-20260811-h` and
+  `materializer-1gpu-128-20260811-i`;
 - matched isolated process reports and telemetry are under
   `isolated-{1gpu,2gpu}-20260811` and
   `isolated-seeded-{1gpu,2gpu}-20260811*`.
