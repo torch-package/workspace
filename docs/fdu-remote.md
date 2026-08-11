@@ -198,6 +198,18 @@ CosyVoice2 并发 2/4 分别为 0.6622/0.6988 pair/s，CosyVoice3 为
 在两版都回退，不要因为显存充足继续调高。上游没有端到端 list batch API：vLLM 只对并发
 标量请求的 LLM 阶段做 dynamic batching，Flow/HiFT 仍逐条解码。
 
+双卡 data-parallel follow-up 使用 GPU6/7 各一个独立 provider 进程、每卡
+`max_concurrency=4`。两组 matched 对照得到 1.705x 和 1.854x 加速，均值 1.783x，
+双卡扩展效率约 89.1%；固定 seed 复测达到 1.8315 pair/s，每卡峰值 10,587 MiB。
+当前只把这个结果用于独立 branch/output root 的容量规划：每个进程必须在 Python 启动前只暴露
+一张物理卡。
+
+不要在 CosyVoice vLLM 正式任务里直接给同一个 materializer 传多设备 sequence。当前上游
+`load_vllm()` 没有给 `EngineArgs` 指定 worker device，spawn 出来的两个 engine-core 会同时选择
+父进程可见的第一张卡；实测 GPU6 峰值 21,637 MiB、GPU7 只有 371 MiB。它虽然完成了 16 pair
+和同一 store 的提交，但不是真双卡。修复每个 materializer worker 的 device visibility 前，
+同一 canonical store 仍保持单卡 producer；两个独立 branch 可以分别用单卡 job 并行。
+
 真实 Workspace -> AnyDataset -> AnyTrain paired provider smoke 也已在 `145 / GPU7`
 通过：2 pair/4 个 24 kHz waveform，加载 54.38 秒，加载后合成 3.69 秒。vLLM 使用
 `spawn`，临时 smoke 必须从带 `if __name__ == "__main__"` 的真实 Python 文件启动，不能从

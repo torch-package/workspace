@@ -83,6 +83,47 @@ contention rather than a memory limit.
 | CosyVoice3 | 2 | 0.8065 | 10.114x | 10,277 |
 | CosyVoice3 | 4 | 0.8866 | 10.989x | 10,441 |
 
+## Two-GPU Data Parallel Follow-Up
+
+Two independent Workspace -> AnyDataset -> AnyTrain provider processes were
+launched on physical GPU6 and GPU7. Each process saw exactly one card through
+its own `CUDA_VISIBLE_DEVICES`, loaded one CosyVoice3 provider, used
+`max_concurrency=4`, warmed up one pair, and then generated the same eight-pair
+workload. The dual-card result contains 16 total pairs; aggregate throughput is
+computed against the slower worker's measured generation interval.
+
+| Trial | Single pair/s | Dual pair/s | Speedup | Two-GPU efficiency | Dual audio realtime |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A | 0.9071 | 1.5463 | 1.705x | 85.2% | 16.793x |
+| B, fixed seed | 0.9876 | 1.8315 | 1.854x | 92.7% | 19.753x |
+| Mean | 0.9474 | 1.6889 | 1.783x | 89.1% | n/a |
+
+In the fixed-seed trial the two workers reached 0.9157 and 0.9249 pair/s, so
+device load was balanced. Single-card audio realtime was 10.844x; the dual
+value was 1.821x higher. Cold launch wall time increased from 67.36 to 70.30
+seconds because the providers loaded concurrently. Peak board memory was
+10,579 MiB for the single run and 10,587 MiB on each card in the dual run.
+
+This establishes real aggregate throughput scaling for process-level data
+parallelism. It does not make one request faster. The two observed speedups
+span 1.70x--1.85x; use about 1.78x per card pair for capacity planning until a
+longer-prefix repeat narrows run-to-run variance.
+
+The first same-store AnyDataset multi-device attempt is not a valid dual-card
+baseline. Its two materializer workers correctly received eight indexes each
+and committed all 16 pairs, but the upstream CosyVoice `load_vllm()` constructs
+`EngineArgs` without an explicit device. Both spawned engine-core processes
+therefore selected the first GPU visible to the parent. Telemetry peaked at
+21,637 MiB on GPU6 and only 371 MiB on GPU7. A single producer call with
+`device=("cuda:0", "cuda:1")` must not be used for CosyVoice vLLM production
+until every worker narrows device visibility before provider and engine-core
+startup.
+
+Independent one-card processes are usable now for distinct branches or output
+roots. They cannot concurrently publish one canonical store because the
+producer lease intentionally serializes writers; same-store data parallelism
+requires fixing the worker device-isolation boundary first.
+
 ## Runtime Boundaries
 
 The ModelScope lookup for `pengzhendong/wetext` returned HTTP 403 because the
@@ -114,7 +155,12 @@ Artifacts are under
 - primary reports: `cosyvoice2.json` and `cosyvoice3.json`;
 - repeat reports: `cosyvoice2-repeat.json` and `cosyvoice3-repeat.json`;
 - matching process logs use the same basenames with `.log`;
-- the real provider smoke entry is `provider-smoke.py`.
+- the real provider smoke entry is `provider-smoke.py`;
+- the non-isolated materializer diagnostic is under
+  `multigpu-2gpu-20260811-b`;
+- matched isolated process reports and telemetry are under
+  `isolated-{1gpu,2gpu}-20260811` and
+  `isolated-seeded-{1gpu,2gpu}-20260811*`.
 
 The prompt used by all runs is
 `$DYNAMIC_HOME/repos/CosyVoice/asset/zero_shot_prompt.wav`. MFU is not reported:
