@@ -12,6 +12,8 @@ from zhuyin.datasets.wmt19 import WMT19
 from zhuyin.datasets.wmt19._cosyvoice import (
     DEFAULT_MODEL_V2,
     DEFAULT_MODEL_V3,
+    DEFAULT_REVISION_V2,
+    DEFAULT_REVISION_V3,
     CosyVoiceProviderFactory,
 )
 from zhuyin.datasets.wmt19.synthesis import SpeechSynthesis
@@ -100,7 +102,20 @@ def test_cosyvoice_factory_identity_is_lazy_and_location_neutral(
         CosyVoiceProviderFactory(load_vllm=True, max_concurrency=4).provider_id
     )
     assert first._model_id() == DEFAULT_MODEL_V3
+    assert first._model_revision() == DEFAULT_REVISION_V3
     assert CosyVoiceProviderFactory(provider="cosyvoice2")._model_id() == DEFAULT_MODEL_V2
+    assert (
+        CosyVoiceProviderFactory(provider="cosyvoice2")._model_revision()
+        == DEFAULT_REVISION_V2
+    )
+    assert CosyVoiceProviderFactory(model="custom/model")._model_revision() is None
+    assert (
+        CosyVoiceProviderFactory(
+            model="custom/model",
+            revision="custom-revision",
+        )._model_revision()
+        == "custom-revision"
+    )
     with pytest.raises(FrozenInstanceError):
         first.reference_seconds = None  # type: ignore[misc]
     assert pickle.loads(pickle.dumps(first)) == first

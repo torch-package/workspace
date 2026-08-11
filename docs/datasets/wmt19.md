@@ -84,7 +84,10 @@ paired-waveform recipe contract 组成，
 identity。
 
 CosyVoice2/3 默认模型分别是 `FunAudioLLM/CosyVoice2-0.5B` 和
-`FunAudioLLM/Fun-CosyVoice3-0.5B`。source 使用固定 seed audio + prompt text 做 zero-shot 合成；
+`FunAudioLLM/Fun-CosyVoice3-0.5B-2512`，并分别固定到 revision
+`eec1ae6c79877dbd9379285cf8789c9e0879293d` 与
+`29e01c4e8d000f4bcd70751be16fa94bf3d85a18`。source 使用固定 seed audio + prompt text 做
+zero-shot 合成；
 target 再使用 pair-local 的 generated source waveform + source text。seed audio 通过
 `prompt_audio=...` 或 `COSYVOICE_PROMPT_AUDIO` 提供，缺失时在模型加载前明确失败。物理音频路径
 不进入 provider identity；调用方必须用稳定 `prompt_id` 描述音频内容，并在内容变化时更新它。

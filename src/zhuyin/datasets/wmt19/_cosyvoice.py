@@ -28,7 +28,9 @@ from anydataset.types import (
 )
 
 DEFAULT_MODEL_V2 = "FunAudioLLM/CosyVoice2-0.5B"
-DEFAULT_MODEL_V3 = "FunAudioLLM/Fun-CosyVoice3-0.5B"
+DEFAULT_MODEL_V3 = "FunAudioLLM/Fun-CosyVoice3-0.5B-2512"
+DEFAULT_REVISION_V2 = "eec1ae6c79877dbd9379285cf8789c9e0879293d"
+DEFAULT_REVISION_V3 = "29e01c4e8d000f4bcd70751be16fa94bf3d85a18"
 DEFAULT_PROMPT_ID = "cosyvoice-official-zero-shot-v1"
 DEFAULT_PROMPT_TEXT = "希望你以后能够做的比我还好呦。"
 PROMPT_AUDIO_ENV = "COSYVOICE_PROMPT_AUDIO"
@@ -115,7 +117,7 @@ class CosyVoiceProviderFactory:
                 "name": _BACKEND_ID,
                 "version": self.version,
                 "model": self._model_id(),
-                "revision": self.revision,
+                "revision": self._model_revision(),
                 "load": {
                     "load_vllm": self.load_vllm,
                     "load_trt": self.load_trt,
@@ -180,11 +182,21 @@ class CosyVoiceProviderFactory:
             return self.model
         return DEFAULT_MODEL_V2 if self.provider == "cosyvoice2" else DEFAULT_MODEL_V3
 
+    def _model_revision(self) -> str | None:
+        if self.revision is not None or self.model is not None:
+            return self.revision
+        return (
+            DEFAULT_REVISION_V2
+            if self.provider == "cosyvoice2"
+            else DEFAULT_REVISION_V3
+        )
+
     def _model_source(self) -> str:
         if self.model_path is not None:
             return str(Path(self.model_path).expanduser())
         model = self._model_id()
-        if self.revision is None and self.cache_dir is None and not self.local_files_only:
+        revision = self._model_revision()
+        if revision is None and self.cache_dir is None and not self.local_files_only:
             return model
         try:
             from huggingface_hub import snapshot_download
@@ -194,7 +206,7 @@ class CosyVoiceProviderFactory:
             ) from exc
         return snapshot_download(
             repo_id=model,
-            revision=self.revision,
+            revision=revision,
             cache_dir=(
                 None if self.cache_dir is None else str(Path(self.cache_dir).expanduser())
             ),
@@ -304,6 +316,8 @@ def _optional_float(value: float | None) -> float | None:
 __all__ = [
     "DEFAULT_MODEL_V2",
     "DEFAULT_MODEL_V3",
+    "DEFAULT_REVISION_V2",
+    "DEFAULT_REVISION_V3",
     "DEFAULT_PROMPT_ID",
     "DEFAULT_PROMPT_TEXT",
     "PROMPT_AUDIO_ENV",
