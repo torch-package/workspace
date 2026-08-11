@@ -209,8 +209,11 @@ store. A root override never selects a lineage implicitly. CosyVoice concurrency
 so vLLM can dynamically batch the LLM stage; Flow/HiFT decoding remains
 per-request. Source and target are two separate concurrent phases. When
 `--batch-size` is omitted, it follows `--max-concurrency`; explicit batch size
-still wins. Benchmark `1/2/4/8` on the target GPU before selecting a production
-value.
+still wins. On a dedicated RTX 4090 D, use `--max-concurrency 4` for both
+CosyVoice2 and CosyVoice3; concurrency 8 regressed despite ample memory. Re-run
+the sweep before carrying this value to a different GPU or runtime. Measurements
+and boundaries are recorded in
+[`014-wmt19-cosyvoice-vllm-concurrency.md`](../docs/experiments/results/014-wmt19-cosyvoice-vllm-concurrency.md).
 
 Translation-speech tokenizer views are separate canonical siblings of each
 branch's waveform store. They read the committed waveform prefix and keep the

@@ -33,7 +33,9 @@ CosyVoice 的上游公开推理入口仍是单条文本。设置 `load_vllm=True
 后，AnyTrain 并发提交最多 `N` 条请求，让上游 vLLM queue 对 LLM 阶段做
 dynamic batching；Flow/HiFT 仍逐条解码。未显式传 `batch_size` 时，`speech.produce()` 会使用
 `max_concurrency`，显式值仍优先。`max_concurrency` 只影响执行吞吐，不进入 provider/store
-identity；大于 1 时必须同时启用 vLLM。
+identity；大于 1 时必须同时启用 vLLM。RTX 4090 D 的两版生产起点都是
+`max_concurrency=4`；并发 8 已确认回退，设备或 runtime 改变后应重测。结果见
+[`014-wmt19-cosyvoice-vllm-concurrency.md`](../experiments/results/014-wmt19-cosyvoice-vllm-concurrency.md)。
 
 `load()` 只读打开当前 epoch 固定的 committed prefix；`speech.produce(...)` 和
 `tokens.produce(...)` 是唯一会加载模型、写入 staging 并推进 committed coverage 的显式 producer。

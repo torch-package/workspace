@@ -95,6 +95,7 @@ DDP/NCCL 正式任务放到 144。需要利用 144 多张卡时，优先提交�
 | --- | --- | --- | --- |
 | `py39-cu121` | `/mnt/pami202/zhuyin/dynamic/envs/py39-cu121/conda` | Python 3.9, Torch `2.4.0+cu121`, Stable Codec, flash-attn | `121` A100、`122` RTX 2080 Ti、`144` RTX 4090 |
 | `py312-cu124` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda` | Python 3.12, Torch `2.5.1+cu124`, Transformers 4.51.3, BiCodec, flash-attn | `121` A100、`144` RTX 4090、`145` RTX 4090 D |
+| `py312-cu128-cosyvoice-vllm` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu128-cosyvoice-vllm/conda` | Python 3.12, Torch `2.8.0+cu128`, Transformers 4.57.1, vLLM 0.11.0, ONNX Runtime GPU 1.20.2, CosyVoice2/3 | `145` RTX 4090 D real provider smoke and concurrency sweep |
 | `py312-cu129` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129/venv` | Python 3.12, Torch `2.9.0+cu129`, TensorFlow 2.20, Transformers 4.57.3, Bicleaner AI 3.6 | `125` RTX 3090、`144` RTX 4090 |
 | `py312-cu129-moss-tts` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda` | Python 3.12, Torch `2.9.0+cu129`, isolated Transformers 5.0.0 MOSS-TTS runtime | `121` A100、`144` RTX 4090 import smoke |
 
@@ -178,6 +179,34 @@ host-local Python，也不要原地修改已验证的核心 runtime 组合。
 ```bash
 conda activate /mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda
 ```
+
+## WMT19 CosyVoice vLLM Performance
+
+WMT19 source-owned speech 和 translation-speech 的 CosyVoice2/3 路径使用隔离的
+`py312-cu128-cosyvoice-vllm`。2026-08-11 在 `145 / GPU6` 的 RTX 4090 D
+（24,564 MiB）上，两版的生产起点都是：
+
+~~~text
+load_vllm=true
+max_concurrency=4
+batch_size=4  # omitted batch_size follows max_concurrency
+~~~
+
+每个点处理固定 8 pair，分 source/target 两阶段生成 16 个 waveform。两次运行的均值中，
+CosyVoice2 并发 2/4 分别为 0.6622/0.6988 pair/s，CosyVoice3 为
+0.8024/0.9002 pair/s。并发 4 的最大板卡显存分别为 8,787 和 10,515 MiB；并发 8
+在两版都回退，不要因为显存充足继续调高。上游没有端到端 list batch API：vLLM 只对并发
+标量请求的 LLM 阶段做 dynamic batching，Flow/HiFT 仍逐条解码。
+
+真实 Workspace -> AnyDataset -> AnyTrain paired provider smoke 也已在 `145 / GPU7`
+通过：2 pair/4 个 24 kHz waveform，加载 54.38 秒，加载后合成 3.69 秒。vLLM 使用
+`spawn`，临时 smoke 必须从带 `if __name__ == "__main__"` 的真实 Python 文件启动，不能从
+stdin 启动。ONNX Runtime GPU 需要把该环境 `site-packages/nvidia/*/lib` 和环境 `lib`
+加入 `LD_LIBRARY_PATH`。
+
+WeText 的 ModelScope lookup 在无 token 环境返回 403，上游会记录 text frontend 不可用并退回
+基础 normalization；当前吞吐只代表该 fallback。完整 sweep、修复边界、revision 和证据见
+[`014-wmt19-cosyvoice-vllm-concurrency.md`](experiments/results/014-wmt19-cosyvoice-vllm-concurrency.md)。
 
 ## WMT19 MOSS Translation-Speech Performance
 

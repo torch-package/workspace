@@ -98,7 +98,10 @@ CosyVoice 上游没有端到端的 `list[str]` batch API。`load_vllm=True, max_
 会并发提交最多 `N` 个上游标量请求，让 vLLM request queue 对 LLM 阶段做
 dynamic batching；Flow/HiFT 仍逐条解码。source-owned `speech.produce()` 未显式传
 `batch_size` 时使用 `max_concurrency`，显式值优先。`max_concurrency` 是执行参数，不进入
-provider/store identity；大于 1 时必须同时启用 vLLM。
+provider/store identity；大于 1 时必须同时启用 vLLM。RTX 4090 D 实测两版都以
+`max_concurrency=4` 为生产起点，并发 8 因非 LLM 阶段和线程竞争而回退；不同设备应重新
+测量。完整数据见
+[`014-wmt19-cosyvoice-vllm-concurrency.md`](../experiments/results/014-wmt19-cosyvoice-vllm-concurrency.md)。
 
 动态入口的 split 同时是 canonical store leaf，只接受单个相对 Hugging Face split expression。
 `train[:100]` 这类 slice 合法；绝对路径、`.`、`..`、正反斜杠路径会直接拒绝。

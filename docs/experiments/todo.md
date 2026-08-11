@@ -1,22 +1,5 @@
 # Experiment TODO
 
-## P1: WMT19 CosyVoice vLLM concurrency probe
-
-- id: workspace-wmt19-cosyvoice-vllm-concurrency
-- priority: P1
-- rationale: Real-device throughput and memory evidence is required before selecting a production concurrency for CosyVoice waveform materialization.
-- state: probe
-- entry: `jobs/wmt19/translation/speech/produce.sh zh-en --load-vllm --max-concurrency <1|2|4|8> --max-new-samples <bounded-prefix>`
-- num_gpus: 1
-- gpu: probe
-- min_vram_gb_per_gpu: unknown
-- preferred_hosts: 144,145
-- estimated_hours: 1
-- monitor: producer JSON events, elapsed time, committed samples, process logs, and `nvidia-smi`
-- ready_gate: local fake-model concurrency/order tests, focused workspace tests, Ruff, BasedPyright, and shell syntax pass; then verify the pinned CosyVoice runtime and prompt asset on the target host
-- output_root: `$DYNAMIC_HOME/debug/wmt19-cosyvoice-vllm-concurrency`
-- task: Run identical bounded CosyVoice2 and CosyVoice3 prefixes with max_concurrency 1/2/4/8, record pairs/s, generated audio seconds/s, peak VRAM, and failures, and recommend the best value per tested GPU while checking Flow/HiFT contention.
-
 ## P1: WMT19 bidirectional Qwen translation
 
 - id: workspace-wmt19-bidirectional-translation
