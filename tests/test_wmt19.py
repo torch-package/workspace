@@ -3,12 +3,14 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from anydataset import Lang, Preset
+from anydataset import FilterRule, Lang, Preset
+from anydataset.filter import BoundFilterPipeline
 from anydataset.quality.rules import QualityLabel
 from anydataset.quality.translation import TranslationQuality
 from anydataset.types import Modality, Role, TextItem, TextView
 
 from zhuyin.datasets.wmt19 import wmt19 as module
+from zhuyin.datasets.wmt19._filter_policy import Execution, policy
 
 
 class _AnyDataset:
@@ -20,44 +22,19 @@ class _AnyDataset:
         return ("raw", preset, kwargs)
 
 
-class _FilterRule:
-    calls: list[dict[str, Any]] = []
-
-    def __init__(self, name: str, factory: Any) -> None:
-        self.name = name
-        self.factory = factory
-
-    def apply(self, *, dataset_factory: Any, **kwargs: Any) -> dict[str, Any]:
-        result = {
-            "name": self.name,
-            "predicate": self.factory(),
-            "dataset": dataset_factory(),
-            **kwargs,
-        }
-        self.calls.append(result)
-        return result
-
-
 @pytest.fixture(autouse=True)
-def _reset_calls() -> None:
+def reset_calls() -> None:
     _AnyDataset.calls.clear()
-    _FilterRule.calls.clear()
 
 
-def test_load_uses_default_anydataset_wmt19_quality_filter(
+def test_resource_load_has_only_raw_source_semantics(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert module.DEFAULT_FILTER_RULE == "translation_quality_rules_v2"
     monkeypatch.setattr(module, "AnyDataset", _AnyDataset)
-    monkeypatch.setattr(module, "FilterRule", _FilterRule)
 
-    module.load()
-    dataset = _FilterRule.calls[-1]
+    dataset = module.WMT19().load()
 
-    assert dataset["name"] == module.DEFAULT_FILTER_RULE
-    assert dataset["labels"] == "accept"
-    assert dataset["device"] == "cpu"
-    assert dataset["dataset"] == (
+    assert dataset == (
         "raw",
         Preset.WMT19,
         {
@@ -68,56 +45,26 @@ def test_load_uses_default_anydataset_wmt19_quality_filter(
         },
     )
 
-    predicate = dataset["predicate"]
-    assert isinstance(predicate, TranslationQuality)
-    assert predicate.profile.source_lang == Lang.ZH
-    assert predicate.profile.target_lang == Lang.EN
-    assert predicate.profile.review_min_ratio == 0.2
-    assert predicate.profile.review_max_ratio == 6.0
-    assert predicate.profile.reject_min_ratio == 0.05
-    assert predicate.profile.reject_max_ratio == 20.0
-    assert predicate.profile.min_identical_script_chars == 4
 
-    equivalent = predicate(_text_pair("人口达到6.8亿。", "The population reached 680 million."))
-    mismatch = predicate(_text_pair("价值1.5亿美元。", "It was worth $1.5 trillion."))
-    assert equivalent.label == QualityLabel.ACCEPT
-    equivalent_flags = equivalent.metrics["flags"]
-    assert isinstance(equivalent_flags, list)
-    assert "number_surface_mismatch" in equivalent_flags
-    assert mismatch.label == QualityLabel.REJECT
-    mismatch_flags = mismatch.metrics["flags"]
-    assert isinstance(mismatch_flags, list)
-    assert "number_value_mismatch" in mismatch_flags
+def test_resource_spec_is_pinned_without_loading_source() -> None:
+    resource = module.WMT19(
+        split="validation",
+        source_lang="zh",
+        target_lang="en",
+        load_options=(("download_mode", "reuse_dataset_if_exists"),),
+    )
+
+    assert resource.spec.id == resource._dataset_factory().spec_id
+    assert resource.spec.split == "validation"
+    assert resource.spec.load_options == {
+        "config_name": "zh-en",
+        "download_mode": "reuse_dataset_if_exists",
+        "revision": module.DEFAULT_DATASET_REVISION,
+    }
+    assert _AnyDataset.calls == []
 
 
-def test_load_forwards_split_and_hugging_face_options(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(module, "AnyDataset", _AnyDataset)
-    monkeypatch.setattr(module, "FilterRule", _FilterRule)
-
-    module.load(split="validation", download_mode="reuse_dataset_if_exists")
-
-    assert _AnyDataset.calls == [
-        (
-            Preset.WMT19,
-            {
-                "split": "validation",
-                "source_lang": Lang.ZH,
-                "target_lang": Lang.EN,
-                "download_mode": "reuse_dataset_if_exists",
-                "revision": module.DEFAULT_DATASET_REVISION,
-            },
-        )
-    ]
-
-
-def test_load_rejects_language_pair_without_default_filter() -> None:
-    with pytest.raises(ValueError, match="only defined for zh-en"):
-        module.load(source_lang=Lang.DE, target_lang=Lang.EN)
-
-
-def test_raw_loads_unfiltered_preset_and_accepts_other_language_pair(
+def test_raw_facade_forwards_source_options_without_filtering(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(module, "AnyDataset", _AnyDataset)
@@ -136,95 +83,186 @@ def test_raw_loads_unfiltered_preset_and_accepts_other_language_pair(
             "split": "validation",
             "source_lang": "de",
             "target_lang": "en",
+            "revision": module.DEFAULT_DATASET_REVISION,
             "download_mode": "reuse_dataset_if_exists",
-            "revision": module.DEFAULT_DATASET_REVISION,
-        },
-    )
-
-
-def _text_pair(source: str, target: str):
-    return {
-        (Role.SOURCE, Modality.TEXT): TextItem(views={TextView.TEXT: source}),
-        (Role.TARGET, Modality.TEXT): TextItem(views={TextView.TEXT: target}),
-    }
-
-
-def test_model_v2_loads_from_raw_wmt19_without_lightweight_prefilter(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[dict[str, Any]] = []
-
-    class _ModelV2Rule:
-        def apply(self, *, dataset_factory: Any, **kwargs: Any) -> dict[str, Any]:
-            result = {"dataset": dataset_factory(), **kwargs}
-            calls.append(result)
-            return result
-
-    monkeypatch.setattr(module, "AnyDataset", _AnyDataset)
-    monkeypatch.setattr(module, "FilterRule", _FilterRule)
-    monkeypatch.setattr(module, "model_v2_filter_rule", lambda: _ModelV2Rule())
-
-    dataset = module.load(filter=module.Filter.MODEL_V2)
-
-    assert _FilterRule.calls == []
-    assert dataset == calls[0]
-    assert calls[0]["labels"] == "accept"
-    assert calls[0]["device"] == "auto"
-    assert calls[0]["batch_size"] == 64
-    assert calls[0]["dataset"] == (
-        "raw",
-        Preset.WMT19,
-        {
-            "split": "train",
-            "source_lang": Lang.ZH,
-            "target_lang": Lang.EN,
-            "revision": module.DEFAULT_DATASET_REVISION,
         },
     )
 
 
 @pytest.mark.parametrize(
-    ("revision", "metrics"),
+    ("revision", "keys", "metrics", "execution"),
     [
-        (module.Filter.DEFAULT, False),
-        (module.Filter.MODEL_V2, True),
+        (
+            module.Filter.DEFAULT,
+            ("lightweight",),
+            (False,),
+            (Execution.LIGHTWEIGHT,),
+        ),
+        (
+            module.Filter.MODEL_V1,
+            ("lightweight", "model_v1"),
+            (False, True),
+            (Execution.LIGHTWEIGHT, Execution.MODEL),
+        ),
+        (
+            module.Filter.MODEL_V2,
+            ("model_v2",),
+            (True,),
+            (Execution.MODEL,),
+        ),
     ],
 )
-def test_decisions_bind_incremental_filter_policy(
-    monkeypatch: pytest.MonkeyPatch,
+def test_policy_registry_has_exact_ordered_stages(
     revision: module.Filter,
-    metrics: bool,
+    keys: tuple[str, ...],
+    metrics: tuple[bool, ...],
+    execution: tuple[Execution, ...],
 ) -> None:
-    calls: list[dict[str, Any]] = []
+    resolved = policy(revision)
 
-    class _Rule:
-        def bind(self, **kwargs: Any) -> str:
-            calls.append(kwargs)
-            return "decisions"
-
-    monkeypatch.setattr(module, "AnyDataset", _AnyDataset)
-    monkeypatch.setattr(module, "filter_rule", lambda value: _Rule())
-
-    decisions = module.decisions(filter=revision, max_new_samples=2048)
-
-    assert decisions == "decisions"
-    assert len(calls) == 1
-    assert calls[0]["labels"] == "accept"
-    assert calls[0]["metrics"] is metrics
-    assert calls[0]["max_new_samples"] == 2048
-    assert isinstance(calls[0]["input_id"], str)
-    assert calls[0]["dataset_factory"]() == (
-        "raw",
-        Preset.WMT19,
-        {
-            "split": "train",
-            "source_lang": Lang.ZH,
-            "target_lang": Lang.EN,
-            "revision": module.DEFAULT_DATASET_REVISION,
-        },
+    assert tuple(stage.key for stage in resolved.stages) == keys
+    assert tuple(stage.labels for stage in resolved.stages) == tuple(
+        (module.DEFAULT_FILTER_LABEL,) for _key in keys
+    )
+    assert tuple(stage.metrics for stage in resolved.stages) == metrics
+    assert tuple(stage.execution for stage in resolved.stages) == execution
+    assert tuple(stage.rule for stage in resolved.stages) == tuple(
+        stage.rule for stage in resolved.pipeline.stages
     )
 
 
-def test_decisions_reject_model_v1_chain() -> None:
-    with pytest.raises(ValueError, match="default lightweight and model_v2"):
-        module.decisions(filter=module.Filter.MODEL_V1)
+def test_published_rule_identities_remain_unchanged() -> None:
+    default = policy(module.Filter.DEFAULT).stages[0].rule
+    model_v1 = policy(module.Filter.MODEL_V1).stages[1].rule
+    model_v2 = policy(module.Filter.MODEL_V2).stages[0].rule
+
+    assert (default.name, default.rule_id, default.version, default.content_id) == (
+        "translation_quality_rules_v2",
+        "translation_quality_rules_v2",
+        None,
+        None,
+    )
+    assert (model_v1.name, model_v1.rule_id, model_v1.version) == (
+        "wmt19_zh_en_model_quality_v1",
+        "wmt19_zh_en_model_quality",
+        "1",
+    )
+    assert (model_v2.name, model_v2.rule_id, model_v2.version) == (
+        "wmt19_zh_en_model_quality_v2",
+        "wmt19_zh_en_model_quality",
+        "2",
+    )
+    assert model_v1.content_id is not None
+    assert model_v2.content_id is not None
+
+
+def test_default_policy_keeps_published_translation_quality_profile() -> None:
+    predicate = policy(module.Filter.DEFAULT).stages[0].rule.factory()
+
+    assert isinstance(predicate, TranslationQuality)
+    assert predicate.profile.source_lang == Lang.ZH
+    assert predicate.profile.target_lang == Lang.EN
+    equivalent = predicate(_text_pair("人口达到6.8亿。", "The population reached 680 million."))
+    mismatch = predicate(_text_pair("价值1.5亿美元。", "It was worth $1.5 trillion."))
+    assert equivalent.label == QualityLabel.ACCEPT
+    equivalent_flags = equivalent.metrics["flags"]
+    assert isinstance(equivalent_flags, list)
+    assert "number_surface_mismatch" in equivalent_flags
+    assert mismatch.label == QualityLabel.REJECT
+    mismatch_flags = mismatch.metrics["flags"]
+    assert isinstance(mismatch_flags, list)
+    assert "number_value_mismatch" in mismatch_flags
+
+
+def test_model_v1_selection_factory_freezes_source_and_catalog_contract() -> None:
+    resource = module.WMT19(split="train[:2048]").with_policy(module.Filter.MODEL_V1)
+
+    factory = resource._selection_factory()
+
+    assert isinstance(factory, BoundFilterPipeline)
+    assert factory.input_id == resource.spec.id
+    assert factory.max_new_samples == module.DEFAULT_DECISION_SAMPLES
+    assert tuple(stage.rule.name for stage in factory.pipeline.stages) == (
+        "translation_quality_rules_v2",
+        "wmt19_zh_en_model_quality_v1",
+    )
+    assert tuple(stage.metrics for stage in factory.pipeline.stages) == (False, True)
+
+
+def test_filtered_facade_only_opens_committed_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: list[BoundFilterPipeline] = []
+    expected = object()
+
+    def open_pipeline(bound: BoundFilterPipeline) -> object:
+        opened.append(bound)
+        return expected
+
+    monkeypatch.setattr(BoundFilterPipeline, "open", open_pipeline)
+
+    result = module.load(filter=module.Filter.MODEL_V2)
+
+    assert result is expected
+    assert len(opened) == 1
+    assert opened[0].input_id == module.WMT19().spec.id
+    assert tuple(stage.metrics for stage in opened[0].pipeline.stages) == (True,)
+
+
+def test_custom_filter_appends_shared_stage_with_explicit_metrics() -> None:
+    rule = FilterRule("custom-wmt-rule", lambda: lambda _sample: True)
+
+    resource = module.WMT19().filter(
+        rule,
+        labels=("accept", "review"),
+        metrics=True,
+    )
+
+    assert len(resource.filters) == 1
+    assert resource.filters[0].rule is rule
+    assert resource.filters[0].labels == ("accept", "review")
+    assert resource.filters[0].metrics is True
+
+
+def test_policy_decisions_bind_every_stage_to_same_pinned_source() -> None:
+    resource = module.WMT19(split="train[:2048]")
+
+    bound = module.decisions(
+        split=resource.split,
+        filter=module.Filter.MODEL_V1,
+        max_new_samples=2048,
+    )
+
+    assert tuple(view.rule.name for view in bound) == (
+        "translation_quality_rules_v2",
+        "wmt19_zh_en_model_quality_v1",
+    )
+    assert tuple(view.input_id for view in bound) == (resource.spec.id, resource.spec.id)
+    assert tuple(view.metrics for view in bound) == (False, True)
+    assert tuple(view.max_new_samples for view in bound) == (2048, 2048)
+
+
+def test_filter_rule_rejects_multi_stage_policy() -> None:
+    with pytest.raises(ValueError, match="multiple stages"):
+        module.filter_rule(module.Filter.MODEL_V1)
+
+    assert module.filter_rule(module.Filter.MODEL_V2).name == module.MODEL_V2_FILTER_RULE
+
+
+def test_published_policy_rejects_unsupported_language_pair() -> None:
+    with pytest.raises(ValueError, match="only defined for zh-en"):
+        module.WMT19(source_lang=Lang.DE, target_lang=Lang.EN).with_policy()
+
+
+def test_resource_rejects_duplicate_and_reserved_load_options() -> None:
+    with pytest.raises(ValueError, match="keys must be unique"):
+        module.WMT19(load_options=(("download_mode", "first"), ("download_mode", "second")))
+    with pytest.raises(ValueError, match="reserve revision"):
+        module.WMT19(load_options=(("revision", "other"),))
+
+
+def _text_pair(source: str, target: str) -> dict[Any, Any]:
+    return {
+        (Role.SOURCE, Modality.TEXT): TextItem(views={TextView.TEXT: source}),
+        (Role.TARGET, Modality.TEXT): TextItem(views={TextView.TEXT: target}),
+    }

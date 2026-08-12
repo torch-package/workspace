@@ -8,50 +8,63 @@
 ```text
 src/zhuyin/
   env.py                         # 机器 profile、workspace root 和临时环境上下文
-  audio_tokenizers.py            # 已发布 audio tokenizer artifact 的公共加载入口
-  _audio_tokenizers.py           # 公共 loader 与 observer 共用的无加载路径解析
+  assets.py                      # 显式装配的原子 materialized-resource catalog
+  _audio_tokenizer_bindings.py   # workspace 验收过的 shared tokenizer binding allowlist
   _locations/
     fudan.py                     # 复旦机器默认 homes 和 marker
     hz.py                        # 杭州 no-implement 占位；启用时单独补 profile 和测试
     us.py                        # US no-implement 占位；启用时单独补 profile 和测试
   datasets/
+    _tokenization.py             # 逻辑资源到 shared materialized-view binding 的薄派生链
     common_voice.py              # Common Voice source/filter/tokenizer 链式入口
     covost2.py                    # 自动下载的 canonical S2TT 验证入口
     libritts.py                   # 自动下载的 canonical TTS 验证入口
-    online.py                    # 廉价在线 reject-replace 安全网与 duration predicate
     wmt19/wmt19.py               # 原生 WMT19 资源、过滤策略和动态链起点
     wmt19/translation.py         # WMT19 双向机器翻译资源
-    wmt19/translation_speech.py  # generated translation 的双向 Qwen waveform 资源
-    wmt19/synthesis.py           # source-owned MOSS waveform 派生视图
-    wmt19/translation_seed.py    # WMT19 pair 展开为双向 teacher-translation seed
-    wmt19/qwen_tts.py            # prepared Qwen speaker-grid 按 text 聚合读取
+    wmt19/translation_speech.py  # generated translation 的 provider-neutral 双向 waveform 资源
+    wmt19/synthesis.py           # source-owned provider-neutral waveform 派生视图
+    wmt19/_qwen_speaker_grid.py  # prepared Qwen speaker-grid 私有实现
   tokenizers/
-    _codec_bpe_artifact.py       # BPE 训练默认值和 artifact 命名
-    codec_bpe.py                 # tokenizer artifact 定位与加载
+    audio_bpe.py                 # pinned audio-tokenizer BPE artifact 契约、定位与加载
 scripts/
+  _argparse.py                   # workflow 共用的严格数值参数解析
+  _io.py                         # canonical、strict、atomic JSON report 写入
+  _materialization.py            # growing upstream 的有界派生 follower
+  _telemetry.py                  # 可选、与资源无关的 GPU 外部观测
   assets/
-    observe.py                   # 逐项访问所有公开资产 loader 并输出结构化状态
+    _catalog.py                  # observer namespace/probe 与 materialized adapter
+    _datasets.py                 # Common Voice、WMT19、Qwen 和 BPE 观察适配
+    _preview.py                  # selector、字段摘要和有界音频 preview
+    observe.py                   # schema-v1 observe/preview API 与 CLI
   common_voice/
     tokenizer_view.py            # Common Voice tokenizer status/produce 入口
   wmt19_tts/
-    dynamic_view.py              # WMT19 MOSS/LongCat 在线视图性能 probe
-    io.py                        # store 状态和报告 IO
-    telemetry.py                 # WMT19 filter GPU telemetry
+    moss_longcat_probe.py        # WMT19 MOSS/LongCat 在线视图性能 probe
   qwen_tts/
-    speaker_grid.py              # 独立 Qwen TTS speaker-grid smoke 入口
-    wmt19_speaker_grid.py        # WMT19 text × Qwen speaker-grid 物化入口
+    speaker_grid_smoke.py        # 独立 Qwen TTS speaker-grid smoke 入口
+  wmt19/qwen_tts/
+    speaker_grid.py              # WMT19 text × Qwen speaker-grid 物化入口
     tokenizer.py                 # Qwen speaker-grid LongCat/BiCodec/GLM4 视图
-    speech.py                    # 多 text-ref speaker assignment 与 Qwen TTS 物化 workflow
+    bpe.py                       # BiCodec semantic BPE 训练与验收
+  wmt19/
+    translation.py              # 双向 Qwen translation status/produce
+    translation_filter.py       # growing translation 的 model-v2 decision workflow
+    translation_speech.py       # provider-neutral waveform status/produce
+    translation_speech_tokenizer.py # provider-neutral token view status/produce
+    translation_speech_audit.py # cycle-v1 固定前缀质量审计
   anydataset_store/
     audio_duration.py            # anydataset store audio duration metadata 迁移
-    longcat_view.py              # 通用 anydataset prepared audio store LongCat 视图
+    bicodec_global.py            # 已发布 BiCodec store 的 global stream 迁移
 jobs/
   env.sh                         # 共享 runtime 环境解析：LOCATION、Python、cache、resource 默认值
   location.sh                    # 按 marker 自动推断 location，优先级 us > hz > fudan
+  _locations/profile.sh          # 私有 shell profile 分派协议
+  _locations/fudan.sh            # 复旦共享 runtime、checkout、镜像和资源默认值
   common_voice/tokenizer/*.sh    # Common Voice tokenizer 物化任务
   wmt19_tts/dynamic/*.sh         # WMT19 source-owned 动态视图 probe
-  wmt19/qwen_tts/speaker_grid/*.sh # speaker-grid base store 及其派生表示
+  wmt19/qwen_tts/speaker_grid/*.sh # speaker-grid waveform 及其派生表示/BPE
   qwen_tts/speaker_grid/*.sh     # 独立 Qwen TTS speaker-grid 任务
+  wmt19/translation/**/*.sh      # translation、speech、tokenizer 与 audit workflow
 docs/
   datasets/                      # 公开数据集契约
   dev-env.md                     # 开发环境、共享 /mnt env 和 cache 约定
@@ -133,43 +146,42 @@ CoVoST 2 和 LibriTTS 是相互独立的在线验证入口，分别观察 S2TT �
 数据由 WMT19 generated-translation speech 资源提供：
 
 ```python
-from zhuyin.datasets import covost2, libritts
+from zhuyin.datasets.covost2 import CoVoST2
+from zhuyin.datasets.libritts import LibriTTS
 
-covost2.load()  # zh-CN -> en, validation
-libritts.load()  # dev-clean
+CoVoST2().load()  # zh-CN -> en, validation
+LibriTTS().load()  # dev-clean
 ```
 
 两者都返回惰性 `AnyDataset`。首次访问时由 anydataset 的 Hugging Face source 自动下载 pinned
 Parquet+audio 分发并写入 `$ANYDATASET_HOME` source cache；repo、物理 config 和 cache 路径不进入
 公开参数。CoVoST 2 返回 source audio/source transcript/target translation，LibriTTS 返回 default
-audio/normalized text。完整契约见 [`covost2.md`](datasets/covost2.md) 和
+audio/normalized text；两者的 waveform 都由 AnyDataset row mapping 携带真实 duration。完整契约见
+[`covost2.md`](datasets/covost2.md) 和
 [`libritts.md`](datasets/libritts.md)。
 
-原生 WMT19 文本入口直接组合 anydataset preset 和默认 zh-en translation quality：
+原生 WMT19 文本入口以 `WMT19` 作为唯一 raw source load 语义，并通过完整 published
+policy 打开 committed decisions：
 
 ```python
-from zhuyin.datasets.wmt19 import translation_seed, wmt19
+from zhuyin.datasets.wmt19 import WMT19
+from zhuyin.datasets.wmt19.wmt19 import Filter
 
-wmt19.load(split="train")  # 默认过滤，只保留 accept
-wmt19.load(split="train", filter=wmt19.Filter.MODEL_V1)  # 独立模型过滤版本
-wmt19.load(split="train", filter=wmt19.Filter.MODEL_V2)  # raw + 双语质量过滤
-wmt19.raw(split="train")   # 完整 preset
-translation_seed.load(split="train")  # 每个 filtered pair 展开为两个生成 seed
+source = WMT19(split="train")
+source.load()                              # 完整 pinned raw universe
+source.with_policy(Filter.DEFAULT).load()  # lightweight accept selection
+source.with_policy(Filter.MODEL_V1).load() # lightweight -> model-v1
+source.with_policy(Filter.MODEL_V2).load() # raw -> model-v2
 ```
 
-默认 filter 是 anydataset 的 `TranslationQuality.from_preset(Preset.WMT19, zh, en)`，
-不包含模型规则；`Filter.MODEL_V1` 在轻量 accept 分区上增加 pinned 中文 GEC 和英文
-CoLA batch 规则。其他语言对只通过 `raw(...)` 暴露。完整契约见
+默认 policy 是 anydataset 的 WMT19 translation quality，不包含模型规则；`MODEL_V1`
+在轻量 stage 后增加 pinned 中文 GEC 和英文 CoLA batch stage，`MODEL_V2` 从 raw
+universe 直接运行双语质量 stage。其他语言对只使用 `WMT19(...).load()` raw 入口。完整契约见
 [`docs/datasets/wmt19.md`](datasets/wmt19.md)。
 
 `Filter.MODEL_V2` 不复用轻量 accept 分区；它从 raw pair 开始，用保守硬规则、软 review
 路由和固定 Bicleaner zh-en checkpoint 生成新的三分区 cache。公开 loader 只选 accept，
 模型依赖保持可选并在 worker 内延迟加载。
-
-`translation_seed.load()` 是面向合成/蒸馏流程的高层 wrapper：它在 filter 后将每个 WMT19
-pair 展开为正反两个独立 sample，只保留 seed 文本和目标语言，不把原另一侧文本暴露为 target
-label。展开后的 map-style 长度严格为原数据集两倍，适合 materializer 以独立 sample index
-持久化两个方向。
 
 新 WMT19 waveform/token 视图统一从原生 source-owned 资源派生，不再暴露脱离 source 的
 prepared MOSS-TTS dataset 入口：
@@ -180,11 +192,11 @@ from zhuyin.datasets.wmt19 import WMT19
 source = WMT19(split="train")
 speech_all = source.synthesize("moss")
 text_rule.bind(dataset_factory=source.load).produce(device="cpu")
-speech_all.produce(device="cuda:0")
+speech_all.produce()
 speech_rule.bind(dataset_factory=speech_all.load).produce(device="cpu")
 speech = source.filter(text_rule).synthesize("moss").filter(speech_rule)
 tokens = speech.tokenize("longcat")
-tokens.produce(device="cuda:0")
+tokens.produce()
 token_rule.bind(dataset_factory=speech_all.tokenize("longcat").load).produce()
 dataset = tokens.filter(token_rule).load()
 ```
@@ -203,7 +215,7 @@ from zhuyin.datasets.wmt19.translation import translation
 from zhuyin.datasets.wmt19.translation_speech import translation_speech
 
 zh_en = translations().language(Lang.EN).synthesize()
-zh_en.produce(device="cuda:0")
+zh_en.produce()
 fixed_branch = zh_en.load()
 
 # Atomic read entrances used by source-owned asset registration.
@@ -223,56 +235,62 @@ Qwen TTS speaker-grid loader 读取已经按 flat cell 展开的物理 store，
 并返回 source × text × speaker 的逻辑对象；WMT19 source/target 是每个 source
 sample 内 text 轴上的 role 标签：
 
-    qwen_tts.speaker_grid(root=..., split="train").load()
-    qwen_tts.speaker_grid(tokenizer=..., root=..., split="train").load()
+    qwen_speaker_grid(root=..., split="train").load()
+    qwen_speaker_grid(tokenizer=..., root=..., split="train").load()
 
 loader 从 store root 的 `speaker_grid_manifest.jsonl` 读取并校验 speaker 顺序、原始
-source index 和 role，不接受调用方重复传入 speaker ids。返回的 `SpeakerGrid`
+source index 和 role，不接受调用方重复传入 speaker ids。公开资源对象 `QwenSpeakerGrid`
 保留 WMT19 source/target 的逻辑语言 metadata（默认 `zh/en`，可由 loader 参数覆盖），
 通过 `grid.select(source=..., text=..., speaker=...)` 选择一个 source、可选 text slot
-和可选 speaker；选择本身是惰性的，调用 `load(view=...)` 后才读取并 padding 对应区域。
-waveform 和 tokenizer view 返回相同 grid 类型，差异只在可读取的 `AudioItem.views`。
+和可选 speaker；waveform 选择是惰性的，调用 selection 的 `load()` 后才读取并 padding 对应区域。
+waveform 和 tokenizer view 返回相同 grid 类型，但 tokenizer consumer 直接遍历 manifest-validated
+`grid.cells`，再从 `AudioItem` 读取对应 tokenizer view，不调用 waveform selection loader。
 
-通用 speaker assignment 属于 `anydataset.dataset`；Qwen 物化组合位于
-`scripts.wmt19.qwen_tts.speech`。完整契约见
+通用 speaker assignment 属于 `anydataset.dataset`；正式 WMT19/Qwen 物化组合位于
+`scripts.wmt19.qwen_tts.speaker_grid`。完整契约见
 [docs/datasets/wmt19/qwen_tts.md](datasets/wmt19/qwen_tts.md)。
 
 ### Tokenizer Artifacts
 
-普通调用方只通过顶层公共入口选择 audio tokenizer 和 BPE 参数：
+普通调用方通过 `zhuyin.tokenizers.Artifact` 选择并加载 audio-token BPE artifact：
 
 ```python
-from zhuyin import audio_tokenizers
+from zhuyin.tokenizers import Artifact
 
-tokenizer = audio_tokenizers.bpe("longcat")
+artifact = Artifact(tokenizer="longcat", requested_vocab_size=100_000)
+path = artifact.path()
+tokenizer = artifact.load()
 ```
 
-`audio_tokenizers.bpe()` 的默认参数选择已发布的 `100k` LongCat BPE；`vocab_size`、
-`min_frequency`、`max_token_length`、`codebook_sizes` 和 `sample_limit` 可以显式选择其他
-已物化配置。它内部通过 `codec_bpe_path()` 定位 artifact，再由 `codec_bpe(path)` 加载对象。
+`Artifact()` 默认选择已发布的 `100k` LongCat semantic BPE；`tokenizer`、`stream`、
+`requested_vocab_size`、`min_frequency`、`max_token_length` 和 `sample_limit` 可以显式选择其他
+已物化配置。`codebook_sizes` 由 workspace 验收过的 tokenizer stream binding 推导，不接受调用方
+重复声明。`path()` 只解析路径，`load()` 在读取 AnyTrain tokenizer 前校验 workspace manifest、
+state format/path/byte count/SHA-256、source provenance、trainer 参数和实际 vocabulary。
 底层 root 按以下顺序解析：
 
 1. 显式 `root`。
-2. `$BPE_CACHE_DIR`。
+2. `$AUDIO_BPE_HOME`。
 3. `static_home() / "bpe"`。
 
-`codec_bpe()` 只加载公共入口解析出的准确 artifact 路径，不再次解释参数或环境变量；
-`codec_bpe_path()` 和 artifact 命名属于内部实现，不作为普通调用方入口。
+旧 `$BPE_CACHE_DIR` 不再是 fallback；设置它会明确报错并要求迁移到 `$AUDIO_BPE_HOME`。
+不保留旧公共兼容入口。
 
 资产树把 tokenizer 的模态和配置分层表达为
-`audio_tokenizers/longcat/bpe/<parameter-name>`。`bpe` 可以注册多个
-`CodecBPEConfig`；最后一级仅由 vocab、frequency、token length、codebook 和 sample limit
+`audio_tokenizers/longcat/bpe/<parameter-name>`。observer 可以注册多个
+`Artifact`；最后一级由 vocab、frequency、token length、derived codebook 和 sample limit
 参数生成。目前发布的 vocab 配置包括 `100k`、`10k` 和 `1k`，所有配置共用
-`zhuyin.audio_tokenizers.bpe("longcat")` 入口。
+`zhuyin.tokenizers.Artifact` 入口。
 
 ## Script Workflows
 
 ### Asset Observer
 
-跨资源资产检查使用 `AssetRegistry` 维护逻辑资产树：一个节点可以同时注册自身 loader probe
-并挂接派生 view。独立物化资源在公开原子 read entrance 上使用 `zhuyin.assets.asset` 装饰器声明
-family 和完整参数 variant；observer 导入 read module 后自动取得注册实例。组合链和
-training convenience factory 不注册额外资产。观察入口不扫描函数名，也不进入
+跨资源资产检查使用 `ObserverCatalog` 维护逻辑资产树：一个节点可以同时注册自身 loader probe
+并挂接派生 view。独立物化资源由各自 read module 提供不可变 family/variant/factory declaration，
+`builtin_materialized_asset_catalog()` 按固定顺序显式装配为 `MaterializedAssetCatalog`；结果不依赖
+调用前导入过哪些模块，也不扫描 package。组合链和 training convenience factory 不注册额外资产。
+观察入口不扫描函数名，也不进入
 `zhuyin.env.context()` 修改当前环境。`datasets/wmt19/qwen_tts` 自身表示 waveform，tokenizer
 view 直接从公开 loader 的枚举展开为下一层；已经删除 loader 的历史 prepared stores 不进入
 资产清单：
@@ -292,8 +310,12 @@ tokenizer metadata；`resolve` 只检查入口、路径解析及路径存在性�
 原子 materialization 另外发布结构化 `parameters`、`completed_samples`、
 `expected_samples`、`sealed` 和数据状态：零提交且未 sealed 为 `empty`，存在 committed prefix
 且未 sealed 为 `generating`，sealed 为 `completed`。该状态不推断 producer 进程是否存活。
+source catalog 的 registration 只返回原始 AnyDataset `MaterializationStatus`；上述状态名只由
+observer 转换。`resolve` 不调用 dataset/grid loader，materialized resource 也只构造一次并执行
+只读 `status()`。所有在 open、describe 或 preview 阶段打开且提供 `close()` 的对象，都在成功和
+异常路径关闭；关闭失败不会替换原始检查异常。
 `--strict` 会在完整 JSON 输出后，因任意资产未 ready 而返回非零状态。动态 MOSS/LongCat
-链的生命周期和性能检查使用 `scripts.wmt19_tts.dynamic_view`。
+链的生命周期和性能检查使用 `scripts.wmt19_tts.moss_longcat_probe`。
 
 需要读取真实样本的前端不复用普通结构摘要，而是调用一个资产自己定义的独立
 `AssetBrowser`。browser 只通过精确资产路径按需执行；通用 API 和 CLI 是：
@@ -320,7 +342,8 @@ path、type，以及 tensor 的 shape、dtype 和 device。Common Voice 按 lang
 选择并解码 `AudioView.FILE`；原生 WMT19 默认使用有界的 `train[:64]`，并按 split、sample index
 展示 source/target 文本 pair，
 不运行任何 filter；Qwen-TTS 按 split、source index、text role、speaker 选择原始 grid cell。
-LongCat 保留 `semantic`、`acoustic` 的各自 shape，BiCodec 保留 `semantic`、`global`。
+LongCat 保留 `semantic`、`acoustic` 的各自 shape，BiCodec 保留 `semantic`、`global`，GLM4
+按 canonical `[frame, codebook]` Tensor 展示，不套用其他 codec 的 mapping contract。
 普通 `observe()` 从不调用 browser，也从不包含 WAV bytes 或其他样本 payload；它只带有
 `preview_supported` capability marker，供上层在用户点击后延迟请求 descriptor。
 
@@ -329,7 +352,8 @@ Common Voice tokenizer 的覆盖度查询和完整物化统一通过
 `CommonVoice(...).tokenize("longcat")`，不另设函数式 source 或 tokenizer 兼容入口。
 
 WMT19 speech 的普通构造和物化直接使用 `WMT19().synthesize(...).tokenize(...)`；
-`scripts.wmt19_tts` 只保留动态链性能 probe 及其轻量 IO/telemetry helper。历史 prepared-store
+`scripts.wmt19_tts` 只保留 `moss_longcat_probe` 动态链性能入口。原子报告和可选 GPU
+观测分别由 `scripts._io`、`scripts._telemetry` 提供。历史 prepared-store
 prepare、codec、filter 和 BPE workflow 不再保留。
 
 脚本层可以依赖 `anydataset` 和 `anytrain` 的公开接口，也可以依赖 `src` 的公开入口来拿到
@@ -346,9 +370,9 @@ prepare、codec、filter 和 BPE workflow 不再保留。
 2. 把参数转换成 scripts 私有 workflow/helper 的严格类型参数。
 3. 调用 workflow 并打印或写出顶层 summary。
 
-重复的 store ready 检查、manifest 读取和 JSON/JSONL IO 放在 `scripts.wmt19_tts.io`。业务规则
-不放进 IO helper。新增结构优先使用 `TypedDict`、普通不可变值或简单 callable class；需要
-新增 dataclass 时按仓库约定先确认。
+物化状态直接使用 AnyDataset 的公开 status/provenance 契约，不以 `.ready` shortcut 推断可读性。
+跨 workflow 的 JSON report 统一通过 `scripts._io.write_json()` 严格、原子写入；业务 report
+schema 留在拥有该 workflow 的模块。
 
 ## Jobs
 
@@ -357,8 +381,8 @@ job wrapper 按逻辑对象、处理阶段和运行变体组织，例如
 也不镜像 `scripts/` 的完整实现名称。wrapper 从自身路径定位并 source 根
 `jobs/env.sh`，进入项目根目录，只调用一个真实 Python 模块；命令末尾保留 `"$@"`。
 location profile 只定义路径 prefix 和 marker；共享 Python 环境、cache 和 workspace-owned
-资源默认值由 `jobs/env.sh` 持有。GPU 选择和训练 launcher 属于具体 job wrapper，不写进统一
-`scripts/`。
+资源默认值由 `jobs/env.sh` 持有。wrapper 不设置可见设备；GPU 分配由调度器或提交命令决定，
+Python 入口只解释显式 execution 参数。
 
 Common Voice LongCat tokenizer 使用
 `jobs/common_voice/tokenizer/longcat.sh`，并调用唯一真实入口
@@ -367,15 +391,14 @@ Common Voice LongCat tokenizer 使用
 WMT19 动态 probe 的 `--root` 表示隔离的 `wmt19/moss_tts` 资源族目录；不接受旧
 `wmt19_tts/base` prepared-store root。
 
-## Migration Order
+## Change Gates
 
-迁移按公开契约向内推进，每一步完成后都应恢复完整测试收集：
+后续结构变化继续遵守以下 gate：
 
-1. 合并 `zhuyin.env` 实现，确保公开导入只有一个物理来源。
-2. 移除公开 dataset profile，一次性迁移 WMT19 loader、所有脚本调用和测试。
-3. 一次性迁移 `codec_bpe_path(root=..., artifact=...)`、BPE 训练脚本和测试。
-4. 删除历史 prepared-store loader、selection、workflow 和 jobs。
-5. 最后整理 job 参数和运行文档，不保留静默兼容分支。
+1. 先固定公开资源、输入、provider 和 output identity，再修改实现或物理路径。
+2. 输出语义变化发布新 identity/store；运行中的 translation generation 不原地重解释。
+3. scripts 与 jobs 同批切换真实入口，不保留旧 module alias 或 runtime alias。
+4. 完成 focused/full tests、Ruff、BasedPyright、shell syntax 和引用扫描后再发布 revision。
 
-每一步的完成标准是：公开入口可以导入，默认参数可以构造对象，相关脚本可以执行
-`--help`，测试可以完整收集，Ruff 和目标 Python 版本检查通过。
+公开入口必须可导入，read/status 不加载模型，相关脚本可执行 `--help`，错误在拥有约束的
+入口明确暴露。

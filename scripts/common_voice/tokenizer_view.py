@@ -9,12 +9,13 @@ from __future__ import annotations
 import argparse
 import json
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from anydataset.store import MaterializationStatus
 
+from scripts.common_voice.bicodec_costs import load_costs as load_cost_sidecar
 from zhuyin.datasets.common_voice import CommonVoice
 
 if TYPE_CHECKING:
@@ -30,7 +31,7 @@ class TokenizerViewConfig:
     root: Path | None
     source_root: Path | None
     split: str
-    devices: tuple[str, ...] = ("cpu",)
+    devices: str | tuple[str, ...] = "auto"
     max_new_samples: int | None = None
     max_shard_samples: int = 100_000
     batch_size: int = 1
@@ -61,7 +62,7 @@ def produce(config: TokenizerViewConfig) -> dict[str, object]:
     """Run one bounded tokenizer producer step."""
 
     view = config.view()
-    view.produce(
+    materialization = view.produce(
         device=config.devices,
         max_new_samples=config.max_new_samples,
         max_shard_samples=config.max_shard_samples,
@@ -74,7 +75,7 @@ def produce(config: TokenizerViewConfig) -> dict[str, object]:
         write_workers=config.write_workers,
         write_prefetch=config.write_prefetch,
     )
-    return _summary(config, view.status())
+    return _summary(config, materialization)
 
 
 def run(config: TokenizerViewConfig) -> dict[str, object]:
@@ -92,18 +93,23 @@ def config_from_args(args: argparse.Namespace) -> TokenizerViewConfig:
 
     devices = getattr(args, "devices", None)
     device = getattr(args, "device", None)
+    source = CommonVoice(root=args.source_root, split=args.split)
     return TokenizerViewConfig(
         command=args.command,
         tokenizer=args.tokenizer,
         root=args.root,
         source_root=args.source_root,
         split=args.split,
-        devices=tuple(devices) if devices is not None else (device or "cpu",),
+        devices=tuple(devices) if devices is not None else (device or "auto"),
         max_new_samples=getattr(args, "max_new_samples", None),
         max_shard_samples=getattr(args, "max_shard_samples", 100_000),
         batch_size=getattr(args, "batch_size", 1),
         commit_samples=getattr(args, "commit_samples", None),
-        costs=_load_costs(getattr(args, "costs_file", None)),
+        costs=_load_costs(
+            getattr(args, "costs_file", None),
+            source=source,
+            tokenizer=args.tokenizer,
+        ),
         max_batch_memory=getattr(args, "max_batch_memory", None),
         num_workers=getattr(args, "num_workers", 0),
         prefetch_factor=getattr(args, "prefetch_factor", None),
@@ -139,7 +145,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     produce_parser.add_argument(
         "--costs-file",
         type=Path,
-        help="JSON array of positive per-sample costs for length-aware batching",
+        help="versioned Common Voice planning-cost sidecar",
     )
     produce_parser.add_argument("--max-batch-memory", type=int)
     produce_parser.add_argument("--num-workers", type=int, default=0)
@@ -168,35 +174,22 @@ def _summary(
     config: TokenizerViewConfig,
     materialization: MaterializationStatus,
 ) -> dict[str, object]:
-    values: dict[str, object] = _json_value(asdict(materialization))
     return {
         "tokenizer": config.tokenizer,
         "split": config.split,
-        **values,
+        **materialization.to_dict(),
     }
 
 
-def _json_value(value: Any) -> Any:
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, dict):
-        return {str(key): _json_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_value(item) for item in value]
-    return value
-
-
-def _load_costs(path: Path | None) -> tuple[int, ...] | None:
+def _load_costs(
+    path: Path | None,
+    *,
+    source: CommonVoice,
+    tokenizer: str,
+) -> tuple[int, ...] | None:
     if path is None:
         return None
-    with path.open(encoding="utf-8") as handle:
-        value = json.load(handle)
-    if not isinstance(value, list) or not value:
-        raise ValueError("costs file must contain a non-empty JSON array.")
-    costs = tuple(value)
-    if any(isinstance(cost, bool) or not isinstance(cost, int) or cost <= 0 for cost in costs):
-        raise ValueError("costs file must contain positive integers.")
-    return costs
+    return load_cost_sidecar(path, source=source, tokenizer=tokenizer)
 
 
 if __name__ == "__main__":

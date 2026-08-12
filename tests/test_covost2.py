@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import inspect
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import Any, cast
 
@@ -32,17 +34,22 @@ def _row() -> dict[str, Any]:
     }
 
 
-def _audio(sample: Sample, role: Role = Role.SOURCE) -> AudioItem:
-    return cast(AudioItem, sample[(role, Modality.AUDIO)])
+def _audio(sample: Sample) -> AudioItem:
+    return cast(AudioItem, sample[Role.SOURCE, Modality.AUDIO])
 
 
 def _text(sample: Sample, role: Role) -> TextItem:
-    return cast(TextItem, sample[(role, Modality.TEXT)])
+    return cast(TextItem, sample[role, Modality.TEXT])
 
 
-def test_load_constructs_lazy_default_anydataset() -> None:
-    dataset = covost2.load()
+def test_default_resource_is_frozen_and_constructs_pinned_lazy_dataset() -> None:
+    resource = covost2.CoVoST2()
+    dataset = resource.load()
 
+    assert resource.split == "validation"
+    assert resource.source_lang is Lang.ZH
+    assert resource.target_lang is Lang.EN
+    assert resource.revision == covost2.DEFAULT_DATASET_REVISION
     assert isinstance(dataset, AnyDataset)
     assert dataset.spec.source is Source.HF
     assert dataset.spec.path == "fixie-ai/covost2"
@@ -51,10 +58,22 @@ def test_load_constructs_lazy_default_anydataset() -> None:
         "config_name": "zh-CN_en",
         "revision": covost2.DEFAULT_DATASET_REVISION,
     }
+    with pytest.raises(FrozenInstanceError):
+        resource.split = "test"  # type: ignore[misc]
 
 
-def test_default_parser_returns_canonical_s2tt_sample() -> None:
-    sample = covost2.load().parse_fn(_row())
+def test_public_resource_does_not_expose_hugging_face_load_options() -> None:
+    assert set(inspect.signature(covost2.CoVoST2).parameters) == {
+        "split",
+        "source_lang",
+        "target_lang",
+        "revision",
+    }
+    assert not hasattr(covost2, "load")
+
+
+def test_default_parser_returns_canonical_s2tt_sample_with_duration() -> None:
+    sample = covost2.CoVoST2().load().parse_fn(_row())
 
     assert set(sample) == {
         (Role.SOURCE, Modality.AUDIO),
@@ -65,15 +84,18 @@ def test_default_parser_returns_canonical_s2tt_sample() -> None:
     source = _text(sample, Role.SOURCE)
     target = _text(sample, Role.TARGET)
     assert audio.views[AudioView.WAVEFORM] == ([0.0, 0.25], 16_000)
-    assert audio.meta[AudioMeta.SPEAKER_ID] == "speaker-7"
+    assert audio.meta == {
+        AudioMeta.DURATION: 2 / 16_000,
+        AudioMeta.SPEAKER_ID: "speaker-7",
+    }
     assert source.views[TextView.TEXT] == "你好"
     assert source.meta[TextMeta.LANG] is Lang.ZH
     assert target.views[TextView.TEXT] == "Hello"
     assert target.meta[TextMeta.LANG] is Lang.EN
 
 
-def test_load_normalizes_reverse_language_pair() -> None:
-    dataset = covost2.load(source_lang="EN", target_lang="zh_CN")
+def test_resource_normalizes_reverse_language_pair() -> None:
+    dataset = covost2.CoVoST2(source_lang="EN", target_lang="zh_CN").load()
     sample = dataset.parse_fn(_row())
 
     assert dataset.spec.load_options["config_name"] == "en_zh-CN"
@@ -81,8 +103,8 @@ def test_load_normalizes_reverse_language_pair() -> None:
     assert _text(sample, Role.TARGET).meta[TextMeta.LANG] is Lang.ZH
 
 
-def test_load_normalizes_regional_covost_language() -> None:
-    dataset = covost2.load(source_lang=Lang.SV, target_lang=Lang.EN)
+def test_resource_normalizes_regional_covost_language() -> None:
+    dataset = covost2.CoVoST2(source_lang=Lang.SV, target_lang=Lang.EN).load()
 
     assert dataset.spec.load_options["config_name"] == "sv-SE_en"
 
@@ -99,7 +121,7 @@ def test_first_index_access_prepares_hugging_face_source_once(
 
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path))
     monkeypatch.setattr(hf_source, "_prepare_hf", prepare)
-    dataset = covost2.load()
+    dataset = covost2.CoVoST2().load()
 
     assert calls == []
     assert _text(dataset[0], Role.TARGET).views[TextView.TEXT] == "Hello"
@@ -109,47 +131,25 @@ def test_first_index_access_prepares_hugging_face_source_once(
     assert calls[0][1].is_dir()
 
 
-def test_load_rejects_nonexistent_language_pair() -> None:
+def test_resource_rejects_nonexistent_language_pair() -> None:
     with pytest.raises(ValueError, match="unsupported CoVoST2 language pair"):
-        covost2.load(source_lang=Lang.ZH, target_lang=Lang.DE)
+        covost2.CoVoST2(source_lang=Lang.ZH, target_lang=Lang.DE).load()
 
 
-def test_load_rejects_upstream_language_missing_from_canonical_lang() -> None:
+def test_resource_rejects_upstream_language_missing_from_canonical_lang() -> None:
     with pytest.raises(ValueError, match="cannot be represented"):
-        covost2.load(source_lang="cy", target_lang=Lang.EN)
+        covost2.CoVoST2(source_lang="cy", target_lang=Lang.EN).load()
 
 
 @pytest.mark.parametrize("split", ["dev", "", 3])
-def test_load_rejects_invalid_split(split: object) -> None:
+def test_resource_rejects_invalid_split(split: object) -> None:
     error = TypeError if not isinstance(split, str) else ValueError
     with pytest.raises(error, match="CoVoST2 split"):
-        covost2.load(split=split)  # type: ignore[arg-type]
+        covost2.CoVoST2(split=split).load()  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "cache_dir",
-        "config_name",
-        "data_dir",
-        "data_files",
-        "name",
-        "streaming",
-        "trust_remote_code",
-    ],
-)
-def test_load_rejects_reserved_hugging_face_options(name: str) -> None:
-    options: dict[str, Any] = {name: False}
-    with pytest.raises(ValueError, match=name):
-        covost2.load(**options)
-
-
-@pytest.mark.parametrize("revision", ["", "   "])
-def test_load_rejects_empty_revision(revision: str) -> None:
-    with pytest.raises(ValueError, match="revision"):
-        covost2.load(revision=revision)
-
-
-def test_load_rejects_non_string_revision() -> None:
-    with pytest.raises(TypeError, match="revision"):
-        covost2.load(revision=3)  # type: ignore[arg-type]
+@pytest.mark.parametrize("revision", ["", "   ", 3])
+def test_resource_rejects_invalid_revision(revision: object) -> None:
+    error = TypeError if not isinstance(revision, str) else ValueError
+    with pytest.raises(error, match="CoVoST2 revision"):
+        covost2.CoVoST2(revision=revision).load()  # type: ignore[arg-type]

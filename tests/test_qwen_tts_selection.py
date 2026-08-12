@@ -5,8 +5,7 @@ from pathlib import Path
 
 import pytest
 import torch
-from anydataset.dataset import IndexSelection, MapStyleABC
-from anydataset.dataset.speaker import SpeakerAudioGrid, SpeakerAudioRow
+from anydataset.dataset import MapStyleABC, OrderedIndexView
 from anydataset.store import DatasetWriter
 from anydataset.store.manifest.schema import SampleManifestEntry
 from anydataset.types import (
@@ -23,9 +22,13 @@ from anydataset.types import (
 )
 
 from scripts.wmt19.qwen_tts import speaker_grid_selection as workflow
+from zhuyin.datasets.wmt19 import SpeakerGridTokenizer, qwen_speaker_grid
 from zhuyin.datasets.wmt19 import _qwen_tts_selection as artifact
-from zhuyin.datasets.wmt19 import qwen_tts
-from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_manifest_path
+from zhuyin.datasets.wmt19._qwen_speaker_grid import _LoadedQwenSpeakerGrid
+from zhuyin.datasets.wmt19._qwen_tts_resource import (
+    SpeakerGridRow,
+    speaker_grid_manifest_path,
+)
 
 _REVISION = "max-duration-v1"
 
@@ -55,15 +58,17 @@ class _CostCells(MapStyleABC):
 
 def test_select_sources_by_max_duration_uses_cost_rows_and_rejects_whole_source() -> None:
     cells = _CostCells((1.0, 2.0, 3.0, 4.0, 5.0, 12.0, 7.0, 8.0))
-    grid = SpeakerAudioGrid(
+    grid = _LoadedQwenSpeakerGrid(
         cells,
-        ("vivian", "ryan"),
+        speaker_ids=("vivian", "ryan"),
         row_specs=(
-            SpeakerAudioRow(10, Role.SOURCE),
-            SpeakerAudioRow(10, Role.TARGET),
-            SpeakerAudioRow(30, Role.SOURCE),
-            SpeakerAudioRow(30, Role.TARGET),
+            SpeakerGridRow(10, Role.SOURCE),
+            SpeakerGridRow(10, Role.TARGET),
+            SpeakerGridRow(30, Role.SOURCE),
+            SpeakerGridRow(30, Role.TARGET),
         ),
+        text_ref=(Role.DEFAULT, Modality.TEXT),
+        audio_ref=(Role.DEFAULT, Modality.AUDIO),
     )
 
     selection = workflow.select_sources_by_max_duration(
@@ -90,12 +95,33 @@ def test_select_sources_by_max_duration_uses_cost_rows_and_rejects_whole_source(
     assert cells.payload_reads == []
 
 
+def test_grid_subset_can_represent_an_empty_selection() -> None:
+    cells = _CostCells((1.0, 2.0, 3.0, 4.0))
+    grid = _LoadedQwenSpeakerGrid(
+        cells,
+        speaker_ids=("vivian", "ryan"),
+        row_specs=(
+            SpeakerGridRow(10, Role.SOURCE),
+            SpeakerGridRow(10, Role.TARGET),
+        ),
+        text_ref=(Role.DEFAULT, Modality.TEXT),
+        audio_ref=(Role.DEFAULT, Modality.AUDIO),
+    )
+
+    selected = grid.subset(())
+
+    assert len(selected) == 0
+    assert selected.shape == (0, 0, 2)
+    assert selected.source_indices == ()
+    assert selected.cells.indices == ()
+
+
 def test_publish_and_load_select_complete_source_rectangle(tmp_path: Path) -> None:
     root = _write_grid_store(
         tmp_path / "grid",
         durations=(1.0, 2.0, 3.0, 4.0, 5.0, 12.0, 7.0, 8.0),
     )
-    raw = qwen_tts.speaker_grid(root=root).filter(None).load()
+    raw = qwen_speaker_grid(root=root).filter(None).load()
 
     output, selection = workflow.publish_max_duration_selection(
         root,
@@ -104,7 +130,7 @@ def test_publish_and_load_select_complete_source_rectangle(tmp_path: Path) -> No
         split="train",
         max_duration_seconds=10.0,
     )
-    selected = qwen_tts.speaker_grid(root=root).filter(_REVISION).load()
+    selected = qwen_speaker_grid(root=root).filter(_REVISION).load()
 
     assert output == artifact.selection_dir(root, _REVISION, "train")
     assert selection.source_indices == (10,)
@@ -113,7 +139,7 @@ def test_publish_and_load_select_complete_source_rectangle(tmp_path: Path) -> No
     assert selected.source_indices == (10,)
     assert selected.text_roles == (Role.SOURCE, Role.TARGET)
     assert selected.speaker_ids == ("vivian", "ryan")
-    assert isinstance(selected.cells, IndexSelection)
+    assert isinstance(selected.cells, OrderedIndexView)
     assert selected.cells.indices == (0, 1, 2, 3)
     assert tuple(row.source_index for row in selected.row_specs) == (10, 10)
 
@@ -121,12 +147,12 @@ def test_publish_and_load_select_complete_source_rectangle(tmp_path: Path) -> No
 def test_grid_filter_none_is_noop_and_missing_revision_fails(tmp_path: Path) -> None:
     root = _write_grid_store(tmp_path / "grid", durations=(1.0,) * 8)
 
-    grid = qwen_tts.speaker_grid(root=root).filter(None).load()
+    grid = qwen_speaker_grid(root=root).filter(None).load()
 
     assert grid.source_indices == (10, 30)
-    assert not isinstance(grid.cells, IndexSelection)
+    assert grid.cells.indices == tuple(range(8))
     with pytest.raises(FileNotFoundError, match="is not published"):
-        qwen_tts.speaker_grid(root=root).filter("missing").load()
+        qwen_speaker_grid(root=root).filter("missing").load()
 
 
 def test_grid_selection_applies_to_tokenizer_store(tmp_path: Path) -> None:
@@ -135,9 +161,9 @@ def test_grid_selection_applies_to_tokenizer_store(tmp_path: Path) -> None:
         durations=(1.0, 2.0, 3.0, 4.0, 5.0, 12.0, 7.0, 8.0),
         audio_view=AudioView.LONGCAT,
     )
-    raw = qwen_tts.speaker_grid(
+    raw = qwen_speaker_grid(
         root=root,
-        tokenizer=qwen_tts.Tokenizer.LONGCAT,
+        tokenizer=SpeakerGridTokenizer.LONGCAT,
     ).load()
     workflow.publish_max_duration_selection(
         root,
@@ -148,19 +174,19 @@ def test_grid_selection_applies_to_tokenizer_store(tmp_path: Path) -> None:
     )
 
     selected = (
-        qwen_tts.speaker_grid(root=root, tokenizer=qwen_tts.Tokenizer.LONGCAT)
+        qwen_speaker_grid(root=root, tokenizer=SpeakerGridTokenizer.LONGCAT)
         .filter(_REVISION)
         .load()
     )
 
     assert selected.shape == (1, 2, 2)
     assert selected.source_indices == (10,)
-    assert isinstance(selected.cells, IndexSelection)
+    assert isinstance(selected.cells, OrderedIndexView)
 
 
 def test_grid_selection_rejects_tampered_speaker_manifest(tmp_path: Path) -> None:
     root = _write_grid_store(tmp_path / "grid", durations=(1.0,) * 8)
-    raw = qwen_tts.speaker_grid(root=root).load()
+    raw = qwen_speaker_grid(root=root).load()
     workflow.publish_max_duration_selection(
         root,
         raw,
@@ -175,12 +201,12 @@ def test_grid_selection_rejects_tampered_speaker_manifest(tmp_path: Path) -> Non
     )
 
     with pytest.raises(ValueError, match="does not match speaker_grid_manifest"):
-        qwen_tts.speaker_grid(root=root).filter(_REVISION).load()
+        qwen_speaker_grid(root=root).filter(_REVISION).load()
 
 
 def test_grid_selection_rejects_tampered_audit(tmp_path: Path) -> None:
     root = _write_grid_store(tmp_path / "grid", durations=(1.0,) * 8)
-    raw = qwen_tts.speaker_grid(root=root).load()
+    raw = qwen_speaker_grid(root=root).load()
     output, _selection = workflow.publish_max_duration_selection(
         root,
         raw,
@@ -191,12 +217,12 @@ def test_grid_selection_rejects_tampered_audit(tmp_path: Path) -> None:
     (output / artifact.AUDIT_FILE).write_text("{}\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="audit checksum mismatch"):
-        qwen_tts.speaker_grid(root=root).filter(_REVISION).load()
+        qwen_speaker_grid(root=root).filter(_REVISION).load()
 
 
 def test_grid_selection_revision_is_immutable(tmp_path: Path) -> None:
     root = _write_grid_store(tmp_path / "grid", durations=(1.0,) * 8)
-    raw = qwen_tts.speaker_grid(root=root).load()
+    raw = qwen_speaker_grid(root=root).load()
     workflow.publish_max_duration_selection(
         root,
         raw,

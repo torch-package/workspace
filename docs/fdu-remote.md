@@ -300,15 +300,20 @@ AnyTrain `0517640` 已发布 `torch.cat` batch-shape 修复，使 UTMOS backend
 LOCATION=fudan \
 CUDA_VISIBLE_DEVICES=3 \
 QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets \
-QWEN_TTS_SPEAKER_GRID_ROOT=/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000_fa2_bs32_nw4_121 \
 QWEN_TTS_BATCH_SIZE=32 \
 QWEN_TTS_NUM_WORKERS=4 \
 QWEN_TTS_WRITE_WORKERS=2 \
 QWEN_TTS_WRITE_PREFETCH=4 \
 QWEN_TTS_COMMIT_SAMPLES=64 \
-jobs/wmt19/qwen_tts/speaker_grid/base.sh \
-  --attn-implementation flash_attention_2
+jobs/wmt19/qwen_tts/speaker_grid/waveform.sh \
+  --device cuda:0
 ~~~
+
+新生产不显式设置 `QWEN_TTS_SPEAKER_GRID_ROOT`；wrapper 按 source filter、role、speaker、
+provider 和 output contract 选择 `train_0_10000_v2_<digest>`。batch、worker 和 host 等执行参数
+不进入目录 identity。需要把精确 waveform root 传给 tokenizer job 时才设置
+`QWEN_TTS_SPEAKER_GRID_ROOT`；tokenizer 的精确输出另用
+`QWEN_TTS_SPEAKER_GRID_{LONGCAT,BICODEC,GLM4}_ROOT`。
 
 默认规模是 10,000 条 WMT19 source sample。source/target × vivian/ryan 后会生成
 40,000 条 flat audio。正式输出使用 Ogg/Opus file view，默认压缩级别 0.8；如只追求写入速度，
@@ -404,7 +409,8 @@ audio_format=opus
 
 ## Resume And Fingerprint Notes
 
-正式 store 的 resume 状态在 hidden path 下，例如：
+2026-07-31 的历史 run 使用以下旧 hidden resume 路径；它只用于按原 identity 恢复，
+不得作为新 v2 发布路径：
 
 ~~~text
 /mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume
@@ -429,7 +435,7 @@ materializer 会校验 resume metadata；不匹配时会把旧 resume quarantine
 
 ~~~bash
 ssh -o IPQoS=none -o BatchMode=yes -o ConnectTimeout=30 121 'bash -lc '\''
-pgrep -af "prepare_qwen_tts_speaker_grid.py|wmt19/qwen_tts/speaker_grid/base.sh" || true
+pgrep -af "scripts.wmt19.qwen_tts.speaker_grid|speaker_grid/waveform.sh" || true
 tail -100 /mnt/pami202/zhuyin/dynamic/debug/qwen_tts_jobs/*.log
 wc -l /mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume/fragments/.completed-indexes.jsonl 2>/dev/null || true
 nvidia-smi -i 3

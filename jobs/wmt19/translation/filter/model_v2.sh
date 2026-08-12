@@ -4,6 +4,13 @@ set -euo pipefail
 JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
+if [[ $# -lt 1 ]]; then
+  echo "usage: jobs/wmt19/translation/filter/model_v2.sh {produce|status|read} [options...]" >&2
+  exit 2
+fi
+
+command="$1"
+shift
 arguments=()
 if [[ -n "${WMT19_TRANSLATION_ROOT:-}" ]]; then
   arguments+=(--root "$WMT19_TRANSLATION_ROOT")
@@ -14,6 +21,6 @@ fi
 
 cd "$WORKSPACE_ROOT"
 
-exec "$WORKSPACE_PYTHON" -m scripts.wmt19.translation_filter \
-  "${arguments[@]}" \
+exec "$WORKSPACE_PYTHON" -m scripts.wmt19.translation_filter "$command" \
+  ${arguments[@]+"${arguments[@]}"} \
   "$@"

@@ -29,9 +29,10 @@ from anydataset.types import (
 )
 
 DEFAULT_MODEL = "SparkAudio/Spark-TTS-0.5B"
+DEFAULT_REVISION = "642071559bfc6346c2359d19dcb6be3f9dd8a05d"
 
 _BACKEND_ID = "anytrain-spark-tts-0.5b"
-_PAIRED_ADAPTER_ID = "anydataset-paired-spark-reference-v1"
+_PAIRED_ADAPTER_ID = "anydataset-paired-spark-reference-v2"
 
 
 class _SparkProvider(Protocol):
@@ -46,7 +47,9 @@ class SparkProviderFactory:
 
     reference_audio: str | PathLike[str]
     reference_text: str
+    reference_id: str
     model: str = DEFAULT_MODEL
+    revision: str = DEFAULT_REVISION
     model_path: str | PathLike[str] | None = None
     cache_dir: str | PathLike[str] | None = None
     local_files_only: bool = False
@@ -61,6 +64,8 @@ class SparkProviderFactory:
     def __post_init__(self) -> None:
         _roles(self.source_role, self.target_role)
         _non_empty("model", self.model)
+        _non_empty("revision", self.revision)
+        _non_empty("reference_id", self.reference_id)
         _non_empty("reference_text", self.reference_text)
         reference = Path(self.reference_audio).expanduser()
         if not str(reference):
@@ -84,12 +89,13 @@ class SparkProviderFactory:
                 "name": _PAIRED_ADAPTER_ID,
                 "source_role": self.source_role.value,
                 "target_role": self.target_role.value,
-                "reference_audio": str(Path(self.reference_audio).expanduser()),
+                "reference_id": self.reference_id,
                 "reference_text": self.reference_text,
             },
             "backend": {
                 "name": _BACKEND_ID,
                 "model": self.model,
+                "revision": self.revision,
                 "options": {
                     "temperature": self.temperature,
                     "top_p": self.top_p,
@@ -103,7 +109,7 @@ class SparkProviderFactory:
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
-        return f"paired-spark-tts-v1:{hashlib.sha256(encoded).hexdigest()}"
+        return f"paired-spark-tts-v2:{hashlib.sha256(encoded).hexdigest()}"
 
     def __call__(self, device: str) -> PairedSparkProvider:
         if not isinstance(device, str) or not device:
@@ -126,6 +132,7 @@ class SparkProviderFactory:
         load_options: dict[str, Any] = {
             "device": device,
             "local_files_only": self.local_files_only,
+            "revision": self.revision,
         }
         if self.cache_dir is not None:
             load_options["cache_dir"] = str(Path(self.cache_dir).expanduser())
@@ -266,6 +273,7 @@ def _positive_float(name: str, value: float | None) -> None:
 
 __all__ = [
     "DEFAULT_MODEL",
+    "DEFAULT_REVISION",
     "PairedSparkProvider",
     "SparkProviderFactory",
 ]

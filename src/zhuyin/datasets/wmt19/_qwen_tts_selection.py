@@ -9,10 +9,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
-from anydataset.dataset import IndexSelection, MapStyleABC
-from anydataset.dataset.speaker import SpeakerAudioGrid
 from anydataset.store.reader import read_store_manifest
 
+from zhuyin.datasets.wmt19._qwen_speaker_grid import _LoadedQwenSpeakerGrid
 from zhuyin.datasets.wmt19._qwen_tts_resource import (
     SPEAKER_GRID_MANIFEST_NAME,
     load_speaker_grid_manifest,
@@ -82,7 +81,7 @@ def selection_dir(root: Path, revision: str, split: str) -> Path:
 
 def identity(
     root: Path,
-    grid: SpeakerAudioGrid,
+    grid: _LoadedQwenSpeakerGrid,
     *,
     split: str,
 ) -> tuple[StoreIdentity, GridIdentity]:
@@ -123,59 +122,18 @@ def identity(
 
 
 def apply(
-    grid: SpeakerAudioGrid,
+    grid: _LoadedQwenSpeakerGrid,
     *,
     root: Path,
     revision: str,
     split: str,
-) -> SpeakerAudioGrid:
+) -> _LoadedQwenSpeakerGrid:
     """Apply one source selection while retaining complete text/speaker blocks."""
 
     manifest, source_indices, _audit = read(root, revision=revision, split=split)
     actual_store, actual_grid = identity(root, grid, split=split)
     _require_identity(manifest, actual_store, actual_grid)
-    cells = grid.cells
-    if not isinstance(cells, MapStyleABC):
-        raise TypeError("Qwen TTS speaker-grid cells must be a MapStyleABC dataset.")
-
-    positions = {source_index: index for index, source_index in enumerate(grid.source_indices)}
-    selected_positions: list[int] = []
-    previous = -1
-    for source_index in source_indices:
-        try:
-            position = positions[source_index]
-        except KeyError as error:
-            raise ValueError(
-                f"Qwen TTS grid selection contains unknown source index {source_index}."
-            ) from error
-        if position <= previous:
-            raise ValueError(
-                "Qwen TTS grid selection source indices must follow manifest order."
-            )
-        selected_positions.append(position)
-        previous = position
-
-    text_count = len(grid.text_roles)
-    speaker_count = len(grid.speaker_ids)
-    row_indices = tuple(
-        position * text_count + text_offset
-        for position in selected_positions
-        for text_offset in range(text_count)
-    )
-    flat_indices = tuple(
-        row_index * speaker_count + speaker_index
-        for row_index in row_indices
-        for speaker_index in range(speaker_count)
-    )
-    selected_cells = IndexSelection(cells, flat_indices)
-    selected_rows = tuple(grid.row_specs[index] for index in row_indices)
-    return SpeakerAudioGrid(
-        selected_cells,
-        grid.speaker_ids,
-        text_ref=grid.text_ref,
-        audio_ref=grid.audio_ref,
-        row_specs=selected_rows,
-    )
+    return grid.subset(source_indices)
 
 
 def read(

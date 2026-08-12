@@ -13,24 +13,28 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any
 
 from anydataset import Lang, machine_translation
 from anydataset.dataset import CostBatching, MapStyleABC
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import MaterializationStatus
 from anydataset.translation import TranslationBranch, TranslationSource
-from anydataset.types import Role
 
-from zhuyin.assets import asset
+from zhuyin.assets import MaterializedAssetDeclaration
 from zhuyin.datasets._tokenization import staging_dir as materialization_staging_dir
 from zhuyin.env import dynamic_home
 
 from . import wmt19
 from ._cosyvoice import DEFAULT_PROMPT_ID
-from ._qwen_tts_resource import qwen_tts_datasets_home
+from ._direction import DIRECTIONS, Direction
+from ._direction import language as translation_language
+from ._direction import pair as translation_pair
+from ._qwen_tts_resource import qwen_tts_datasets_home, translation_speech_resource
 
 if TYPE_CHECKING:
+    from anytrain.translation.qwen import QwenTranslationSpec
+
     from .translation_speech import WMT19TranslationSpeech
 
 DEFAULT_MODEL = "Qwen/Qwen3-0.6B"
@@ -51,6 +55,19 @@ Cost = Sequence[int] | Callable[[Any], int] | None
 WorkMetric = Callable[[Any], int | float]
 
 
+def qwen_spec() -> QwenTranslationSpec:
+    """Return the exact backend semantics used by the legacy v1 store."""
+
+    from anytrain.translation.qwen import QwenTranslationSpec
+
+    return QwenTranslationSpec(
+        model=DEFAULT_MODEL,
+        revision=DEFAULT_MODEL_REVISION,
+        dtype="bfloat16",
+        max_new_tokens=DEFAULT_MAX_NEW_TOKENS,
+    )
+
+
 @dataclass(frozen=True)
 class WMT19Translations:
     """Deferred fixed or live view of the generated WMT19 translations."""
@@ -59,6 +76,12 @@ class WMT19Translations:
     staging_dir: str | PathLike[str] | None = None
     split: str = wmt19.DEFAULT_SPLIT
     filter_revision: wmt19.Filter | None = wmt19.Filter.DEFAULT
+
+    def __post_init__(self) -> None:
+        # Construction validates the split before it can become a path or catalog id.
+        wmt19.WMT19(split=self.split)
+        if self.filter_revision is not None and not isinstance(self.filter_revision, wmt19.Filter):
+            raise TypeError("translation filter_revision must be a WMT19 Filter or None.")
 
     @property
     def output_dir(self) -> Path:
@@ -87,28 +110,22 @@ class WMT19Translations:
     def language(self, language: Lang | str) -> WMT19TranslationLanguage:
         """Select one generated target language branch."""
 
-        resolved = Lang(language)
-        if resolved is Lang.EN:
-            branch_id = "zh-en"
-        elif resolved is Lang.ZH:
-            branch_id = "en-zh"
-        else:
-            raise ValueError("WMT19 machine translation only contains generated en and zh.")
-        return WMT19TranslationLanguage(self, branch_id, resolved)
+        direction = translation_language(language)
+        return WMT19TranslationLanguage(self, direction)
 
     def load(self) -> MapStyleABC:
         """Open a fixed, read-filtered flat collection of both directions."""
 
-        return self.bind(_read_provider_factory()).open()
+        return self.bind().open()
 
     def status(self) -> Mapping[str, MaterializationStatus]:
         """Return durable production status for both language branches."""
 
-        return self.bind(_read_provider_factory()).status()
+        return self.bind().status()
 
     def bind(
         self,
-        provider_factory: TranslationProviderFactory,
+        provider_factory: TranslationProviderFactory | None = None,
         *,
         costs: Mapping[str, Cost] | None = None,
         cost_name: str = "cost",
@@ -141,32 +158,21 @@ class WMT19Translations:
             num_workers=num_workers,
             write_workers=write_workers,
         )
-        source = collection.add_source(
-            _source_id(self.split),
-            _WMT19Factory(self.split),
-        )
-        source.lang(
-            Lang.EN,
-            from_role=Role.SOURCE,
-            into=Role.TARGET,
-            branch_id="zh-en",
-            selection_factory=_selection_factory(self.split, self.filter_revision),
-            costs=values.get("zh-en"),
-            cost_name=cost_name,
-            max_batch_memory=(max_batch_memory if values.get("zh-en") is not None else None),
-            work_metrics=metrics.get("zh-en"),
-        )
-        source.lang(
-            Lang.ZH,
-            from_role=Role.TARGET,
-            into=Role.SOURCE,
-            branch_id="en-zh",
-            selection_factory=_selection_factory(self.split, self.filter_revision),
-            costs=values.get("en-zh"),
-            cost_name=cost_name,
-            max_batch_memory=(max_batch_memory if values.get("en-zh") is not None else None),
-            work_metrics=metrics.get("en-zh"),
-        )
+        source = collection.add_source(_source_id(self.split), _WMT19Factory(self.split))
+        selection = _selection_factory(self.split, self.filter_revision)
+        for direction in DIRECTIONS:
+            costs_for_branch = values.get(direction.branch_id)
+            source.lang(
+                direction.target_language,
+                from_role=direction.source_role,
+                into=direction.target_role,
+                branch_id=direction.branch_id,
+                selection_factory=selection,
+                costs=costs_for_branch,
+                cost_name=cost_name,
+                max_batch_memory=(max_batch_memory if costs_for_branch is not None else None),
+                work_metrics=metrics.get(direction.branch_id),
+            )
         return source
 
 
@@ -175,8 +181,27 @@ class WMT19TranslationLanguage:
     """One generated target language within the WMT19 translation resource."""
 
     resource: WMT19Translations
-    branch_id: str
-    target_language: Lang
+    direction: Direction
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.resource, WMT19Translations):
+            raise TypeError("translation language requires a WMT19Translations resource.")
+        if not isinstance(self.direction, Direction):
+            raise TypeError("translation language requires a Direction.")
+
+    @property
+    def branch_id(self) -> str:
+        return self.direction.branch_id
+
+    @property
+    def target_language(self) -> Lang:
+        return self.direction.target_language
+
+    @property
+    def input_id(self) -> str:
+        """Return the stable translation request identity for this branch."""
+
+        return self._branch().request_factory.input_id
 
     def load(self) -> MapStyleABC:
         """Open the fixed branch with the resource's read-time filter."""
@@ -199,7 +224,24 @@ class WMT19TranslationLanguage:
     def status(self) -> MaterializationStatus:
         """Return durable production status for this branch."""
 
-        return self._branch().status()
+        output_dir = (
+            self.resource.output_dir
+            / "sources"
+            / _source_id(self.resource.split)
+            / "branches"
+            / self.branch_id
+        )
+        catalog_path = self.resource.output_dir / "sources.json"
+        if output_dir.exists() and not catalog_path.is_file():
+            raise FileNotFoundError(f"translation source catalog does not exist: {catalog_path}")
+        if not output_dir.exists():
+            return MaterializationStatus(
+                output_dir=output_dir,
+                expected_samples=None,
+                completed_samples=0,
+                sealed=False,
+            )
+        return self._branch().materializer().status()
 
     def synthesize(
         self,
@@ -221,6 +263,11 @@ class WMT19TranslationLanguage:
 
         from .translation_speech import WMT19TranslationSpeech
 
+        resolved_lineage = (
+            translation_speech_resource(qwen_lineage).lineage
+            if provider == "qwen"
+            else qwen_lineage
+        )
         return WMT19TranslationSpeech(
             source=self,
             provider=provider,
@@ -228,7 +275,7 @@ class WMT19TranslationLanguage:
             staging_dir=staging_dir,
             speaker_ids=(None if speaker_ids is None else tuple(speaker_ids)),
             speaker_seed=speaker_seed,
-            qwen_lineage=qwen_lineage,
+            qwen_lineage=resolved_lineage,
             reference_seconds=reference_seconds,
             reference_audio=reference_audio,
             reference_text=reference_text,
@@ -238,7 +285,7 @@ class WMT19TranslationLanguage:
         )
 
     def _branch(self) -> TranslationBranch:
-        return self.resource.bind(_read_provider_factory()).branch(self.branch_id)
+        return self.resource.bind().branch(self.branch_id)
 
 
 @dataclass(frozen=True)
@@ -255,13 +302,7 @@ class _WMT19SelectionFactory:
     revision: wmt19.Filter
 
     def __call__(self) -> MapStyleABC:
-        return wmt19.load(split=self.split, filter=self.revision)
-
-
-@dataclass(frozen=True)
-class _UnavailableBackendFactory:
-    def __call__(self, _device: str) -> NoReturn:
-        raise RuntimeError("WMT19 translation reader has no provider; use the workspace producer.")
+        return wmt19.WMT19(split=self.split).with_policy(self.revision).load()
 
 
 def translations(
@@ -282,13 +323,6 @@ def translations(
     )
 
 
-@asset(
-    "datasets/wmt19/translation",
-    variants=(
-        {"split": wmt19.DEFAULT_SPLIT, "source": "zh", "target": "en"},
-        {"split": wmt19.DEFAULT_SPLIT, "source": "en", "target": "zh"},
-    ),
-)
 def translation(
     *,
     split: str,
@@ -297,12 +331,20 @@ def translation(
 ) -> WMT19TranslationLanguage:
     """Select one independently materialized WMT19 translation direction."""
 
-    source_language = Lang(source)
-    target_language = Lang(target)
-    expected_source = Lang.ZH if target_language is Lang.EN else Lang.EN
-    if source_language is not expected_source:
-        raise ValueError("WMT19 machine translation directions must be zh->en or en->zh.")
-    return translations(split=split).language(target_language)
+    direction = translation_pair(source, target)
+    return WMT19TranslationLanguage(translations(split=split), direction)
+
+
+MATERIALIZED_ASSETS = (
+    MaterializedAssetDeclaration.create(
+        "datasets/wmt19/translation",
+        variants=(
+            {"split": wmt19.DEFAULT_SPLIT, "source": "zh", "target": "en"},
+            {"split": wmt19.DEFAULT_SPLIT, "source": "en", "target": "zh"},
+        ),
+        factory=translation,
+    ),
+)
 
 
 def _selection_factory(
@@ -322,10 +364,6 @@ def _source_id(split: str) -> str:
     return f"wmt19-zh-en-{component}-{wmt19.DEFAULT_DATASET_REVISION[:12]}"
 
 
-def _read_provider_factory() -> TranslationProviderFactory:
-    return TranslationProviderFactory(_UnavailableBackendFactory())
-
-
 __all__ = [
     "DEFAULT_BATCH_SIZE",
     "DEFAULT_FRAGMENT_SAMPLES",
@@ -337,4 +375,5 @@ __all__ = [
     "WMT19Translations",
     "translation",
     "translations",
+    "qwen_spec",
 ]

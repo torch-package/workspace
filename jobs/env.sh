@@ -25,48 +25,13 @@ fi
 export WORKSPACE_ROOT="${WORKSPACE_ROOT:-$(cd -- "$WORKSPACE_JOBS_DIR/.." && pwd)}"
 export REPOS_ROOT="${REPOS_ROOT:-$(cd -- "$WORKSPACE_ROOT/.." && pwd)}"
 
-workspace_uses_shared_fudan_runtime() {
-  if [[ "$workspace_location_explicit" == 1 ]]; then
-    [[ "$LOCATION" == "fudan" ]]
-    return
-  fi
-  if [[ "${DYNAMIC_HOME:-}" == /mnt/* ]]; then
-    return 0
-  fi
-  [[ -d /mnt/pami202/zhuyin/dynamic/envs ]]
-}
+source "$WORKSPACE_JOBS_DIR/_locations/profile.sh"
 
-WORKSPACE_SHARED_FUDAN_RUNTIME=0
-if workspace_uses_shared_fudan_runtime; then
-  WORKSPACE_SHARED_FUDAN_RUNTIME=1
-  export LOCATION="${LOCATION:-fudan}"
-  if [[ -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
-    if [[ -z "${WORKSPACE_CONDA_ENV:-}" ]]; then
-      echo "Fudan jobs require WORKSPACE_CONDA_ENV=/mnt/.../envs/<family>/conda, or an explicit shared WORKSPACE_PYTHON with WORKSPACE_SKIP_CONDA_ACTIVATE=1" >&2
-      return 2 2>/dev/null || exit 2
-    fi
-    if [[ "$WORKSPACE_CONDA_ENV" != /mnt/*/envs/*/conda ]]; then
-      echo "Fudan WORKSPACE_CONDA_ENV must be a shared /mnt/.../envs/<family>/conda prefix: $WORKSPACE_CONDA_ENV" >&2
-      return 2 2>/dev/null || exit 2
-    fi
-    if [[ -n "${WORKSPACE_PYTHON:-}" ]]; then
-      if [[ ! -x "$WORKSPACE_PYTHON" || "$WORKSPACE_PYTHON" != "$WORKSPACE_CONDA_ENV"/bin/python* ]]; then
-        echo "Fudan WORKSPACE_PYTHON must use the selected shared Conda prefix: $WORKSPACE_CONDA_ENV/bin/python" >&2
-        return 2 2>/dev/null || exit 2
-      fi
-    elif [[ ! -x "$WORKSPACE_CONDA_ENV/bin/python" ]]; then
-      echo "Fudan shared Conda runtime has no executable Python: $WORKSPACE_CONDA_ENV/bin/python" >&2
-      return 2 2>/dev/null || exit 2
-    fi
-  else
-    if [[ -z "${WORKSPACE_PYTHON:-}" || ! -x "$WORKSPACE_PYTHON" ]] || {
-      [[ "$WORKSPACE_PYTHON" != /mnt/*/envs/*/conda/bin/python* ]] &&
-        [[ "$WORKSPACE_PYTHON" != /mnt/*/envs/*/venv/bin/python* ]]
-    }; then
-      echo "Fudan WORKSPACE_SKIP_CONDA_ACTIVATE requires WORKSPACE_PYTHON under /mnt/.../envs/<family>/{conda,venv}/bin" >&2
-      return 2 2>/dev/null || exit 2
-    fi
-  fi
+WORKSPACE_SHARED_RUNTIME=0
+WORKSPACE_RUNTIME_PYTHON=""
+WORKSPACE_RUNTIME_PROFILE=""
+if workspace_location_profile_select_runtime; then
+  workspace_location_profile_configure_runtime
 else
   export WORKSPACE_CONDA_ENV="${WORKSPACE_CONDA_ENV:-py312}"
 fi
@@ -106,11 +71,7 @@ if [[ -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
   workspace_conda_activate
 fi
 
-if [[ "$WORKSPACE_SHARED_FUDAN_RUNTIME" == 1 && -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
-  export WORKSPACE_PYTHON="${WORKSPACE_PYTHON:-${WORKSPACE_CONDA_ENV}/bin/python}"
-else
-  export WORKSPACE_PYTHON="${WORKSPACE_PYTHON:-python}"
-fi
+export WORKSPACE_PYTHON="${WORKSPACE_PYTHON:-${WORKSPACE_RUNTIME_PYTHON:-python}}"
 export LOCATION="${LOCATION:-$("$WORKSPACE_JOBS_DIR/location.sh")}"
 
 workspace_export_pythonpath() {
@@ -144,32 +105,12 @@ for name, value in values.items():
 PY
 )"
 
-if [[ "$WORKSPACE_SHARED_FUDAN_RUNTIME" == 1 ]]; then
-  FUDAN_WORKSPACE_ROOT="${FUDAN_WORKSPACE_ROOT:-${DYNAMIC_HOME}/repos/workspace}"
-  if [[ "$WORKSPACE_ROOT" != /mnt/* ]]; then
-    if [[ "$WORKSPACE_ROOT_EXPLICIT" == 0 && -d "$FUDAN_WORKSPACE_ROOT/jobs" ]]; then
-      export WORKSPACE_ROOT="$FUDAN_WORKSPACE_ROOT"
-      if [[ "$REPOS_ROOT_EXPLICIT" == 0 ]]; then
-        export REPOS_ROOT="$(cd -- "$WORKSPACE_ROOT/.." && pwd)"
-      fi
-      workspace_export_pythonpath
-    else
-      echo "warning: Fudan WORKSPACE_ROOT should be a shared /mnt checkout; current WORKSPACE_ROOT=$WORKSPACE_ROOT" >&2
-    fi
-  fi
-fi
+workspace_location_profile_adjust_root
 
 export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
 export PYTHONUNBUFFERED=1
 if [[ -z "${WORKSPACE_ENV_HOME:-}" ]]; then
-  if [[ "$WORKSPACE_SHARED_FUDAN_RUNTIME" == 1 ]]; then
-    if [[ -n "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
-      WORKSPACE_RUNTIME_PREFIX="${WORKSPACE_PYTHON%/bin/python*}"
-      export WORKSPACE_ENV_HOME="${WORKSPACE_RUNTIME_PREFIX%/*}"
-    else
-      export WORKSPACE_ENV_HOME="${WORKSPACE_CONDA_ENV%/conda}"
-    fi
-  else
+  if ! workspace_location_profile_export_runtime_home; then
     export WORKSPACE_ENV_HOME="${DYNAMIC_HOME}/envs/${WORKSPACE_CONDA_ENV}"
   fi
 fi
@@ -180,14 +121,45 @@ export ANYDATASET_HOME="${ANYDATASET_HOME:-${STATIC_HOME}/anydataset}"
 export ANYTRAIN_HOME="${ANYTRAIN_HOME:-${WORKSPACE_ENV_HOME}/anytrain}"
 export TORCH_HOME="${TORCH_HOME:-${WORKSPACE_ENV_HOME}/torch}"
 
-if [[ "$LOCATION" == "fudan" ]]; then
-  export QWEN_TTS_DATASETS_HOME="${QWEN_TTS_DATASETS_HOME:-/mnt/pami201/zhuyin/datasets}"
-  export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
-else
-  export QWEN_TTS_DATASETS_HOME="${QWEN_TTS_DATASETS_HOME:-${STATIC_HOME}/datasets}"
-fi
+workspace_location_profile_export_defaults
+export QWEN_TTS_DATASETS_HOME="${QWEN_TTS_DATASETS_HOME:-${STATIC_HOME}/datasets}"
 
-export QWEN_TTS_SPEAKER_GRID_OFFSET="${QWEN_TTS_SPEAKER_GRID_OFFSET:-${QWEN_TTS_OFFSET:-0}}"
-export QWEN_TTS_SPEAKER_GRID_LIMIT="${QWEN_TTS_SPEAKER_GRID_LIMIT:-${QWEN_TTS_LIMIT:-10000}}"
-export QWEN_TTS_SPEAKER_GRID_VARIANT="${QWEN_TTS_SPEAKER_GRID_VARIANT:-train_${QWEN_TTS_SPEAKER_GRID_OFFSET}_${QWEN_TTS_SPEAKER_GRID_LIMIT}}"
+if [[ -n "${QWEN_TTS_OFFSET+x}" || -n "${QWEN_TTS_LIMIT+x}" ]]; then
+  echo "QWEN_TTS_OFFSET and QWEN_TTS_LIMIT are unsupported; use QWEN_TTS_SPEAKER_GRID_OFFSET and QWEN_TTS_SPEAKER_GRID_LIMIT" >&2
+  return 2 2>/dev/null || exit 2
+fi
+export QWEN_TTS_SPEAKER_GRID_OFFSET="${QWEN_TTS_SPEAKER_GRID_OFFSET:-0}"
+export QWEN_TTS_SPEAKER_GRID_LIMIT="${QWEN_TTS_SPEAKER_GRID_LIMIT:-10000}"
+if [[ -z "${QWEN_TTS_SPEAKER_GRID_VARIANT:-}" ]]; then
+  QWEN_TTS_SPEAKER_GRID_VARIANT="$(
+    "$WORKSPACE_PYTHON" - \
+      "$QWEN_TTS_SPEAKER_GRID_OFFSET" \
+      "$QWEN_TTS_SPEAKER_GRID_LIMIT" \
+      "${QWEN_TTS_SPEAKER_A:-vivian}" \
+      "${QWEN_TTS_SPEAKER_B:-ryan}" <<'PY'
+from __future__ import annotations
+
+import sys
+
+from zhuyin.datasets.wmt19._qwen_tts_resource import published_speaker_grid_variant
+
+print(
+    published_speaker_grid_variant(
+        offset=int(sys.argv[1]),
+        limit=int(sys.argv[2]),
+        speaker_ids=(sys.argv[3], sys.argv[4]),
+    )
+)
+PY
+  )" || {
+    status=$?
+    echo "failed to derive QWEN_TTS_SPEAKER_GRID_VARIANT" >&2
+    return "$status" 2>/dev/null || exit "$status"
+  }
+  if [[ -z "$QWEN_TTS_SPEAKER_GRID_VARIANT" ]]; then
+    echo "derived QWEN_TTS_SPEAKER_GRID_VARIANT is empty" >&2
+    return 2 2>/dev/null || exit 2
+  fi
+fi
+export QWEN_TTS_SPEAKER_GRID_VARIANT
 WORKSPACE_ENV_INITIALIZED=1

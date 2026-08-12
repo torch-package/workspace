@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -16,7 +17,12 @@ from anydataset.types import (
     TextView,
 )
 
-from zhuyin.datasets.wmt19._spark import PairedSparkProvider, SparkProviderFactory
+from zhuyin.datasets.wmt19._spark import (
+    DEFAULT_MODEL,
+    DEFAULT_REVISION,
+    PairedSparkProvider,
+    SparkProviderFactory,
+)
 
 
 @dataclass
@@ -89,28 +95,104 @@ def test_paired_spark_batch_preserves_pair_order() -> None:
     ]
 
 
-def test_spark_provider_identity_includes_reference_and_options() -> None:
+def test_spark_provider_identity_is_location_neutral_and_tracks_semantics() -> None:
     first = SparkProviderFactory(
-        reference_audio="/tmp/reference.wav",
+        reference_audio="/machine-a/reference.wav",
         reference_text="reference",
+        reference_id="speaker-a-v1",
+        model_path="/machine-a/models/spark",
+        cache_dir="/machine-a/cache",
+        local_files_only=True,
         top_k=20,
     )
     repeated = SparkProviderFactory(
-        reference_audio="/tmp/reference.wav",
+        reference_audio="/machine-b/reference.wav",
         reference_text="reference",
+        reference_id="speaker-a-v1",
+        model_path="/machine-b/models/spark",
+        cache_dir="/machine-b/cache",
+        local_files_only=False,
         top_k=20,
     )
-    changed_reference = SparkProviderFactory(
-        reference_audio="/tmp/other.wav",
+    changed_reference_id = SparkProviderFactory(
+        reference_audio="/machine-a/reference.wav",
         reference_text="reference",
+        reference_id="speaker-b-v1",
+        top_k=20,
+    )
+    changed_reference_text = SparkProviderFactory(
+        reference_audio="/machine-a/reference.wav",
+        reference_text="another reference",
+        reference_id="speaker-a-v1",
         top_k=20,
     )
     changed_option = SparkProviderFactory(
-        reference_audio="/tmp/reference.wav",
+        reference_audio="/machine-a/reference.wav",
         reference_text="reference",
+        reference_id="speaker-a-v1",
         top_k=30,
+    )
+    changed_revision = SparkProviderFactory(
+        reference_audio="/machine-a/reference.wav",
+        reference_text="reference",
+        reference_id="speaker-a-v1",
+        revision="another-revision",
+        top_k=20,
     )
 
     assert first.provider_id == repeated.provider_id
-    assert first.provider_id != changed_reference.provider_id
+    assert first.provider_id.startswith("paired-spark-tts-v2:")
+    assert "machine-a" not in first.provider_id
+    assert first.provider_id != changed_reference_id.provider_id
+    assert first.provider_id != changed_reference_text.provider_id
     assert first.provider_id != changed_option.provider_id
+    assert first.provider_id != changed_revision.provider_id
+
+
+def test_spark_provider_factory_passes_pinned_revision_to_backend(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import anydataset.provider as provider_module
+
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    class FakeSparkTTSProvider:
+        def __init__(self, model: str, **kwargs: Any) -> None:
+            self.prompt_text = kwargs["prompt_text"]
+            calls.append((model, kwargs))
+
+        def __call__(self, _views: Mapping[Any, Any]) -> AudioItem:
+            raise AssertionError("factory test must not synthesize")
+
+    monkeypatch.setattr(provider_module, "SparkTTSProvider", FakeSparkTTSProvider)
+    factory = SparkProviderFactory(
+        reference_audio=tmp_path / "reference.wav",
+        reference_text="reference",
+        reference_id="speaker-a-v1",
+        model_path=tmp_path / "model",
+        cache_dir=tmp_path / "cache",
+        local_files_only=True,
+    )
+
+    paired = factory("cuda:2")
+
+    assert isinstance(paired, PairedSparkProvider)
+    model, kwargs = calls[0]
+    assert model == str(tmp_path / "model")
+    assert kwargs["cache_dir"] == str(tmp_path / "cache")
+    assert kwargs["device"] == "cuda:2"
+    assert kwargs["local_files_only"] is True
+    assert kwargs["revision"] == DEFAULT_REVISION
+    assert kwargs["prompt_text"] == "reference"
+
+
+def test_spark_provider_factory_defaults_pin_logical_model() -> None:
+    factory = SparkProviderFactory(
+        reference_audio="reference.wav",
+        reference_text="reference",
+        reference_id="speaker-a-v1",
+    )
+
+    assert factory.model == DEFAULT_MODEL
+    assert factory.revision == DEFAULT_REVISION

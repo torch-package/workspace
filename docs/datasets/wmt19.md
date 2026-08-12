@@ -13,8 +13,8 @@ speech = source.synthesize()  # CosyVoice 3
 tokens = speech.tokenize("longcat")
 
 # Each call handles a bounded amount of new work; producer jobs repeat explicitly.
-speech.produce(device="cuda:0", max_new_samples=1024, commit_samples=256)
-tokens.produce(device="cuda:0", max_new_samples=1024, commit_samples=256)
+speech.produce(max_new_samples=1024, commit_samples=256)
+tokens.produce(max_new_samples=1024, commit_samples=256)
 
 text_rule.bind(dataset_factory=source.load).produce(device="cpu")
 speech_rule.bind(dataset_factory=speech.load).produce(device="cpu")
@@ -124,29 +124,6 @@ high_recall_train = wmt19.load(filter=wmt19.Filter.MODEL_V2)
 raw = wmt19.raw()
 ```
 
-需要把每个平行文本对作为两个独立 teacher-translation seed 时，使用单独的高层入口：
-
-```python
-from zhuyin.datasets.wmt19 import translation_seed
-
-seeds = translation_seed.load()
-assert len(seeds) == 2 * len(wmt19.load())
-```
-
-`translation_seed.load()` 先按原 WMT19 pair 执行 filter，再把第 `i` 个 pair 展开为两个稳定
-index：`2*i` 是原 source -> target language，`2*i+1` 是原 target -> source language。每个展开
-sample 的 source text 是待翻译 seed；target text item 只保留目标语言和原 WMT19 global index，
-不会暴露原平行语料另一侧的文本。翻译 provider 必须生成新的 target text，materializer 因而会
-把两个方向作为两个独立 sample 写入 store，而不是把原 pair 直接当作监督标签。
-
-需要做生成质量审计时，可显式调用 `seeds.reference_translation(index)` 取得该方向对应的原
-WMT19 对侧文本。这个诊断入口独立于 `__getitem__`：reference 不会随 seed sample 进入 store、
-collate 或训练标签；合成 producer 应把它写入独立 sidecar，再与模型生成的 target text 对比。
-
-`translation_seed` 只提供生成 seed 和审计 reference。面向翻译监督的 waveform 数据由下述
-Qwen machine translation speech 分支提供；原生 WMT19 TTS waveform/token 仍通过 source-owned
-`WMT19().synthesize(...).tokenize(...)` 链访问。
-
 ## Qwen machine translation
 
 全量双向 Qwen 翻译是 workspace 管理的独立物理资源。生产覆盖固定 revision 的 raw WMT19
@@ -247,8 +224,9 @@ provider/input identity，音频内容变化时也必须更新。Qwen 从 `speak
 source/target 使用同一 speaker。Qwen speech 的 lineage 是独立逻辑参数，不从 `root` 推断：
 `cycle_v1` 使用 cycle assignment、v1 dataset/input identity 和 `qwen3-0.6b` store；
 `random_v2` 使用带 seed 的 random assignment、v2 identity 和
-`qwen3-0.6b-random-speaker-v1` store。复旦 location 默认选择 `cycle_v1`，其他 location 默认
-选择 `random_v2`；复现旧任务时显式传 `qwen_lineage="random_v2"`。MOSS 不接受 speaker 参数：它先无 reference 生成 source，再只对
+`qwen3-0.6b-random-speaker-v1` store。当前 canonical 默认选择 `cycle_v1`；环境入口可通过
+`WMT19_QWEN_SPEECH_LINEAGE` 统一覆写，复现旧任务时也可显式传
+`qwen_lineage="random_v2"`。MOSS 不接受 speaker 参数：它先无 reference 生成 source，再只对
 target 使用 generated source reference。`en-zh` branch 的 source role 是 `Role.TARGET`、target
 role 是 `Role.SOURCE`，实现按 branch 契约解析角色，不假设固定方向。
 
@@ -276,7 +254,7 @@ source 的 GLM4 semantic 与 BiCodec global，以及 target 的 BiCodec semantic
 branch 的训练便捷组合，不注册为额外资产；资产注册只覆盖带 `split/source/target` identity 的
 `translation()` 和 `translation_speech()`。
 
-`translation_speech(...)` 原子资产入口显式选择 Qwen，observer 因而报告当前 location 解析出的
+`translation_speech(...)` 原子资产入口显式选择 Qwen，observer 因而报告环境入口解析出的
 `qwen_lineage`；它不跟随 provider-neutral collection 的 CosyVoice3 默认值。
 
 `Lang.EN` 仍表示 `zh-en`，`Lang.ZH` 仍表示 `en-zh`。两个 speech branch 使用不同物理 root、
@@ -305,7 +283,7 @@ COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
 
 传 `--provider cosyvoice2` 可切换版本。Qwen 生产使用
 `jobs/wmt19/qwen_tts/translation_speech.sh`，该 wrapper 显式传 `--provider qwen`，并让 workspace
-按 location 选择 lineage。旧 random-v2 任务必须显式设置
+env profile 选择 lineage。旧 random-v2 任务必须显式设置
 `WMT19_QWEN_SPEECH_LINEAGE=random_v2` 后再 resume；同时覆写 root 时也必须显式给 lineage，代码
 不会根据目录名猜版本。每完成一个 `fragment_samples` fragment 就发布新的
 可读 segment；`WMT19_TRANSLATION_SPEECH_ROOT` 和

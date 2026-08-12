@@ -1,53 +1,57 @@
-"""Train semantic-only CodecBPE for a materialized BiCodec tokenizer grid.
-
-The input store remains the raw structured BiCodec tokenizer view. This workflow reads
-only ``AudioView.BICODEC["semantic"]`` from each flat speaker-grid cell and
-writes an external tokenizer artifact; fixed-length global codes never enter
-the BPE corpus.
-"""
+"""Train and validate BiCodec semantic BPE over a Qwen speaker-grid prefix."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import shutil
+import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from itertools import islice
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Literal, Protocol
 
-import torch
+from anydataset.store.reader import read_store_manifest
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample
 
-from zhuyin.datasets.wmt19 import qwen_tts
-from zhuyin.datasets.wmt19.qwen_tts import (
+from zhuyin import _runtime
+from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
+from zhuyin._runtime_bindings import AUDIO_BPE_OVERRIDES, audio_bpe_entry
+from zhuyin.datasets.wmt19 import SpeakerGridTokenizer, qwen_speaker_grid
+from zhuyin.datasets.wmt19._qwen_tts_resource import (
     SPEAKER_GRID_DEFAULT_VARIANT,
+    load_speaker_grid_manifest,
+    speaker_grid_manifest_path,
     speaker_grid_root,
 )
 from zhuyin.env import context
-from zhuyin.tokenizers._codec_bpe_artifact import (
-    DEFAULT_MAX_TOKEN_LENGTH,
-    DEFAULT_MIN_FREQUENCY,
-    DEFAULT_VOCAB_SIZE,
-    artifact_name,
-)
-from zhuyin.tokenizers.codec_bpe import codec_bpe_path
+from zhuyin.tokenizers import _audio_bpe
+from zhuyin.tokenizers.audio_bpe import Artifact
 
 if TYPE_CHECKING:
-    from anytrain.audio.bpe import CodecBPE
+    from anytrain.audio.bpe import CodecBPE, CodecBPETrainerSpec
 
-STATE_FILE = "codec_bpe.json"
-META_FILE = "meta.json"
+
+Command = Literal["status", "train", "evaluate"]
 EVAL_FILE = "eval.json"
-SEMANTIC_CODEBOOK_SIZES = (8192,)
+SOURCE_VERSION = "qwen-speaker-grid-bpe-source-v1"
+DEFAULT_MAX_FRAMES = 1_000_000_000
+
+
+class SampleRows(Protocol):
+    def __len__(self) -> int: ...
+
+    def __getitem__(self, index: int) -> Sample: ...
 
 
 @dataclass(frozen=True)
 class BPEConfig:
-    """Typed configuration for one BiCodec semantic BPE artifact."""
+    """Source, artifact, and execution contract for one BPE operation."""
 
+    command: Command
     root: Path | None
     split: str
     variant: str
@@ -55,191 +59,352 @@ class BPEConfig:
     vocab_size: int
     min_frequency: int
     max_token_length: int | None
-    sample_limit: int | None
-    overwrite: bool
+    cell_limit: int | None
+    max_frames: int | None
     show_progress: bool
+    devices: str | tuple[str, ...] | None = None
+    report: Path | None = None
+
+    def artifact(self) -> Artifact:
+        return Artifact(
+            tokenizer="bicodec",
+            stream="semantic",
+            requested_vocab_size=self.vocab_size,
+            min_frequency=self.min_frequency,
+            max_token_length=self.max_token_length,
+            sample_limit=self.cell_limit,
+        )
+
+    def trainer(self) -> CodecBPETrainerSpec:
+        from anytrain.audio.bpe import CodecBPETrainerSpec
+
+        return CodecBPETrainerSpec(
+            vocab_size=self.vocab_size,
+            min_frequency=self.min_frequency,
+            max_token_length=self.max_token_length,
+            max_frames=self.max_frames,
+        )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Run the BiCodec semantic BPE preparation entry."""
-
-    args = parse_args(argv)
+    config = config_from_args(parse_args(argv))
     with context():
-        summary = run(config_from_args(args))
+        summary = run(config)
     print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
 
 def run(config: BPEConfig) -> dict[str, object]:
-    """Train or reuse a semantic-only BPE artifact for the speaker grid."""
+    """Run one strict status, train, or evaluate operation."""
 
     store_root = speaker_grid_root(
         config.root,
-        tokenizer=qwen_tts.Tokenizer.BICODEC.value,
+        tokenizer=SpeakerGridTokenizer.BICODEC.value,
         variant=config.variant,
     )
-    grid = qwen_tts.speaker_grid(
-        root=store_root,
-        tokenizer=qwen_tts.Tokenizer.BICODEC,
+    artifact = config.artifact()
+    trainer = config.trainer()
+    source = source_contract(
+        store_root,
         split=config.split,
-    ).load()
-    dataset = cast(Sequence[Sample], grid.cells)
-    make_corpus = corpus_factory(dataset, sample_limit=config.sample_limit)
-    artifact = Path("bicodec") / "semantic" / artifact_name(
-        vocab_size=config.vocab_size,
-        min_frequency=config.min_frequency,
-        max_token_length=config.max_token_length,
-        codebook_sizes=SEMANTIC_CODEBOOK_SIZES,
+        cell_limit=config.cell_limit,
     )
-    if config.sample_limit is not None:
-        artifact = artifact.with_name(f"{artifact.name}_samples_{config.sample_limit}")
-    artifact_dir = codec_bpe_path(root=config.bpe_root, artifact=artifact)
-    if artifact_dir.exists() and not config.overwrite and not (artifact_dir / STATE_FILE).exists():
-        raise FileExistsError(
-            f"BPE artifact directory exists without {STATE_FILE}: {artifact_dir}"
-        )
-    if artifact_dir.exists() and config.overwrite:
-        shutil.rmtree(artifact_dir)
+    artifact_dir = artifact.path(root=config.bpe_root)
+    if config.command == "status":
+        return _status(artifact, artifact_dir, source=source, trainer=trainer)
 
-    from anytrain.audio.bpe import CodecBPE
+    if config.devices is None:
+        raise ValueError(f"{config.command} requires a device selection.")
+    runtime = _runtime.resolve(
+        audio_bpe_entry(),
+        config.devices,
+        overrides=AUDIO_BPE_OVERRIDES,
+    )
+    codec_bpe = runtime.implementations[0]()
 
-    if (artifact_dir / STATE_FILE).exists():
-        bpe = CodecBPE.from_pretrained(artifact_dir)
-    else:
-        bpe = CodecBPE.train(
-            make_corpus,
-            codebook_sizes=SEMANTIC_CODEBOOK_SIZES,
-            vocab_size=config.vocab_size,
-            min_frequency=config.min_frequency,
-            max_token_length=config.max_token_length,
-            show_progress=config.show_progress,
+    with qwen_speaker_grid(
+        root=store_root,
+        tokenizer=SpeakerGridTokenizer.BICODEC,
+        split=config.split,
+    ).load() as grid:
+        if not grid.sealed:
+            raise ValueError("BiCodec speaker grid must be sealed before BPE training.")
+        dataset = grid.cells
+        make_corpus = corpus_factory(dataset, cell_limit=config.cell_limit)
+        if config.command == "train":
+            return _train(
+                artifact,
+                artifact_dir,
+                artifact_root=config.bpe_root,
+                make_corpus=make_corpus,
+                source=source,
+                trainer=trainer,
+                show_progress=config.show_progress,
+                codec_bpe=codec_bpe,
+            )
+        if config.command == "evaluate":
+            if config.report is None:
+                raise ValueError("evaluate requires a report path.")
+            bpe = _audio_bpe.load(
+                artifact,
+                codec_bpe=codec_bpe,
+                root=config.bpe_root,
+                source=source,
+                trainer=trainer,
+            )
+            evaluation = _evaluation(
+                artifact_dir,
+                bpe,
+                make_corpus,
+                show_progress=config.show_progress,
+            )
+            _write_json(config.report, evaluation)
+            return {**evaluation, "report": str(config.report)}
+    raise ValueError(f"unsupported BPE command: {config.command!r}.")
+
+
+def source_contract(
+    store_root: Path,
+    *,
+    split: str,
+    cell_limit: int | None,
+) -> dict[str, object]:
+    """Build the path-independent grid lineage used by the BPE manifest."""
+
+    manifest = read_store_manifest(store_root)
+    provenance = manifest.provenance
+    missing = [name for name in ("input_id", "provider_id", "output_id") if not provenance.get(name)]
+    if missing:
+        raise ValueError(
+            "BiCodec speaker grid requires complete provenance; missing "
+            f"{', '.join(missing)}."
         )
-        artifact_dir.mkdir(parents=True, exist_ok=False)
-        bpe.save_pretrained(artifact_dir)
-        write_meta(
-            artifact_dir,
-            config,
-            cast(Any, grid.cells).spec.to_dict(),
-            store_root=store_root,
+    provider_id = audio_tokenizer_binding("bicodec").provider_id
+    if provenance["provider_id"] != provider_id:
+        raise ValueError("BiCodec speaker-grid provider identity does not match the pinned binding.")
+    if manifest.split != split:
+        raise ValueError("BiCodec speaker-grid split does not match the BPE source.")
+
+    speaker_ids, rows = load_speaker_grid_manifest(store_root)
+    if any(row.sample_id is None for row in rows):
+        raise ValueError(
+            "BiCodec BPE requires the speaker-grid manifest with explicit sample_id values."
         )
-    return summarize(artifact_dir, bpe, make_corpus)
+    expected_cells = len(speaker_ids) * len(rows)
+    if manifest.sample_count != expected_cells:
+        raise ValueError("speaker-grid manifest cell count does not match the store.")
+    selected_cells = expected_cells if cell_limit is None else cell_limit
+    if selected_cells < 1 or selected_cells > expected_cells:
+        raise ValueError(
+            f"cell_limit must be within [1, {expected_cells}], got {selected_cells}."
+        )
+
+    path = speaker_grid_manifest_path(store_root)
+    payload = path.read_bytes()
+    prefix = b"".join(payload.splitlines(keepends=True)[:selected_cells])
+    return {
+        "version": SOURCE_VERSION,
+        "kind": "wmt19-qwen-speaker-grid",
+        "split": split,
+        "input_id": provenance["input_id"],
+        "provider_id": provider_id,
+        "output_id": provenance["output_id"],
+        "manifest_digest": f"sha256:{hashlib.sha256(payload).hexdigest()}",
+        "cell_prefix_digest": f"sha256:{hashlib.sha256(prefix).hexdigest()}",
+        "cell_count": expected_cells,
+        "selected_cell_count": selected_cells,
+    }
 
 
 def corpus_factory(
-    dataset: Sequence[Sample],
+    dataset: SampleRows,
     *,
-    sample_limit: int | None = None,
+    cell_limit: int | None = None,
 ) -> Callable[[], Iterable[list[list[int]]]]:
     """Return a replayable semantic-only corpus factory."""
 
-    return partial(corpus, dataset, sample_limit=sample_limit)
+    return partial(corpus, dataset, cell_limit=cell_limit)
 
 
 def corpus(
-    dataset: Sequence[Sample],
+    dataset: SampleRows,
     *,
-    sample_limit: int | None = None,
+    cell_limit: int | None = None,
 ) -> Iterable[list[list[int]]]:
-    """Yield raw BiCodec semantic frames from flat speaker-grid cells."""
+    """Yield every selected cell's non-empty BiCodec semantic sequence."""
 
-    for sample in islice((dataset[index] for index in range(len(dataset))), sample_limit):
-        frames = semantic_frames_for(sample)
-        if frames:
-            yield frames
+    indexes = range(len(dataset))
+    for index in islice(indexes, cell_limit):
+        frames = semantic_frames_for(dataset[index])
+        if not frames:
+            raise ValueError(f"BiCodec speaker-grid cell {index} has no semantic frames.")
+        yield frames
 
 
 def semantic_frames_for(sample: Sample) -> list[list[int]]:
-    """Return one cell's semantic frames without adding global codes to the corpus."""
+    """Return one cell's validated semantic frames without global codes."""
 
     audio = sample.get((Role.DEFAULT, Modality.AUDIO))
     if not isinstance(audio, AudioItem):
         raise TypeError("BiCodec speaker-grid cell must contain default-role audio.")
-    view = audio.views.get(AudioView.BICODEC)
-    if not isinstance(view, Mapping):
-        raise TypeError("AudioView.BICODEC must contain structured stream tensors.")
-    fields = set(view)
-    if "acoustic" in fields:
+    try:
+        semantic = audio.semantic_global()["semantic"]
+    except ValueError as exc:
+        view = audio.views.get(AudioView.BICODEC)
+        if isinstance(view, Mapping) and "acoustic" in view:
+            raise ValueError(
+                "AudioView.BICODEC uses the legacy 'acoustic' field; run "
+                "python -m scripts.anydataset_store.bicodec_global first."
+            ) from exc
+        raise
+    if semantic.shape[-1] != 1:
+        raise ValueError("BiCodec semantic stream must have one codebook.")
+    vocab_size = _semantic_vocab_size()
+    if bool((semantic >= vocab_size).any()):
         raise ValueError(
-            "AudioView.BICODEC uses the legacy 'acoustic' field; run "
-            "python -m scripts.anydataset_store.bicodec_global first."
-        )
-    if fields != {"semantic", "global"}:
-        raise ValueError(
-            "AudioView.BICODEC must contain exactly 'semantic' and 'global'."
-        )
-    semantic = view["semantic"]
-    if not isinstance(semantic, torch.Tensor):
-        raise TypeError("AudioView.BICODEC semantic stream must be a Tensor.")
-    if semantic.ndim != 2 or semantic.shape[-1] != 1:
-        raise ValueError("BiCodec semantic stream must have shape [frame, 1].")
-    if semantic.dtype == torch.bool or semantic.is_floating_point() or semantic.is_complex():
-        raise TypeError("BiCodec semantic stream must contain integer ids.")
-    if bool((semantic < 0).any()) or bool((semantic >= SEMANTIC_CODEBOOK_SIZES[0]).any()):
-        raise ValueError(
-            "BiCodec semantic stream must contain ids in "
-            f"[0, {SEMANTIC_CODEBOOK_SIZES[0]})."
+            f"BiCodec semantic ids must be smaller than {vocab_size}."
         )
     return [[int(value)] for value in semantic[:, 0].detach().cpu().tolist()]
 
 
-def write_meta(
+def _train(
+    artifact: Artifact,
     artifact_dir: Path,
-    config: BPEConfig,
-    dataset_meta: dict[str, object],
     *,
-    store_root: Path,
-) -> None:
-    """Write the semantic tokenizer artifact metadata."""
+    artifact_root: Path | None,
+    make_corpus: Callable[[], Iterable[list[list[int]]]],
+    source: Mapping[str, object],
+    trainer: CodecBPETrainerSpec,
+    show_progress: bool,
+    codec_bpe: type[CodecBPE],
+) -> dict[str, object]:
+    if artifact_dir.exists():
+        bpe = _audio_bpe.load(
+            artifact,
+            codec_bpe=codec_bpe,
+            root=artifact_root,
+            source=source,
+            trainer=trainer,
+        )
+        evaluation = _read_json(artifact_dir / EVAL_FILE)
+        return {
+            "artifact_dir": str(artifact_dir),
+            "actual_vocab_size": bpe.vocab_size,
+            "created": False,
+            "eval": evaluation,
+        }
 
-    meta: dict[str, object] = {
-        "codec_name": "bicodec",
-        "stream": "semantic",
-        "vocab_size": config.vocab_size,
-        "min_frequency": config.min_frequency,
-        "max_token_length": config.max_token_length,
-        "codebook_sizes": list(SEMANTIC_CODEBOOK_SIZES),
-        "store_root": str(store_root),
-        "datasets": [dataset_meta],
-    }
-    if config.sample_limit is not None:
-        meta["sample_limit"] = config.sample_limit
-    (artifact_dir / META_FILE).write_text(
-        json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
+    bpe = codec_bpe.train_from_spec(
+        make_corpus,
+        codebook_sizes=artifact.codebook_sizes,
+        trainer=trainer,
+        show_progress=show_progress,
     )
+    artifact_dir.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(
+        prefix=f".{artifact_dir.name}.",
+        dir=artifact_dir.parent,
+    ) as temporary:
+        staged = Path(temporary) / artifact_dir.name
+        bpe.save_pretrained(staged)
+        artifact.write_manifest(
+            staged,
+            actual_vocab_size=bpe.vocab_size,
+            source=source,
+            trainer=trainer,
+        )
+        evaluation = _evaluation(
+            artifact_dir,
+            bpe,
+            make_corpus,
+            show_progress=show_progress,
+        )
+        _write_json(staged / EVAL_FILE, evaluation["eval"])
+        artifact.validate_manifest(staged, source=source, trainer=trainer)
+        restored = codec_bpe.from_pretrained(staged)
+        if restored.codebook_sizes != artifact.codebook_sizes:
+            raise ValueError("staged audio BPE codebook sizes do not match.")
+        if restored.vocab_size != bpe.vocab_size:
+            raise ValueError("staged audio BPE vocabulary does not match.")
+        staged.rename(artifact_dir)
+    return {**evaluation, "created": True}
 
 
-def summarize(
+def _status(
+    artifact: Artifact,
+    artifact_dir: Path,
+    *,
+    source: Mapping[str, object],
+    trainer: CodecBPETrainerSpec,
+) -> dict[str, object]:
+    if not artifact_dir.exists():
+        return {"artifact_dir": str(artifact_dir), "exists": False}
+    manifest = artifact.validate_manifest(
+        artifact_dir,
+        source=source,
+        trainer=trainer,
+    )
+    return {
+        "artifact_dir": str(artifact_dir),
+        "exists": True,
+        "actual_vocab_size": manifest["artifact"]["actual_vocab_size"],
+        "source_id": manifest["source"]["identity"],
+        "trainer_id": manifest["trainer"]["identity"],
+    }
+
+
+def _evaluation(
     artifact_dir: Path,
     bpe: CodecBPE,
     make_corpus: Callable[[], Iterable[list[list[int]]]],
+    *,
+    show_progress: bool,
 ) -> dict[str, object]:
-    """Evaluate the tokenizer and persist the JSON-safe report."""
+    value = bpe.evaluate(make_corpus(), show_progress=show_progress)
+    evaluation = _json_value(value)
+    return {
+        "actual_vocab_size": bpe.vocab_size,
+        "artifact_dir": str(artifact_dir),
+        "eval": evaluation,
+    }
 
-    payload = cast(
-        dict[str, object],
-        json.loads(
-            json.dumps(
-                {
-                    "actual_vocab_size": bpe.vocab_size,
-                    "artifact_dir": str(artifact_dir),
-                    "eval": bpe.evaluate(make_corpus()),
-                },
-                ensure_ascii=False,
-                sort_keys=True,
-            )
-        ),
-    )
-    (artifact_dir / EVAL_FILE).write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    return payload
+
+def _semantic_vocab_size() -> int:
+    binding = audio_tokenizer_binding("bicodec")
+    for stream in binding.spec.streams:
+        if stream.name == "semantic":
+            return stream.vocab_size
+    raise RuntimeError("pinned BiCodec binding has no semantic stream.")
+
+
+def _json_value(value: object) -> object:
+    return json.loads(json.dumps(value, allow_nan=False, ensure_ascii=True, sort_keys=True))
+
+
+def _read_json(path: Path) -> object:
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    with path.open(encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _write_json(path: Path, value: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        value,
+        allow_nan=False,
+        ensure_ascii=False,
+        indent=2,
+        sort_keys=True,
+    ) + "\n"
+    with TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as temporary:
+        staged = Path(temporary) / path.name
+        staged.write_text(payload, encoding="utf-8")
+        os.replace(staged, path)
 
 
 def config_from_args(args: argparse.Namespace) -> BPEConfig:
-    """Build the stable runtime configuration from parsed CLI options."""
-
     return BPEConfig(
+        command=args.command,
         root=args.root,
         split=args.split,
         variant=args.variant,
@@ -247,29 +412,56 @@ def config_from_args(args: argparse.Namespace) -> BPEConfig:
         vocab_size=args.vocab_size,
         min_frequency=args.min_frequency,
         max_token_length=args.max_token_length,
-        sample_limit=args.sample_limit,
-        overwrite=args.overwrite,
+        cell_limit=args.cell_limit,
+        max_frames=args.max_frames,
         show_progress=args.show_progress,
+        devices=getattr(args, "devices", None),
+        report=getattr(args, "report", None),
     )
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    """Parse command-line arguments."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    for command in ("status", "train", "evaluate"):
+        subparser = subparsers.add_parser(command)
+        _common_arguments(subparser)
+        if command != "status":
+            subparser.add_argument("--devices", default="auto")
+        if command == "evaluate":
+            subparser.add_argument("--report", type=Path, required=True)
+    return parser.parse_args(argv)
 
-    parser = argparse.ArgumentParser(
-        description="Train semantic-only CodecBPE for a BiCodec speaker grid."
-    )
+
+def _common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--root", type=Path)
     parser.add_argument("--split", default="train")
     parser.add_argument("--variant", default=SPEAKER_GRID_DEFAULT_VARIANT)
     parser.add_argument("--bpe-root", type=Path)
-    parser.add_argument("--vocab-size", type=int, default=DEFAULT_VOCAB_SIZE)
-    parser.add_argument("--min-frequency", type=int, default=DEFAULT_MIN_FREQUENCY)
-    parser.add_argument("--max-token-length", type=int, default=DEFAULT_MAX_TOKEN_LENGTH)
-    parser.add_argument("--sample-limit", type=int)
-    parser.add_argument("--overwrite", action="store_true")
-    parser.add_argument("--show-progress", action=argparse.BooleanOptionalAction, default=True)
-    return parser.parse_args(argv)
+    parser.add_argument("--vocab-size", type=_positive_int, default=100_000)
+    parser.add_argument("--min-frequency", type=_non_negative_int, default=0)
+    parser.add_argument("--max-token-length", type=_positive_int)
+    parser.add_argument("--cell-limit", type=_positive_int)
+    parser.add_argument("--max-frames", type=_positive_int, default=DEFAULT_MAX_FRAMES)
+    parser.add_argument(
+        "--show-progress",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+
+
+def _positive_int(value: str) -> int:
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("value must be positive.")
+    return parsed
+
+
+def _non_negative_int(value: str) -> int:
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("value must be non-negative.")
+    return parsed
 
 
 if __name__ == "__main__":

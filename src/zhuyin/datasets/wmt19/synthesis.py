@@ -19,14 +19,15 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, cast
 
-from anydataset.filter import FilterRule
+from anydataset.filter import FilterPipeline, FilterRule, FilterStage
+from anydataset.store import MaterializedViewBinding
 from anydataset.types import AudioView
 
-from zhuyin.datasets._audio_tokenizers import audio_tokenizer
-from zhuyin.datasets._filtering import FilterBinding, FilteredFactory, bind_filter
-from zhuyin.datasets._tokenization import TokenizationBinding, TokenizedView
+from zhuyin import _runtime, _runtime_bindings
+from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
+from zhuyin.datasets._tokenization import TokenizedView
 from zhuyin.datasets._tokenization import (
     staging_dir as materialization_staging_dir,
 )
@@ -86,6 +87,9 @@ class SpeechProviderFactory(Protocol):
     def __call__(self, device: str) -> Any: ...
 
 
+type SpeechProviderFactoryBuilder = Callable[..., SpeechProviderFactory]
+
+
 @dataclass(frozen=True)
 class SpeechSynthesis:
     """Deferred provider-specific paired waveform universe."""
@@ -108,7 +112,7 @@ class SpeechSynthesis:
     fp16: bool = False
     speed: float = 1.0
     text_frontend: bool = True
-    filters: tuple[FilterBinding, ...] = field(default=(), repr=False)
+    filters: tuple[FilterStage, ...] = field(default=(), repr=False)
 
     def __post_init__(self) -> None:
         if self.provider not in _PROVIDERS:
@@ -125,8 +129,8 @@ class SpeechSynthesis:
             or self.reference_seconds <= 0
         ):
             raise ValueError("WMT19 synthesis reference_seconds must be positive or None.")
-        if any(not isinstance(binding, FilterBinding) for binding in self.filters):
-            raise TypeError("WMT19 synthesis filters must contain FilterBinding values.")
+        if any(not isinstance(stage, FilterStage) for stage in self.filters):
+            raise TypeError("WMT19 synthesis filters must contain FilterStage values.")
         if self.provider == _MOSS_PROVIDER:
             self._validate_moss_options()
         else:
@@ -166,7 +170,7 @@ class SpeechSynthesis:
     def produce(
         self,
         *,
-        device: str = "auto",
+        device: str | Sequence[str] = "auto",
         max_new_samples: int | None = None,
         max_shard_samples: int = 100_000,
         batch_size: int | None = None,
@@ -178,7 +182,24 @@ class SpeechSynthesis:
     ) -> MaterializationStatus:
         """Run one explicit bounded provider-specific synthesis step."""
 
-        provider = self._provider_factory()
+        descriptor = self._provider_factory()
+        entry = _runtime_bindings.speech_entry(self.provider)
+        resolved = _runtime.resolve(
+            entry,
+            device,
+            overrides=_runtime_bindings.SPEECH_OVERRIDES,
+        )
+        provider = self._provider_factory(
+            builder=cast(SpeechProviderFactoryBuilder, resolved.implementations[0])
+        )
+        if (
+            provider.provider_id != descriptor.provider_id
+            or provider.output is not descriptor.output
+        ):
+            raise ValueError(
+                f"runtime implementation for {entry.key!r} changed the published "
+                "speech provider contract."
+            )
         return self._materializer(
             provider,
             max_shard_samples=max_shard_samples,
@@ -191,7 +212,7 @@ class SpeechSynthesis:
         ).produce(
             dataset_factory=self.source._dataset_factory(),
             provider_factory=provider,
-            device=device,
+            device=resolved.devices,
             max_new_samples=max_new_samples,
         )
 
@@ -210,7 +231,8 @@ class SpeechSynthesis:
     ) -> SpeechSynthesis:
         """Append one full-waveform decision selection."""
 
-        return replace(self, filters=self.filters + (bind_filter(rule, labels),))
+        stage = FilterStage.create(rule, labels)
+        return replace(self, filters=self.filters + (stage,))
 
     def tokenize(
         self,
@@ -228,8 +250,8 @@ class SpeechSynthesis:
         tokenizer: str,
         *,
         root: str | Path | None = None,
-    ) -> TokenizationBinding:
-        descriptor = audio_tokenizer(tokenizer)
+    ) -> MaterializedViewBinding:
+        descriptor = audio_tokenizer_binding(tokenizer)
         if not isinstance(descriptor.output, AudioView):
             raise TypeError("WMT19 audio tokenizer output must be an AudioView.")
         output_dir = self._token_output_dir(descriptor.preset, root=root)
@@ -242,7 +264,7 @@ class SpeechSynthesis:
             self.source.split,
         )
         custom_output = root is not None or self.root is not None
-        return TokenizationBinding(
+        return MaterializedViewBinding(
             output_dir=output_dir,
             staging_dir=materialization_staging_dir(
                 staging_base,
@@ -270,7 +292,7 @@ class SpeechSynthesis:
         base = self._factory(with_source_selection=has_source_selection)
         if not self.filters:
             return base
-        return FilteredFactory(base, self.filters)
+        return FilterPipeline(self.filters).selection_factory(base)
 
     def _factory(self, *, with_source_selection: bool) -> _SynthesisFactory:
         provider = self._provider_factory()
@@ -288,10 +310,16 @@ class SpeechSynthesis:
             provider_factory=provider,
         )
 
-    def _provider_factory(self) -> SpeechProviderFactory:
+    def _provider_factory(
+        self,
+        *,
+        builder: SpeechProviderFactoryBuilder | None = None,
+    ) -> SpeechProviderFactory:
         if self.provider == _MOSS_PROVIDER:
-            return MossProviderFactory(reference_seconds=self.reference_seconds)
-        return CosyVoiceProviderFactory(
+            factory = MossProviderFactory if builder is None else builder
+            return factory(reference_seconds=self.reference_seconds)
+        factory = CosyVoiceProviderFactory if builder is None else builder
+        return factory(
             provider=self.provider,
             reference_seconds=self.reference_seconds,
             model=self.model,

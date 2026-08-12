@@ -6,4 +6,4 @@ source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 cd "$WORKSPACE_ROOT"
 
-"$WORKSPACE_PYTHON" -m scripts.wmt19.filter --filter model_v2 "$@"
+exec "$WORKSPACE_PYTHON" -m scripts.wmt19.filter --filter model_v2 "$@"

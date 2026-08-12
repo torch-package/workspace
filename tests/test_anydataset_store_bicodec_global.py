@@ -6,6 +6,7 @@ from typing import cast
 
 import pytest
 import torch
+from anydataset.dataset import MapStyleABC
 from anydataset.store import DatasetWriter
 from anydataset.store.manifest.io import read_samples_manifest
 from anydataset.store.reader import read_store_dataset, read_store_manifest
@@ -21,10 +22,13 @@ from anydataset.types import (
 )
 
 from scripts.anydataset_store import bicodec_global as migration
-from zhuyin.datasets.wmt19.qwen_tts import (
+from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
+from zhuyin.datasets.wmt19._qwen_tts_resource import (
     speaker_grid_manifest_path,
     speaker_grid_summary_manifest_path,
 )
+
+BICODEC_PROVIDER_ID = audio_tokenizer_binding("bicodec").provider_id
 
 
 @pytest.fixture(autouse=True)
@@ -41,7 +45,7 @@ def test_migration_rewrites_only_bicodec_fields_and_preserves_store_contract(
         input_dir,
         dataset_id="wmt19-bicodec",
         split="train",
-        provenance={"input_id": "wmt19-base", "provider_id": "bicodec-v0"},
+        provenance=_provenance(),
     ).write([_paired_sample(_legacy_value())])
     before = _files(input_dir)
     input_sample_id = next(read_samples_manifest(input_dir)).sample_id
@@ -75,7 +79,8 @@ def test_migration_rewrites_only_bicodec_fields_and_preserves_store_contract(
     assert manifest.sample_count == 1
     assert manifest.provenance == {
         "input_id": "wmt19-base",
-        "provider_id": "bicodec-semantic-global-v1:bicodec-v0",
+        "provider_id": BICODEC_PROVIDER_ID,
+        "output_id": "view-v1:legacy-bicodec",
     }
     assert next(read_samples_manifest(output_dir)).sample_id == input_sample_id
     assert summary["bicodec_items"] == 2
@@ -88,7 +93,12 @@ def test_migration_copies_qwen_manifests_but_not_snapshot_selections(
 ) -> None:
     input_dir = tmp_path / "legacy-grid"
     output_dir = tmp_path / "global-grid"
-    DatasetWriter(input_dir, dataset_id="qwen-grid", split="train").write(
+    DatasetWriter(
+        input_dir,
+        dataset_id="qwen-grid",
+        split="train",
+        provenance=_provenance(),
+    ).write(
         [_default_sample(_legacy_value())]
     )
     speaker_grid_manifest_path(input_dir).write_text(
@@ -124,6 +134,7 @@ def test_migration_copies_qwen_manifests_but_not_snapshot_selections(
         "speaker_grid_manifest.json",
         "speaker_grid_manifest.jsonl",
     ]
+    assert summary["dropped_sidecars"] == [".selections"]
 
 
 @pytest.mark.parametrize(
@@ -153,7 +164,11 @@ def test_migration_rejects_current_or_mixed_schema(
 ) -> None:
     input_dir = tmp_path / "input"
     output_dir = tmp_path / "output"
-    DatasetWriter(input_dir, dataset_id="bicodec").write([_default_sample(value)])
+    DatasetWriter(
+        input_dir,
+        dataset_id="bicodec",
+        provenance=_provenance(),
+    ).write([_default_sample(value)])
 
     with pytest.raises(ValueError, match=message):
         migration.migrate(migration.Config(input_dir=input_dir, output_dir=output_dir))
@@ -167,6 +182,47 @@ def test_migration_rejects_in_place_output(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="must differ"):
         migration.migrate(migration.Config(input_dir=store, output_dir=store))
+
+
+def test_migration_preserves_inherited_non_default_sample_ids(tmp_path: Path) -> None:
+    input_dir = tmp_path / "legacy"
+    output_dir = tmp_path / "global"
+    source = _InheritedDataset([_default_sample(_legacy_value())], ["lineage:cell-7"])
+    DatasetWriter(
+        input_dir,
+        dataset_id="qwen-grid",
+        provenance=_provenance(),
+    ).write(source)
+
+    migration.migrate(migration.Config(input_dir=input_dir, output_dir=output_dir))
+
+    assert next(read_samples_manifest(output_dir)).sample_id == "lineage:cell-7"
+
+
+def test_migration_rejects_unproven_backend_and_unknown_sidecars(tmp_path: Path) -> None:
+    input_dir = tmp_path / "legacy"
+    output_dir = tmp_path / "global"
+    DatasetWriter(
+        input_dir,
+        dataset_id="qwen-grid",
+        provenance={**_provenance(), "provider_id": "unproven-bicodec"},
+    ).write([_default_sample(_legacy_value())])
+
+    with pytest.raises(ValueError, match="cannot prove"):
+        migration.migrate(migration.Config(input_dir=input_dir, output_dir=output_dir))
+    assert not output_dir.exists()
+
+    input_dir = tmp_path / "legacy-with-sidecar"
+    DatasetWriter(
+        input_dir,
+        dataset_id="qwen-grid",
+        provenance=_provenance(),
+    ).write([_default_sample(_legacy_value())])
+    (input_dir / "unknown.json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="unknown sidecar"):
+        migration.migrate(migration.Config(input_dir=input_dir, output_dir=output_dir))
+    assert not output_dir.exists()
 
 
 def _legacy_value() -> dict[str, torch.Tensor]:
@@ -208,3 +264,26 @@ def _files(root: Path) -> dict[str, bytes]:
         for path in sorted(root.rglob("*"))
         if path.is_file()
     }
+
+
+def _provenance() -> dict[str, str]:
+    return {
+        "input_id": "wmt19-base",
+        "provider_id": BICODEC_PROVIDER_ID,
+        "output_id": "view-v1:legacy-bicodec",
+    }
+
+
+class _InheritedDataset(MapStyleABC):
+    def __init__(self, samples, sample_ids: list[str]) -> None:
+        self.samples = samples
+        self.sample_ids = sample_ids
+
+    def __len__(self) -> int:
+        return len(self.samples)
+
+    def __getitem__(self, index: int):
+        return self.samples[index]
+
+    def sample_id(self, index: int) -> str:
+        return self.sample_ids[index]

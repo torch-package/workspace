@@ -10,26 +10,36 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
+from anydataset.dataset import MapStyleABC
 from anydataset.store import DatasetWriter
 from anydataset.store.reader import StoreDataset, read_store_dataset, read_store_views
-from anydataset.types import AudioItem, AudioView, Modality, Sample
+from anydataset.types import AudioItem, AudioView, Modality, Role, Sample, View
 from torch import Tensor
 
-from zhuyin.datasets.wmt19.qwen_tts import (
+from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
+from zhuyin.datasets.wmt19._qwen_tts_resource import (
     SPEAKER_GRID_MANIFEST_NAME,
     SPEAKER_GRID_SUMMARY_MANIFEST_NAME,
     load_speaker_grid_manifest,
 )
 
-MIGRATION_PROVIDER_ID = "bicodec-semantic-global-v1"
 _LEGACY_FIELDS = frozenset({"semantic", "acoustic"})
 _CURRENT_FIELDS = frozenset({"semantic", "global"})
+_STORE_ROOT_FILES = frozenset(
+    {
+        ".metadata-patch.lock",
+        ".ready",
+        "dataset.json",
+        "payload-groups.json",
+        "samples.parquet",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -55,7 +65,7 @@ def migrate(config: Config) -> dict[str, object]:
         raise ValueError(f"Store {input_dir} has no AudioView.BICODEC view.")
 
     stats = {"bicodec_items": 0}
-    with read_store_dataset(input_dir, legacy_policy="allow") as dataset:
+    with read_store_dataset(input_dir) as dataset:
         manifest = dataset.manifest
         if manifest.sample_count < 1:
             raise ValueError("BiCodec store migration requires at least one sample.")
@@ -63,15 +73,20 @@ def migrate(config: Config) -> dict[str, object]:
             input_dir,
             sample_count=manifest.sample_count,
         )
+        dropped_sidecars = _validate_sidecar_policy(
+            input_dir,
+            views=views,
+            copied=sidecars,
+        )
         provenance = _migration_provenance(
             manifest.provenance,
-            dataset_id=manifest.dataset_id,
         )
 
         output_dir.parent.mkdir(parents=True, exist_ok=True)
         prefix = f".{output_dir.name}.bicodec-global-"
         with TemporaryDirectory(prefix=prefix, dir=str(output_dir.parent)) as temporary:
             staged = Path(temporary) / "store"
+            mapped = _BiCodecGlobalDataset(dataset, stats)
             DatasetWriter(
                 staged,
                 dataset_id=manifest.dataset_id,
@@ -79,10 +94,11 @@ def migrate(config: Config) -> dict[str, object]:
                 views=views,
                 max_shard_samples=config.max_shard_samples,
                 provenance=provenance,
-            ).write(_samples(dataset, stats=stats))
+            ).write(mapped)
             _write_sidecars(staged, sidecars)
             _validate_staged_store(
                 staged,
+                source=dataset,
                 dataset_id=manifest.dataset_id,
                 split=manifest.split,
                 sample_count=manifest.sample_count,
@@ -105,6 +121,7 @@ def migrate(config: Config) -> dict[str, object]:
         ],
         "bicodec_items": stats["bicodec_items"],
         "copied_sidecars": sorted(sidecars),
+        "dropped_sidecars": sorted(dropped_sidecars),
         "copied_selections": False,
         "provenance": provenance,
     }
@@ -126,13 +143,22 @@ def config_from_args(args: argparse.Namespace) -> Config:
     )
 
 
-def _samples(
-    dataset: StoreDataset,
-    *,
-    stats: dict[str, int],
-) -> Iterator[Sample]:
-    for sample_index in range(len(dataset)):
-        yield _sample(dataset[sample_index], sample_index=sample_index, stats=stats)
+@dataclass(frozen=True)
+class _BiCodecGlobalDataset(MapStyleABC):
+    source: StoreDataset
+    stats: dict[str, int]
+
+    def __len__(self) -> int:
+        return len(self.source)
+
+    def __getitem__(self, index: int) -> Sample:
+        return _sample(self.source[index], sample_index=index, stats=self.stats)
+
+    def sample_id(self, index: int) -> str:
+        return self.source.sample_id(index)
+
+    def universe_id(self) -> str | None:
+        return self.source.universe_id()
 
 
 def _sample(
@@ -223,6 +249,26 @@ def _speaker_grid_sidecars(root: Path, *, sample_count: int) -> dict[str, bytes]
     return output
 
 
+def _validate_sidecar_policy(
+    root: Path,
+    *,
+    views: tuple[tuple[Role, Modality, View], ...],
+    copied: Mapping[str, bytes],
+) -> tuple[str, ...]:
+    allowed = set(_STORE_ROOT_FILES)
+    allowed.update(role.value for role, _modality, _view in views)
+    allowed.update(copied)
+    dropped: list[str] = []
+    for entry in root.iterdir():
+        if entry.name in allowed:
+            continue
+        if entry.name == ".selections":
+            dropped.append(entry.name)
+            continue
+        raise ValueError(f"BiCodec migration found unknown sidecar: {entry}.")
+    return tuple(dropped)
+
+
 def _write_sidecars(root: Path, sidecars: Mapping[str, bytes]) -> None:
     for name, payload in sidecars.items():
         (root / name).write_bytes(payload)
@@ -232,24 +278,30 @@ def _write_sidecars(root: Path, sidecars: Mapping[str, bytes]) -> None:
 
 def _migration_provenance(
     source: Mapping[str, str],
-    *,
-    dataset_id: str,
 ) -> dict[str, str]:
-    input_id = source.get("input_id", dataset_id)
-    source_provider = source.get("provider_id")
-    provider_id = MIGRATION_PROVIDER_ID
-    if source_provider is not None:
-        provider_id = f"{provider_id}:{source_provider}"
-    return {"input_id": input_id, "provider_id": provider_id}
+    missing = [name for name in ("input_id", "provider_id", "output_id") if not source.get(name)]
+    if missing:
+        raise ValueError(
+            "BiCodec migration requires complete source provenance; missing "
+            f"{', '.join(missing)}."
+        )
+    provider_id = audio_tokenizer_binding("bicodec").provider_id
+    if source["provider_id"] != provider_id:
+        raise ValueError(
+            "BiCodec migration cannot prove the source provider is the pinned "
+            "canonical BiCodec backend."
+        )
+    return {**source, "provider_id": provider_id}
 
 
 def _validate_staged_store(
     root: Path,
     *,
+    source: StoreDataset,
     dataset_id: str,
     split: str | None,
     sample_count: int,
-    views: tuple[tuple[object, object, object], ...],
+    views: tuple[tuple[Role, Modality, View], ...],
     provenance: Mapping[str, str],
     has_grid_manifest: bool,
 ) -> None:
@@ -263,6 +315,11 @@ def _validate_staged_store(
             raise ValueError("Migrated store sample count does not match the input store.")
         if dict(manifest.provenance) != dict(provenance):
             raise ValueError("Migrated store provenance does not match the migration contract.")
+        for index in range(sample_count):
+            if dataset.sample_id(index) != source.sample_id(index):
+                raise ValueError(
+                    f"Migrated store sample_id changed at index {index}."
+                )
     if tuple(read_store_views(root)) != views:
         raise ValueError("Migrated store views do not match the input store.")
     if has_grid_manifest:
@@ -276,12 +333,8 @@ def _validate_config(config: Config, *, input_dir: Path, output_dir: Path) -> No
         raise FileNotFoundError(input_dir)
     if input_dir == output_dir:
         raise ValueError("BiCodec migration input_dir and output_dir must differ.")
-    try:
-        output_dir.relative_to(input_dir)
-    except ValueError:
-        pass
-    else:
-        raise ValueError("BiCodec migration output_dir must not be inside input_dir.")
+    if input_dir in output_dir.parents or output_dir in input_dir.parents:
+        raise ValueError("BiCodec migration input_dir and output_dir must not be nested.")
     if output_dir.exists():
         raise FileExistsError(output_dir)
     _positive_int(config.max_shard_samples)

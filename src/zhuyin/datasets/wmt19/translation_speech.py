@@ -32,7 +32,12 @@ from anydataset.dataset import (
     SampleIdentity,
 )
 from anydataset.dataset.speaker import SpeakerAssignment, SpeakerIdDataset
-from anydataset.store import MaterializationStatus, ModalityMaterializer, SampleMaterializer
+from anydataset.store import (
+    MaterializationStatus,
+    MaterializedViewBinding,
+    ModalityMaterializer,
+    SampleMaterializer,
+)
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -48,12 +53,14 @@ from anydataset.types import (
     TextView,
 )
 
-from zhuyin.assets import asset
-from zhuyin.datasets._audio_tokenizers import audio_tokenizer
-from zhuyin.datasets._tokenization import TokenizationBinding, TokenizedView
+from zhuyin import _runtime, _runtime_bindings
+from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
+from zhuyin.assets import MaterializedAssetDeclaration
+from zhuyin.datasets._tokenization import TokenizedView
 from zhuyin.datasets._tokenization import staging_dir as tokenization_staging_dir
 from zhuyin.env import datasets_home, dynamic_home
 
+from . import _qwen_translation_speech
 from ._cosyvoice import (
     DEFAULT_PROMPT_ID,
     DEFAULT_PROMPT_TEXT,
@@ -99,22 +106,27 @@ _MOSS_RESOURCE_DIR = (
     Path("wmt19") / "moss_tts" / "machine_translation" / "qwen3-0.6b-source-reference-v1"
 )
 _SPARK_RESOURCE_DIR = (
-    Path("wmt19") / "spark_tts" / "machine_translation" / "qwen3-0.6b-reference-v1"
+    Path("wmt19") / "spark_tts" / "machine_translation" / "qwen3-0.6b-reference-v2"
 )
 _COSYVOICE_RESOURCE_ROOT = Path("wmt19") / "speech"
 _MOSS_INPUT_SCHEMA = "workspace-wmt19-translation-moss-speech-input-v1"
-_SPARK_INPUT_SCHEMA = "workspace-wmt19-translation-spark-speech-input-v1"
+_SPARK_INPUT_SCHEMA = "workspace-wmt19-translation-spark-speech-input-v2"
 _COSYVOICE_INPUT_SCHEMA = "workspace-wmt19-translation-cosyvoice-speech-input-v1"
 _TOKEN_INPUT_SCHEMA = "workspace-wmt19-translation-speech-token-input-v1"
 _MOSS_DATASET_ID = "wmt19-moss-translation-speech-v1"
-_SPARK_DATASET_ID = "wmt19-spark-translation-speech-v1"
+_SPARK_DATASET_ID = "wmt19-spark-translation-speech-v2"
 _PROMPT_COST_NAME = "qwen_pair_max_prompt_tokens"
+QWEN_PROMPT_MODEL = _qwen_translation_speech.DEFAULT_MODEL
+QWEN_PROMPT_MODEL_REVISION = _qwen_translation_speech.DEFAULT_MODEL_REVISION
 
 CostSource = Sequence[int] | Callable[[Any], int]
 
 
 class SpeechProviderFactory(Protocol):
     def __call__(self, device: str, /) -> Any: ...
+
+
+type SpeechProviderFactoryBuilder = Callable[..., SpeechProviderFactory]
 
 
 @dataclass(frozen=True)
@@ -160,6 +172,10 @@ class WMT19TranslationSpeech:
             )
         _cosyvoice_batching(self.provider, self.load_vllm, self.max_concurrency)
         if self.provider == _QWEN_PROVIDER:
+            if self.qwen_lineage is None:
+                raise ValueError(
+                    "Qwen translation speech lineage must be resolved before construction."
+                )
             _speaker_options(self.speaker_ids, self.speaker_seed)
             resource = self._qwen_resource()
             if not resource.speaker_seeded and self.speaker_seed is not None:
@@ -187,7 +203,7 @@ class WMT19TranslationSpeech:
             if self.reference_seconds is not None:
                 raise ValueError("Spark translation speech does not accept reference_seconds.")
             _spark_reference(self.reference_audio, self.reference_text)
-            _legacy_reference_id(self.provider, self.reference_id)
+            _reference_id(self.provider, self.reference_id)
         else:
             _reject_qwen_lineage(self.provider, self.qwen_lineage)
             if self.speaker_ids is not None or self.speaker_seed is not None:
@@ -205,9 +221,7 @@ class WMT19TranslationSpeech:
                     "CosyVoice translation speech reference_text must be non-empty when set."
                 )
             if not isinstance(self.reference_id, str) or not self.reference_id.strip():
-                raise ValueError(
-                    "CosyVoice translation speech reference_id must be non-empty."
-                )
+                raise ValueError("CosyVoice translation speech reference_id must be non-empty.")
         if self._bound_provider is not None:
             _provider_contract(self._bound_provider)
 
@@ -248,6 +262,33 @@ class WMT19TranslationSpeech:
         canonical = None if root is None else Path(root).expanduser()
         return TokenizedView(self, tokenizer, canonical)
 
+    def prompt_costs(
+        self,
+        *,
+        cache_dir: str | PathLike[str] | None = None,
+        local_files_only: bool = True,
+    ) -> CostSource:
+        """Return the pinned Qwen prompt-cost estimator for this resource."""
+
+        if self.provider != _QWEN_PROVIDER:
+            raise ValueError("prompt costs are only available for Qwen translation speech.")
+        return _qwen_translation_speech.QwenSpeechPromptCost(
+            cache_dir=cache_dir,
+            local_files_only=local_files_only,
+        )
+
+    @property
+    def input_id(self) -> str:
+        """Return the stable materializer input identity without opening data."""
+
+        return self._input_id()
+
+    @property
+    def dataset_id(self) -> str:
+        """Return this branch's stable materialized dataset identity."""
+
+        return f"{self._dataset_id()}:{self.source.branch_id}"
+
     def load(self) -> MapStyleABC:
         """Open the fixed, read-filtered waveform prefix visible now."""
 
@@ -275,17 +316,28 @@ class WMT19TranslationSpeech:
     def status(self) -> MaterializationStatus:
         """Inspect committed speech coverage without loading a TTS backend."""
 
-        return self._materializer(self._provider()).status(
-            dataset_factory=self._input_factory(),
-        )
+        translation_root = self.source.resource.output_dir
+        translation_catalog = translation_root / "sources.json"
+        if self.output_dir.exists() and not translation_catalog.is_file():
+            raise FileNotFoundError(
+                f"translation source catalog does not exist: {translation_catalog}"
+            )
+        if not self.output_dir.exists():
+            return MaterializationStatus(
+                output_dir=self.output_dir,
+                expected_samples=None,
+                completed_samples=0,
+                sealed=False,
+            )
+        return self._materializer(self._provider()).status()
 
     def _tokenization_binding(
         self,
         tokenizer: str,
         *,
         root: str | Path | None = None,
-    ) -> TokenizationBinding:
-        descriptor = audio_tokenizer(tokenizer)
+    ) -> MaterializedViewBinding:
+        descriptor = audio_tokenizer_binding(tokenizer)
         output_dir = self._token_output_dir(descriptor.preset, root=root)
         staging_base = (
             dynamic_home()
@@ -300,7 +352,7 @@ class WMT19TranslationSpeech:
         )
         complete = self._without_filter()
         roles = self._roles()
-        return TokenizationBinding(
+        return MaterializedViewBinding(
             output_dir=output_dir,
             staging_dir=tokenization_staging_dir(
                 staging_base,
@@ -325,7 +377,7 @@ class WMT19TranslationSpeech:
     def produce(
         self,
         *,
-        device: str | Sequence[str] = "cpu",
+        device: str | Sequence[str] = "auto",
         max_new_samples: int | None = None,
         batch_size: int | None = None,
         fragment_samples: int = DEFAULT_FRAGMENT_SAMPLES,
@@ -341,10 +393,40 @@ class WMT19TranslationSpeech:
     ) -> MaterializationStatus:
         """Run one bounded backend-specific speech producer step."""
 
-        provider = self._provider(
+        descriptor = self._provider(
             cache_dir=cache_dir,
             local_files_only=local_files_only,
         )
+        entry = _runtime_bindings.speech_entry(self.provider)
+        explicit = (
+            None
+            if self._bound_provider is None
+            else _runtime.Entry(
+                key=entry.key,
+                capability=entry.capability,
+                base=self._bound_provider,
+            )
+        )
+        resolved = _runtime.resolve(
+            entry,
+            device,
+            explicit=explicit,
+            overrides=_runtime_bindings.SPEECH_OVERRIDES,
+        )
+        provider = (
+            cast(SpeechProviderFactory, resolved.implementations[0])
+            if explicit is not None
+            else self._provider(
+                cache_dir=cache_dir,
+                local_files_only=local_files_only,
+                builder=cast(SpeechProviderFactoryBuilder, resolved.implementations[0]),
+            )
+        )
+        if _provider_contract(provider) != _provider_contract(descriptor):
+            raise ValueError(
+                f"runtime implementation for {entry.key!r} changed the published "
+                "speech provider contract."
+            )
         options: dict[str, Any] = {
             "batch_size": self._batch_size(batch_size),
             "fragment_samples": fragment_samples,
@@ -369,7 +451,7 @@ class WMT19TranslationSpeech:
         return self._materializer(provider, **options).produce(
             dataset_factory=self._input_factory(),
             provider_factory=provider,
-            device=device,
+            device=resolved.devices,
             max_new_samples=max_new_samples,
         )
 
@@ -378,6 +460,7 @@ class WMT19TranslationSpeech:
         *,
         cache_dir: str | PathLike[str] | None = None,
         local_files_only: bool = True,
+        builder: SpeechProviderFactoryBuilder | None = None,
     ) -> SpeechProviderFactory:
         if self._bound_provider is not None:
             if cache_dir is not None or local_files_only is not True:
@@ -386,14 +469,16 @@ class WMT19TranslationSpeech:
                 )
             return self._bound_provider
         if self.provider == _QWEN_PROVIDER:
-            return QwenSpeechProviderFactory(
+            factory = QwenSpeechProviderFactory if builder is None else builder
+            return factory(
                 self._speaker_ids(),
                 cache_dir=cache_dir,
                 local_files_only=local_files_only,
             )
         source_role, target_role = self._roles()
         if self.provider == _MOSS_PROVIDER:
-            return MossProviderFactory(
+            factory = MossProviderFactory if builder is None else builder
+            return factory(
                 reference_seconds=self.reference_seconds,
                 source_role=source_role,
                 target_role=target_role,
@@ -401,14 +486,13 @@ class WMT19TranslationSpeech:
                 local_files_only=local_files_only,
             )
         if self.provider in _COSYVOICE_PROVIDERS:
-            return CosyVoiceProviderFactory(
+            factory = CosyVoiceProviderFactory if builder is None else builder
+            return factory(
                 provider=self.provider,
                 reference_seconds=self.reference_seconds,
                 prompt_audio_path=self.reference_audio,
                 prompt_text=(
-                    DEFAULT_PROMPT_TEXT
-                    if self.reference_text is None
-                    else self.reference_text
+                    DEFAULT_PROMPT_TEXT if self.reference_text is None else self.reference_text
                 ),
                 prompt_id=self.reference_id,
                 load_vllm=self.load_vllm,
@@ -420,9 +504,11 @@ class WMT19TranslationSpeech:
             )
         if self.reference_audio is None or self.reference_text is None:
             raise RuntimeError("Spark reference options were not initialized.")
-        return SparkProviderFactory(
+        factory = SparkProviderFactory if builder is None else builder
+        return factory(
             reference_audio=self.reference_audio,
             reference_text=self.reference_text,
+            reference_id=self.reference_id,
             source_role=source_role,
             target_role=target_role,
             cache_dir=cache_dir,
@@ -541,6 +627,7 @@ class WMT19TranslationSpeech:
             payload["paired_reference"] = {
                 "source_role": source_role.value,
                 "target_role": target_role.value,
+                "reference_id": self.reference_id,
                 "source_reference": "explicit-bootstrap-audio",
                 "target_reference": "generated-source-waveform",
             }
@@ -633,7 +720,7 @@ class WMT19TranslationSpeech:
             return "wmt19-translation-moss-speech-v1"
         if self.provider in _COSYVOICE_PROVIDERS:
             return f"wmt19-translation-{self.provider}-speech-v1"
-        return "wmt19-translation-spark-speech-v1"
+        return "wmt19-translation-spark-speech-v2"
 
     def _speaker_ids(self) -> tuple[str, ...]:
         if self.provider != _QWEN_PROVIDER:
@@ -651,7 +738,10 @@ class WMT19TranslationSpeech:
     def _qwen_resource(self) -> TranslationSpeechResource:
         if self.provider != _QWEN_PROVIDER:
             raise RuntimeError("Reference-conditioned translation speech has no Qwen lineage.")
-        return translation_speech_resource(self.qwen_lineage)
+        lineage = self.qwen_lineage
+        if lineage is None:
+            raise RuntimeError("Qwen translation speech lineage was not frozen at construction.")
+        return translation_speech_resource(lineage)
 
     def _batch_size(self, value: int | None) -> int:
         if value is not None:
@@ -696,6 +786,12 @@ class WMT19TranslationSpeechCollection:
             raise TypeError("translation speech target_languages must contain Lang values.")
         if len(set(self.target_languages)) != len(self.target_languages):
             raise ValueError("translation speech target_languages must be unique.")
+        if self.provider == _QWEN_PROVIDER:
+            if self.qwen_lineage is None:
+                raise ValueError(
+                    "Qwen translation speech lineage must be resolved before construction."
+                )
+            translation_speech_resource(self.qwen_lineage)
 
     def load(self) -> MapStyleABC:
         """Open one fixed committed prefix across the requested directions."""
@@ -747,6 +843,11 @@ def translation_speech_dataset(
 ) -> WMT19TranslationSpeechCollection:
     """Build one training-facing bidirectional translation-speech resource."""
 
+    resolved_lineage = (
+        translation_speech_resource(qwen_lineage).lineage
+        if provider == _QWEN_PROVIDER
+        else qwen_lineage
+    )
     return WMT19TranslationSpeechCollection(
         source=translations(
             root=translation_root,
@@ -760,7 +861,7 @@ def translation_speech_dataset(
         provider=provider,
         speaker_ids=None if speaker_ids is None else tuple(speaker_ids),
         speaker_seed=speaker_seed,
-        qwen_lineage=qwen_lineage,
+        qwen_lineage=resolved_lineage,
         reference_seconds=reference_seconds,
         reference_audio=reference_audio,
         reference_text=reference_text,
@@ -770,13 +871,6 @@ def translation_speech_dataset(
     )
 
 
-@asset(
-    "datasets/wmt19/translation/speech",
-    variants=(
-        {"split": "train", "source": "zh", "target": "en"},
-        {"split": "train", "source": "en", "target": "zh"},
-    ),
-)
 def translation_speech(
     *,
     split: str,
@@ -786,6 +880,18 @@ def translation_speech(
     """Select one independently materialized WMT19 translation-speech branch."""
 
     return translation(split=split, source=source, target=target).synthesize("qwen")
+
+
+MATERIALIZED_ASSETS = (
+    MaterializedAssetDeclaration.create(
+        "datasets/wmt19/translation/speech",
+        variants=(
+            {"split": "train", "source": "zh", "target": "en"},
+            {"split": "train", "source": "en", "target": "zh"},
+        ),
+        factory=translation_speech,
+    ),
+)
 
 
 class _DirectionalDataset(MapStyleABC):
@@ -1170,9 +1276,12 @@ def _speaker_options(
 
 def _legacy_reference_id(provider: str, reference_id: str) -> None:
     if reference_id != DEFAULT_PROMPT_ID:
-        raise ValueError(
-            f"{provider} translation speech does not accept reference_id."
-        )
+        raise ValueError(f"{provider} translation speech does not accept reference_id.")
+
+
+def _reference_id(provider: str, reference_id: str) -> None:
+    if not isinstance(reference_id, str) or not reference_id.strip():
+        raise ValueError(f"{provider} translation speech reference_id must be non-empty.")
 
 
 def _reject_qwen_lineage(provider: str, qwen_lineage: str | None) -> None:
@@ -1198,9 +1307,7 @@ def _cosyvoice_batching(
             )
         return
     if max_concurrency > 1 and not load_vllm:
-        raise ValueError(
-            "CosyVoice max_concurrency greater than 1 requires load_vllm=True."
-        )
+        raise ValueError("CosyVoice max_concurrency greater than 1 requires load_vllm=True.")
 
 
 def _spark_reference(
@@ -1251,6 +1358,8 @@ __all__ = [
     "DEFAULT_PROVIDER",
     "DEFAULT_SPEAKERS",
     "DEFAULT_SPEAKER_SEED",
+    "QWEN_PROMPT_MODEL",
+    "QWEN_PROMPT_MODEL_REVISION",
     "QWEN_LINEAGES",
     "WMT19TranslationSpeechCollection",
     "WMT19TranslationSpeech",

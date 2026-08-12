@@ -2,13 +2,15 @@
 
 `scripts/` contains the location-neutral Python entry points. WMT19 speech uses
 the source-owned `WMT19().synthesize(...).tokenize(...)` chain; the retained
-`scripts.wmt19_tts.dynamic_view` entry only benchmarks that lifecycle. The Qwen
+`scripts.wmt19_tts.moss_longcat_probe` entry only benchmarks that lifecycle. The Qwen
 speaker-grid BiCodec semantic stream uses `scripts.wmt19.qwen_tts.bpe`. Common Voice tokenizer status/producer operations use
 `scripts.common_voice.tokenizer_view`. Jobs select subcommands where needed and
 supply concrete launch defaults. `jobs/` contains location-neutral shell
 launchers grouped by logical resource, processing stage, and launch variant.
 Location profiles define path prefixes, `jobs/env.sh` resolves the actual
 runtime environment, and each wrapper runs one shared Python entry point.
+Fudan's shared-runtime validation and physical defaults live in the private
+`jobs/_locations/fudan.sh` profile; callers do not source that file directly.
 
 Common environment:
 
@@ -21,6 +23,7 @@ Common environment:
 | `STATIC_HOME` | Resolved stable asset root. |
 | `DYNAMIC_HOME` | Resolved training/debug output root. |
 | `PYTHONPATH` | Prepends `workspace/src` and required `third_party` packages. |
+| `WMT19_QWEN_SPEECH_LINEAGE` | Qwen translation-speech lineage override; the canonical and Fudan-profile default is `cycle_v1`. |
 
 At Fudan, `STATIC_HOME` and `DYNAMIC_HOME` are shared location roots on `/mnt`,
 not per-server pami201/pami202 homes. Code checkout should also live on `/mnt`,
@@ -41,13 +44,16 @@ continues to use the local `py312` runtime.
 
 Root `jobs/env.sh` is the only shared workspace environment entry. It activates
 the selected conda environment, resolves `LOCATION` through `jobs/location.sh`
-when unset, and uses the resolved location to fill workspace paths, cache
-mirrors, and workspace-owned dataset defaults; currently only
-`LOCATION=fudan` has concrete path defaults. It does not choose visible GPUs or
+when unset, and delegates runtime validation, checkout fallback, mirrors, and
+workspace-owned dataset defaults to the private location profile; currently only
+`LOCATION=fudan` has one. It does not choose visible GPUs or
 define downstream-project helpers. Each downstream project composes this entry
 through its own `jobs/env.sh` and owns those launch defaults.
 Callers set overrides before the first source. Re-sourcing an initialized
 workspace environment is a no-op and does not reconfigure the active runtime.
+Speaker-grid bounds use only `QWEN_TTS_SPEAKER_GRID_OFFSET` and
+`QWEN_TTS_SPEAKER_GRID_LIMIT`; the removed `QWEN_TTS_OFFSET` and
+`QWEN_TTS_LIMIT` aliases are rejected explicitly.
 Do not put location-specific launch defaults in `scripts/`, and do not split
 ordinary job wrappers by location.
 
@@ -56,9 +62,9 @@ Implemented wrappers:
 ```bash
 jobs/common_voice/tokenizer/longcat.sh
 jobs/wmt19_tts/dynamic/moss_longcat_probe.sh
-jobs/wmt19_tts/bpe/bicodec.sh
-jobs/wmt19/qwen_tts/speaker_grid/smoke.sh
-jobs/wmt19/qwen_tts/speaker_grid/base.sh
+jobs/qwen_tts/speaker_grid/smoke.sh
+jobs/wmt19/qwen_tts/speaker_grid/waveform.sh
+jobs/wmt19/qwen_tts/speaker_grid/bpe.sh
 jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
 jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
 jobs/wmt19/qwen_tts/speaker_grid/glm4.sh
@@ -66,9 +72,11 @@ jobs/wmt19/qwen_tts/translation_speech.sh
 jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh
 jobs/wmt19/filter/model_v1.sh
 jobs/wmt19/filter/model_v2.sh
+jobs/wmt19/translation/qwen3.sh
 jobs/wmt19/translation/filter/model_v2.sh
 jobs/wmt19/translation/speech/produce.sh
-jobs/wmt19/translation/speech/filter/audit_v1.sh
+jobs/wmt19/translation/speech/tokenize.sh
+jobs/wmt19/translation/speech/audit.sh
 ```
 
 The Common Voice wrapper materializes the native AnyTrain LongCat token contract
@@ -87,7 +95,7 @@ chain:
 ```bash
 jobs/wmt19_tts/dynamic/moss_longcat_probe.sh \
   --split 'train[:4]' \
-  --device cuda:0
+  --devices cuda:0
 ```
 
 It writes a unique debug-root MOSS waveform store, publishes it, derives and
@@ -129,8 +137,8 @@ with pinned Whisper large-v3 and UTMOS22 metrics. This workflow is an audit and
 does not alter the public loader's location-owned default:
 
 ```bash
-jobs/wmt19/translation/speech/filter/audit_v1.sh status --branch both --samples 1000
-jobs/wmt19/translation/speech/filter/audit_v1.sh audit --branch zh-en \
+jobs/wmt19/translation/speech/audit.sh status --branch both --samples 1000
+jobs/wmt19/translation/speech/audit.sh audit --branch zh-en \
   --samples 1000 --device cuda:0
 ```
 
@@ -148,15 +156,15 @@ speaker grid. Acoustic speaker/style slots stay as raw structured IDs. The
 artifact is stored under `bicodec/semantic/`:
 
 ```bash
-jobs/wmt19_tts/bpe/bicodec.sh --sample-limit 1000
+jobs/wmt19/qwen_tts/speaker_grid/bpe.sh --cell-limit 1000
 ```
 
 Qwen TTS speaker-grid smoke writes two text samples across two Qwen speakers and
 exports grouped wav files under
-`$DYNAMIC_HOME/debug/qwen_tts_speaker_grid_smoke/wavs`:
+one isolated run under `$DYNAMIC_HOME/debug/qwen_tts_speaker_grid_smoke/`:
 
 ```bash
-jobs/wmt19/qwen_tts/speaker_grid/smoke.sh
+jobs/qwen_tts/speaker_grid/smoke.sh
 ```
 
 WMT19 Qwen speaker-grid preparation expands each selected WMT19 sample into
@@ -165,20 +173,31 @@ source/target roles across two Qwen speakers. The default wrapper writes
 role/speaker manifest. At Fudan, `jobs/env.sh` defaults
 `QWEN_TTS_DATASETS_HOME` to `/mnt/pami201/zhuyin/datasets`; other
 locations use `$STATIC_HOME/datasets`. The Qwen speaker-grid resource contract
-in `zhuyin.datasets.wmt19.qwen_tts` owns the default store suffixes, variant
-and manifest filenames. The wrapper writes under
-`$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000`
+is private to WMT19 Qwen and owns the default store suffixes,
+versioned semantic variant, and manifest filenames. The wrapper writes under
+`$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000_v2_<digest>`
 unless `QWEN_TTS_SPEAKER_GRID_ROOT` overrides it. The production
 wrapper defaults are tuned for Fudan A100 40GB runs; keep the concrete
 GPU/batch benchmark notes in [`docs/fdu-remote.md`](../docs/fdu-remote.md):
 
 ```bash
-jobs/wmt19/qwen_tts/speaker_grid/base.sh
+jobs/wmt19/qwen_tts/speaker_grid/waveform.sh
 ```
+
+This launcher owns the grid's split, source policy, bounds, roles, speakers,
+and output/staging roots. Passing those semantic axes again on the command line
+is an error; execution options such as device, batching, and worker counts are
+still forwarded.
 
 The derived LongCat, BiCodec, and GLM4 stores preserve the complete flat grid and copy
 the same role/speaker manifest. They are loaded through the same row/column/full
 grid interface as waveform; only the selected `AudioView` changes:
+
+`QWEN_TTS_SPEAKER_GRID_ROOT` is the exact waveform root and is forwarded as each
+tokenizer job's input. Exact derived roots use
+`QWEN_TTS_SPEAKER_GRID_LONGCAT_ROOT`, `QWEN_TTS_SPEAKER_GRID_BICODEC_ROOT`, or
+`QWEN_TTS_SPEAKER_GRID_GLM4_ROOT`; the BiCodec root is also forwarded to the BPE
+job. With no exact roots, every stage resolves the shared semantic variant.
 
 ```bash
 jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
@@ -203,7 +222,7 @@ COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
 
 Pass `--provider cosyvoice2` for CosyVoice2. The retained
 `jobs/wmt19/qwen_tts/translation_speech.sh` wrapper always passes
-`--provider qwen`; Fudan therefore selects `cycle_v1`. Set
+`--provider qwen`; the Fudan profile exports the canonical `cycle_v1`. Set
 `WMT19_QWEN_SPEECH_LINEAGE=random_v2` explicitly when resuming the older random
 store. A root override never selects a lineage implicitly. CosyVoice concurrency submits scalar upstream requests in parallel
 so vLLM can dynamically batch the LLM stage; Flow/HiFT decoding remains
@@ -214,19 +233,26 @@ CosyVoice2 and CosyVoice3; concurrency 8 regressed despite ample memory. Re-run
 the sweep before carrying this value to a different GPU or runtime. Measurements
 and boundaries are recorded in
 [`014-wmt19-cosyvoice-vllm-concurrency.md`](../docs/experiments/results/014-wmt19-cosyvoice-vllm-concurrency.md).
+Both retained Qwen wrappers reject a caller-supplied `--provider`; use the
+provider-neutral wrappers when provider selection is required.
 
 Translation-speech tokenizer views are separate canonical siblings of each
 branch's waveform store. They read the committed waveform prefix and keep the
 tokenizer provider alive for the duration of each bounded producer call:
 
 ```bash
+jobs/wmt19/translation/speech/tokenize.sh zh-en longcat \
+  --provider cosyvoice3 --device cuda:0
 jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh zh-en bicodec \
   --device cuda:0 --batch-size 24
 jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh zh-en glm4 \
   --device cuda:1 --batch-size 16
 ```
 
-Use `--status` for a read-only coverage check. The two views share the same
+The wrappers above are producer launchers. Use the real CLI for a read-only
+coverage check, for example
+`python -m scripts.wmt19.translation_speech_tokenizer status --branch zh-en
+--provider qwen --tokenizer bicodec`. The views share the same
 translation-speech input identity and can be opened independently through
 `translation_speech(...).tokenize("bicodec").load()` and
 `translation_speech(...).tokenize("glm4").load()`.

@@ -7,102 +7,131 @@ import json
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 from anydataset import Lang
-from anydataset.dataset import MapStyleABC, SampleIdentity
+from anydataset.dataset import LiveMapStyleABC, MapStyleABC, SampleIdentity
+from anydataset.filter import DecisionStatus, DecisionView, FilterFactory
+from anydataset.store import MaterializationStatus
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextView
 
+from scripts._argparse import non_negative_int, optional_positive_int, positive_float, positive_int
+from zhuyin import _runtime
 from zhuyin.datasets.wmt19 import translations, wmt19
+from zhuyin.datasets.wmt19._direction import DIRECTIONS, Direction
+from zhuyin.datasets.wmt19._direction import branch as direction
+from zhuyin.datasets.wmt19._filter_policy import FILTER_OVERRIDES, Stage, policy
 from zhuyin.datasets.wmt19.translation import (
     DEFAULT_FRAGMENT_SAMPLES,
     WMT19TranslationLanguage,
 )
-from zhuyin.env import context
-
-_BRANCHES = ("zh-en", "en-zh")
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
-    with context():
-        resource = translations(
-            root=args.root,
-            staging_dir=args.staging_dir,
-            split=args.split,
-            filter=None,
-        )
-        languages = {
-            branch: resource.language(_target_language(branch))
-            for branch in _selected_branches(args.branch)
-        }
-        if args.command == "produce":
-            _produce(languages[args.branch], args)
-        elif args.command == "status":
-            _status(languages, args)
-        elif args.command == "read":
-            _read(languages, args)
-        else:
-            raise AssertionError(f"unhandled command: {args.command!r}")
+    resource = translations(
+        root=args.root,
+        staging_dir=args.staging_dir,
+        split=args.split,
+        filter=None,
+    )
+    selected = _selected_directions(args.branch)
+    languages = {
+        item.branch_id: resource.language(item.target_language) for item in selected
+    }
+    if args.command == "produce":
+        _produce(languages[args.branch], args)
+    elif args.command == "status":
+        _status(languages)
+    elif args.command == "read":
+        _read(languages, args)
+    else:
+        raise AssertionError(f"unhandled command: {args.command!r}")
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("produce", "status", "read"))
-    parser.add_argument(
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    produce = subparsers.add_parser("produce", help="follow one growing branch")
+    _resource_arguments(produce)
+    produce.add_argument(
         "--branch",
-        choices=(*_BRANCHES, "both"),
+        choices=_branch_ids(),
+        required=True,
+    )
+    produce.add_argument("--device", default="auto")
+    produce.add_argument("--batch-size", type=positive_int, default=64)
+    produce.add_argument("--commit-samples", type=positive_int, default=1024)
+    produce.add_argument(
+        "--max-shard-samples",
+        type=positive_int,
+        default=100_000,
+    )
+    produce.add_argument("--num-workers", type=non_negative_int, default=0)
+    produce.add_argument("--prefetch-factor", type=optional_positive_int)
+    produce.add_argument("--write-workers", type=non_negative_int, default=1)
+    produce.add_argument("--write-prefetch", type=optional_positive_int)
+    produce.add_argument("--poll-interval", type=positive_float, default=30.0)
+    produce.add_argument("--once", action="store_true")
+
+    status = subparsers.add_parser("status", help="inspect durable coverage")
+    _resource_arguments(status)
+    status.add_argument(
+        "--branch",
+        choices=(*_branch_ids(), "both"),
         default="both",
     )
-    parser.add_argument("--root", type=Path)
-    parser.add_argument("--staging-dir", type=Path)
-    parser.add_argument("--split", default="train")
-    parser.add_argument("--device", default="cuda:0")
-    parser.add_argument("--batch-size", type=_positive_int, default=64)
-    parser.add_argument(
-        "--decision-window",
-        type=_positive_int,
-        default=DEFAULT_FRAGMENT_SAMPLES,
+
+    read = subparsers.add_parser("read", help="inspect growing accepted rows")
+    _resource_arguments(read)
+    read.add_argument(
+        "--branch",
+        choices=(*_branch_ids(), "both"),
+        default="both",
     )
-    parser.add_argument("--commit-samples", type=_positive_int, default=1024)
-    parser.add_argument("--max-shard-samples", type=_positive_int, default=100_000)
-    parser.add_argument("--num-workers", type=_non_negative_int, default=0)
-    parser.add_argument("--prefetch-factor", type=_optional_positive_int)
-    parser.add_argument("--write-workers", type=_non_negative_int, default=1)
-    parser.add_argument("--write-prefetch", type=_optional_positive_int)
-    parser.add_argument("--poll-interval", type=_positive_float, default=30.0)
-    parser.add_argument("--once", action="store_true")
-    parser.add_argument("--samples", type=_positive_int, default=2)
-    parser.add_argument("--timeout", type=_positive_float, default=3600.0)
+    read.add_argument("--samples", type=positive_int, default=2)
+    read.add_argument("--timeout", type=positive_float, default=3600.0)
+    read.add_argument("--poll-interval", type=positive_float, default=30.0)
+
     args = parser.parse_args(argv)
-    if args.command == "produce" and args.branch == "both":
-        parser.error("produce requires one explicit --branch")
     if args.command == "produce" and not _valid_device(args.device):
-        parser.error("produce --device must be cpu or cuda:<index>")
+        parser.error("produce --device must be auto, cpu, or cuda:<index>")
     if args.root is not None and args.root == args.staging_dir:
         parser.error("root and staging-dir must be distinct")
     return args
+
+
+def _resource_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--staging-dir", type=Path)
+    parser.add_argument("--split", default="train")
 
 
 def _produce(
     language: WMT19TranslationLanguage,
     args: argparse.Namespace,
 ) -> None:
-    decisions = _decisions(language, args.decision_window)
+    stage = _stage()
+    runtime = _runtime.resolve(
+        stage.runtime_entry(),
+        args.device,
+        overrides=FILTER_OVERRIDES,
+    )
+    decisions = _decisions(
+        language,
+        stage=stage,
+        factory=runtime.implementations[0],
+    )
     started = time.monotonic()
     iteration = 0
     while True:
         iteration += 1
         upstream = language.status()
         before = decisions.status()
-        if before.completed_samples > upstream.completed_samples:
-            raise RuntimeError(
-                "translation decisions exceed their branch coverage: "
-                f"{before.completed_samples} > {upstream.completed_samples}."
-            )
         if before.completed_samples < upstream.completed_samples:
             after = decisions.produce(
-                device=args.device,
+                device=runtime.devices,
                 batch_size=args.batch_size,
                 num_workers=args.num_workers,
                 prefetch_factor=args.prefetch_factor,
@@ -124,24 +153,21 @@ def _produce(
         }
         print(json.dumps(event, sort_keys=True), flush=True)
 
-        if upstream.sealed and after.complete:
+        if upstream.sealed and _complete(after):
             return
         if args.once:
             return
-        if after.complete:
+        if _complete(after):
             time.sleep(args.poll_interval)
 
 
 def _status(
     languages: Mapping[str, WMT19TranslationLanguage],
-    args: argparse.Namespace,
 ) -> None:
     report = {
         branch: {
             "source": _materialization_status(language.status()),
-            "decisions": _decision_status(
-                _decisions(language, args.decision_window).status()
-            ),
+            "decisions": _decision_status(_decisions(language).status()),
         }
         for branch, language in languages.items()
     }
@@ -152,13 +178,10 @@ def _read(
     languages: Mapping[str, WMT19TranslationLanguage],
     args: argparse.Namespace,
 ) -> None:
-    readers: dict[str, Any] = {}
+    readers: dict[str, LiveMapStyleABC] = {}
     try:
         for branch, language in languages.items():
-            readers[branch] = _decisions(
-                language,
-                args.decision_window,
-            ).open_live(
+            readers[branch] = _decisions(language).open_live(
                 timeout=args.timeout,
                 poll_interval=min(args.poll_interval, 1.0),
             )
@@ -200,12 +223,28 @@ def _read(
             _close(reader)
 
 
-def _decisions(language: WMT19TranslationLanguage, max_new_samples: int):
-    return wmt19.filter_rule(wmt19.Filter.MODEL_V2).bind(
+def _stage() -> Stage:
+    resolved = policy(wmt19.Filter.MODEL_V2)
+    if len(resolved.stages) != 1:
+        raise RuntimeError(
+            "live translation filtering requires a single-stage policy until "
+            "a shared multi-stage watermark contract is available."
+        )
+    return resolved.stages[0]
+
+
+def _decisions(
+    language: WMT19TranslationLanguage,
+    *,
+    stage: Stage | None = None,
+    factory: FilterFactory | None = None,
+) -> DecisionView:
+    selected = _stage() if stage is None else stage
+    return selected.bind(
         dataset_factory=language.open_live,
-        labels=wmt19.DEFAULT_FILTER_LABEL,
-        metrics=True,
-        max_new_samples=max_new_samples,
+        max_new_samples=DEFAULT_FRAGMENT_SAMPLES,
+        input_id=None,
+        factory=factory,
     )
 
 
@@ -234,26 +273,22 @@ def _text_summary(sample: Sample, role: Role) -> dict[str, object]:
     return {"characters": len(text), "language": language.value}
 
 
-def _selected_branches(value: str) -> tuple[str, ...]:
-    return _BRANCHES if value == "both" else (value,)
+def _selected_directions(value: str) -> tuple[Direction, ...]:
+    return DIRECTIONS if value == "both" else (direction(value),)
 
 
-def _target_language(branch: str) -> Lang:
-    if branch == "zh-en":
-        return Lang.EN
-    if branch == "en-zh":
-        return Lang.ZH
-    raise ValueError(f"unsupported translation branch: {branch!r}")
+def _branch_ids() -> tuple[str, ...]:
+    return tuple(item.branch_id for item in DIRECTIONS)
 
 
 def _valid_device(value: str) -> bool:
-    if value == "cpu":
+    if value in {"auto", "cpu"}:
         return True
     prefix = "cuda:"
     return value.startswith(prefix) and value.removeprefix(prefix).isdecimal()
 
 
-def _materialization_status(status: Any) -> dict[str, object]:
+def _materialization_status(status: MaterializationStatus) -> dict[str, object]:
     return {
         "completed_samples": status.completed_samples,
         "expected_samples": status.expected_samples,
@@ -261,46 +296,21 @@ def _materialization_status(status: Any) -> dict[str, object]:
     }
 
 
-def _decision_status(status: Any) -> dict[str, object]:
+def _decision_status(status: DecisionStatus) -> dict[str, object]:
     return {
         "completed_samples": status.completed_samples,
-        "expected_samples": status.expected_samples,
-        "complete": status.complete,
+        "expected_samples": status.total_samples,
+        "complete": _complete(status),
     }
+
+
+def _complete(status: DecisionStatus) -> bool:
+    return status.completed_samples == status.total_samples
 
 
 def _close(value: object) -> None:
     close = getattr(value, "close", None)
     if callable(close):
         close()
-
-
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("value must be positive")
-    return parsed
-
-
-def _non_negative_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 0:
-        raise argparse.ArgumentTypeError("value must be non-negative")
-    return parsed
-
-
-def _optional_positive_int(value: str) -> int | None:
-    if value.lower() == "none":
-        return None
-    return _positive_int(value)
-
-
-def _positive_float(value: str) -> float:
-    parsed = float(value)
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("value must be positive")
-    return parsed
-
-
 if __name__ == "__main__":
     main()

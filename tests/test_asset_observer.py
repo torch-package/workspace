@@ -24,6 +24,8 @@ from anydataset.types import (
     TextView,
 )
 
+from scripts.assets import _datasets as dataset_observer
+from scripts.assets import _preview as preview_observer
 from scripts.assets import observe as observer
 
 
@@ -54,15 +56,15 @@ def test_environment_exports_source_owned_filter_roots(
     assert result["filter_roots"] == [str(path) for path in roots]
 
 
-def test_asset_registry_is_complete_and_stable() -> None:
-    from zhuyin.datasets.wmt19 import qwen_tts
-    from zhuyin.tokenizers._codec_bpe_artifact import CONFIGS
+def test_observer_catalog_is_complete_and_stable() -> None:
+    from zhuyin.datasets.wmt19 import SpeakerGridTokenizer
+    from zhuyin.tokenizers.audio_bpe import Artifact
 
     assets = observer._ASSETS.assets()
+    artifacts = observer._AUDIO_BPE_ARTIFACTS
     names = tuple(asset.name for asset in assets)
     qwen_views = tuple(
-        f"datasets/wmt19/qwen_tts/{tokenizer.value}"
-        for tokenizer in qwen_tts.Tokenizer
+        f"datasets/wmt19/qwen_tts/{tokenizer.value}" for tokenizer in SpeakerGridTokenizer
     )
     materialized = (
         "datasets/wmt19/translation/split=train,source=zh,target=en",
@@ -77,93 +79,70 @@ def test_asset_registry_is_complete_and_stable() -> None:
         "datasets/wmt19/qwen_tts",
         *qwen_views,
         *materialized,
-        *(f"audio_tokenizers/longcat/bpe/{config.name}" for config in CONFIGS),
+        *(f"audio_tokenizers/longcat/bpe/{artifact.name}" for artifact in artifacts),
     )
     assert len(names) == len(set(names))
-    assert len(observer._ASSETS.select("datasets")) == 1 + 1 + 1 + len(
-        qwen_tts.Tokenizer
-    ) + len(materialized)
-    assert tuple(asset.name for asset in observer._ASSETS.select("audio_tokenizers")) == tuple(
-        f"audio_tokenizers/longcat/bpe/{config.name}" for config in CONFIGS
+    assert len(observer._ASSETS.select("datasets")) == (
+        1 + 1 + 1 + len(SpeakerGridTokenizer) + len(materialized)
     )
-    assert {
-        asset.probe.entry for asset in observer._ASSETS.select("audio_tokenizers")
-    } == {'zhuyin.audio_tokenizers.bpe("longcat")'}
+    assert tuple(asset.name for asset in observer._ASSETS.select("audio_tokenizers")) == tuple(
+        f"audio_tokenizers/longcat/bpe/{artifact.name}" for artifact in artifacts
+    )
+    assert {asset.probe.entry for asset in observer._ASSETS.select("audio_tokenizers")} == {
+        "zhuyin.tokenizers.audio_bpe.Artifact(...).load()"
+    }
+    assert all(isinstance(artifact, Artifact) for artifact in artifacts)
 
 
 def test_codec_bpe_probe_loads_through_public_audio_tokenizer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from zhuyin import audio_tokenizers
-    from zhuyin.tokenizers._codec_bpe_artifact import CodecBPEConfig
+    from zhuyin.tokenizers.audio_bpe import Artifact
 
-    calls: list[tuple[str, dict[str, object]]] = []
+    calls: list[Artifact] = []
     tokenizer = object()
 
-    def load(codec: str, **parameters: object) -> object:
-        calls.append((codec, parameters))
+    def load(self: Artifact, **_options: object) -> object:
+        calls.append(self)
         return tokenizer
 
-    monkeypatch.setattr(audio_tokenizers, "bpe", load)
-    config = CodecBPEConfig(
-        vocab_size=8192,
+    monkeypatch.setattr(Artifact, "load", load)
+    artifact = Artifact(
+        requested_vocab_size=8192,
         min_frequency=2,
         max_token_length=32,
         sample_limit=1000,
     )
 
-    result = observer._load_codec_bpe("train", config=config)
+    result = observer._load_codec_bpe("train", artifact=artifact)
 
     assert result is tokenizer
-    assert calls == [
-        (
-            "longcat",
-            {
-                "vocab_size": 8192,
-                "min_frequency": 2,
-                "max_token_length": 32,
-                "codebook_sizes": (8192,),
-                "sample_limit": 1000,
-            },
-        )
-    ]
+    assert calls == [artifact]
 
 
 def test_codec_bpe_probe_resolves_through_shared_audio_tokenizer_binding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import zhuyin._audio_tokenizers as audio_tokenizer_binding
-    from zhuyin.tokenizers._codec_bpe_artifact import CodecBPEConfig
+    from zhuyin.tokenizers.audio_bpe import Artifact
 
-    calls: list[tuple[str, dict[str, object]]] = []
+    calls: list[Artifact] = []
     path = Path("/cache/longcat/bpe")
 
-    def resolve(codec: str, **parameters: object) -> Path:
-        calls.append((codec, parameters))
+    def resolve(self: Artifact, **_options: object) -> Path:
+        calls.append(self)
         return path
 
-    monkeypatch.setattr(audio_tokenizer_binding, "bpe_path", resolve)
-    config = CodecBPEConfig(vocab_size=10_000)
+    monkeypatch.setattr(Artifact, "path", resolve)
+    artifact = Artifact(requested_vocab_size=10_000)
 
-    result = observer._resolve_codec_bpe("train", config=config)
+    result = observer._resolve_codec_bpe("train", artifact=artifact)
 
     assert result["path"] == str(path)
-    assert calls == [
-        (
-            "longcat",
-            {
-                "vocab_size": 10_000,
-                "min_frequency": 0,
-                "max_token_length": None,
-                "codebook_sizes": (8192,),
-                "sample_limit": None,
-            },
-        )
-    ]
+    assert calls == [artifact]
 
 
-def test_asset_registry_walks_namespaces_in_stable_dfs_order() -> None:
-    registry = observer.AssetRegistry()
+def test_observer_catalog_walks_namespaces_in_stable_dfs_order() -> None:
+    registry = observer.ObserverCatalog()
     datasets = registry.group("datasets")
     branch = datasets.group("a")
     branch.asset("second", _probe("second"))
@@ -177,8 +156,8 @@ def test_asset_registry_walks_namespaces_in_stable_dfs_order() -> None:
     )
 
 
-def test_asset_registry_supports_assets_with_derived_children() -> None:
-    registry = observer.AssetRegistry()
+def test_observer_catalog_supports_assets_with_derived_children() -> None:
+    registry = observer.ObserverCatalog()
     datasets = registry.group("datasets")
     asset = datasets.group("a")
     asset.define(_probe("base"))
@@ -193,7 +172,7 @@ def test_asset_registry_supports_assets_with_derived_children() -> None:
     with pytest.raises(ValueError, match="duplicate asset path"):
         datasets.asset("a", _probe("duplicate"))
 
-    reverse = observer.AssetRegistry()
+    reverse = observer.ObserverCatalog()
     reverse_datasets = reverse.group("datasets")
     reverse_datasets.group("a").asset("child", _probe("child"))
     reverse_datasets.asset("a", _probe("parent"))
@@ -203,8 +182,8 @@ def test_asset_registry_supports_assets_with_derived_children() -> None:
     )
 
 
-def test_asset_registry_selects_branches_and_deduplicates_overlaps() -> None:
-    registry = observer.AssetRegistry()
+def test_observer_catalog_selects_branches_and_deduplicates_overlaps() -> None:
+    registry = observer.ObserverCatalog()
     branch = registry.group("datasets").group("a")
     branch.asset("first", _probe("first"))
     branch.asset("second", _probe("second"))
@@ -220,12 +199,12 @@ def test_asset_registry_selects_branches_and_deduplicates_overlaps() -> None:
 
 
 @pytest.mark.parametrize("path", ("", "/a", "a/", "a//b", "a.b", ".", ".."))
-def test_asset_registry_rejects_invalid_paths(path: str) -> None:
+def test_observer_catalog_rejects_invalid_paths(path: str) -> None:
     with pytest.raises(ValueError, match="asset"):
-        observer.AssetRegistry().group(path)
+        observer.ObserverCatalog().group(path)
 
 
-def test_registered_assets_delegates_to_registry(
+def test_registered_assets_delegates_to_catalog(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     expected = (observer.RegisteredAsset(("registered",), _probe("registered")),)
@@ -321,6 +300,80 @@ def test_observe_isolates_failures_and_keeps_resolved_metadata(
         "total": 2,
     }
     assert events == ["failed:dev", "ready:dev", "sample:1"]
+
+
+def test_observe_closes_loaded_asset_after_sampling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Dataset:
+        closed = False
+
+        def __len__(self) -> int:
+            assert not self.closed
+            return 1
+
+        def __getitem__(self, index: int) -> str:
+            assert not self.closed
+            assert index == 0
+            return "sample"
+
+        def close(self) -> None:
+            self.closed = True
+
+    dataset = Dataset()
+    probe = observer.AssetProbe(
+        "tests.closable",
+        lambda _split: {},
+        lambda _split: dataset,
+        observer._inspect_dataset,
+        observer._sample_dataset,
+    )
+    monkeypatch.setattr(
+        observer,
+        "registered_assets",
+        lambda _selectors=None: (observer.RegisteredAsset(("closable",), probe),),
+    )
+    monkeypatch.setattr(observer, "_environment", lambda: {"status": "ready"})
+
+    asset = _assets(observer.observe(level="sample"))[0]
+
+    assert asset["status"] == "ready"
+    assert dataset.closed is True
+
+
+def test_observe_closes_loaded_asset_without_replacing_primary_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Dataset:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+            raise ValueError("close failed")
+
+    dataset = Dataset()
+
+    def inspect(_dataset: object) -> dict[str, object]:
+        raise RuntimeError("inspect failed")
+
+    probe = observer.AssetProbe(
+        "tests.closable",
+        lambda _split: {},
+        lambda _split: dataset,
+        inspect,
+        None,
+    )
+    monkeypatch.setattr(
+        observer,
+        "registered_assets",
+        lambda _selectors=None: (observer.RegisteredAsset(("closable",), probe),),
+    )
+    monkeypatch.setattr(observer, "_environment", lambda: {"status": "ready"})
+
+    asset = _assets(observer.observe(level="open"))[0]
+
+    assert asset["error"] == {"type": "RuntimeError", "message": "inspect failed"}
+    assert dataset.closed is True
 
 
 def test_resolve_level_does_not_open_asset(
@@ -570,7 +623,7 @@ def test_cli_prints_complete_json_before_strict_exit(
         lambda _asset: {},
         None,
     )
-    registry = observer.AssetRegistry()
+    registry = observer.ObserverCatalog()
     registry.group("tests").asset("missing", probe)
     monkeypatch.setattr(observer, "_ASSETS", registry)
     monkeypatch.setattr(observer, "_environment", lambda: {"status": "ready"})
@@ -584,7 +637,7 @@ def test_cli_prints_complete_json_before_strict_exit(
 
 
 def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from zhuyin.tokenizers._codec_bpe_artifact import DEFAULT_CONFIG
+    from zhuyin.tokenizers.audio_bpe import Artifact
 
     monkeypatch.setenv("LOCATION", "fudan")
     monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
@@ -593,7 +646,7 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
     report = observer.observe(
         selectors=(
             "datasets/wmt19/qwen_tts/longcat",
-            f"audio_tokenizers/longcat/bpe/{DEFAULT_CONFIG.name}",
+            f"audio_tokenizers/longcat/bpe/{Artifact().name}",
         ),
         level="resolve",
     )
@@ -601,10 +654,9 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
     assets = {asset["name"]: asset for asset in _assets(report)}
     assert all(asset["status"] == "missing" for asset in assets.values())
     assert assets["datasets/wmt19/qwen_tts/longcat"]["path"] == str(
-        tmp_path
-        / "static/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/longcat/train_0_10000"
+        tmp_path / "static/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/longcat/train_0_10000"
     )
-    tokenizer = assets[f"audio_tokenizers/longcat/bpe/{DEFAULT_CONFIG.name}"]
+    tokenizer = assets[f"audio_tokenizers/longcat/bpe/{Artifact().name}"]
     assert tokenizer["path"] == str(
         tmp_path / "static/bpe/longcat/vocab_100k_minfreq_0_maxlen_none_codes_8192"
     )
@@ -617,29 +669,35 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
     }
 
 
-def test_materialized_translation_speech_reports_fudan_qwen_lineage(
+def test_materialized_translation_speech_reports_configured_qwen_lineage(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from zhuyin.assets import AssetObservation, RegisteredAsset, registered_assets
+    from anydataset.store import MaterializationStatus
 
-    monkeypatch.setenv("LOCATION", "fudan")
+    from zhuyin.assets import builtin_materialized_asset_catalog
+    from zhuyin.datasets.wmt19.translation_speech import WMT19TranslationSpeech
+
+    monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "cycle_v1")
     monkeypatch.setenv("QWEN_TTS_DATASETS_HOME", str(tmp_path / "datasets"))
     registered = next(
         asset
-        for asset in registered_assets()
+        for asset in builtin_materialized_asset_catalog().assets()
         if asset.family == "datasets/wmt19/translation/speech"
     )
-    monkeypatch.setattr(
-        RegisteredAsset,
-        "observe",
-        lambda self: AssetObservation(
-            output_dir=self.build().output_dir,
-            state="generating",
-            completed_samples=3,
+
+    def status(self: WMT19TranslationSpeech) -> MaterializationStatus:
+        return MaterializationStatus(
+            output_dir=self.output_dir,
             expected_samples=None,
+            completed_samples=3,
             sealed=False,
-        ),
+        )
+
+    monkeypatch.setattr(
+        WMT19TranslationSpeech,
+        "status",
+        status,
     )
 
     resolved = observer._resolve_materialized(registered=registered, split="train")
@@ -670,7 +728,7 @@ def test_asset_preview_is_exact_lazy_and_normalizes_generic_selections(
         calls.append(("preview", dict(selection)))
         return {"kind": "structure", "fields": []}
 
-    registry = observer.AssetRegistry()
+    registry = observer.ObserverCatalog()
     registry.group("datasets").asset(
         "example",
         observer.AssetProbe(
@@ -708,13 +766,140 @@ def test_asset_preview_is_exact_lazy_and_normalizes_generic_selections(
     ]
 
 
+def test_observe_schema_v1_report_matches_golden_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe = observer.AssetProbe(
+        "tests.materialized",
+        lambda _split: {
+            "kind": "dataset",
+            "path": "/assets/example",
+            "path_type": "missing",
+            "state": "generating",
+            "completed_samples": 4,
+            "expected_samples": 10,
+            "sealed": False,
+        },
+        lambda _split: (_ for _ in ()).throw(AssertionError("resolve must stay lazy")),
+        observer._inspect_dataset,
+        None,
+    )
+    monkeypatch.setattr(
+        observer,
+        "registered_assets",
+        lambda _selectors=None: (observer.RegisteredAsset(("datasets", "example"), probe),),
+    )
+    monkeypatch.setattr(observer, "_environment", lambda: {"status": "ready"})
+
+    report = observer.observe(level="resolve", split="dev")
+    cast(dict[str, Any], _assets(report)[0])["elapsed_seconds"] = 0.0
+
+    assert report == {
+        "schema_version": 1,
+        "level": "resolve",
+        "split": "dev",
+        "environment": {"status": "ready"},
+        "summary": {
+            "ready": 1,
+            "empty": 0,
+            "missing": 0,
+            "unsupported": 0,
+            "error": 0,
+            "total": 1,
+        },
+        "assets": [
+            {
+                "name": "datasets/example",
+                "entry": "tests.materialized",
+                "preview_supported": False,
+                "status": "ready",
+                "phase": "resolve",
+                "kind": "dataset",
+                "path": "/assets/example",
+                "path_type": "missing",
+                "state": "generating",
+                "completed_samples": 4,
+                "expected_samples": 10,
+                "sealed": False,
+                "warnings": [],
+                "elapsed_seconds": 0.0,
+            }
+        ],
+    }
+
+
+def test_preview_schema_v1_report_matches_golden_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    browser = observer.AssetBrowser(
+        lambda _selection: {
+            "kind": "structure",
+            "selectors": [observer._integer_selector("sample_index", "Sample")],
+        },
+        lambda selection: {
+            "kind": "structure",
+            "fields": [
+                {
+                    "path": "selected",
+                    "type": "str",
+                    "value": selection["sample_index"],
+                }
+            ],
+        },
+    )
+    registry = observer.ObserverCatalog()
+    registry.group("datasets").asset(
+        "example",
+        observer.AssetProbe(
+            "tests.example",
+            lambda _split: {},
+            lambda _split: object(),
+            lambda _asset: {},
+            None,
+            browser,
+        ),
+    )
+    monkeypatch.setattr(observer, "_ASSETS", registry)
+
+    report = observer.preview("datasets/example", {"sample_index": "01"})
+    report["elapsed_seconds"] = 0.0
+
+    assert report == {
+        "schema_version": 1,
+        "asset": "datasets/example",
+        "status": "ready",
+        "phase": "preview",
+        "entry": "tests.example",
+        "view": {
+            "kind": "structure",
+            "selectors": [
+                {
+                    "key": "sample_index",
+                    "label": "Sample",
+                    "type": "integer",
+                    "required": True,
+                    "minimum": 0,
+                }
+            ],
+        },
+        "selection": {"sample_index": "1"},
+        "missing": [],
+        "preview": {
+            "kind": "structure",
+            "fields": [{"path": "selected", "type": "str", "value": "1"}],
+        },
+        "warnings": [],
+        "elapsed_seconds": 0.0,
+    }
+
+
 def test_normal_snapshot_never_invokes_or_serializes_asset_browser(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def blocked(_selection: observer.Selection) -> dict[str, object]:
         raise AssertionError("normal snapshot must not invoke the asset browser")
 
-    registry = observer.AssetRegistry()
+    registry = observer.ObserverCatalog()
     registry.group("datasets").asset(
         "example",
         observer.AssetProbe(
@@ -754,29 +939,40 @@ def test_common_voice_preview_decodes_one_file_and_returns_playable_wav(
             meta={},
         ),
     }
-    head = SimpleNamespace(
-        spec=SimpleNamespace(
+
+    class Head:
+        closed = False
+        spec = SimpleNamespace(
             path="/corpus/cv-corpus-20",
             load_options={"subdirs": ("en", "zh-CN")},
         )
-    )
+
+        def close(self) -> None:
+            self.closed = True
+
+    class Dataset(list[object]):
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    head = Head()
+    dataset = Dataset([sample])
     calls: list[tuple[Path, str, str]] = []
 
-    def load_language(root: Path, *, language: str, split: str) -> list[object]:
+    def load_language(root: Path, *, language: str, split: str) -> Dataset:
         calls.append((root, language, split))
-        return [sample]
+        return dataset
 
-    monkeypatch.setattr(observer, "_load_common_voice", lambda _split: head)
-    monkeypatch.setattr(observer, "_load_common_voice_language", load_language)
+    monkeypatch.setattr(dataset_observer, "_load_common_voice", lambda _split: head)
+    monkeypatch.setattr(dataset_observer, "_load_common_voice_language", load_language)
     monkeypatch.setattr(
-        observer,
+        dataset_observer,
         "_decode_audio_payload",
         lambda payload: (torch.linspace(-1.0, 1.0, 8).reshape(1, 8), 4),
     )
 
-    output = observer._preview_common_voice(
-        {"language": "en", "split": "dev", "sample_index": "0"}
-    )
+    output = observer._preview_common_voice({"language": "en", "split": "dev", "sample_index": "0"})
 
     assert calls == [(Path("/corpus/cv-corpus-20"), "en", "dev")]
     assert output["kind"] == "audio"
@@ -795,6 +991,8 @@ def test_common_voice_preview_decodes_one_file_and_returns_playable_wav(
     assert media["duration_seconds"] == 2.0
     with wave.open(BytesIO(base64.b64decode(media["data"])), "rb") as wav:
         assert (wav.getnchannels(), wav.getframerate(), wav.getnframes()) == (1, 4, 8)
+    assert head.closed is True
+    assert dataset.closed is True
 
 
 def test_common_voice_browser_describes_language_groups_and_available_splits(
@@ -806,20 +1004,23 @@ def test_common_voice_browser_describes_language_groups_and_available_splits(
     (corpus / "zh-CN").mkdir()
     (corpus / "en/train.tsv").write_text("path\n", encoding="utf-8")
     (corpus / "en/dev.tsv").write_text("path\n", encoding="utf-8")
-    head = SimpleNamespace(
-        spec=SimpleNamespace(
+
+    class Head:
+        closed = False
+        spec = SimpleNamespace(
             path=str(corpus),
             load_options={"subdirs": ("en", "zh-CN")},
         )
-    )
-    monkeypatch.setattr(observer, "_load_common_voice", lambda _split: head)
+
+        def close(self) -> None:
+            self.closed = True
+
+    head = Head()
+    monkeypatch.setattr(dataset_observer, "_load_common_voice", lambda _split: head)
 
     descriptor = observer._describe_common_voice({"language": "en"})
 
-    selectors = {
-        item["key"]: item
-        for item in cast(list[dict[str, Any]], descriptor["selectors"])
-    }
+    selectors = {item["key"]: item for item in cast(list[dict[str, Any]], descriptor["selectors"])}
     assert [option["value"] for option in selectors["language"]["options"]] == [
         "en",
         "zh-CN",
@@ -835,22 +1036,27 @@ def test_common_voice_browser_describes_language_groups_and_available_splits(
         "required": True,
         "minimum": 0,
     }
+    assert head.closed is True
 
 
 def test_wmt19_resolver_uses_source_cache_and_preserves_logical_path(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    dataset = SimpleNamespace(
-        spec=SimpleNamespace(
-            id="wmt-spec-id",
-            path="wmt/wmt19",
-        )
-    )
-    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path))
-    monkeypatch.setattr(observer, "_load_wmt19", lambda split: dataset)
+    from zhuyin.datasets import wmt19
 
-    result = observer._resolve_wmt19("train")
+    resource = SimpleNamespace(spec=SimpleNamespace(id="wmt-spec-id", path="wmt/wmt19"))
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path))
+    monkeypatch.setattr(wmt19, "WMT19", lambda *, split: resource)
+    monkeypatch.setattr(
+        dataset_observer,
+        "_load_wmt19",
+        lambda _split: (_ for _ in ()).throw(
+            AssertionError("resolve must not open the WMT19 dataset")
+        ),
+    )
+
+    result = dataset_observer._resolve_wmt19("train")
 
     assert result["path"] == str(tmp_path / "cache/sources/wmt-spec-id")
     assert result["path_type"] == "missing"
@@ -874,11 +1080,19 @@ def test_wmt19_browser_accepts_snapshot_split_and_previews_text_roles(
     }
     calls: list[str] = []
 
-    def load(split: str) -> list[object]:
-        calls.append(split)
-        return [sample]
+    class Dataset(list[object]):
+        closed = False
 
-    monkeypatch.setattr(observer, "_load_wmt19", load)
+        def close(self) -> None:
+            self.closed = True
+
+    dataset = Dataset([sample])
+
+    def load(split: str) -> Dataset:
+        calls.append(split)
+        return dataset
+
+    monkeypatch.setattr(dataset_observer, "_load_wmt19", load)
 
     default_descriptor = observer._describe_wmt19({})
     default_split = cast(list[dict[str, Any]], default_descriptor["selectors"])[0]
@@ -893,9 +1107,7 @@ def test_wmt19_browser_accepts_snapshot_split_and_previews_text_roles(
         "test",
     ]
 
-    output = observer._preview_wmt19(
-        {"split": "train[:64]", "sample_index": "0"}
-    )
+    output = observer._preview_wmt19({"split": "train[:64]", "sample_index": "0"})
 
     assert calls == ["train[:64]"]
     assert output["metadata"] == {
@@ -908,20 +1120,29 @@ def test_wmt19_browser_accepts_snapshot_split_and_previews_text_roles(
     assert fields["source.text.meta.lang"]["value"] == "zh"
     assert fields["target.text.views.text"]["value"] == "target sentence"
     assert fields["target.text.meta.lang"]["value"] == "en"
+    assert dataset.closed is True
 
 
 def test_wmt19_preview_rejects_out_of_range_sample(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(observer, "_load_wmt19", lambda _split: [])
+    class Dataset(list[object]):
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    dataset = Dataset()
+    monkeypatch.setattr(dataset_observer, "_load_wmt19", lambda _split: dataset)
 
     with pytest.raises(IndexError, match="out of range for 0 samples"):
         observer._preview_wmt19({"split": "train", "sample_index": "0"})
+    assert dataset.closed is True
 
 
 def test_audio_preview_is_bounded_by_time_and_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(observer, "_MAX_AUDIO_SECONDS", 1.0)
-    monkeypatch.setattr(observer, "_MAX_AUDIO_BYTES", 100)
+    monkeypatch.setattr(preview_observer, "_MAX_AUDIO_SECONDS", 1.0)
+    monkeypatch.setattr(preview_observer, "_MAX_AUDIO_BYTES", 100)
 
     media = observer._audio_media(torch.ones(2, 100), 10)
 
@@ -956,12 +1177,17 @@ def test_audio_preview_is_bounded_by_time_and_bytes(monkeypatch: pytest.MonkeyPa
                 "default.audio.views.bicodec.global": [3, 2],
             },
         ),
+        (
+            "glm4",
+            torch.ones(9, 4, dtype=torch.int64),
+            {"default.audio.views.glm4": [9, 4]},
+        ),
     ),
 )
 def test_qwen_tokenizer_preview_preserves_structured_native_shapes(
     monkeypatch: pytest.MonkeyPatch,
     tokenizer: str,
-    value: dict[str, torch.Tensor],
+    value: object,
     paths: dict[str, list[int]],
 ) -> None:
     class Row:
@@ -974,15 +1200,21 @@ def test_qwen_tokenizer_preview_preserves_structured_native_shapes(
             meta={AudioMeta.SPEAKER_ID: "speaker-a"},
         )
     }
-    grid = SimpleNamespace(
-        source_indices=(7,),
-        text_roles=(Role.SOURCE,),
-        speaker_ids=("speaker-a",),
-        row_specs=(Row(),),
-        audio_ref=(Role.DEFAULT, Modality.AUDIO),
-        cells=[sample],
-    )
-    monkeypatch.setattr(observer, "_load_qwen", lambda _split, *, tokenizer: grid)
+
+    class Grid:
+        closed = False
+        source_indices = (7,)
+        text_roles = (Role.SOURCE,)
+        speaker_ids = ("speaker-a",)
+        row_specs = (Row(),)
+        audio_ref = (Role.DEFAULT, Modality.AUDIO)
+        cells = [sample]
+
+        def close(self) -> None:
+            self.closed = True
+
+    grid = Grid()
+    monkeypatch.setattr(dataset_observer, "_load_qwen", lambda _split, *, tokenizer: grid)
 
     output = observer._preview_qwen(
         {
@@ -997,6 +1229,7 @@ def test_qwen_tokenizer_preview_preserves_structured_native_shapes(
     assert output["kind"] == "structure"
     fields = {field["path"]: field for field in cast(list[dict[str, Any]], output["fields"])}
     assert {path: fields[path]["shape"] for path in paths} == paths
+    assert grid.closed is True
 
 
 def test_qwen_waveform_preview_encodes_selected_raw_cell(
@@ -1012,15 +1245,21 @@ def test_qwen_waveform_preview_encodes_selected_raw_cell(
             meta={},
         )
     }
-    grid = SimpleNamespace(
-        source_indices=(3,),
-        text_roles=(Role.TARGET,),
-        speaker_ids=("speaker-b",),
-        row_specs=(Row(),),
-        audio_ref=(Role.DEFAULT, Modality.AUDIO),
-        cells=[sample],
-    )
-    monkeypatch.setattr(observer, "_load_qwen", lambda _split, *, tokenizer: grid)
+
+    class Grid:
+        closed = False
+        source_indices = (3,)
+        text_roles = (Role.TARGET,)
+        speaker_ids = ("speaker-b",)
+        row_specs = (Row(),)
+        audio_ref = (Role.DEFAULT, Modality.AUDIO)
+        cells = [sample]
+
+        def close(self) -> None:
+            self.closed = True
+
+    grid = Grid()
+    monkeypatch.setattr(dataset_observer, "_load_qwen", lambda _split, *, tokenizer: grid)
 
     output = observer._preview_qwen(
         {
@@ -1034,6 +1273,7 @@ def test_qwen_waveform_preview_encodes_selected_raw_cell(
 
     assert output["kind"] == "audio"
     assert cast(dict[str, object], output["media"])["shape"] == [1, 6]
+    assert grid.closed is True
 
 
 def test_preview_cli_uses_repeated_key_value_selections(
@@ -1050,7 +1290,7 @@ def test_preview_cli_uses_repeated_key_value_selections(
             "fields": [{"path": "selected", "type": "str", "value": selection["view"]}],
         },
     )
-    registry = observer.AssetRegistry()
+    registry = observer.ObserverCatalog()
     registry.group("datasets").asset(
         "example",
         observer.AssetProbe(

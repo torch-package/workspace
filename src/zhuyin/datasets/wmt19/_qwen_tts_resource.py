@@ -1,7 +1,8 @@
-"""Own physical resources for ``zhuyin.datasets.wmt19.qwen_tts``."""
+"""Own private physical resources for the WMT19 Qwen speaker grid."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -9,10 +10,10 @@ from os import PathLike, environ
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from anydataset.dataset.speaker import SpeakerAudioRow
-from anydataset.types import Role
+from anydataset.types import AudioView, Role
 
-from zhuyin.env import Location, datasets_home, location
+from zhuyin.datasets.wmt19._qwen_translation_speech import qwen_speech_provider_id
+from zhuyin.env import datasets_home
 
 SPEAKER_GRID_MANIFEST_NAME = "speaker_grid_manifest.jsonl"
 SPEAKER_GRID_SUMMARY_MANIFEST_NAME = "speaker_grid_manifest.json"
@@ -22,7 +23,14 @@ SPEAKER_GRID_DEFAULT_LIMIT = 10_000
 SPEAKER_GRID_DEFAULT_VARIANT = "train_0_10000"
 QWEN_TTS_RESOURCE_DIR = Path("wmt19") / "qwen_tts"
 QWEN_TRANSLATION_SPEECH_LINEAGES = ("cycle_v1", "random_v2")
-_FIELDS = frozenset({"flat_index", "source_index", "role", "speaker_id"})
+DEFAULT_QWEN_TRANSLATION_SPEECH_LINEAGE = "cycle_v1"
+QWEN_TRANSLATION_SPEECH_LINEAGE_ENV = "WMT19_QWEN_SPEECH_LINEAGE"
+SPEAKER_GRID_V2_PROVIDER_ID = qwen_speech_provider_id(
+    prefix="qwen-tts-speaker-grid-opus-v2",
+    adapter="workspace-wmt19-qwen-speaker-grid-v2",
+)
+_LEGACY_FIELDS = frozenset({"flat_index", "source_index", "role", "speaker_id"})
+_FIELDS = _LEGACY_FIELDS | {"sample_id"}
 
 
 @dataclass(frozen=True)
@@ -31,6 +39,16 @@ class SpeakerGridResource:
 
     name: str
     relative_dir: Path
+    audio_view: AudioView
+
+
+@dataclass(frozen=True)
+class SpeakerGridRow:
+    """One WMT19 text row in a text-major flat speaker-grid manifest."""
+
+    source_index: int
+    role: Role
+    sample_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -50,11 +68,13 @@ class TranslationSpeechResource:
 _WAVEFORM_RESOURCE = SpeakerGridResource(
     name="waveform",
     relative_dir=Path("speaker_grid") / "waveform",
+    audio_view=AudioView.WAVEFORM,
 )
 _TOKENIZER_RESOURCES = {
     name: SpeakerGridResource(
         name=name,
         relative_dir=Path("speaker_grid") / "tokenizer" / name,
+        audio_view=AudioView(name),
     )
     for name in ("bicodec", "glm4", "longcat")
 }
@@ -114,6 +134,39 @@ def speaker_grid_variant(
     )
 
 
+def published_speaker_grid_variant(
+    *,
+    split: str = SPEAKER_GRID_DEFAULT_SPLIT,
+    source_filter: str | None = "default",
+    offset: int = SPEAKER_GRID_DEFAULT_OFFSET,
+    limit: int = SPEAKER_GRID_DEFAULT_LIMIT,
+    roles: tuple[Role | str, ...] = (Role.SOURCE, Role.TARGET),
+    speaker_ids: tuple[str, ...] = ("vivian", "ryan"),
+    provider_id: str = SPEAKER_GRID_V2_PROVIDER_ID,
+) -> str:
+    """Return the versioned path shared by waveform and derived grid jobs."""
+
+    base = speaker_grid_variant(split=split, offset=offset, limit=limit)
+    payload = {
+        "source_filter": source_filter,
+        "roles": [Role(role).value for role in roles],
+        "speaker_ids": [
+            _non_empty_value(speaker_id, name="speaker_id") for speaker_id in speaker_ids
+        ],
+        "provider_id": _non_empty_value(provider_id, name="provider_id"),
+        "output": AudioView.FILE.value,
+    }
+    encoded = json.dumps(
+        payload,
+        allow_nan=False,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    digest = hashlib.sha256(encoded).hexdigest()
+    return f"{base}_v2_{digest[:12]}"
+
+
 def qwen_tts_datasets_home() -> Path:
     """Resolve the datasets home shared by Qwen translation and speech assets."""
 
@@ -144,9 +197,12 @@ def translation_speech_resource(
 
 
 def _default_translation_speech_lineage() -> str:
-    if location() is Location.FUDAN:
-        return "cycle_v1"
-    return "random_v2"
+    selected = environ.get(QWEN_TRANSLATION_SPEECH_LINEAGE_ENV)
+    if selected is None:
+        return DEFAULT_QWEN_TRANSLATION_SPEECH_LINEAGE
+    if not selected:
+        raise ValueError(f"{QWEN_TRANSLATION_SPEECH_LINEAGE_ENV} must not be empty.")
+    return selected
 
 
 def speaker_grid_datasets_root() -> Path:
@@ -166,9 +222,13 @@ def speaker_grid_root(
     if root is not None:
         return Path(root).expanduser()
     resource = speaker_grid_resource(tokenizer)
-    return speaker_grid_datasets_root() / resource.relative_dir / _non_empty_value(
-        variant,
-        name="variant",
+    return (
+        speaker_grid_datasets_root()
+        / resource.relative_dir
+        / _non_empty_value(
+            variant,
+            name="variant",
+        )
     )
 
 
@@ -191,9 +251,7 @@ def copy_speaker_grid_manifest(input_root: Path, output_root: Path) -> None:
     target = speaker_grid_manifest_path(output_root)
     payload = source.read_bytes()
     if target.exists() and target.read_bytes() != payload:
-        raise ValueError(
-            f"tokenizer grid manifest differs from source grid manifest: {target}."
-        )
+        raise ValueError(f"tokenizer grid manifest differs from source grid manifest: {target}.")
     if not target.exists():
         target.write_bytes(payload)
     load_speaker_grid_manifest(output_root)
@@ -201,67 +259,116 @@ def copy_speaker_grid_manifest(input_root: Path, output_root: Path) -> None:
 
 def load_speaker_grid_manifest(
     root: Path,
-) -> tuple[tuple[str, ...], tuple[SpeakerAudioRow, ...]]:
+) -> tuple[tuple[str, ...], tuple[SpeakerGridRow, ...]]:
     path = speaker_grid_manifest_path(root)
     if not path.is_file():
         raise FileNotFoundError(f"Qwen TTS speaker-grid manifest does not exist: {path}.")
+    payload = path.read_bytes()
     entries = tuple(
         _entry(value, flat_index=index, path=path)
-        for index, value in enumerate(_lines(path))
+        for index, value in enumerate(_lines(path, payload))
     )
     if not entries:
         raise ValueError(f"Qwen TTS speaker-grid manifest is empty: {path}.")
+    _validate_summary(root, payload, len(entries))
 
-    first_source, first_role, _ = entries[0]
+    first = entries[0]
     speaker_ids: list[str] = []
-    for source_index, role, speaker_id in entries:
-        if (source_index, role) != (first_source, first_role):
+    for entry in entries:
+        if (entry.source_index, entry.role) != (first.source_index, first.role):
             break
-        speaker_ids.append(speaker_id)
+        speaker_ids.append(entry.speaker_id)
     speakers = tuple(speaker_ids)
     if len(set(speakers)) != len(speakers):
         raise ValueError("the first speaker-grid manifest row has duplicate speaker ids.")
     if len(entries) % len(speakers) != 0:
-        raise ValueError(
-            "speaker-grid manifest entry count must be divisible by speaker count."
-        )
+        raise ValueError("speaker-grid manifest entry count must be divisible by speaker count.")
 
-    rows: list[SpeakerAudioRow] = []
+    rows: list[SpeakerGridRow] = []
     row_keys: set[tuple[int, Role]] = set()
     for text_index, start in enumerate(range(0, len(entries), len(speakers))):
         group = entries[start : start + len(speakers)]
-        source_index, role, _ = group[0]
+        first_entry = group[0]
+        source_index = first_entry.source_index
+        role = first_entry.role
         key = (source_index, role)
         if key in row_keys:
             raise ValueError(
                 f"speaker-grid manifest repeats row {key!r} at text index {text_index}."
             )
         row_keys.add(key)
-        if any((entry[0], entry[1]) != key for entry in group):
+        if any((entry.source_index, entry.role) != key for entry in group):
             raise ValueError(
                 f"speaker-grid manifest text row {text_index} mixes source indices or roles."
             )
-        actual_speakers = tuple(entry[2] for entry in group)
+        actual_speakers = tuple(entry.speaker_id for entry in group)
         if actual_speakers != speakers:
             raise ValueError(
                 f"speaker-grid manifest text row {text_index} has speakers "
                 f"{actual_speakers!r}; expected {speakers!r}."
             )
-        rows.append(SpeakerAudioRow(source_index=source_index, role=role))
+        sample_ids = {entry.sample_id for entry in group}
+        if len(sample_ids) != 1:
+            raise ValueError(f"speaker-grid manifest text row {text_index} mixes sample ids.")
+        rows.append(
+            SpeakerGridRow(
+                source_index=source_index,
+                role=role,
+                sample_id=sample_ids.pop(),
+            )
+        )
     return speakers, tuple(rows)
 
 
-def _lines(path: Path) -> tuple[Any, ...]:
+@dataclass(frozen=True)
+class _SpeakerGridCell:
+    source_index: int
+    role: Role
+    speaker_id: str
+    sample_id: str | None
+
+
+def _lines(path: Path, payload: bytes) -> tuple[Any, ...]:
     values: list[Any] = []
-    with path.open(encoding="utf-8") as handle:
-        for line_number, line in enumerate(handle, start=1):
-            try:
-                values.append(json.loads(line))
-            except json.JSONDecodeError as error:
-                raise ValueError(
-                    f"invalid JSON in {path} at line {line_number}: {error.msg}."
-                ) from error
+    try:
+        lines = payload.decode("utf-8").splitlines()
+    except UnicodeDecodeError as error:
+        raise ValueError(f"speaker-grid manifest is not valid UTF-8: {path}.") from error
+    for line_number, line in enumerate(lines, start=1):
+        try:
+            values.append(json.loads(line))
+        except json.JSONDecodeError as error:
+            raise ValueError(
+                f"invalid JSON in {path} at line {line_number}: {error.msg}."
+            ) from error
     return tuple(values)
+
+
+def _validate_summary(root: Path, payload: bytes, entry_count: int) -> None:
+    path = speaker_grid_summary_manifest_path(root)
+    if not path.is_file():
+        return
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"invalid Qwen TTS speaker-grid summary manifest: {path}.") from error
+    if not isinstance(value, Mapping):
+        raise TypeError(f"Qwen TTS speaker-grid summary must be a JSON object: {path}.")
+    if value.get("schema") != "workspace-wmt19-qwen-speaker-grid-manifest-v2":
+        return
+    digest = value.get("manifest_sha256")
+    if not isinstance(digest, str) or not digest:
+        raise ValueError(f"Qwen TTS speaker-grid v2 summary is missing manifest_sha256: {path}.")
+    actual_digest = hashlib.sha256(payload).hexdigest()
+    if digest != actual_digest:
+        raise ValueError(
+            "Qwen TTS speaker-grid manifest digest does not match its summary; "
+            "the sidecar publication is incomplete."
+        )
+    if value.get("flat_sample_count") != entry_count:
+        raise ValueError(
+            "Qwen TTS speaker-grid summary flat_sample_count does not match the JSONL manifest."
+        )
 
 
 def _entry(
@@ -269,13 +376,15 @@ def _entry(
     *,
     flat_index: int,
     path: Path,
-) -> tuple[int, Role, str]:
+) -> _SpeakerGridCell:
     if not isinstance(value, Mapping):
         raise TypeError(f"{path} line {flat_index + 1} must be a JSON object.")
     entry = cast(Mapping[object, object], value)
-    if frozenset(entry) != _FIELDS:
+    fields = frozenset(entry)
+    if fields not in {_LEGACY_FIELDS, _FIELDS}:
         raise ValueError(
-            f"{path} line {flat_index + 1} must contain exactly {sorted(_FIELDS)!r}."
+            f"{path} line {flat_index + 1} must contain exactly "
+            f"{sorted(_LEGACY_FIELDS)!r} or {sorted(_FIELDS)!r}."
         )
     actual_flat_index = _integer(entry["flat_index"], name="flat_index")
     if actual_flat_index != flat_index:
@@ -283,10 +392,13 @@ def _entry(
             f"{path} line {flat_index + 1} has flat_index {actual_flat_index}; "
             f"expected {flat_index}."
         )
-    return (
-        _integer(entry["source_index"], name="source_index"),
-        _role(entry["role"]),
-        _string(entry["speaker_id"], name="speaker_id"),
+    return _SpeakerGridCell(
+        source_index=_integer(entry["source_index"], name="source_index"),
+        role=_role(entry["role"]),
+        speaker_id=_string(entry["speaker_id"], name="speaker_id"),
+        sample_id=(
+            None if "sample_id" not in entry else _string(entry["sample_id"], name="sample_id")
+        ),
     )
 
 
@@ -340,9 +452,11 @@ __all__ = [
     "SPEAKER_GRID_MANIFEST_NAME",
     "SPEAKER_GRID_SUMMARY_MANIFEST_NAME",
     "SpeakerGridResource",
+    "SpeakerGridRow",
     "TranslationSpeechResource",
     "copy_speaker_grid_manifest",
     "load_speaker_grid_manifest",
+    "published_speaker_grid_variant",
     "speaker_grid_datasets_root",
     "speaker_grid_manifest_path",
     "qwen_tts_datasets_home",

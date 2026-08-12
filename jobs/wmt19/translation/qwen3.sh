@@ -11,10 +11,6 @@ fi
 
 branch="$1"
 shift
-if [[ "$branch" != "zh-en" && "$branch" != "en-zh" ]]; then
-  echo "unknown WMT19 translation branch: $branch" >&2
-  exit 2
-fi
 
 arguments=(--branch "$branch")
 if [[ -n "${WMT19_TRANSLATION_ROOT:-}" ]]; then
@@ -25,6 +21,6 @@ if [[ -n "${WMT19_TRANSLATION_STAGING_DIR:-}" ]]; then
 fi
 
 cd "$WORKSPACE_ROOT"
-exec "$WORKSPACE_PYTHON" -m scripts.wmt19.translation \
+exec "$WORKSPACE_PYTHON" -m scripts.wmt19.translation produce \
   "${arguments[@]}" \
   "$@"

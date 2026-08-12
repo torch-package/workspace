@@ -1,260 +1,42 @@
-"""Compose dataset resources with incrementally materialized audio tokenization.
+"""Compose logical dataset resources with shared audio-token materialization.
 
-This private module defines the workspace boundary between dataset-specific
-resources and :class:`anydataset.store.ViewMaterializer`. A source exposes one
-``_tokenization_binding()`` hook that returns the complete immutable contract
-for one tokenizer. ``TokenizedView`` owns only the logical source and tokenizer
-name. Consumer loads are read-only. Only an explicit producer operation imports
-AnyTrain, constructs the tokenizer model and commits newly materialized samples.
-
-Dataset and provider factories stored in a binding must be frozen, top-level,
-picklable callables. A dataset returned by ``load()`` owns only read resources:
-callers must use it as a context manager or call ``close()``. Producer model,
-writer and lease lifetimes belong exclusively to ``produce()``.
+``TokenizedView`` keeps only the source, tokenizer name, optional canonical
+root, and read-time filter pipeline. Dataset/provider factories and the store
+contract come from ``MaterializedViewBinding``; only ``produce()`` may invoke
+the pinned provider factory and load AnyTrain.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar
 
-from anydataset.filter import FilterRule
+from anydataset.filter import FilterPipeline, FilterRule
+from anydataset.store import ViewMaterializationOptions
 
-from zhuyin.datasets._filtering import (
-    FilterBinding,
-    FilteredFactory,
-    OpenedDatasetFactory,
-    bind_filter,
-)
+from zhuyin import _runtime, _runtime_bindings
 
 if TYPE_CHECKING:
     from anydataset.dataset import MapStyleABC
     from anydataset.filter import FilterLabel
-    from anydataset.store import MaterializationStatus, ViewMaterializer
-    from anydataset.types import AudioView, Schema, View
+    from anydataset.store import MaterializationStatus, MaterializedViewBinding
 
 
-DatasetFactory = Callable[[], Any]
-InputIdFactory = Callable[[Any], str]
-ProviderFactory = Callable[[str], Any]
 CostSource = Sequence[int] | Callable[[Any], int]
-
-_AUDIO_TOKENIZER_ADAPTER_ID = "anytrain-audio-tokenizer-v1+anydataset-audio-tokenizer-provider-v1"
-@dataclass(frozen=True)
-class AudioTokenizerSpec:
-    """Primitive pinned form of AnyTrain's static audio token contract.
-
-    Keeping this descriptor in workspace primitives lets ready canonical reads
-    and consumer loads construct bindings without importing AnyTrain. The
-    factory compares every field with ``anytrain.audio.codec.audio_spec()`` before it
-    loads a tokenizer backend.
-    """
-
-    view: str
-    names: tuple[str, ...]
-    vocab_sizes: tuple[int, ...]
-    sample_rate: int
-    frame_rates: tuple[float | None, ...]
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.view, str) or not self.view:
-            raise ValueError("Audio tokenizer spec view must be a non-empty string.")
-        if not isinstance(self.names, tuple) or not self.names:
-            raise ValueError("Audio tokenizer spec names must be a non-empty tuple.")
-        if any(not isinstance(name, str) or not name for name in self.names):
-            raise ValueError("Audio tokenizer stream names must be non-empty strings.")
-        if len(set(self.names)) != len(self.names):
-            raise ValueError("Audio tokenizer stream names must be unique.")
-        if not isinstance(self.vocab_sizes, tuple) or len(self.vocab_sizes) != len(self.names):
-            raise ValueError("Audio tokenizer vocab_sizes must align with names.")
-        for size in self.vocab_sizes:
-            _positive_int("vocab_sizes", size)
-        _positive_int("sample_rate", self.sample_rate)
-        if not isinstance(self.frame_rates, tuple) or len(self.frame_rates) != len(self.names):
-            raise ValueError("Audio tokenizer frame_rates must align with names.")
-        for rate in self.frame_rates:
-            if rate is not None and (
-                isinstance(rate, bool)
-                or not isinstance(rate, (int, float))
-                or rate <= 0
-            ):
-                raise ValueError("Audio tokenizer frame rates must be positive or None.")
-
-    def payload(self) -> dict[str, object]:
-        """Return stable JSON-compatible metadata used by provider identity."""
-
-        return {
-            "view": self.view,
-            "names": self.names,
-            "vocab_sizes": self.vocab_sizes,
-            "sample_rate": self.sample_rate,
-            "frame_rates": self.frame_rates,
-        }
-
-
-@dataclass(frozen=True)
-class PinnedAudioTokenizerFactory:
-    """Lazy AnyTrain tokenizer descriptor and AnyDataset provider factory.
-
-    The derived ``provider_id`` is global across datasets. It identifies only
-    the pinned AnyTrain tokenizer contract and the shared AnyDataset adapter;
-    source/filter identity belongs in ``input_id`` and the retained dataset
-    shape belongs in the materializer's output contract. Device placement is a
-    producer concern and is never part of the returned logical view.
-    """
-
-    preset: str
-    artifact: str | None
-    revision: str | None
-    spec: AudioTokenizerSpec
-    output: AudioView
-    implementation_id: str | None = None
-
-    def __post_init__(self) -> None:
-        _non_empty_string("preset", self.preset)
-        if self.artifact is not None:
-            _non_empty_string("artifact", self.artifact)
-        if self.revision is not None:
-            _non_empty_string("revision", self.revision)
-        if self.implementation_id is not None:
-            _non_empty_string("implementation_id", self.implementation_id)
-        if self.spec.view != self.output.value:
-            raise ValueError(
-                f"Pinned audio tokenizer spec view {self.spec.view!r} does not "
-                f"match output {self.output.value!r}."
-            )
-
-    @property
-    def provider_id(self) -> str:
-        """Return global tokenizer+adapter provenance without importing AnyTrain."""
-
-        payload: dict[str, object] = {
-            "adapter": _AUDIO_TOKENIZER_ADAPTER_ID,
-            "identity": {
-                "preset": self.preset,
-                "artifact": self.artifact,
-                "revision": self.revision,
-            },
-            "spec": self.spec.payload(),
-        }
-        if self.implementation_id is not None:
-            payload["implementation"] = self.implementation_id
-        encoded = json.dumps(
-            payload,
-            ensure_ascii=True,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-        return f"audio-tokenizer-v1:{hashlib.sha256(encoded).hexdigest()}"
-
-    def __call__(self, device: str) -> Any:
-        """Validate the pinned registry contract, then load its provider."""
-
-        try:
-            from anytrain.audio.codec import (
-                audio_backend_identity,
-                audio_spec,
-                load_audio_tokenizer,
-            )
-        except ImportError as exc:
-            raise ImportError(
-                f"Online {self.preset!r} tokenization requires AnyTrain's audio tokenizer runtime."
-            ) from exc
-
-        from anydataset.provider import AudioTokenizerProvider
-        from anydataset.types import AudioView
-
-        identity = audio_backend_identity(self.preset)
-        observed_identity = (
-            identity.preset,
-            identity.artifact,
-            identity.revision,
-        )
-        expected_identity = (self.preset, self.artifact, self.revision)
-        if observed_identity != expected_identity:
-            raise RuntimeError(
-                f"Registered {self.preset!r} audio tokenizer identity does not "
-                f"match the pinned contract: expected {expected_identity!r}, "
-                f"got {observed_identity!r}."
-            )
-
-        observed_spec = _audio_tokenizer_spec(
-            audio_spec(self.preset),
-            view=self.output.value,
-        )
-        if observed_spec != self.spec:
-            raise RuntimeError(
-                f"Registered {self.preset!r} audio tokenizer spec does not match "
-                f"the pinned contract: expected {self.spec!r}, got {observed_spec!r}."
-            )
-        if not isinstance(self.output, AudioView):
-            raise TypeError("Pinned audio tokenizer output must be an AudioView.")
-        tokenizer = load_audio_tokenizer(self.preset, device=device)
-        return AudioTokenizerProvider(tokenizer, self.output)
-
-
-@dataclass(frozen=True)
-class TokenizationBinding:
-    """Complete pure configuration for one source/tokenizer materialization.
-
-    ``dataset_id`` is the stable logical store identity, while ``provider_id``
-    and the output contract are global provenance. Execution settings such as
-    device, batch size and writer concurrency deliberately stay on
-    ``TokenizedView.produce()`` and do not alter the binding identity.
-    """
-
-    output_dir: str | Path
-    staging_dir: str | Path
-    split: str
-    dataset_id: str
-    dataset_factory: DatasetFactory
-    provider_factory: ProviderFactory
-    provider_id: str
-    output: View
-    keep_schema: Schema | None
-    schema: Schema
-    input_id: str | None = None
-    input_id_factory: InputIdFactory | None = None
-    selection_factory: DatasetFactory | None = None
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.split, str) or not self.split:
-            raise ValueError("Tokenization binding split must be a non-empty string.")
-        if not isinstance(self.dataset_id, str) or not self.dataset_id:
-            raise ValueError("Tokenization binding dataset_id must be a non-empty string.")
-        if not callable(self.dataset_factory):
-            raise TypeError("Tokenization binding dataset_factory must be callable.")
-        if self.input_id is not None and self.input_id_factory is not None:
-            raise ValueError(
-                "Tokenization binding input_id and input_id_factory are mutually exclusive."
-            )
-        if self.input_id is None and self.input_id_factory is None:
-            raise ValueError("Tokenization binding requires input_id or input_id_factory.")
-        if self.input_id is not None and (not isinstance(self.input_id, str) or not self.input_id):
-            raise ValueError("Tokenization binding input_id must be a non-empty string.")
-        if self.input_id_factory is not None and not callable(self.input_id_factory):
-            raise TypeError("Tokenization binding input_id_factory must be callable or None.")
-        if not callable(self.provider_factory):
-            raise TypeError("Tokenization binding provider_factory must be callable.")
-        if self.selection_factory is not None and not callable(self.selection_factory):
-            raise TypeError("Tokenization binding selection_factory must be callable or None.")
-        if not isinstance(self.provider_id, str) or not self.provider_id:
-            raise ValueError("Tokenization binding provider_id must be a non-empty string.")
 
 
 class TokenizationSource(Protocol):
-    """Dataset resource that can fully bind one named audio tokenizer."""
+    """Dataset resource that can bind one named shared audio tokenizer."""
 
     def _tokenization_binding(
         self,
         tokenizer: str,
         *,
         root: str | Path | None = None,
-    ) -> TokenizationBinding:
+    ) -> MaterializedViewBinding:
         """Return the complete lazy materialization contract for ``tokenizer``."""
         ...
 
@@ -264,45 +46,26 @@ SourceT = TypeVar("SourceT", bound=TokenizationSource)
 
 @dataclass(frozen=True)
 class TokenizedView(Generic[SourceT]):  # noqa: UP046
-    """Deferred tokenized view derived from one immutable dataset resource.
-
-    The view itself owns no open dataset, model or writer. Each operation lazily
-    asks the source for a binding. Upstream and token-stage filters remain
-    selections only: they do not change the token transform identity or physical
-    materialization slot.
-    """
+    """Deferred tokenized view derived from one immutable dataset resource."""
 
     source: SourceT
     tokenizer: str
     root: str | Path | None = None
-    filters: tuple[FilterBinding, ...] = field(default=(), repr=False)
+    filters: FilterPipeline = field(default_factory=FilterPipeline, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.tokenizer, str) or not self.tokenizer:
             raise ValueError("Tokenizer name must be a non-empty string.")
-        if any(not isinstance(binding, FilterBinding) for binding in self.filters):
-            raise TypeError("Tokenized view filters must contain FilterBinding values.")
+        if not isinstance(self.filters, FilterPipeline):
+            raise TypeError("Tokenized view filters must be a FilterPipeline.")
 
     def load(self) -> MapStyleABC:
         """Open the fixed committed token prefix visible for this epoch."""
 
         binding = self._binding()
-        dataset = self._materializer(binding).open(
-            dataset_factory=binding.dataset_factory,
-            selection_factory=binding.selection_factory,
-        )
         if not self.filters:
-            return dataset
-        try:
-            return FilteredFactory(
-                OpenedDatasetFactory(dataset),
-                self.filters,
-            )()
-        except BaseException:
-            close = getattr(dataset, "close", None)
-            if callable(close):
-                close()
-            raise
+            return binding.open()
+        return self.filters.open(dataset_factory=binding.open)
 
     def filter(
         self,
@@ -310,22 +73,19 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
         *,
         labels: FilterLabel | Sequence[FilterLabel] | None = None,
     ) -> TokenizedView[SourceT]:
-        """Append one full-token-universe filter at the returned boundary."""
+        """Append one committed decision stage at the tokenized boundary."""
 
-        return replace(self, filters=self.filters + (bind_filter(rule, labels),))
+        return replace(self, filters=self.filters.append(rule, labels))
 
     def status(self) -> MaterializationStatus:
-        """Inspect the currently committed token coverage without loading a model."""
+        """Inspect committed token coverage without loading the provider."""
 
-        binding = self._binding()
-        return self._materializer(binding).status(
-            dataset_factory=binding.dataset_factory,
-        )
+        return self._binding().status()
 
     def produce(
         self,
         *,
-        device: str | Sequence[str] = "cpu",
+        device: str | Sequence[str] = "auto",
         max_new_samples: int | None = None,
         max_shard_samples: int = 100_000,
         batch_size: int = 1,
@@ -339,50 +99,35 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
     ) -> MaterializationStatus:
         """Run one explicit bounded tokenizer step on one or more devices."""
 
-        binding = self._binding()
-        options: dict[str, Any] = {
-            "max_shard_samples": max_shard_samples,
-            "batch_size": batch_size,
-            "fragment_samples": commit_samples,
-            "num_workers": num_workers,
-            "prefetch_factor": prefetch_factor,
-            "write_workers": write_workers,
-            "write_prefetch": write_prefetch,
-        }
-        if costs is not None:
-            options["costs"] = costs
-        if max_batch_memory is not None:
-            options["max_batch_memory"] = max_batch_memory
-        return self._materializer(binding, **options).produce(
-            dataset_factory=binding.dataset_factory,
-            provider_factory=binding.provider_factory,
-            device=device,
+        options = ViewMaterializationOptions(
+            max_shard_samples=max_shard_samples,
+            batch_size=batch_size,
+            costs=costs,
+            max_batch_memory=max_batch_memory,
+            fragment_samples=commit_samples,
+            num_workers=num_workers,
+            prefetch_factor=prefetch_factor,
+            write_workers=write_workers,
+            write_prefetch=write_prefetch,
+        )
+        entry = _runtime_bindings.audio_tokenizer_entry(self.tokenizer)
+        resolved = _runtime.resolve(
+            entry,
+            device,
+            overrides=_runtime_bindings.AUDIO_TOKENIZER_OVERRIDES,
+        )
+        binding = replace(
+            self._binding(),
+            provider_factory=resolved.implementations[0],
+        )
+        return binding.produce(
+            options,
+            device=resolved.devices,
             max_new_samples=max_new_samples,
         )
 
-    def _binding(self) -> TokenizationBinding:
+    def _binding(self) -> MaterializedViewBinding:
         return self.source._tokenization_binding(self.tokenizer, root=self.root)
-
-    @staticmethod
-    def _materializer(
-        binding: TokenizationBinding,
-        **options: Any,
-    ) -> ViewMaterializer:
-        from anydataset.store import ViewMaterializer
-
-        return ViewMaterializer(
-            binding.output_dir,
-            staging_dir=binding.staging_dir,
-            split=binding.split,
-            dataset_id=binding.dataset_id,
-            keep_schema=binding.keep_schema,
-            input_id=binding.input_id,
-            input_id_factory=binding.input_id_factory,
-            provider_id=binding.provider_id,
-            output=binding.output,
-            schema=binding.schema,
-            **options,
-        )
 
 
 def staging_dir(
@@ -401,31 +146,8 @@ def staging_dir(
     return resolved / f"root-{identity}"
 
 
-def _audio_tokenizer_spec(spec: Any, *, view: str) -> AudioTokenizerSpec:
-    return AudioTokenizerSpec(
-        view=view,
-        names=tuple(spec.names),
-        vocab_sizes=tuple(spec.vocab_sizes),
-        sample_rate=spec.sample_rate,
-        frame_rates=tuple(spec.frame_rates),
-    )
-
-
-def _positive_int(name: str, value: int) -> None:
-    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-        raise ValueError(f"Audio tokenizer spec {name} must contain positive integers.")
-
-
-def _non_empty_string(name: str, value: str) -> None:
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"Pinned audio tokenizer {name} must be a non-empty string.")
-
-
 __all__ = [
-    "AudioTokenizerSpec",
     "CostSource",
-    "PinnedAudioTokenizerFactory",
-    "TokenizationBinding",
     "TokenizationSource",
     "TokenizedView",
     "staging_dir",

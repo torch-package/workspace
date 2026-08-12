@@ -17,18 +17,15 @@ import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from enum import Enum
 from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from anydataset.filter import FilterLabel, FilterRule
+from anydataset.filter import FilterLabel, FilterPipeline, FilterRule
+from anydataset.store import MaterializedViewBinding
 
-from zhuyin.datasets._audio_tokenizers import audio_tokenizer
-from zhuyin.datasets._tokenization import (
-    TokenizationBinding,
-    TokenizedView,
-)
+from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
+from zhuyin.datasets._tokenization import TokenizedView
 from zhuyin.datasets._tokenization import (
     staging_dir as tokenization_staging_dir,
 )
@@ -71,20 +68,20 @@ class CommonVoice:
 
     root: str | PathLike[str] | None = None
     split: str = DEFAULT_SPLIT
-    filter_rule: FilterRule | None = field(default=None, repr=False)
-    filter_labels: tuple[str, ...] | None = field(default=None, repr=False)
+    filters: FilterPipeline = field(default_factory=FilterPipeline, repr=False)
 
     def __post_init__(self) -> None:
         _validate_split(self.split, context="Common Voice")
-        if self.filter_rule is None and self.filter_labels is not None:
-            raise ValueError("Common Voice filter_labels require a filter_rule.")
-        if self.filter_rule is not None and not isinstance(self.filter_rule, FilterRule):
-            raise TypeError("Common Voice filter_rule must be an anydataset FilterRule.")
+        if not isinstance(self.filters, FilterPipeline):
+            raise TypeError("Common Voice filters must be a FilterPipeline.")
 
     def load(self) -> MapStyleABC:
         """Load the raw or filtered Common Voice logical source."""
 
-        return _CommonVoiceResourceFactory(self)()
+        factory = self._dataset_factory()
+        if not self.filters:
+            return factory()
+        return self.filters.open(dataset_factory=factory)
 
     def filter(
         self,
@@ -92,15 +89,9 @@ class CommonVoice:
         *,
         labels: FilterLabel | Sequence[FilterLabel] | None = None,
     ) -> CommonVoice:
-        """Bind one AnyDataset filter rule and selected output labels."""
+        """Append one committed decision stage in declaration order."""
 
-        if not isinstance(rule, FilterRule):
-            raise TypeError("Common Voice filter rule must be an anydataset FilterRule.")
-        return replace(
-            self,
-            filter_rule=rule,
-            filter_labels=_filter_labels(labels),
-        )
+        return replace(self, filters=self.filters.append(rule, labels))
 
     def tokenize(
         self,
@@ -118,9 +109,9 @@ class CommonVoice:
         tokenizer: str,
         *,
         root: str | Path | None = None,
-    ) -> TokenizationBinding:
-        descriptor = audio_tokenizer(tokenizer)
-        _validate_stable_filter(self.filter_rule)
+    ) -> MaterializedViewBinding:
+        descriptor = audio_tokenizer_binding(tokenizer)
+        _validate_stable_filters(self.filters)
         output_dir = (
             Path(root).expanduser()
             if root is not None
@@ -134,7 +125,7 @@ class CommonVoice:
             / descriptor.preset
             / self.split
         )
-        return TokenizationBinding(
+        return MaterializedViewBinding(
             output_dir=output_dir,
             staging_dir=tokenization_staging_dir(
                 staging_base,
@@ -142,20 +133,23 @@ class CommonVoice:
             ),
             split=self.split,
             dataset_id=self.split,
-            dataset_factory=_CommonVoiceFactory(
-                root=self.root,
-                split=self.split,
+            dataset_factory=self._dataset_factory(
                 sample_rate=descriptor.spec.sample_rate,
             ),
-            selection_factory=(
-                _CommonVoiceResourceFactory(self) if self.filter_rule is not None else None
-            ),
+            selection_factory=self.filters.selection_factory(self._dataset_factory()),
             input_id_factory=_input_id,
             provider_factory=descriptor,
             provider_id=descriptor.provider_id,
             output=descriptor.output,
             keep_schema=_keep_schema(),
             schema=_schema(descriptor.output),
+        )
+
+    def _dataset_factory(self, *, sample_rate: int | None = None) -> _CommonVoiceFactory:
+        return _CommonVoiceFactory(
+            root=self.root,
+            split=self.split,
+            sample_rate=sample_rate,
         )
 
 
@@ -173,32 +167,6 @@ class _CommonVoiceFactory:
         )
 
 
-@dataclass(frozen=True)
-class _CommonVoiceResourceFactory:
-    source: CommonVoice
-
-    def __call__(self) -> MapStyleABC:
-        raw_factory = _CommonVoiceFactory(
-            root=self.source.root,
-            split=self.source.split,
-        )
-        rule = self.source.filter_rule
-        if rule is None:
-            return raw_factory()
-        decisions = rule.bind(
-            dataset_factory=raw_factory,
-            labels=self.source.filter_labels,
-        )
-        return decisions.open()
-
-
-class _Root(NamedTuple):
-    """Resolved Common Voice root information."""
-
-    path: Path
-    language: str | None = None
-
-
 def _load_common_voice(
     *,
     root: str | PathLike[str] | None = None,
@@ -209,7 +177,6 @@ def _load_common_voice(
 
     from anydataset import AnyDataset, Preset
 
-    resolved = _root(root)
     audio_options: dict[str, Any] = {}
     if sample_rate is not None:
         audio_options["sample_rate"] = sample_rate
@@ -217,9 +184,8 @@ def _load_common_voice(
         "AnyDatasetCommonVoice",
         AnyDataset.preset(
             Preset.COMMON_VOICE,
-            root=resolved.path,
+            root=dataset_root(root),
             split=split,
-            language=resolved.language,
             **audio_options,
         ),
 )
@@ -232,17 +198,6 @@ def dataset_root(root: str | PathLike[str] | None = None) -> Path:
         return _expand(root)
 
     return datasets_home() / DATASET_NAME
-
-
-def _root(root: str | PathLike[str] | None = None) -> _Root:
-    path = dataset_root(root)
-    return _Root(path=path, language=_language_from_root(path))
-
-
-def _language_from_root(root: Path) -> str | None:
-    if root.parent.name.startswith("cv-corpus-"):
-        return root.name
-    return None
 
 
 def _expand(value: str | PathLike[str]) -> Path:
@@ -285,7 +240,13 @@ def _schema(output: AudioView) -> Schema:
     return {
         (Role.DEFAULT, Modality.AUDIO): AudioReq(
             views=frozenset({output}),
-            meta=frozenset({AudioMeta.SPEAKER_ID, AudioMeta.LABELS}),
+            meta=frozenset(
+                {
+                    AudioMeta.DURATION,
+                    AudioMeta.SPEAKER_ID,
+                    AudioMeta.LABELS,
+                }
+            ),
         ),
         (Role.DEFAULT, Modality.TEXT): TextReq(
             views=frozenset({TextView.TEXT}),
@@ -294,45 +255,13 @@ def _schema(output: AudioView) -> Schema:
     }
 
 
-def _filter_labels(
-    labels: FilterLabel | Sequence[FilterLabel] | None,
-) -> tuple[str, ...] | None:
-    if labels is None:
-        return None
-    values: Sequence[FilterLabel] = (
-        (labels,) if isinstance(labels, (bool, str, Enum)) else tuple(labels)
-    )
-    if not values:
-        raise ValueError("Common Voice filter labels must not be empty.")
-
-    normalized: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        if isinstance(value, bool):
-            label = "accept" if value else "reject"
-        elif isinstance(value, Enum):
-            enum_value = value.value
-            label = enum_value if isinstance(enum_value, str) else value.name
-        elif isinstance(value, str):
-            label = value
-        else:
-            raise TypeError("Common Voice filter labels must be bool, str or Enum values.")
-        if not label:
-            raise ValueError("Common Voice filter labels must not contain empty strings.")
-        if label not in seen:
-            seen.add(label)
-            normalized.append(label)
-    return tuple(normalized)
-
-
-def _validate_stable_filter(rule: FilterRule | None) -> None:
-    if rule is None:
-        return
-    if rule.version is None or rule.content_id is None:
-        raise ValueError(
-            "Common Voice tokenization requires a filter rule with explicit "
-            "version and content_id so the filtered source has a stable identity."
-        )
+def _validate_stable_filters(filters: FilterPipeline) -> None:
+    for stage in filters.stages:
+        if stage.rule.version is None or stage.rule.content_id is None:
+            raise ValueError(
+                "Common Voice tokenization requires every filter rule to have "
+                "explicit version and content_id."
+            )
 
 
 def _input_id(dataset: object) -> str:

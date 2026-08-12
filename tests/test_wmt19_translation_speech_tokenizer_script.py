@@ -1,70 +1,190 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
+
 import pytest
+from anydataset.store import MaterializationStatus
 
-from scripts.wmt19.qwen_tts import translation_speech_tokenizer as script
-
-
-def test_translation_speech_tokenizer_defaults_are_tokenizer_specific() -> None:
-    glm4 = script.config_from_args(
-        script.parse_args(
-            [
-                "--branch",
-                "zh-en",
-                "--tokenizer",
-                "glm4",
-                "--status",
-            ]
-        )
-    )
-    bicodec = script.config_from_args(
-        script.parse_args(
-            [
-                "--branch",
-                "en-zh",
-                "--tokenizer",
-                "bicodec",
-                "--status",
-            ]
-        )
-    )
-
-    assert glm4.batch_size == 16
-    assert bicodec.batch_size == 24
-    assert glm4.device == "cuda:0"
-    assert glm4.status
-    assert glm4.qwen_lineage is None
-    assert glm4.speaker_seed is None
+from scripts._materialization import FollowOptions
+from scripts.wmt19 import translation_speech_tokenizer as script
 
 
-def test_translation_speech_tokenizer_accepts_explicit_random_lineage() -> None:
+@pytest.mark.parametrize("provider", ["cosyvoice2", "cosyvoice3", "qwen", "moss"])
+def test_status_supports_all_reference_free_provider_configs(provider: str) -> None:
     config = script.config_from_args(
         script.parse_args(
             [
+                "status",
                 "--branch",
                 "zh-en",
+                "--provider",
+                provider,
                 "--tokenizer",
-                "glm4",
-                "--qwen-lineage",
-                "random_v2",
-                "--speaker-seed",
-                "11",
-                "--status",
+                "bicodec",
             ]
         )
     )
 
-    assert config.qwen_lineage == "random_v2"
-    assert config.speaker_seed == 11
+    assert isinstance(config, script.TokenizerStatusConfig)
+    assert config.resource.provider == provider
 
 
-def test_translation_speech_tokenizer_rejects_cpu_producer() -> None:
+def test_status_supports_spark_and_has_no_production_arguments() -> None:
+    args = script.parse_args(
+        [
+            "status",
+            "--branch",
+            "en-zh",
+            "--provider",
+            "spark",
+            "--reference-audio",
+            "/tmp/reference.wav",
+            "--reference-text",
+            "hello",
+            "--tokenizer",
+            "longcat",
+        ]
+    )
+    config = script.config_from_args(args)
+
+    assert isinstance(config, script.TokenizerStatusConfig)
+    assert config.tokenizer == "longcat"
+    assert not hasattr(args, "device")
+    assert not hasattr(args, "batch_size")
+    assert not hasattr(args, "poll_interval")
+
+
+@pytest.mark.parametrize("tokenizer", ["bicodec", "glm4", "longcat"])
+def test_all_pinned_tokenizers_use_neutral_batch_default(tokenizer: str) -> None:
+    config = script.config_from_args(
+        script.parse_args(
+            [
+                "produce",
+                "--branch",
+                "zh-en",
+                "--provider",
+                "qwen",
+                "--tokenizer",
+                tokenizer,
+                "--once",
+            ]
+        )
+    )
+
+    assert isinstance(config, script.TokenizerProduceConfig)
+    assert config.options.batch_size == 1
+    assert config.options.device == "auto"
+
+
+@pytest.mark.parametrize(
+    ("device_args", "expected"),
+    [
+        ([], "auto"),
+        (["--device", "cuda:2"], "cuda:2"),
+        (["--devices", "cuda:0", "cuda:1"], ("cuda:0", "cuda:1")),
+    ],
+)
+def test_produce_supports_auto_single_and_multi_device(
+    device_args: list[str],
+    expected: str | tuple[str, ...],
+) -> None:
+    config = script.config_from_args(
+        script.parse_args(
+            [
+                "produce",
+                "--branch",
+                "zh-en",
+                "--provider",
+                "qwen",
+                "--tokenizer",
+                "glm4",
+                *device_args,
+            ]
+        )
+    )
+
+    assert isinstance(config, script.TokenizerProduceConfig)
+    assert config.options.device == expected
+
+
+def test_produce_rejects_cpu_device() -> None:
     with pytest.raises(SystemExit):
         script.parse_args(
             [
+                "produce",
                 "--branch",
                 "zh-en",
+                "--provider",
+                "qwen",
                 "--tokenizer",
                 "glm4",
                 "--device",
                 "cpu",
             ]
         )
+
+
+def test_produce_reports_provider_lineage_and_tokenizer_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    speech_status = MaterializationStatus(Path("speech"), 2, 2, True)
+    token_before = MaterializationStatus(Path("tokens"), 2, 0, False)
+    token_after = MaterializationStatus(Path("tokens"), 2, 2, True)
+    produce_options: list[dict[str, object]] = []
+
+    class FakeView:
+        def __init__(self) -> None:
+            self.current = token_before
+
+        def status(self) -> MaterializationStatus:
+            return self.current
+
+        def produce(self, **kwargs: object) -> MaterializationStatus:
+            produce_options.append(kwargs)
+            self.current = token_after
+            return token_after
+
+    view = FakeView()
+
+    class FakeSpeech:
+        provider = "qwen"
+        output_dir = Path("speech")
+        resolved_qwen_lineage = "cycle_v1"
+
+        @staticmethod
+        def status() -> MaterializationStatus:
+            return speech_status
+
+        @staticmethod
+        def tokenize(_tokenizer: str, *, root: Path | None = None) -> FakeView:
+            assert root is None
+            return view
+
+    resource = script.TranslationSpeechConfig(branch="zh-en", provider="qwen")
+    monkeypatch.setattr(
+        script.TranslationSpeechConfig,
+        "resources",
+        lambda _self: (SimpleNamespace(), FakeSpeech()),
+    )
+    config = script.TokenizerProduceConfig(
+        resource,
+        "longcat",
+        None,
+        script.TokenizerProduceOptions(
+            device=("cuda:0", "cuda:1"),
+            follow=FollowOptions(once=True),
+        ),
+    )
+
+    report = script.produce(config)
+
+    assert produce_options[0]["device"] == ("cuda:0", "cuda:1")
+    assert produce_options[0]["max_new_samples"] == 2
+    speech_value = cast(dict[str, object], report["speech"])
+    tokenizer_value = cast(dict[str, object], report["tokenizer"])
+    assert speech_value["qwen_lineage"] == "cycle_v1"
+    assert tokenizer_value["name"] == "longcat"
+    assert str(tokenizer_value["provider_id"]).startswith("audio-tokenizer-v1:")
+    assert tokenizer_value["output_view"] == "longcat"

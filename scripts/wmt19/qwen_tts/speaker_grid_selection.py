@@ -13,13 +13,13 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from anydataset.dataset.speaker import SpeakerAudioGrid
 from anydataset.store.manifest.schema import SampleManifestEntry
 from anydataset.types import AudioMeta
 
+from zhuyin.datasets.wmt19 import SpeakerGridTokenizer, qwen_speaker_grid
 from zhuyin.datasets.wmt19 import _qwen_tts_selection as artifact
-from zhuyin.datasets.wmt19 import qwen_tts
-from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_root
+from zhuyin.datasets.wmt19._qwen_speaker_grid import _LoadedQwenSpeakerGrid
+from zhuyin.datasets.wmt19._qwen_tts_resource import speaker_grid_root
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,7 @@ class DurationSelection:
 
 
 def select_sources_by_max_duration(
-    grid: SpeakerAudioGrid,
+    grid: _LoadedQwenSpeakerGrid,
     *,
     max_duration_seconds: float,
 ) -> DurationSelection:
@@ -130,7 +130,7 @@ def select_sources_by_max_duration(
 
 def publish(
     root: Path,
-    grid: SpeakerAudioGrid,
+    grid: _LoadedQwenSpeakerGrid,
     *,
     revision: str,
     split: str,
@@ -197,7 +197,7 @@ def publish(
 
 def publish_max_duration_selection(
     root: Path,
-    grid: SpeakerAudioGrid,
+    grid: _LoadedQwenSpeakerGrid,
     *,
     revision: str,
     split: str,
@@ -223,12 +223,12 @@ def publish_max_duration_selection(
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
-    tokenizer = None if args.tokenizer is None else qwen_tts.Tokenizer(args.tokenizer)
+    tokenizer = None if args.tokenizer is None else SpeakerGridTokenizer(args.tokenizer)
     root = speaker_grid_root(
         args.root,
         tokenizer=None if tokenizer is None else tokenizer.value,
     )
-    grid = qwen_tts.speaker_grid(
+    grid = qwen_speaker_grid(
         root=root,
         tokenizer=tokenizer,
         split=args.split,
@@ -259,7 +259,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--root", type=Path, default=None)
     parser.add_argument(
         "--tokenizer",
-        choices=tuple(tokenizer.value for tokenizer in qwen_tts.Tokenizer),
+        choices=tuple(tokenizer.value for tokenizer in SpeakerGridTokenizer),
     )
     parser.add_argument("--split", default="train")
     parser.add_argument("--revision", required=True)

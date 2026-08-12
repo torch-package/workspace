@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import inspect
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import Any, cast
 
@@ -34,16 +36,19 @@ def _row() -> dict[str, Any]:
 
 
 def _audio(sample: Sample) -> AudioItem:
-    return cast(AudioItem, sample[(Role.DEFAULT, Modality.AUDIO)])
+    return cast(AudioItem, sample[Role.DEFAULT, Modality.AUDIO])
 
 
 def _text(sample: Sample) -> TextItem:
-    return cast(TextItem, sample[(Role.DEFAULT, Modality.TEXT)])
+    return cast(TextItem, sample[Role.DEFAULT, Modality.TEXT])
 
 
-def test_load_constructs_lazy_default_anydataset() -> None:
-    dataset = libritts.load()
+def test_default_resource_is_frozen_and_constructs_pinned_lazy_dataset() -> None:
+    resource = libritts.LibriTTS()
+    dataset = resource.load()
 
+    assert resource.split == "dev-clean"
+    assert resource.revision == libritts.DEFAULT_DATASET_REVISION
     assert isinstance(dataset, AnyDataset)
     assert dataset.spec.source is Source.HF
     assert dataset.spec.path == "mythicinfinity/libritts"
@@ -52,10 +57,20 @@ def test_load_constructs_lazy_default_anydataset() -> None:
         "config_name": "dev",
         "revision": libritts.DEFAULT_DATASET_REVISION,
     }
+    with pytest.raises(FrozenInstanceError):
+        resource.split = "test-clean"  # type: ignore[misc]
 
 
-def test_default_parser_returns_canonical_tts_sample() -> None:
-    sample = libritts.load().parse_fn(_row())
+def test_public_resource_does_not_expose_hugging_face_load_options() -> None:
+    assert set(inspect.signature(libritts.LibriTTS).parameters) == {
+        "split",
+        "revision",
+    }
+    assert not hasattr(libritts, "load")
+
+
+def test_default_parser_returns_canonical_tts_sample_with_duration() -> None:
+    sample = libritts.LibriTTS().load().parse_fn(_row())
 
     assert set(sample) == {
         (Role.DEFAULT, Modality.AUDIO),
@@ -64,9 +79,12 @@ def test_default_parser_returns_canonical_tts_sample() -> None:
     audio = _audio(sample)
     text = _text(sample)
     assert audio.views[AudioView.WAVEFORM] == ([0.0, -0.25], 24_000)
-    assert audio.meta[AudioMeta.SPEAKER_ID] == "3081"
-    assert text.views[TextView.TEXT] == "How quickly he disappeared!"
-    assert text.meta[TextMeta.LANG] is Lang.EN
+    assert audio.meta == {
+        AudioMeta.DURATION: 2 / 24_000,
+        AudioMeta.SPEAKER_ID: "3081",
+    }
+    assert text.views == {TextView.TEXT: "How quickly he disappeared!"}
+    assert text.meta == {TextMeta.LANG: Lang.EN}
 
 
 @pytest.mark.parametrize(
@@ -81,12 +99,12 @@ def test_default_parser_returns_canonical_tts_sample() -> None:
         ("train-other-500", "train.other.500", "other"),
     ],
 )
-def test_load_maps_official_split_to_minimal_hugging_face_config(
+def test_resource_maps_every_official_split(
     split: str,
     hf_split: str,
     config_name: str,
 ) -> None:
-    dataset = libritts.load(split=split)
+    dataset = libritts.LibriTTS(split=split).load()
 
     assert dataset.spec.split == hf_split
     assert dataset.spec.load_options["config_name"] == config_name
@@ -104,7 +122,7 @@ def test_first_index_access_prepares_hugging_face_source_once(
 
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path))
     monkeypatch.setattr(hf_source, "_prepare_hf", prepare)
-    dataset = libritts.load()
+    dataset = libritts.LibriTTS().load()
 
     assert calls == []
     assert _text(dataset[0]).views[TextView.TEXT].startswith("How")
@@ -115,36 +133,14 @@ def test_first_index_access_prepares_hugging_face_source_once(
 
 
 @pytest.mark.parametrize("split", ["dev.clean", "train", "", 3])
-def test_load_rejects_invalid_split(split: object) -> None:
+def test_resource_rejects_invalid_split(split: object) -> None:
     error = TypeError if not isinstance(split, str) else ValueError
     with pytest.raises(error, match="LibriTTS split"):
-        libritts.load(split=split)  # type: ignore[arg-type]
+        libritts.LibriTTS(split=split).load()  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "cache_dir",
-        "config_name",
-        "data_dir",
-        "data_files",
-        "name",
-        "streaming",
-        "trust_remote_code",
-    ],
-)
-def test_load_rejects_reserved_hugging_face_options(name: str) -> None:
-    options: dict[str, Any] = {name: False}
-    with pytest.raises(ValueError, match=name):
-        libritts.load(**options)
-
-
-@pytest.mark.parametrize("revision", ["", "   "])
-def test_load_rejects_empty_revision(revision: str) -> None:
-    with pytest.raises(ValueError, match="revision"):
-        libritts.load(revision=revision)
-
-
-def test_load_rejects_non_string_revision() -> None:
-    with pytest.raises(TypeError, match="revision"):
-        libritts.load(revision=3)  # type: ignore[arg-type]
+@pytest.mark.parametrize("revision", ["", "   ", 3])
+def test_resource_rejects_invalid_revision(revision: object) -> None:
+    error = TypeError if not isinstance(revision, str) else ValueError
+    with pytest.raises(error, match="LibriTTS revision"):
+        libritts.LibriTTS(revision=revision).load()  # type: ignore[arg-type]

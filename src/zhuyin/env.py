@@ -13,11 +13,10 @@ import os
 import warnings
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
-from enum import auto
+from enum import StrEnum, auto
 from os import PathLike
 from pathlib import Path
 
-from ._compat import StrEnum
 from ._locations import DEFAULT_LOCATION, implemented_profiles, markers, names
 
 LOCATION_ENV = "LOCATION"

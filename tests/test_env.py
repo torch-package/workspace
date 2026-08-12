@@ -32,6 +32,16 @@ def _jobs_environment(**overrides: str) -> dict[str, str]:
         "WORKSPACE_PYTHON",
         "WORKSPACE_SKIP_CONDA_ACTIVATE",
         "CONDA_DEFAULT_ENV",
+        "HF_ENDPOINT",
+        "QWEN_TTS_DATASETS_HOME",
+        "QWEN_TTS_LIMIT",
+        "QWEN_TTS_OFFSET",
+        "QWEN_TTS_SPEAKER_GRID_LIMIT",
+        "QWEN_TTS_SPEAKER_GRID_OFFSET",
+        "QWEN_TTS_SPEAKER_GRID_VARIANT",
+        "QWEN_TTS_SPEAKER_A",
+        "QWEN_TTS_SPEAKER_B",
+        "WMT19_QWEN_SPEECH_LINEAGE",
     ):
         environment.pop(name, None)
     environment.update(overrides)
@@ -42,14 +52,38 @@ def _run_jobs_env(
     environment: dict[str, str],
     *,
     sources: int = 1,
-) -> subprocess.CompletedProcess[str]:
-    root = Path(__file__).parents[1]
-    command = "".join('source "$1"; ' for _ in range(sources)) + (
+    output: str = (
         'printf "%s\\n" "$WORKSPACE_CONDA_ENV" "$WORKSPACE_ENV_HOME" '
         '"$WORKSPACE_PYTHON"'
-    )
+    ),
+) -> subprocess.CompletedProcess[str]:
+    root = Path(__file__).parents[1]
+    command = "".join('source "$1"; ' for _ in range(sources)) + output
     return subprocess.run(
         ["bash", "-c", command, "workspace-env-test", str(root / "jobs" / "env.sh")],
+        cwd=root,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def _run_failing_jobs_env(environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    root = Path(__file__).parents[1]
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            (
+                'if source "$1"; then exit 0; '
+                'else status=$?; '
+                'printf "initialized=%s\\n" "${WORKSPACE_ENV_INITIALIZED-unset}"; '
+                'exit "$status"; fi'
+            ),
+            "workspace-env-test",
+            str(root / "jobs" / "env.sh"),
+        ],
         cwd=root,
         env=environment,
         text=True,
@@ -423,28 +457,38 @@ def test_context_rejects_empty_non_workspace_override(
 
 
 def test_jobs_env_excludes_downstream_project_and_device_defaults() -> None:
-    source = (Path(__file__).parents[1] / "jobs" / "env.sh").read_text()
+    jobs = Path(__file__).parents[1] / "jobs"
+    source = (jobs / "env.sh").read_text()
+    profile = (jobs / "_locations" / "fudan.sh").read_text()
 
     assert "SPEECH_TO_SPEECH" not in source
     assert "CUDA_VISIBLE_DEVICES" not in source
+    assert "CUDA_VISIBLE_DEVICES" not in profile
     assert "HF_HOME" in source
     assert "DYNAMIC_HOME" in source
     assert "export WORKSPACE_LOCATION_EXPLICIT" not in source
     assert "/home/zhuyin" not in source
 
 
-def test_jobs_env_centralizes_environment_cache_homes() -> None:
-    source = (Path(__file__).parents[1] / "jobs" / "env.sh").read_text()
+def test_jobs_env_delegates_fudan_details_to_location_profile() -> None:
+    jobs = Path(__file__).parents[1] / "jobs"
+    source = (jobs / "env.sh").read_text()
+    profile = (jobs / "_locations" / "fudan.sh").read_text()
 
     assert 'WORKSPACE_ENV_HOME="${DYNAMIC_HOME}/envs/${WORKSPACE_CONDA_ENV}"' in source
-    assert 'WORKSPACE_ENV_HOME="${WORKSPACE_CONDA_ENV%/conda}"' in source
-    assert 'WORKSPACE_RUNTIME_PREFIX="${WORKSPACE_PYTHON%/bin/python*}"' in source
-    assert 'WORKSPACE_ENV_HOME="${WORKSPACE_RUNTIME_PREFIX%/*}"' in source
     assert 'export HF_HOME="${HF_HOME:-${WORKSPACE_ENV_HOME}/huggingface}"' in source
     assert 'export ANYDATASET_HOME="${ANYDATASET_HOME:-${STATIC_HOME}/anydataset}"' in source
     assert 'export ANYTRAIN_HOME="${ANYTRAIN_HOME:-${WORKSPACE_ENV_HOME}/anytrain}"' in source
     assert 'export TORCH_HOME="${TORCH_HOME:-${WORKSPACE_ENV_HOME}/torch}"' in source
-    assert "/mnt/pami201/zhuyin/datasets" in source
+    for detail in (
+        "/mnt/pami202/zhuyin/dynamic/envs",
+        "/mnt/pami201/zhuyin/datasets",
+        "https://hf-mirror.com",
+        "Fudan jobs require",
+        "WMT19_QWEN_SPEECH_LINEAGE",
+    ):
+        assert detail not in source
+        assert detail in profile
 
 
 def test_jobs_env_keeps_local_py312_default() -> None:
@@ -489,6 +533,147 @@ def test_jobs_env_keeps_local_runtime_for_implicit_fudan_fallback() -> None:
         "/private/tmp/workspace-dynamic/envs/py312",
         sys.executable,
     ]
+
+
+def test_jobs_env_exports_fudan_resource_defaults_from_profile() -> None:
+    root = Path(__file__).parents[1]
+    result = _run_jobs_env(
+        _jobs_environment(
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
+            WORKSPACE_PYTHON=sys.executable,
+        ),
+        output=(
+            'printf "%s\\n" "$QWEN_TTS_DATASETS_HOME" '
+            '"$WMT19_QWEN_SPEECH_LINEAGE" "$HF_ENDPOINT"'
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "/mnt/pami201/zhuyin/datasets",
+        "cycle_v1",
+        "https://hf-mirror.com",
+    ]
+
+
+def test_jobs_env_derives_the_published_speaker_grid_variant() -> None:
+    root = Path(__file__).parents[1]
+    result = _run_jobs_env(
+        _jobs_environment(
+            LOCATION="us",
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
+            WORKSPACE_PYTHON=sys.executable,
+        ),
+        output='printf "%s\\n" "$QWEN_TTS_SPEAKER_GRID_VARIANT"',
+    )
+
+    assert result.returncode == 0, result.stderr
+    from zhuyin.datasets.wmt19._qwen_tts_resource import published_speaker_grid_variant
+
+    assert result.stdout.strip() == published_speaker_grid_variant()
+
+
+def test_jobs_env_includes_speakers_in_the_grid_variant() -> None:
+    from zhuyin.datasets.wmt19._qwen_tts_resource import published_speaker_grid_variant
+
+    root = Path(__file__).parents[1]
+    result = _run_jobs_env(
+        _jobs_environment(
+            LOCATION="us",
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
+            WORKSPACE_PYTHON=sys.executable,
+            QWEN_TTS_SPEAKER_A="alice",
+            QWEN_TTS_SPEAKER_B="ryan",
+        ),
+        output='printf "%s\\n" "$QWEN_TTS_SPEAKER_GRID_VARIANT"',
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == published_speaker_grid_variant(
+        speaker_ids=("alice", "ryan")
+    )
+
+
+@pytest.mark.parametrize("name", ["QWEN_TTS_OFFSET", "QWEN_TTS_LIMIT"])
+def test_jobs_env_rejects_removed_speaker_grid_bound_aliases(name: str) -> None:
+    root = Path(__file__).parents[1]
+    result = _run_failing_jobs_env(
+        _jobs_environment(
+            LOCATION="us",
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
+            WORKSPACE_PYTHON=sys.executable,
+            **{name: "1"},
+        )
+    )
+
+    assert result.returncode == 2
+    assert "QWEN_TTS_OFFSET and QWEN_TTS_LIMIT are unsupported" in result.stderr
+    assert result.stdout.strip() == "initialized=unset"
+
+
+def test_jobs_env_variant_failure_does_not_mark_environment_initialized() -> None:
+    root = Path(__file__).parents[1]
+    result = _run_failing_jobs_env(
+        _jobs_environment(
+            LOCATION="us",
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
+            WORKSPACE_PYTHON=sys.executable,
+            QWEN_TTS_SPEAKER_GRID_OFFSET="invalid",
+        )
+    )
+
+    assert result.returncode != 0
+    assert "failed to derive QWEN_TTS_SPEAKER_GRID_VARIANT" in result.stderr
+    assert result.stdout.strip() == "initialized=unset"
+
+
+def test_jobs_env_rejects_empty_derived_speaker_grid_variant(tmp_path: Path) -> None:
+    root = Path(__file__).parents[1]
+    python = tmp_path / "python"
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ $# -gt 1 ]]; then\n"
+        "  exit 0\n"
+        "fi\n"
+        f'exec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    result = _run_failing_jobs_env(
+        _jobs_environment(
+            LOCATION="us",
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
+            WORKSPACE_PYTHON=str(python),
+        )
+    )
+
+    assert result.returncode == 2
+    assert "derived QWEN_TTS_SPEAKER_GRID_VARIANT is empty" in result.stderr
+    assert result.stdout.strip() == "initialized=unset"
 
 
 def test_jobs_env_preserves_implicit_location_across_repeated_source() -> None:

@@ -4,18 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from io import BytesIO
 from os import PathLike
 from pathlib import Path
 from typing import Any, ClassVar
 
-from anydataset.provider import QwenTTSProvider
+from anydataset.provider import (
+    OpusEncoder,
+    QwenTTSProvider,
+    WaveformToFileProvider,
+)
 from anydataset.types import (
-    AudioItem,
     AudioView,
-    FileBytes,
     Modality,
     Role,
     TextItem,
@@ -29,8 +30,17 @@ DEFAULT_DTYPE = "bfloat16"
 DEFAULT_ATTN_IMPLEMENTATION = "flash_attention_2"
 DEFAULT_OPUS_SAMPLE_RATE = 48_000
 DEFAULT_OPUS_BIT_RATE = 64_000
+DEFAULT_OPUS_VBR = "on"
 
 _ADAPTER_ID = "workspace-wmt19-translation-qwen-tts-pair-v2"
+
+# The v2 PyAV/libopus path omitted this option; libopus defaults to VBR on.
+# Pinning it makes the shared encoder explicit without changing v2 semantics.
+DEFAULT_OPUS_ENCODER = OpusEncoder(
+    sample_rate=DEFAULT_OPUS_SAMPLE_RATE,
+    bit_rate=DEFAULT_OPUS_BIT_RATE,
+    vbr=DEFAULT_OPUS_VBR,
+)
 
 
 def _provider_id() -> str:
@@ -64,18 +74,53 @@ def _provider_id() -> str:
 DEFAULT_PROVIDER_ID = _provider_id()
 
 
+def qwen_speech_provider_id(*, prefix: str, adapter: str) -> str:
+    """Build a versioned identity for new pinned Qwen/Opus compositions."""
+
+    if not isinstance(prefix, str) or not prefix:
+        raise ValueError("Qwen speech provider identity prefix must be non-empty.")
+    if not isinstance(adapter, str) or not adapter:
+        raise ValueError("Qwen speech provider adapter must be non-empty.")
+    payload = {
+        "adapter": adapter,
+        "audio": {
+            "format": "ogg-opus",
+            "sample_rate": DEFAULT_OPUS_ENCODER.sample_rate,
+            "bit_rate": DEFAULT_OPUS_ENCODER.bit_rate,
+            "vbr": DEFAULT_OPUS_ENCODER.vbr,
+        },
+        "backend": {
+            "model": DEFAULT_MODEL,
+            "revision": DEFAULT_MODEL_REVISION,
+            "sample_rate": DEFAULT_SAMPLE_RATE,
+            "dtype": DEFAULT_DTYPE,
+            "attn_implementation": DEFAULT_ATTN_IMPLEMENTATION,
+            "language": "Auto",
+            "instruct": None,
+            "runtime_kwargs": {},
+        },
+    }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"{prefix}:{hashlib.sha256(encoded).hexdigest()}"
+
+
 @dataclass
 class QwenSpeechPromptCost:
     """Estimate one speech pair by its larger role-local Qwen prompt length."""
 
     cache_dir: str | PathLike[str] | None = None
     local_files_only: bool = True
-    _tokenizer: Any = field(default=None, init=False, repr=False)
+    _estimator: Any = field(default=None, init=False, repr=False)
 
     def __call__(self, row: Any) -> int:
         if not isinstance(row, Mapping):
             raise TypeError("Qwen speech cost row must be a mapping.")
-        tokenizer = self._load_tokenizer()
+        estimator = self._load_estimator()
         costs: list[int] = []
         for role in (Role.SOURCE, Role.TARGET):
             item = row.get((role, Modality.TEXT))
@@ -88,38 +133,28 @@ class QwenSpeechPromptCost:
                 raise ValueError(
                     f"Qwen speech text for role {role.value!r} must be non-empty."
                 )
-            encoded = tokenizer(_assistant_prompt(text), add_special_tokens=True)
-            if not isinstance(encoded, Mapping):
-                raise TypeError("Qwen speech tokenizer output must be a mapping.")
-            input_ids = encoded.get("input_ids")
-            if isinstance(input_ids, (str, bytes)) or not isinstance(
-                input_ids,
-                Sequence,
-            ):
-                raise TypeError("Qwen speech tokenizer input_ids must be a sequence.")
-            costs.append(len(input_ids))
+            costs.append(estimator.estimate(text))
         return max(costs)
 
-    def _load_tokenizer(self) -> Any:
-        if self._tokenizer is None:
+    @property
+    def identity(self) -> str:
+        return self._load_estimator().identity
+
+    def _load_estimator(self) -> Any:
+        if self._estimator is None:
             try:
-                import transformers
+                from anytrain.tts.qwen import QwenCustomVoicePromptEstimator
             except ImportError as exc:
                 raise ImportError(
-                    "Qwen speech prompt costs require transformers."
+                    "Qwen speech prompt costs require anytrain[qwen-tts]."
                 ) from exc
-            source = _snapshot_source(
-                DEFAULT_MODEL,
-                DEFAULT_MODEL_REVISION,
-                cache_dir=self.cache_dir,
+            self._estimator = QwenCustomVoicePromptEstimator(
+                model=DEFAULT_MODEL,
+                revision=DEFAULT_MODEL_REVISION,
+                cache_dir=None if self.cache_dir is None else Path(self.cache_dir),
                 local_files_only=self.local_files_only,
             )
-            self._tokenizer = transformers.AutoTokenizer.from_pretrained(
-                source,
-                fix_mistral_regex=True,
-                local_files_only=True,
-            )
-        return self._tokenizer
+        return self._estimator
 
 
 @dataclass(frozen=True)
@@ -129,9 +164,9 @@ class QwenSpeechProviderFactory:
     speaker_ids: tuple[str, ...]
     cache_dir: str | PathLike[str] | None = None
     local_files_only: bool = True
+    provider_id: str = DEFAULT_PROVIDER_ID
 
     output: ClassVar[AudioView] = AudioView.FILE
-    provider_id: ClassVar[str] = DEFAULT_PROVIDER_ID
 
     def __post_init__(self) -> None:
         if not self.speaker_ids or any(
@@ -143,8 +178,10 @@ class QwenSpeechProviderFactory:
             raise ValueError("Qwen speech speaker_ids must be unique.")
         if not isinstance(self.local_files_only, bool):
             raise TypeError("local_files_only must be a boolean.")
+        if not isinstance(self.provider_id, str) or not self.provider_id:
+            raise ValueError("Qwen speech provider_id must be a non-empty string.")
 
-    def __call__(self, device: str) -> QwenOpusProvider:
+    def __call__(self, device: str) -> WaveformToFileProvider:
         if not isinstance(device, str) or not device:
             raise ValueError("Qwen speech device must be a non-empty string.")
         import torch
@@ -172,37 +209,7 @@ class QwenSpeechProviderFactory:
                     f"{', '.join(missing)}; available speakers: "
                     f"{', '.join(supported)}."
                 )
-        return QwenOpusProvider(provider)
-
-
-class QwenOpusProvider:
-    """Encode role-local Qwen waveform outputs as Ogg/Opus payloads."""
-
-    output = AudioView.FILE
-    batch_only = True
-
-    def __init__(self, provider: QwenTTSProvider) -> None:
-        self.provider = provider
-
-    def __call__(self, views: Mapping[Any, Any]) -> AudioItem:
-        return _encode_opus(self.provider(views))
-
-    def call_batch(
-        self,
-        batch: Any,
-    ) -> Sequence[AudioItem] | Mapping[Any, Sequence[AudioItem]]:
-        outputs = self.provider.call_batch(batch)
-        if isinstance(outputs, Mapping):
-            return {
-                ref: tuple(_encode_opus(item) for item in items)
-                for ref, items in outputs.items()
-            }
-        return tuple(_encode_opus(item) for item in outputs)
-
-    def close(self) -> None:
-        close = getattr(self.provider, "close", None)
-        if callable(close):
-            close()
+        return WaveformToFileProvider(provider, DEFAULT_OPUS_ENCODER)
 
 
 def _snapshot_source(
@@ -233,94 +240,16 @@ def _snapshot_source(
     )
 
 
-def _assistant_prompt(text: str) -> str:
-    return f"<|im_start|>assistant\n{text}<|im_end|>\n<|im_start|>assistant\n"
-
-
-def _encode_opus(item: AudioItem) -> AudioItem:
-    value = item.views.get(AudioView.WAVEFORM)
-    if not isinstance(value, tuple) or len(value) != 2:
-        raise TypeError("Qwen Opus encoding requires a waveform view.")
-    waveform, sample_rate = value
-    import torch
-
-    if not isinstance(waveform, torch.Tensor):
-        waveform = torch.as_tensor(waveform)
-    if waveform.ndim == 1:
-        waveform = waveform.unsqueeze(0)
-    if waveform.ndim != 2:
-        raise ValueError("Qwen waveform must have shape [channel, time].")
-    if (
-        isinstance(sample_rate, bool)
-        or not isinstance(sample_rate, int)
-        or sample_rate <= 0
-    ):
-        raise ValueError("Qwen waveform sample rate must be a positive integer.")
-
-    channels = int(waveform.shape[0])
-    if channels == 1:
-        layout = "mono"
-    elif channels == 2:
-        layout = "stereo"
-    else:
-        raise ValueError("Qwen Opus encoding supports one or two channels.")
-
-    audio = (
-        waveform.detach()
-        .to(device="cpu", dtype=torch.float32)
-        .clamp(-1.0, 1.0)
-        .contiguous()
-    )
-    av = _av()
-    frame = av.AudioFrame.from_ndarray(
-        audio.numpy(),
-        format="fltp",
-        layout=layout,
-    )
-    frame.sample_rate = sample_rate
-    resampler = av.AudioResampler(
-        format="fltp",
-        layout=layout,
-        rate=DEFAULT_OPUS_SAMPLE_RATE,
-    )
-    output = BytesIO()
-    with av.open(output, mode="w", format="ogg") as container:
-        stream = container.add_stream("libopus", rate=DEFAULT_OPUS_SAMPLE_RATE)
-        stream.layout = layout
-        stream.bit_rate = DEFAULT_OPUS_BIT_RATE
-        for resampled in resampler.resample(frame):
-            for packet in stream.encode(resampled):
-                container.mux(packet)
-        for resampled in resampler.resample(None):
-            for packet in stream.encode(resampled):
-                container.mux(packet)
-        for packet in stream.encode():
-            container.mux(packet)
-    payload = output.getvalue()
-    return AudioItem(
-        views={AudioView.FILE: FileBytes(payload, ".opus")},
-        meta=item.meta,
-    )
-
-
-def _av() -> Any:
-    try:
-        import av
-    except ImportError as exc:
-        raise ImportError(
-            "Qwen Opus encoding requires PyAV with the libopus encoder."
-        ) from exc
-    return av
-
-
 __all__ = [
     "DEFAULT_MODEL",
     "DEFAULT_MODEL_REVISION",
     "DEFAULT_OPUS_BIT_RATE",
+    "DEFAULT_OPUS_ENCODER",
     "DEFAULT_OPUS_SAMPLE_RATE",
+    "DEFAULT_OPUS_VBR",
     "DEFAULT_PROVIDER_ID",
     "DEFAULT_SAMPLE_RATE",
     "QwenSpeechPromptCost",
-    "QwenOpusProvider",
     "QwenSpeechProviderFactory",
+    "qwen_speech_provider_id",
 ]

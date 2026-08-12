@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from builtins import __import__ as builtins_import
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -7,6 +8,8 @@ from typing import Any
 import pytest
 from anydataset import FilterRule
 from anydataset.dataset import MapStyleABC
+from anydataset.filter import BoundFilterPipeline
+from anydataset.provider import PinnedAudioTokenizerFactory
 from anydataset.store import MaterializationStatus
 from anydataset.types import (
     AudioMeta,
@@ -21,8 +24,10 @@ from anydataset.types import (
 
 import zhuyin.datasets.common_voice as common_voice_module
 from scripts.common_voice import tokenizer_view as workflow
-from zhuyin.datasets._audio_tokenizers import LONGCAT
+from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
 from zhuyin.datasets.common_voice import CommonVoice
+
+LONGCAT = audio_tokenizer_binding("longcat")
 
 
 class _FakeMaterializer:
@@ -34,13 +39,14 @@ class _FakeMaterializer:
         self.open_kwargs: dict[str, Any] | None = None
         self.status_kwargs: dict[str, Any] | None = None
         self.produce_kwargs: dict[str, Any] | None = None
-        self.instances.append(self)
 
     def open(self, **kwargs: Any) -> object:
+        self.instances.append(self)
         self.open_kwargs = kwargs
         return _OPENED
 
     def status(self, **kwargs: Any) -> MaterializationStatus:
+        self.instances.append(self)
         self.status_kwargs = kwargs
         return MaterializationStatus(
             output_dir=self.output_dir,
@@ -50,6 +56,7 @@ class _FakeMaterializer:
         )
 
     def produce(self, **kwargs: Any) -> MaterializationStatus:
+        self.instances.append(self)
         self.produce_kwargs = kwargs
         return MaterializationStatus(self.output_dir, 11, 11, True)
 
@@ -81,8 +88,10 @@ class _WorkflowView:
     def __init__(self, materialization: MaterializationStatus) -> None:
         self.materialization = materialization
         self.produce_kwargs: dict[str, Any] | None = None
+        self.status_calls = 0
 
     def status(self) -> MaterializationStatus:
+        self.status_calls += 1
         return self.materialization
 
     def produce(self, **kwargs: Any) -> MaterializationStatus:
@@ -106,7 +115,7 @@ def test_tokenize_builds_native_materializer_contract_lazily(
     dynamic_home = tmp_path / "dynamic"
     monkeypatch.setenv("STATIC_HOME", str(static_home))
     monkeypatch.setenv("DYNAMIC_HOME", str(dynamic_home))
-    monkeypatch.setattr("anydataset.store.ViewMaterializer", _FakeMaterializer)
+    monkeypatch.setattr("anydataset.store.binding.ViewMaterializer", _FakeMaterializer)
     monkeypatch.setattr(
         common_voice_module._CommonVoiceFactory,
         "__call__",
@@ -138,7 +147,13 @@ def test_tokenize_builds_native_materializer_contract_lazily(
     assert materializer.kwargs["schema"] == {
         (Role.DEFAULT, Modality.AUDIO): AudioReq(
             views=frozenset({AudioView.LONGCAT}),
-            meta=frozenset({AudioMeta.SPEAKER_ID, AudioMeta.LABELS}),
+            meta=frozenset(
+                {
+                    AudioMeta.DURATION,
+                    AudioMeta.SPEAKER_ID,
+                    AudioMeta.LABELS,
+                }
+            ),
         ),
         (Role.DEFAULT, Modality.TEXT): TextReq(
             views=frozenset({TextView.TEXT}),
@@ -158,7 +173,7 @@ def test_custom_tokenizer_roots_use_isolated_staging_slots(
 ) -> None:
     dynamic_home = tmp_path / "dynamic"
     monkeypatch.setenv("DYNAMIC_HOME", str(dynamic_home))
-    monkeypatch.setattr("anydataset.store.ViewMaterializer", _FakeMaterializer)
+    monkeypatch.setattr("anydataset.store.binding.ViewMaterializer", _FakeMaterializer)
 
     CommonVoice().tokenize("longcat", root=tmp_path / "first").load()
     CommonVoice().tokenize("longcat", root=tmp_path / "second").load()
@@ -217,9 +232,32 @@ def test_filter_selection_does_not_change_tokenization_identity(
     assert filtered_binding.input_id_factory is common_voice_module._input_id
     assert filtered_binding.dataset_factory == raw_binding.dataset_factory
     assert raw_binding.selection_factory is None
-    assert isinstance(
-        filtered_binding.selection_factory,
-        common_voice_module._CommonVoiceResourceFactory,
+    assert isinstance(filtered_binding.selection_factory, BoundFilterPipeline)
+
+
+def test_filter_appends_committed_stages_in_declaration_order() -> None:
+    first = FilterRule(
+        "first",
+        lambda: lambda _sample: True,
+        version="v1",
+        content_id="first-v1",
+    )
+    second = FilterRule(
+        "second",
+        lambda: lambda _sample: True,
+        version="v2",
+        content_id="second-v2",
+    )
+
+    source = CommonVoice().filter(first, labels=True).filter(
+        second,
+        labels=("review", "accept"),
+    )
+
+    assert tuple(stage.rule for stage in source.filters.stages) == (first, second)
+    assert tuple(stage.labels for stage in source.filters.stages) == (
+        ("accept",),
+        ("review", "accept"),
     )
 
 
@@ -235,7 +273,7 @@ def test_status_and_produce_use_tokenized_view_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
-    monkeypatch.setattr("anydataset.store.ViewMaterializer", _FakeMaterializer)
+    monkeypatch.setattr("anydataset.store.binding.ViewMaterializer", _FakeMaterializer)
     view = CommonVoice(root=tmp_path / "source").tokenize(
         "longcat",
         root=tmp_path / "canonical",
@@ -262,6 +300,40 @@ def test_status_and_produce_use_tokenized_view_contract(
     assert produce_materializer.produce_kwargs is not None
     assert produce_materializer.produce_kwargs["device"] == ("cuda:0", "cuda:1")
     assert output.sealed
+
+
+def test_status_does_not_import_anytrain_or_construct_provider(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def guarded_import(
+        name: str,
+        globals: dict[str, object] | None = None,
+        locals: dict[str, object] | None = None,
+        fromlist: tuple[str, ...] = (),
+        level: int = 0,
+    ) -> Any:
+        if name == "anytrain" or name.startswith("anytrain."):
+            pytest.fail("Common Voice status must not import AnyTrain")
+        return builtins_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    monkeypatch.setattr("builtins.__import__", guarded_import)
+    monkeypatch.setattr("anydataset.store.binding.ViewMaterializer", _FakeMaterializer)
+    monkeypatch.setattr(
+        PinnedAudioTokenizerFactory,
+        "__call__",
+        lambda _self, _device: pytest.fail(
+            "Common Voice status must not construct the provider"
+        ),
+    )
+
+    status = CommonVoice(root=tmp_path / "source").tokenize(
+        "longcat",
+        root=tmp_path / "canonical",
+    ).status()
+
+    assert status.completed_samples == 3
 
 
 def test_tokenizer_view_cli_forwards_multiple_devices(
@@ -294,6 +366,15 @@ def test_tokenizer_view_cli_forwards_multiple_devices(
     assert view.produce_kwargs is not None
     assert view.produce_kwargs["device"] == ("cuda:0", "cuda:1")
     assert view.produce_kwargs["max_new_samples"] == 10
+    assert view.status_calls == 0
+
+
+def test_tokenizer_view_cli_defaults_to_auto_device() -> None:
+    config = workflow.config_from_args(
+        workflow.parse_args(["produce", "longcat"])
+    )
+
+    assert config.devices == "auto"
 
 
 def test_tokenizer_view_cli_status_is_model_lazy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -319,6 +400,7 @@ def test_tokenizer_view_cli_status_is_model_lazy(monkeypatch: pytest.MonkeyPatch
         "output_dir": "/tokenized/longcat/train",
         "expected_samples": 10,
         "completed_samples": 4,
+        "pending_samples": 6,
         "sealed": False,
     }
     assert view.produce_kwargs is None

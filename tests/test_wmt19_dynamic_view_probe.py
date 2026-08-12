@@ -5,11 +5,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import pytest
 import torch
 from anydataset.store import MaterializationStatus
 from anydataset.types import AudioItem, AudioMeta, AudioView, Modality, Role, Sample
 
-from scripts.wmt19_tts import dynamic_view as probe
+from scripts.wmt19_tts import moss_longcat_probe as probe
+
+
+def test_probe_defaults_to_auto_device() -> None:
+    config = probe.config_from_args(probe.parse_args([]))
+
+    assert config.devices == "auto"
 
 
 @dataclass
@@ -165,13 +172,14 @@ def test_run_probe_covers_producer_and_ready_paths(
         root=root,
         report=tmp_path / "reports/summary.json",
         split="train[:2]",
-        device="cpu",
+        devices="cpu",
         reference_seconds=None,
         moss_batch_size=1,
         token_batch_size=2,
         commit_samples=2,
         write_workers=1,
         write_prefetch=None,
+        access_samples=1,
         access_repeats=2,
         resume=False,
     )
@@ -207,6 +215,44 @@ def test_run_probe_covers_producer_and_ready_paths(
     assert events.count("token_produce") == 2
     assert events.count("speech_load:True") == 1
     assert events.count("token_load:True") == 1
+    ready_stages = [
+        stage
+        for stage in stages
+        if stage["name"] in {"waveform_ready_access", "longcat_ready_access"}
+    ]
+    assert all(stage["access_samples"] == 1 for stage in ready_stages)
+
+
+def test_ready_access_closes_dataset_when_sample_read_fails() -> None:
+    closed = False
+
+    class FailingDataset:
+        def __len__(self) -> int:
+            return 1
+
+        def __getitem__(self, _index: int) -> Sample:
+            raise RuntimeError("broken sample")
+
+        def close(self) -> None:
+            nonlocal closed
+            closed = True
+
+    with pytest.raises(RuntimeError, match="broken sample"):
+        probe._ready_access_stage(
+            "failing",
+            FailingDataset,
+            samples=1,
+            repeats=1,
+        )
+
+    assert closed
+
+
+def test_producer_must_increase_completed_coverage(tmp_path: Path) -> None:
+    initial = MaterializationStatus(tmp_path, 2, 1, False)
+
+    with pytest.raises(RuntimeError, match="made no progress"):
+        probe._produce_until_sealed("stalled", initial, lambda: initial)
 
 
 def _waveform_sample() -> Sample:

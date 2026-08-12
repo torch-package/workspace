@@ -11,6 +11,7 @@ import pytest
 import torch
 from anydataset import FilterRule
 from anydataset.dataset import MapStyleABC
+from anydataset.provider import PinnedAudioTokenizerFactory
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -24,7 +25,6 @@ from anydataset.types import (
     TextView,
 )
 
-from zhuyin.datasets import _tokenization as tokenization_module
 from zhuyin.datasets.wmt19 import synthesis as synthesis_module
 from zhuyin.datasets.wmt19 import wmt19 as wmt19_module
 from zhuyin.datasets.wmt19._moss import token_schema
@@ -35,15 +35,19 @@ def test_legacy_wmt19_speech_modules_are_removed() -> None:
 
     assert importlib.util.find_spec("zhuyin.datasets.wmt19.moss_tts") is None
     assert importlib.util.find_spec("zhuyin.datasets.wmt19._wmt19_tts_store") is None
+    assert importlib.util.find_spec("zhuyin.datasets.wmt19.qwen_tts") is None
     assert importlib.util.find_spec("zhuyin.datasets.wmt19.streaming_s2st") is None
     assert importlib.util.find_spec("scripts.streaming_s2st") is None
     assert set(wmt19_package.__all__) == {
         "WMT19",
+        "QwenSpeakerGrid",
+        "SpeakerGridTokenizer",
         "WMT19TranslationSpeech",
         "WMT19TranslationSpeechCollection",
         "WMT19Translations",
         "translation_speech_dataset",
         "translations",
+        "qwen_speaker_grid",
     }
     assert not hasattr(wmt19_package, "moss_tts")
 
@@ -172,16 +176,17 @@ def test_wmt19_filter_is_immutable_and_owned_by_the_resource() -> None:
     assert source.filters == ()
     assert len(filtered.filters) == 1
     assert filtered.filters[0].rule is source_rule
-    assert filtered.filters[0].labels == (True,)
+    assert filtered.filters[0].labels == ("accept",)
     assert synthesis.source is filtered
     assert synthesis.filters == ()
     assert speech_filtered.source is filtered
     assert len(speech_filtered.filters) == 1
     assert speech_filtered.filters[0].rule is speech_rule
+    assert speech_filtered.filters[0].labels == ("accept",)
     assert tokenized.source is speech_filtered
     assert tokenized.tokenizer == "longcat"
-    assert tokenized.filters == ()
-    assert len(token_filtered.filters) == 1
+    assert not tokenized.filters
+    assert len(token_filtered.filters.stages) == 1
     with pytest.raises(FrozenInstanceError):
         filtered.split = "validation"  # type: ignore[misc]
     with pytest.raises(FrozenInstanceError):
@@ -256,7 +261,7 @@ def test_filters_do_not_change_synthesis_or_tokenization_physical_identity(
     assert {Path(binding.output_dir) for binding in bindings} == {
         static_home / "datasets/wmt19/moss_tts/longcat/train"
     }
-    assert {Path(binding.staging_dir) for binding in bindings} == {
+    assert {Path(cast(str | Path, binding.staging_dir)) for binding in bindings} == {
         dynamic_home / "anydataset/materialize/wmt19/moss_tts/longcat/train"
     }
     assert len({binding.provider_id for binding in bindings}) == 1
@@ -342,11 +347,14 @@ def test_wmt19_decision_filter_scans_the_complete_native_universe(
     )
 
     source = wmt19_module.WMT19()
-    status = rule.bind(dataset_factory=source.load).produce(
+    status = rule.bind(
+        dataset_factory=source.load,
+        input_id=source.spec.id,
+    ).produce(
         device="cpu",
         write_workers=0,
     )
-    assert status.complete
+    assert status.completed_samples == status.total_samples
 
     dataset = cast(Any, source.filter(rule, labels=True).load())
     try:
@@ -395,15 +403,17 @@ def test_source_and_post_synthesis_filters_each_scan_the_complete_universe(
         .filter(speech_rule, labels=True)
     )
 
+    raw_source = wmt19_module.WMT19()
     source_status = source_rule.bind(
-        dataset_factory=wmt19_module.WMT19().load,
+        dataset_factory=raw_source.load,
+        input_id=raw_source.spec.id,
     ).produce(device="cpu", write_workers=0)
-    assert source_status.complete
+    assert source_status.completed_samples == source_status.total_samples
     resource.produce(write_workers=0)
     speech_status = speech_rule.bind(
         dataset_factory=resource._complete_factory(),
     ).produce(device="cpu", write_workers=0)
-    assert speech_status.complete
+    assert speech_status.completed_samples == speech_status.total_samples
     dataset = cast(Any, resource.load())
     try:
         assert [_sample_value(sample) for sample in dataset] == [2]
@@ -434,7 +444,7 @@ def test_tokenization_processes_both_waveforms_preserves_lineage_and_ready_is_la
         lambda _self, _device: _PairProvider(synthesis_calls),
     )
     monkeypatch.setattr(
-        tokenization_module.PinnedAudioTokenizerFactory,
+        PinnedAudioTokenizerFactory,
         "__call__",
         lambda _self, _device: _TokenizerProvider(token_calls),
     )
@@ -470,7 +480,7 @@ def test_tokenization_processes_both_waveforms_preserves_lineage_and_ready_is_la
         lambda _self, _device: pytest.fail("ready token store must not load MOSS"),
     )
     monkeypatch.setattr(
-        tokenization_module.PinnedAudioTokenizerFactory,
+        PinnedAudioTokenizerFactory,
         "__call__",
         lambda _self, _device: pytest.fail("ready token store must not load LongCat"),
     )
@@ -512,7 +522,7 @@ def test_complete_filtered_chain_materializes_every_stage_before_returning_inter
         lambda _self, _device: _PairProvider(synthesis_calls),
     )
     monkeypatch.setattr(
-        tokenization_module.PinnedAudioTokenizerFactory,
+        PinnedAudioTokenizerFactory,
         "__call__",
         lambda _self, _device: _TokenizerProvider(token_calls),
     )
@@ -538,15 +548,17 @@ def test_complete_filtered_chain_materializes_every_stage_before_returning_inter
         .tokenize("longcat")
     )
 
+    raw_source = wmt19_module.WMT19()
     source_status = source_rule.bind(
-        dataset_factory=wmt19_module.WMT19().load,
+        dataset_factory=raw_source.load,
+        input_id=raw_source.spec.id,
     ).produce(device="cpu", write_workers=0)
-    assert source_status.complete
+    assert source_status.completed_samples == source_status.total_samples
     view.source.produce(write_workers=0)
     speech_status = speech_rule.bind(
         dataset_factory=view.source._complete_factory(),
     ).produce(device="cpu", write_workers=0)
-    assert speech_status.complete
+    assert speech_status.completed_samples == speech_status.total_samples
     view.produce(write_workers=0)
     dataset = cast(Any, view.load())
     try:
@@ -585,7 +597,7 @@ def test_token_filter_scans_complete_token_universe_and_only_changes_returned_se
         lambda _self, _device: _PairProvider(synthesis_calls),
     )
     monkeypatch.setattr(
-        tokenization_module.PinnedAudioTokenizerFactory,
+        PinnedAudioTokenizerFactory,
         "__call__",
         lambda _self, _device: _TokenizerProvider(token_calls),
     )
@@ -616,16 +628,18 @@ def test_token_filter_scans_complete_token_universe_and_only_changes_returned_se
     filtered = unfiltered.filter(token_rule, labels=True)
 
     assert filtered._binding() == unfiltered._binding()
+    raw_source = wmt19_module.WMT19()
     source_status = source_rule.bind(
-        dataset_factory=wmt19_module.WMT19().load,
+        dataset_factory=raw_source.load,
+        input_id=raw_source.spec.id,
     ).produce(device="cpu", write_workers=0)
-    assert source_status.complete
+    assert source_status.completed_samples == source_status.total_samples
     unfiltered.source.produce(write_workers=0)
     unfiltered.produce(write_workers=0)
     token_status = token_rule.bind(
         dataset_factory=unfiltered.load,
     ).produce(device="cpu", write_workers=0)
-    assert token_status.complete
+    assert token_status.completed_samples == token_status.total_samples
     dataset = cast(Any, filtered.load())
     try:
         assert len(dataset) == 1

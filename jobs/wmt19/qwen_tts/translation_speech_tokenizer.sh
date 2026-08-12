@@ -2,35 +2,37 @@
 set -euo pipefail
 
 JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-source "${JOB_DIR%/jobs/*}/jobs/env.sh"
-
 if [[ $# -lt 2 ]]; then
-  echo "usage: jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh {zh-en|en-zh} {bicodec|glm4} [producer options...]" >&2
+  echo "usage: jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh {zh-en|en-zh} {bicodec|glm4|longcat} [producer options...]" >&2
   exit 2
 fi
 
 branch="$1"
 tokenizer="$2"
 shift 2
-if [[ "$branch" != "zh-en" && "$branch" != "en-zh" ]]; then
-  echo "unknown WMT19 translation speech branch: $branch" >&2
-  exit 2
-fi
-if [[ "$tokenizer" != "bicodec" && "$tokenizer" != "glm4" ]]; then
-  echo "unknown WMT19 translation speech tokenizer: $tokenizer" >&2
-  exit 2
-fi
 
-factory_python="${WMT19_QWEN_TTS_PYTHON:-${S2ST_TTS_PYTHON:-$WORKSPACE_PYTHON}}"
-if [[ ! -x "$factory_python" ]]; then
-  echo "WMT19 Qwen tokenizer Python is not executable: $factory_python" >&2
-  exit 2
-fi
+source "${JOB_DIR%/jobs/*}/jobs/_args.sh"
+jobs_reject_options \
+  "jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh" \
+  --provider \
+  -- \
+  "$@"
+source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 arguments=(
+  produce
   --branch "$branch"
+  --provider qwen
   --tokenizer "$tokenizer"
 )
+case "$tokenizer" in
+  bicodec)
+    arguments+=(--batch-size 24)
+    ;;
+  glm4)
+    arguments+=(--batch-size 16)
+    ;;
+esac
 if [[ -n "${WMT19_TRANSLATION_ROOT:-}" ]]; then
   arguments+=(--translation-root "$WMT19_TRANSLATION_ROOT")
 fi
@@ -48,6 +50,6 @@ if [[ -n "${WMT19_QWEN_SPEECH_LINEAGE:-}" ]]; then
 fi
 
 cd "$WORKSPACE_ROOT"
-exec "$factory_python" -m scripts.wmt19.qwen_tts.translation_speech_tokenizer \
+exec "$WORKSPACE_PYTHON" -m scripts.wmt19.translation_speech_tokenizer \
   "${arguments[@]}" \
   "$@"

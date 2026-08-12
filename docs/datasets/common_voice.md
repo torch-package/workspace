@@ -48,7 +48,8 @@ Common Voice 的 `client_id` 已由 anydataset preset 收进 default audio 的
 
 每一层 `filter()` 都只决定最终返回哪些样本；显式 decision producer 扫描该阶段的完整 universe，
 `tokenize()` 也始终覆盖完整的输入 universe。因此一对一转换前后的 `sample_id` 和 index
-对齐不会被过滤打断。
+对齐不会被过滤打断。连续调用 `filter()` 会按声明顺序追加 committed decision stage，不会覆盖
+之前的规则；各 stage 仍独立绑定完整 source universe，最终 reader 才做 ordered intersection。
 
 ```python
 from zhuyin.datasets.common_voice import CommonVoice
@@ -56,7 +57,7 @@ from zhuyin.datasets.common_voice import CommonVoice
 source = CommonVoice(root="/data/common_voice", split="train")
 audio_rule.bind(dataset_factory=source.load).produce(device="cpu")
 tokens = source.filter(audio_rule).tokenize("longcat")
-tokens.produce(device="cuda:0", max_new_samples=1024, commit_samples=256)
+tokens.produce(max_new_samples=1024, commit_samples=256)
 token_rule.bind(dataset_factory=source.tokenize("longcat").load).produce(device="cpu")
 with tokens.filter(token_rule).load() as dataset:
     sample = dataset[0]
@@ -66,6 +67,11 @@ with tokens.filter(token_rule).load() as dataset:
 `AudioView.LONGCAT` 的值是包含 `semantic` 和 `acoustic` 的 mapping。末端 token filter 扫描完整
 token universe，但不会改变 token store 的 identity、coverage、`status()` 或 producer identity；
 ordered selection intersection 只在返回样本时应用。
+
+workspace 只允许已经验收的 `bicodec`、`glm4` 和 `longcat` binding。静态 structured stream
+spec、provider adaptation 和 lazy model factory 来自 AnyDataset；workspace 只固定 artifact、revision、
+implementation identity 与发布 allowlist。filter pipeline 和 materialized-view lifecycle 同样由
+AnyDataset 提供，资源层只保留 Common Voice 的 path、schema 和 input identity。
 
 `load()` 对整个 tokenizer view 只做只读 committed-prefix open：
 
@@ -83,13 +89,18 @@ ordered selection intersection 只在返回样本时应用。
 后缀是 unresolved，不会隐式执行 predicate。默认选择 `accept`，其他标签由
 `DecisionView.select(...)` 在读取边界选择。
 
+CLI 的 JSON 状态固定包含 `output_dir`、`expected_samples`、`completed_samples`、
+`pending_samples` 和 `sealed`；`produce` 直接报告本次 shared materializer 返回的状态，不再额外
+重读一次 catalog。
+
 只有独立的 `produce()` 任务持有 producer lock、选择 device、加载 tokenizer 并写入 staging。
 consumer 和 producer 只通过相同物理 root 下的 committed state 通信；consumer
 可正常使用 DataLoader worker，不承担 writer 生命周期。
 
 增量物化和 sealed store 两条读取路径返回相同 schema：
 
-- default audio：`AudioView.LONGCAT`，以及 `AudioMeta.SPEAKER_ID` 和
+- default audio：所选 binding 对应的 `AudioView.BICODEC`、`AudioView.GLM4` 或
+  `AudioView.LONGCAT`，以及 `AudioMeta.DURATION`、`AudioMeta.SPEAKER_ID` 和
   `AudioMeta.LABELS`；
 - default text：`TextView.TEXT` 和 `TextMeta.LANG`；
 - source 的 `FILE` / `WAVEFORM` 不进入 tokenized view。
@@ -125,6 +136,20 @@ schema:   semantic_acoustic
 
 provider factory 只有在 `produce` 真正需要生成时才 lazy import AnyTrain、核验 registry
 identity 和静态 audio spec，再加载模型。ready store 和 `status` 路径都不加载 tokenizer。
+
+BiCodec/GLM4 的 length-aware batching cost 通过独立 sidecar 生成，再显式传给 producer：
+
+```bash
+python -m scripts.common_voice.bicodec_costs \
+  --root /data/common_voice --tokenizer bicodec --output /tmp/bicodec-costs.json
+python -m scripts.common_voice.tokenizer_view produce bicodec \
+  --source-root /data/common_voice --costs-file /tmp/bicodec-costs.json \
+  --max-batch-memory 55000
+```
+
+sidecar schema 绑定 tokenizer、logical source identity、有序 audio-file row digest、sample count
+和 AnyTrain estimator identity；producer 在加载模型前逐项验证。历史裸整数数组不会自动接受，
+只能通过 `bicodec_costs --legacy-costs ...` 显式绑定到当前 source 后迁移。
 
 ## Status and production
 

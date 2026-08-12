@@ -1,15 +1,26 @@
 from __future__ import annotations
 
+import pickle
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
+import pytest
 from anydataset import FilterRule, Lang
-from anydataset.dataset import MapStyleABC
+from anydataset.dataset import MapStyleABC, SampleIdentity
 from anydataset.provider import TranslationProviderFactory
+from anydataset.store import MaterializationStatus
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextView
+from anytrain.translation.qwen import (
+    QwenTranslationLoadOptions,
+    QwenTranslatorFactory,
+)
 
+from scripts.wmt19 import translation as translation_script
 from scripts.wmt19.translation import (
-    QwenOutputTokens,
+    QwenDecodedTargetTokens,
     QwenPromptCost,
     _new_sample_limit,
 )
@@ -19,6 +30,8 @@ from scripts.wmt19.translation import (
 from scripts.wmt19.translation_filter import parse_args as parse_filter_args
 from zhuyin.datasets.wmt19 import translation as resource_module
 from zhuyin.datasets.wmt19 import translations
+from zhuyin.datasets.wmt19._direction import branch as translation_direction
+from zhuyin.datasets.wmt19.translation import qwen_spec
 
 
 class _Pairs(MapStyleABC):
@@ -51,8 +64,7 @@ class _Backend:
     ) -> Sequence[str]:
         assert len(source_languages) == len(texts)
         return tuple(
-            f"{target.value}:{text}"
-            for text, target in zip(texts, target_languages, strict=True)
+            f"{target.value}:{text}" for text, target in zip(texts, target_languages, strict=True)
         )
 
 
@@ -83,14 +95,16 @@ def test_resource_reads_fixed_flat_and_language_views(tmp_path, monkeypatch) -> 
         batch_size=2,
         fragment_samples=1,
     )
-    assert (
-        source.branch("zh-en").materializer().cost_batching.oldest_pending_policy
-        == "include"
-    )
+    assert source.branch("zh-en").materializer().cost_batching.oldest_pending_policy == "include"
     source.branch("zh-en").produce(device="cpu", max_new_samples=2)
     source.branch("en-zh").produce(device="cpu", max_new_samples=2)
     source.seal()
 
+    monkeypatch.setattr(
+        translation_script._runtime,
+        "resolve",
+        lambda *_args, **_kwargs: pytest.fail("loading published translations resolved a runtime"),
+    )
     english = resource.language(Lang.EN).load()
     try:
         assert len(english) == 2
@@ -142,8 +156,7 @@ def test_direction_decisions_follow_committed_translation_fragments(
         for branch, language in directions.items()
     }
     readers = {
-        branch: decision.open_live(poll_interval=0.01)
-        for branch, decision in decisions.items()
+        branch: decision.open_live(poll_interval=0.01) for branch, decision in decisions.items()
     }
     try:
         assert {branch: len(reader) for branch, reader in readers.items()} == {
@@ -160,8 +173,11 @@ def test_direction_decisions_follow_committed_translation_fragments(
                 write_workers=0,
             )
             assert status.completed_samples == 1
+        assert all(isinstance(reader, SampleIdentity) for reader in readers.values())
         assert {
-            branch: reader.sample_id(0) for branch, reader in readers.items()
+            branch: reader.sample_id(0)
+            for branch, reader in readers.items()
+            if isinstance(reader, SampleIdentity)
         } == {
             "zh-en": "pair-0",
             "en-zh": "pair-0",
@@ -177,7 +193,7 @@ def test_direction_decisions_follow_committed_translation_fragments(
                 max_shard_samples=1,
                 write_workers=0,
             )
-            assert status.complete
+            assert status.completed_samples == status.total_samples
 
         assert {branch: len(reader) for branch, reader in readers.items()} == {
             "zh-en": 2,
@@ -190,21 +206,21 @@ def test_direction_decisions_follow_committed_translation_fragments(
 
 
 def test_prompt_cost_reads_lightweight_wmt19_row() -> None:
-    cost = QwenPromptCost(Role.TARGET, Lang.EN, Lang.ZH, None, True)
-    cost._tokenizer = _Tokenizer()
+    estimator = qwen_spec().token_estimator()
+    estimator._tokenizer = _Tokenizer()
+    cost = QwenPromptCost(translation_direction("en-zh"), estimator)
 
     value = cost({"translation": {"zh": "unused", "en": "source sentence"}})
 
     assert value > 256
 
 
-def test_output_metric_counts_actual_target_tokens() -> None:
-    metric = QwenOutputTokens(Role.TARGET, Lang.EN, None, True)
-    metric._tokenizer = _Tokenizer()
+def test_output_metric_counts_decoded_target_token_proxy() -> None:
+    estimator = qwen_spec().token_estimator()
+    estimator._tokenizer = _Tokenizer()
+    metric = QwenDecodedTargetTokens(translation_direction("zh-en"), estimator)
 
-    value = metric(
-        {(Role.TARGET, Modality.TEXT): _item("translated text", Lang.EN)}
-    )
+    value = metric({(Role.TARGET, Modality.TEXT): _item("translated text", Lang.EN)})
 
     assert value == 2
 
@@ -214,17 +230,163 @@ def test_default_production_limit_covers_all_remaining_samples() -> None:
     assert _new_sample_limit(expected=100, completed=12, requested=10) == 10
 
 
+def test_translation_runtime_keeps_published_identity() -> None:
+    spec = qwen_spec()
+    entry = translation_script.qwen_translation_entry()
+    factory = entry.base(QwenTranslationLoadOptions())
+
+    assert entry.key == "wmt19.translation.qwen"
+    assert pickle.loads(pickle.dumps(entry.base)) is entry.base
+    assert isinstance(factory, QwenTranslatorFactory)
+    assert factory.spec == spec
+    assert resource_module.DEFAULT_DATASET_ID == "wmt19-qwen-machine-translation-v1"
+    assert resource_module.DEFAULT_PROVIDER_ID == (
+        "qwen-translation-v1:Qwen/Qwen3-0.6B:"
+        "c1899de289a04d12100db370d81485cdf75e47ca:max-new-tokens=256"
+    )
+    assert resource_module.RESOURCE_DIR.as_posix() == "wmt19/machine_translation/qwen3-0.6b"
+    assert resource_module._source_id("train") == "wmt19-zh-en-train-c8a87a86736e"
+    assert spec.model == "Qwen/Qwen3-0.6B"
+    assert spec.revision == "c1899de289a04d12100db370d81485cdf75e47ca"
+    assert spec.dtype == "bfloat16"
+    assert spec.max_new_tokens == 256
+
+
 def test_translation_cli_leaves_physical_paths_to_resource_defaults() -> None:
-    args = parse_translation_args(["--branch", "zh-en"])
+    args = parse_translation_args(["produce", "--branch", "zh-en"])
 
     assert args.root is None
     assert args.staging_dir is None
+    assert args.device == "auto"
 
 
-def test_translation_filter_window_matches_materialization_fragments() -> None:
+def test_translation_status_has_no_production_arguments() -> None:
+    args = parse_translation_args(["status"])
+
+    assert args.command == "status"
+    assert not hasattr(args, "branch")
+    assert not hasattr(args, "device")
+    assert not hasattr(args, "cache_dir")
+
+
+def test_translation_status_does_not_resolve_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    status = MaterializationStatus(tmp_path, None, 0, False)
+    resource = _ScriptResource(_ScriptSource(_ScriptBranch(status, status)))
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("translation status resolved a runtime")
+
+    monkeypatch.setattr(translation_script, "translations", lambda **_options: resource)
+    monkeypatch.setattr(translation_script._runtime, "resolve", fail)
+
+    translation_script.main(["status", "--root", str(tmp_path)])
+
+    assert resource.bind_calls == []
+    assert '"completed_samples": 0' in capsys.readouterr().out
+
+
+def test_translation_produce_resolves_once_and_passes_frozen_devices(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    before = MaterializationStatus(tmp_path, 2, 0, False)
+    after = MaterializationStatus(tmp_path, 2, 1, False)
+    branch = _ScriptBranch(before, after)
+    source = _ScriptSource(branch)
+    resource = _ScriptResource(source)
+    selected = _BackendFactory()
+    builder_calls: list[QwenTranslationLoadOptions] = []
+    resolve_calls: list[tuple[str, object, object]] = []
+
+    def builder(load_options: QwenTranslationLoadOptions) -> _BackendFactory:
+        builder_calls.append(load_options)
+        return selected
+
+    def resolve(entry: Any, devices: object, **kwargs: object) -> SimpleNamespace:
+        resolve_calls.append((entry.key, devices, kwargs.get("overrides")))
+        return SimpleNamespace(
+            devices=("cuda:4", "cuda:5"),
+            implementations=(builder, builder),
+        )
+
+    monkeypatch.setattr(translation_script, "translations", lambda **_options: resource)
+    monkeypatch.setattr(translation_script._runtime, "resolve", resolve)
+
+    translation_script.main(
+        [
+            "produce",
+            "--branch",
+            "zh-en",
+            "--device",
+            "cuda:7",
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--max-new-samples",
+            "1",
+        ]
+    )
+
+    assert resolve_calls == [
+        (
+            "wmt19.translation.qwen",
+            "cuda:7",
+            translation_script.QWEN_TRANSLATION_OVERRIDES,
+        )
+    ]
+    assert len(builder_calls) == 1
+    load_options = builder_calls[0]
+    assert load_options.cache_dir == tmp_path / "cache"
+    assert load_options.local_files_only is True
+    assert len(resource.bind_calls) == 1
+    provider, _options = resource.bind_calls[0]
+    assert provider.backend_factory is selected
+    assert branch.produce_calls == [{"device": ("cuda:4", "cuda:5"), "max_new_samples": 1}]
+    assert isinstance(branch.produce_calls[0]["device"], tuple)
+    assert '"branch": "zh-en"' in capsys.readouterr().out
+
+
+def test_translation_language_exposes_stable_branch_input_identity(tmp_path) -> None:
+    language = translations(
+        root=tmp_path / "output",
+        staging_dir=tmp_path / "staging",
+        split="train[:2]",
+        filter=None,
+    ).language(Lang.EN)
+
+    assert language.input_id == language._branch().request_factory.input_id
+
+
+def test_translation_language_status_does_not_open_source(tmp_path, monkeypatch) -> None:
+    def load_source(**_options: object) -> MapStyleABC:
+        raise AssertionError("status must not open the WMT19 source")
+
+    monkeypatch.setattr(resource_module.wmt19, "raw", load_source)
+    status = (
+        translations(
+            root=tmp_path / "output",
+            staging_dir=tmp_path / "staging",
+            split="train[:2]",
+            filter=None,
+        )
+        .language(Lang.EN)
+        .status()
+    )
+
+    assert status.expected_samples is None
+    assert status.completed_samples == 0
+    assert not status.sealed
+
+
+def test_translation_filter_window_is_fixed_to_materialization_fragments() -> None:
     args = parse_filter_args(["produce", "--branch", "zh-en"])
 
-    assert args.decision_window == resource_module.DEFAULT_FRAGMENT_SAMPLES
+    assert not hasattr(args, "decision_window")
+    assert args.device == "auto"
 
 
 def _item(text: str, language: Lang) -> TextItem:
@@ -246,3 +408,54 @@ def _close(value: object) -> None:
     close = getattr(value, "close", None)
     if callable(close):
         close()
+
+
+class _ScriptBranch:
+    def __init__(
+        self,
+        before: MaterializationStatus,
+        after: MaterializationStatus,
+    ) -> None:
+        self.before = before
+        self.after = after
+        self.produce_calls: list[dict[str, object]] = []
+
+    def status(self) -> MaterializationStatus:
+        return self.before
+
+    def produce(self, **kwargs: object) -> MaterializationStatus:
+        self.produce_calls.append(dict(kwargs))
+        return self.after
+
+
+class _ScriptSource:
+    def __init__(self, branch: _ScriptBranch) -> None:
+        self._branch = branch
+        self.sealed = False
+
+    def branch(self, name: str) -> _ScriptBranch:
+        assert name == "zh-en"
+        return self._branch
+
+    def status(self) -> dict[str, MaterializationStatus]:
+        return {"zh-en": self._branch.after}
+
+    def seal(self) -> None:
+        self.sealed = True
+
+
+class _ScriptResource:
+    def __init__(self, source: _ScriptSource) -> None:
+        self.source = source
+        self.bind_calls: list[tuple[TranslationProviderFactory, dict[str, object]]] = []
+
+    def status(self) -> dict[str, MaterializationStatus]:
+        return self.source.status()
+
+    def bind(
+        self,
+        provider: TranslationProviderFactory,
+        **kwargs: object,
+    ) -> _ScriptSource:
+        self.bind_calls.append((provider, dict(kwargs)))
+        return self.source

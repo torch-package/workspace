@@ -1,37 +1,64 @@
-"""Materialize an audio-tokenizer view over a complete Qwen TTS speaker grid."""
+"""Inspect or produce an audio-tokenizer view over a Qwen speaker grid."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from typing import Any
+from tempfile import TemporaryDirectory
+from typing import Any, Literal
 
-from anydataset.store import ViewMaterializer
-from anydataset.types import AudioView, Modality, Role, TextMeta, TextReq, TextView
+from anydataset.store import (
+    MaterializationStatus,
+    MaterializedViewBinding,
+    ViewMaterializationOptions,
+)
+from anydataset.store.reader import read_store_manifest
+from anydataset.types import (
+    AudioItem,
+    AudioMeta,
+    AudioReq,
+    AudioView,
+    Modality,
+    Role,
+    TextMeta,
+    TextReq,
+    TextView,
+)
 
-from zhuyin.datasets._audio_tokenizers import audio_tokenizer
-from zhuyin.datasets.wmt19 import qwen_tts
-from zhuyin.datasets.wmt19.qwen_tts import (
+from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
+from zhuyin._runtime import resolve
+from zhuyin._runtime_bindings import (
+    AUDIO_TOKENIZER_OVERRIDES,
+    audio_tokenizer_entry,
+)
+from zhuyin.datasets.wmt19 import SpeakerGridTokenizer, qwen_speaker_grid
+from zhuyin.datasets.wmt19._qwen_tts_resource import (
     SPEAKER_GRID_DEFAULT_VARIANT,
-    copy_speaker_grid_manifest,
     load_speaker_grid_manifest,
+    speaker_grid_manifest_path,
     speaker_grid_root,
 )
 from zhuyin.env import context
 
+Command = Literal["status", "produce"]
+RECOVERY_SCHEMA_VERSION = 1
+
 
 @dataclass(frozen=True)
 class TokenizerConfig:
-    """Typed configuration for one Qwen TTS speaker-grid tokenizer view."""
+    """Typed configuration for one Qwen speaker-grid tokenizer operation."""
 
+    command: Command
     input_root: Path
     output_root: Path
-    tokenizer: qwen_tts.Tokenizer
+    tokenizer: SpeakerGridTokenizer
     split: str
     devices: str
     max_shard_samples: int
@@ -42,84 +69,145 @@ class TokenizerConfig:
     write_prefetch: int | None
 
 
+@dataclass(frozen=True)
+class StoreDatasetFactory:
+    """Open flat cells only while the pinned source manifest still matches."""
+
+    root: Path
+    split: str
+    manifest_digest: str
+
+    def __call__(self) -> Any:
+        observed = _manifest_contract(self.root, split=self.split)
+        if observed["manifest_digest"] != self.manifest_digest:
+            raise ValueError("Qwen tokenizer source manifest changed before materialization.")
+        grid = qwen_speaker_grid(root=self.root, split=self.split).load()
+        try:
+            return grid.cells
+        except BaseException:
+            grid.close()
+            raise
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
     with context():
         config = config_from_args(args)
         started_at = time.perf_counter()
-        output = prepare_tokenizer(config)
-        summary = {
-            "config": run_config(config),
-            "output_root": str(output),
-            "seconds": time.perf_counter() - started_at,
-        }
+        summary = run(config)
+        summary["seconds"] = time.perf_counter() - started_at
         print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
 
-def prepare_tokenizer(config: TokenizerConfig) -> Path:
-    """Materialize the tokenizer view described by a stable typed config."""
+def run(config: TokenizerConfig) -> dict[str, object]:
+    if config.command == "status":
+        return status(config)
+    if config.command == "produce":
+        return produce(config)
+    raise ValueError(f"unsupported Qwen tokenizer command: {config.command!r}.")
 
-    _materialize_tokenizer(config)
-    return config.output_root
+
+def status(config: TokenizerConfig) -> dict[str, object]:
+    """Inspect provenance and coverage without loading a tokenizer model."""
+
+    _validate_roots(config.input_root, config.output_root)
+    source = _manifest_contract(config.input_root, split=config.split)
+    binding = _binding(config, source=source)
+    materialization = binding.status()
+    if materialization.sealed:
+        _validate_published_manifest(config, source=source, recover=False)
+        _validate_tokenizer_grid(
+            config.tokenizer,
+            root=config.output_root,
+            split=config.split,
+        )
+    return _summary(config, materialization, source=source)
 
 
-def config_from_args(args: argparse.Namespace) -> TokenizerConfig:
-    """Build the stable runtime configuration from parsed CLI options."""
+def produce(config: TokenizerConfig) -> dict[str, object]:
+    """Produce the complete grid through a manifest-bound resumable run."""
 
-    return tokenizer_config(
-        input_root=speaker_grid_root(args.input_root, variant=args.variant),
-        output_root=speaker_grid_root(
-            args.output_root,
-            tokenizer=args.tokenizer.value,
-            variant=args.variant,
-        ),
-        tokenizer=args.tokenizer,
-        split=args.split,
-        devices=args.devices,
-        max_shard_samples=args.max_shard_samples,
-        batch_size=args.batch_size,
-        num_workers=args.num_workers,
-        read_prefetch=args.read_prefetch,
-        write_workers=args.write_workers,
-        write_prefetch=args.write_prefetch,
+    _validate_roots(config.input_root, config.output_root)
+    source = _manifest_contract(config.input_root, split=config.split)
+    binding = _binding(config, source=source)
+    marker = _recovery_marker(config.output_root)
+    recovery = _recovery_contract(config, source=source, binding=binding)
+    initial = binding.status()
+    if initial.sealed:
+        _validate_published_manifest(
+            config,
+            source=source,
+            recover=marker.is_file(),
+        )
+        _validate_tokenizer_grid(
+            config.tokenizer,
+            root=config.output_root,
+            split=config.split,
+        )
+        marker.unlink(missing_ok=True)
+        return _summary(config, initial, source=source)
+    if initial.completed_samples and not marker.is_file():
+        raise ValueError(
+            "incomplete Qwen tokenizer materialization has no source recovery contract."
+        )
+    runtime = resolve(
+        audio_tokenizer_entry(config.tokenizer.value),
+        config.devices,
+        overrides=AUDIO_TOKENIZER_OVERRIDES,
     )
+    _write_or_validate_recovery(marker, recovery)
+
+    options = ViewMaterializationOptions(
+        max_shard_samples=config.max_shard_samples,
+        batch_size=config.batch_size,
+        num_workers=config.num_workers,
+        prefetch_factor=config.read_prefetch,
+        write_workers=config.write_workers,
+        write_prefetch=config.write_prefetch,
+    )
+    binding.materializer(options).write(
+        dataset_factory=binding.dataset_factory,
+        provider_factory=runtime.implementations[0],
+        devices=runtime.devices,
+    )
+    materialization = binding.status(options)
+    if not materialization.sealed:
+        raise RuntimeError("Qwen tokenizer materialization did not seal the complete grid.")
+    _validate_published_manifest(config, source=source, recover=True)
+    _validate_tokenizer_grid(
+        config.tokenizer,
+        root=config.output_root,
+        split=config.split,
+    )
+    marker.unlink(missing_ok=True)
+    return _summary(config, materialization, source=source)
 
 
-def run_config(config: TokenizerConfig) -> dict[str, object]:
-    """Return the JSON-serializable runtime config for reporting."""
+def prepare_tokenizer(config: TokenizerConfig) -> Path:
+    """Compatibility-free typed producer helper used by Python callers."""
 
-    return {
-        "input_root": str(config.input_root),
-        "output_root": str(config.output_root),
-        "tokenizer": config.tokenizer.value,
-        "split": config.split,
-        "devices": config.devices,
-        "max_shard_samples": config.max_shard_samples,
-        "batch_size": config.batch_size,
-        "num_workers": config.num_workers,
-        "read_prefetch": config.read_prefetch,
-        "write_workers": config.write_workers,
-        "write_prefetch": config.write_prefetch,
-    }
+    if config.command != "produce":
+        raise ValueError("prepare_tokenizer requires a produce config.")
+    produce(config)
+    return config.output_root
 
 
 def materialize_qwen_tts_tokenizer_grid(
     *,
     input_root: str | PathLike[str],
     output_root: str | PathLike[str],
-    tokenizer: qwen_tts.Tokenizer | str,
+    tokenizer: SpeakerGridTokenizer | str,
     split: str = "train",
     devices: str = "auto",
     max_shard_samples: int = 100_000,
-    batch_size: int = 8,
+    batch_size: int | None = None,
     num_workers: int = 4,
     read_prefetch: int | None = 2,
     write_workers: int = 4,
     write_prefetch: int | None = 8,
 ) -> Path:
-    """Materialize and validate one tokenizer view over a Qwen TTS speaker grid."""
-
     config = tokenizer_config(
+        command="produce",
         input_root=input_root,
         output_root=output_root,
         tokenizer=tokenizer,
@@ -132,39 +220,43 @@ def materialize_qwen_tts_tokenizer_grid(
         write_workers=write_workers,
         write_prefetch=write_prefetch,
     )
-    _materialize_tokenizer(config)
-    return config.output_root
+    return prepare_tokenizer(config)
 
 
 def tokenizer_config(
     *,
+    command: Command = "produce",
     input_root: str | PathLike[str],
     output_root: str | PathLike[str],
-    tokenizer: qwen_tts.Tokenizer | str,
+    tokenizer: SpeakerGridTokenizer | str,
     split: str = "train",
     devices: str = "auto",
     max_shard_samples: int = 100_000,
-    batch_size: int = 8,
+    batch_size: int | None = None,
     num_workers: int = 4,
     read_prefetch: int | None = 2,
     write_workers: int = 4,
     write_prefetch: int | None = 8,
 ) -> TokenizerConfig:
-    """Return the validated config used by the tokenizer-grid workflow."""
-
+    resolved_tokenizer = SpeakerGridTokenizer(tokenizer)
     resolved_num_workers = _non_negative_int(num_workers, name="num_workers")
     resolved_write_workers = _non_negative_int(write_workers, name="write_workers")
+    resolved_batch_size = (
+        1
+        if batch_size is None and resolved_tokenizer is SpeakerGridTokenizer.LONGCAT
+        else 8
+        if batch_size is None
+        else _positive_int(batch_size, name="batch_size")
+    )
     return TokenizerConfig(
+        command=command,
         input_root=Path(input_root).expanduser(),
         output_root=Path(output_root).expanduser(),
-        tokenizer=qwen_tts.Tokenizer(tokenizer),
+        tokenizer=resolved_tokenizer,
         split=_non_empty_string(split, name="split"),
         devices=_non_empty_string(devices, name="devices"),
-        max_shard_samples=_positive_int(
-            max_shard_samples,
-            name="max_shard_samples",
-        ),
-        batch_size=_positive_int(batch_size, name="batch_size"),
+        max_shard_samples=_positive_int(max_shard_samples, name="max_shard_samples"),
+        batch_size=resolved_batch_size,
         num_workers=resolved_num_workers,
         read_prefetch=(
             None
@@ -180,48 +272,66 @@ def tokenizer_config(
     )
 
 
-def _materialize_tokenizer(config: TokenizerConfig) -> None:
-    load_speaker_grid_manifest(config.input_root)
-    descriptor = audio_tokenizer(config.tokenizer.value)
-
-    if not _ready(config.output_root):
-        ViewMaterializer(
-            config.output_root,
-            split=config.split,
-            max_shard_samples=config.max_shard_samples,
-            batch_size=config.batch_size,
-            num_workers=config.num_workers,
-            prefetch_factor=config.read_prefetch,
-            write_workers=config.write_workers,
-            write_prefetch=config.write_prefetch,
-            keep_schema=flat_text_schema(),
-            input_id=f"qwen-tts-grid-{config.input_root.name}-{config.split}",
-            provider_id=descriptor.provider_id,
-            output=descriptor.output,
-        ).write(
-            dataset_factory=StoreDatasetFactory(config.input_root, config.split),
-            provider_factory=descriptor,
-            devices=config.devices,
-        )
-
-    copy_speaker_grid_manifest(config.input_root, config.output_root)
-    _validate_tokenizer_grid(
-        config.tokenizer,
-        root=config.output_root,
-        split=config.split,
+def config_from_args(args: argparse.Namespace) -> TokenizerConfig:
+    return tokenizer_config(
+        command=args.command,
+        input_root=speaker_grid_root(args.input_root, variant=args.variant),
+        output_root=speaker_grid_root(
+            args.output_root,
+            tokenizer=args.tokenizer.value,
+            variant=args.variant,
+        ),
+        tokenizer=args.tokenizer,
+        split=args.split,
+        devices=getattr(args, "devices", "auto"),
+        max_shard_samples=getattr(args, "max_shard_samples", 100_000),
+        batch_size=getattr(args, "batch_size", None),
+        num_workers=getattr(args, "num_workers", 4),
+        read_prefetch=getattr(args, "read_prefetch", 2),
+        write_workers=getattr(args, "write_workers", 4),
+        write_prefetch=getattr(args, "write_prefetch", 8),
     )
 
 
-@dataclass(frozen=True)
-class StoreDatasetFactory:
-    root: Path
-    split: str
+def run_config(config: TokenizerConfig) -> dict[str, object]:
+    return {
+        "command": config.command,
+        "input_root": str(config.input_root),
+        "output_root": str(config.output_root),
+        "tokenizer": config.tokenizer.value,
+        "split": config.split,
+        "devices": config.devices,
+        "max_shard_samples": config.max_shard_samples,
+        "batch_size": config.batch_size,
+        "num_workers": config.num_workers,
+        "read_prefetch": config.read_prefetch,
+        "write_workers": config.write_workers,
+        "write_prefetch": config.write_prefetch,
+    }
 
-    def __call__(self) -> Any:
-        return qwen_tts.speaker_grid(
-            root=self.root,
-            split=self.split,
-        ).load().cells
+
+def _binding(
+    config: TokenizerConfig,
+    *,
+    source: Mapping[str, object],
+) -> MaterializedViewBinding:
+    descriptor = audio_tokenizer_binding(config.tokenizer.value)
+    return MaterializedViewBinding(
+        output_dir=config.output_root,
+        split=config.split,
+        dataset_id=config.output_root.name,
+        dataset_factory=StoreDatasetFactory(
+            config.input_root,
+            config.split,
+            str(source["manifest_digest"]),
+        ),
+        provider_factory=descriptor,
+        input_id=_input_id(config),
+        provider_id=descriptor.provider_id,
+        output=descriptor.output,
+        keep_schema=flat_text_schema(),
+        schema=_schema(descriptor.output),
+    )
 
 
 def flat_text_schema() -> dict[tuple[Role, Modality], TextReq]:
@@ -233,60 +343,201 @@ def flat_text_schema() -> dict[tuple[Role, Modality], TextReq]:
     }
 
 
+def _schema(output: AudioView) -> dict[tuple[Role, Modality], AudioReq | TextReq]:
+    return {
+        (Role.DEFAULT, Modality.AUDIO): AudioReq(
+            views=frozenset({output}),
+            meta=frozenset({AudioMeta.DURATION, AudioMeta.SPEAKER_ID}),
+        ),
+        **flat_text_schema(),
+    }
+
+
+def _input_id(config: TokenizerConfig) -> str:
+    return f"qwen-tts-grid-{config.input_root.name}-{config.split}"
+
+
+def _manifest_contract(root: Path, *, split: str) -> dict[str, object]:
+    if not (root / ".ready").is_file():
+        raise ValueError(f"Qwen tokenizer source store is not sealed: {root}.")
+    speaker_ids, rows = load_speaker_grid_manifest(root)
+    if any(row.sample_id is None for row in rows):
+        raise ValueError(
+            "Qwen tokenizer source manifest requires explicit sample_id values."
+        )
+    manifest = read_store_manifest(root)
+    if manifest.split != split:
+        raise ValueError("Qwen tokenizer source store split does not match.")
+    path = speaker_grid_manifest_path(root)
+    payload = path.read_bytes()
+    sample_count = len(speaker_ids) * len(rows)
+    if manifest.sample_count != sample_count:
+        raise ValueError("Qwen tokenizer source manifest cell count does not match store.")
+    return {
+        "schema_version": RECOVERY_SCHEMA_VERSION,
+        "split": split,
+        "manifest_digest": f"sha256:{hashlib.sha256(payload).hexdigest()}",
+        "sample_count": sample_count,
+        "speaker_count": len(speaker_ids),
+        "row_count": len(rows),
+    }
+
+
+def _recovery_contract(
+    config: TokenizerConfig,
+    *,
+    source: Mapping[str, object],
+    binding: MaterializedViewBinding,
+) -> dict[str, object]:
+    return {
+        **source,
+        "input_id": binding.input_id,
+        "provider_id": binding.provider_id,
+        "output": binding.output.value,
+        "dataset_id": binding.dataset_id,
+    }
+
+
+def _recovery_marker(output_root: Path) -> Path:
+    return output_root.parent / f".{output_root.name}.tokenizer-source.json"
+
+
+def _write_or_validate_recovery(path: Path, expected: Mapping[str, object]) -> None:
+    if path.exists():
+        with path.open(encoding="utf-8") as handle:
+            observed = json.load(handle)
+        if observed != expected:
+            raise ValueError("Qwen tokenizer recovery source contract does not match.")
+        return
+    _write_json(path, expected)
+
+
+def _validate_published_manifest(
+    config: TokenizerConfig,
+    *,
+    source: Mapping[str, object],
+    recover: bool,
+) -> None:
+    source_path = speaker_grid_manifest_path(config.input_root)
+    target_path = speaker_grid_manifest_path(config.output_root)
+    if target_path.exists():
+        if target_path.read_bytes() != source_path.read_bytes():
+            raise ValueError("Qwen tokenizer grid manifest differs from its source.")
+    else:
+        marker = _recovery_marker(config.output_root)
+        if not recover or not marker.is_file():
+            raise ValueError(
+                "ready Qwen tokenizer store is missing its source manifest and "
+                "has no valid recovery contract."
+            )
+        binding = _binding(config, source=source)
+        expected = _recovery_contract(config, source=source, binding=binding)
+        with marker.open(encoding="utf-8") as handle:
+            observed = json.load(handle)
+        if observed != expected:
+            raise ValueError("Qwen tokenizer recovery contract does not match the source.")
+        _write_bytes(target_path, source_path.read_bytes())
+    observed = _manifest_contract(config.output_root, split=config.split)
+    if observed != source:
+        raise ValueError("published Qwen tokenizer manifest contract does not match source.")
+
+
 def _validate_tokenizer_grid(
-    tokenizer: qwen_tts.Tokenizer,
+    tokenizer: SpeakerGridTokenizer,
     *,
     root: Path,
     split: str,
 ) -> None:
-    grid = qwen_tts.speaker_grid(
-        tokenizer=tokenizer,
-        root=root,
-        split=split,
-    ).load()
-    if len(grid.cells) < 1 or len(grid) < 1 or not grid.text_roles or not grid.speaker_ids:
-        raise ValueError(f"Qwen TTS {tokenizer.value} grid is empty: {root}.")
-    grid.select(
-        source=grid.source_indices[0],
-        text=grid.text_roles[0],
-        speaker=grid.speaker_ids[0],
-    ).load(view=_tokenizer_audio_view(tokenizer))
+    with qwen_speaker_grid(tokenizer=tokenizer, root=root, split=split).load() as grid:
+        if not grid.sealed or len(grid.cells) < 1 or len(grid) < 1:
+            raise ValueError(f"Qwen TTS {tokenizer.value} grid is empty or unsealed: {root}.")
+        sample = grid.cells[0]
+        audio = sample.get((Role.DEFAULT, Modality.AUDIO))
+        output = audio_tokenizer_binding(tokenizer.value).output
+        if not isinstance(audio, AudioItem) or output not in audio.views:
+            raise ValueError(
+                f"Qwen TTS {tokenizer.value} grid does not expose {output.value!r}."
+            )
 
 
-def _tokenizer_audio_view(tokenizer: qwen_tts.Tokenizer) -> AudioView:
-    return audio_tokenizer(tokenizer.value).output
+def _summary(
+    config: TokenizerConfig,
+    materialization: MaterializationStatus,
+    *,
+    source: Mapping[str, object],
+) -> dict[str, object]:
+    return {
+        "config": run_config(config),
+        "source_manifest_digest": source["manifest_digest"],
+        **materialization.to_dict(),
+    }
 
 
-def _ready(root: Path) -> bool:
-    return (root / ".ready").is_file() and (root / "dataset.json").is_file()
+def _validate_roots(input_root: Path, output_root: Path) -> None:
+    input_resolved = input_root.expanduser().resolve()
+    output_resolved = output_root.expanduser().resolve()
+    if input_resolved == output_resolved:
+        raise ValueError("Qwen tokenizer input_root and output_root must differ.")
+    if input_resolved in output_resolved.parents or output_resolved in input_resolved.parents:
+        raise ValueError("Qwen tokenizer input_root and output_root must not be nested.")
+
+
+def _write_json(path: Path, value: Mapping[str, object]) -> None:
+    payload = json.dumps(
+        value,
+        allow_nan=False,
+        ensure_ascii=True,
+        indent=2,
+        sort_keys=True,
+    ) + "\n"
+    _write_bytes(path, payload.encode("utf-8"))
+
+
+def _write_bytes(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as temporary:
+        staged = Path(temporary) / path.name
+        staged.write_bytes(payload)
+        os.replace(staged, path)
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    for command in ("status", "produce"):
+        subparser = subparsers.add_parser(command)
+        _view_arguments(subparser)
+        if command == "produce":
+            _produce_arguments(subparser)
+    args = parser.parse_args(argv)
+    if getattr(args, "num_workers", 1) == 0:
+        args.read_prefetch = None
+    if getattr(args, "write_workers", 1) == 0:
+        args.write_prefetch = None
+    return args
+
+
+def _view_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--input-root", type=Path, default=None)
     parser.add_argument("--output-root", type=Path, default=None)
     parser.add_argument(
         "--tokenizer",
-        dest="tokenizer",
-        type=qwen_tts.Tokenizer,
-        choices=tuple(qwen_tts.Tokenizer),
+        type=SpeakerGridTokenizer,
+        choices=tuple(SpeakerGridTokenizer),
         required=True,
     )
     parser.add_argument("--variant", default=SPEAKER_GRID_DEFAULT_VARIANT)
     parser.add_argument("--split", default="train")
+
+
+def _produce_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--devices", default="auto")
     parser.add_argument("--max-shard-samples", type=_positive_int_arg, default=100_000)
-    parser.add_argument("--batch-size", type=_positive_int_arg, default=8)
+    parser.add_argument("--batch-size", type=_positive_int_arg)
     parser.add_argument("--num-workers", type=_non_negative_int_arg, default=4)
     parser.add_argument("--read-prefetch", type=_positive_int_arg, default=2)
     parser.add_argument("--write-workers", type=_non_negative_int_arg, default=4)
     parser.add_argument("--write-prefetch", type=_positive_int_arg, default=8)
-    args = parser.parse_args(argv)
-    if args.num_workers == 0:
-        args.read_prefetch = None
-    if args.write_workers == 0:
-        args.write_prefetch = None
-    return args
 
 
 def _non_empty_string(value: str, *, name: str) -> str:

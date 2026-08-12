@@ -6,39 +6,43 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from anydataset.types import AudioItem, AudioView, Modality, Role
 
 from scripts.common_voice.bicodec_costs import (
-    _semantic_length,
+    CostSidecar,
     build_costs,
+    migrate_legacy_costs,
+    read_costs,
+    validate_costs,
     write_costs,
 )
 
 
 class _Dataset:
-    def __init__(self, rows: list[dict[str, str]]) -> None:
-        self.rows = rows
+    def __init__(self, root: Path, files: list[str]) -> None:
+        self.spec = SimpleNamespace(path=str(root))
+        self.samples = [
+            {
+                (Role.DEFAULT, Modality.AUDIO): AudioItem(
+                    views={AudioView.FILE: root / relative}
+                )
+            }
+            for relative in files
+        ]
 
     def __len__(self) -> int:
-        return len(self.rows)
+        return len(self.samples)
 
-    def cost_row(self, index: int) -> dict[str, str]:
-        return self.rows[index]
-
-
-def test_semantic_length_matches_unpadded_wav2vec2_convolutions() -> None:
-    assert _semantic_length(16_000) == 49
-    assert _semantic_length(81_408) == 254
+    def __getitem__(self, index: int):
+        return self.samples[index]
 
 
-def test_build_costs_reads_headers_and_resamples_lengths(
+def test_build_costs_uses_public_file_views_and_anytrain_estimator(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    root = tmp_path / "common-voice"
-    rows = [
-        {"__anydataset_root__": str(root), "path": "a.wav"},
-        {"__anydataset_root__": str(root), "path": "b.wav"},
-    ]
+    root = tmp_path / "cv-corpus-24.0-2025-12-05"
+    dataset = _Dataset(root, ["en/clips/a.wav", "en/clips/b.wav"])
     calls: list[str] = []
 
     def info(path: str) -> SimpleNamespace:
@@ -49,32 +53,109 @@ def test_build_costs_reads_headers_and_resamples_lengths(
 
     monkeypatch.setitem(sys.modules, "torchaudio", SimpleNamespace(info=info))
 
-    assert build_costs(_Dataset(rows), progress_every=10_000) == (49, 99)
-    assert calls == [str(root / "clips" / "a.wav"), str(root / "clips" / "b.wav")]
-
-
-def test_build_costs_rejects_short_audio(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    monkeypatch.setitem(
-        sys.modules,
-        "torchaudio",
-        SimpleNamespace(info=lambda _path: SimpleNamespace(sample_rate=16_000, num_frames=10)),
+    sidecar = build_costs(
+        dataset,
+        tokenizer="bicodec",
+        source_id="common-voice-v1:test",
     )
 
-    with pytest.raises(ValueError, match="shorter than the BiCodec receptive field"):
-        build_costs(
-            _Dataset([{"__anydataset_root__": str(tmp_path), "path": "short.wav"}]),
-            progress_every=10_000,
+    assert sidecar.costs == (49, 99)
+    assert sidecar.tokenizer == "bicodec"
+    assert sidecar.source_id == "common-voice-v1:test"
+    assert sidecar.rows_id.startswith("common-voice-cost-rows-v1:")
+    assert sidecar.estimator_id.startswith("audio-token-planning-v1:")
+    assert calls == [
+        str(root / "en/clips/a.wav"),
+        str(root / "en/clips/b.wav"),
+    ]
+
+
+def test_cost_validation_rejects_source_order_and_estimator_drift(tmp_path: Path) -> None:
+    root = tmp_path / "cv-corpus-24.0-2025-12-05"
+    dataset = _Dataset(root, ["en/clips/a.wav", "en/clips/b.wav"])
+    sidecar = migrate_legacy_costs(
+        dataset,
+        (49, 99),
+        tokenizer="bicodec",
+        source_id="common-voice-v1:test",
+    )
+
+    assert validate_costs(
+        sidecar,
+        dataset,
+        tokenizer="bicodec",
+        source_id="common-voice-v1:test",
+    ) == (49, 99)
+
+    reordered = _Dataset(root, ["en/clips/b.wav", "en/clips/a.wav"])
+    with pytest.raises(ValueError, match="ordered row identity"):
+        validate_costs(
+            sidecar,
+            reordered,
+            tokenizer="bicodec",
+            source_id="common-voice-v1:test",
+        )
+    with pytest.raises(ValueError, match="source_id"):
+        validate_costs(
+            sidecar,
+            dataset,
+            tokenizer="bicodec",
+            source_id="common-voice-v1:other",
+        )
+
+    drifted = CostSidecar(
+        tokenizer=sidecar.tokenizer,
+        source_id=sidecar.source_id,
+        rows_id=sidecar.rows_id,
+        sample_count=sidecar.sample_count,
+        estimator_id="audio-token-planning-v1:drifted",
+        costs=sidecar.costs,
+    )
+    with pytest.raises(ValueError, match="estimator_id"):
+        validate_costs(
+            drifted,
+            dataset,
+            tokenizer="bicodec",
+            source_id="common-voice-v1:test",
         )
 
 
-def test_write_costs_validates_and_replaces_target_atomically(tmp_path: Path) -> None:
+def test_cost_sidecar_round_trip_and_legacy_arrays_are_explicit(tmp_path: Path) -> None:
+    root = tmp_path / "cv-corpus-24.0-2025-12-05"
+    dataset = _Dataset(root, ["en/clips/a.wav", "en/clips/b.wav"])
+    sidecar = migrate_legacy_costs(
+        dataset,
+        (49, 99),
+        tokenizer="bicodec",
+        source_id="common-voice-v1:test",
+    )
     output = tmp_path / "nested" / "costs.json"
 
-    assert write_costs((49, 99), output) == output
-    assert json.loads(output.read_text(encoding="utf-8")) == [49, 99]
+    assert write_costs(sidecar, output) == output
+    assert read_costs(output) == sidecar
+    assert json.loads(output.read_text(encoding="utf-8"))["schema_version"] == 1
 
-    with pytest.raises(ValueError, match="positive integers"):
-        write_costs((1, 0), output)
+    output.write_text("[49,99]", encoding="utf-8")
+    with pytest.raises(TypeError, match="JSON object"):
+        read_costs(output)
+
+
+def test_cost_sidecar_rejects_unsupported_tokenizer_and_invalid_costs(
+    tmp_path: Path,
+) -> None:
+    dataset = _Dataset(tmp_path, ["en/clips/a.wav"])
+
+    with pytest.raises(ValueError, match="bicodec, glm4"):
+        migrate_legacy_costs(
+            dataset,
+            (1,),
+            tokenizer="longcat",
+            source_id="source",
+        )
+    with pytest.raises(ValueError, match="positive"):
+        migrate_legacy_costs(
+            dataset,
+            (0,),
+            tokenizer="bicodec",
+            source_id="source",
+        )

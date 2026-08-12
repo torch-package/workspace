@@ -1,360 +1,837 @@
-"""Materialize a small Qwen TTS speaker-grid store and export grouped wavs."""
+"""Materialize the pinned WMT19/Qwen source-text-speaker grid."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import shutil
-import wave
-from collections.abc import Sequence
-from dataclasses import dataclass
+import os
+import tempfile
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, Protocol, cast
 
-import torch
-from anydataset.types import Modality, Role, Sample, TextItem, TextView
-
-from scripts.wmt19.qwen_tts.speech import QWEN_AUDIO_FORMATS, materialize_qwen_tts_speaker_grid
-from zhuyin.datasets.wmt19 import qwen_tts
-from zhuyin.datasets.wmt19.qwen_tts import speaker_grid_manifest_path
-from zhuyin.env import context, dynamic_home
-
-DEFAULT_TEXTS = (
-    "你好，这是 Qwen TTS 多说话人数据集的第一个测试样本。",
-    "第二个样本用于检查按文本聚合后的不同 speaker 波形。",
+from anydataset import AnyDataset
+from anydataset.dataset import MapStyleABC, OrderedIndexView
+from anydataset.store import MaterializationStatus, ModalityMaterializer
+from anydataset.types import (
+    AudioMeta,
+    AudioReq,
+    AudioView,
+    Lang,
+    Modality,
+    Role,
+    Sample,
+    TextItem,
+    TextMeta,
+    TextReq,
+    TextView,
 )
+
+from scripts._io import write_json
+from zhuyin._runtime import resolve
+from zhuyin._runtime_bindings import QWEN_SPEECH_OVERRIDES, qwen_speech_entry
+from zhuyin.datasets.wmt19 import wmt19
+from zhuyin.datasets.wmt19._qwen_translation_speech import (
+    qwen_speech_provider_id,
+)
+from zhuyin.datasets.wmt19._qwen_tts_resource import (
+    SPEAKER_GRID_V2_PROVIDER_ID,
+    published_speaker_grid_variant,
+    speaker_grid_manifest_path,
+    speaker_grid_root,
+    speaker_grid_summary_manifest_path,
+)
+
 DEFAULT_SPEAKERS = ("vivian", "ryan")
+DEFAULT_ROLES = (Role.SOURCE, Role.TARGET)
+DEFAULT_LIMIT = 10_000
+DEFAULT_BATCH_SIZE = 32
+DEFAULT_NUM_WORKERS = 4
+DEFAULT_PREFETCH_FACTOR = 2
+DEFAULT_WRITE_WORKERS = 2
+DEFAULT_WRITE_PREFETCH = 4
+DEFAULT_FRAGMENT_SAMPLES = 64
+DEFAULT_SOURCE_FILTER = wmt19.Filter.DEFAULT
+
+LEGACY_PROVIDER_ID = "qwen-tts-speaker-grid-opus"
+PROVIDER_ID = qwen_speech_provider_id(
+    prefix="qwen-tts-speaker-grid-opus-v2",
+    adapter="workspace-wmt19-qwen-speaker-grid-v2",
+)
+if PROVIDER_ID != SPEAKER_GRID_V2_PROVIDER_ID:
+    raise RuntimeError("Qwen speaker-grid provider identity drifted from its resource binding.")
+DATASET_ID = "wmt19-qwen-speaker-grid-v2"
+INPUT_SCHEMA = "workspace-wmt19-qwen-speaker-grid-input-v2"
+
+
+class ProviderFactory(Protocol):
+    def __call__(self, device: str, /) -> object: ...
+
+
+@dataclass(frozen=True)
+class SourceRow:
+    """Stable WMT19 source identity used by materialization and its manifest."""
+
+    source_index: int
+    sample_id: str
 
 
 @dataclass(frozen=True)
 class SpeakerGridConfig:
-    """Resolved options for the Qwen speaker-grid smoke workflow."""
+    """Resolved logical and execution options for one grid operation."""
 
-    texts: tuple[str, ...]
-    speaker_ids: tuple[str, ...]
+    command: Literal["status", "produce"]
     output_dir: Path
-    export_dir: Path
     split: str
-    model: str | None
-    language: str
-    audio_format: str
-    opus_compression_level: float
-    batch_size: int
-    num_workers: int
-    prefetch_factor: int | None
-    write_workers: int
-    write_prefetch: int | None
-    devices: str
-    device_map: str | None
-    dtype: str | None
-    attn_implementation: str | None
-    top_k: int | None
-    top_p: float | None
-    temperature: float | None
-    overwrite: bool
+    source_filter: wmt19.Filter | None
+    offset: int
+    limit: int
+    roles: tuple[Role, ...]
+    speaker_ids: tuple[str, ...]
+    report: Path | None = None
+    staging_dir: Path | None = None
+    devices: str = "auto"
+    explicit_devices: tuple[str, ...] = ()
+    cache_dir: Path | None = None
+    local_files_only: bool = True
+    batch_size: int = DEFAULT_BATCH_SIZE
+    num_workers: int = DEFAULT_NUM_WORKERS
+    prefetch_factor: int | None = DEFAULT_PREFETCH_FACTOR
+    write_workers: int = DEFAULT_WRITE_WORKERS
+    write_prefetch: int | None = DEFAULT_WRITE_PREFETCH
+    max_shard_samples: int = 100_000
+    fragment_samples: int = DEFAULT_FRAGMENT_SAMPLES
+    max_new_samples: int | None = None
+
+    @property
+    def selected_devices(self) -> str | tuple[str, ...]:
+        return self.explicit_devices or self.devices
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    args = parse_args(argv)
-    with context():
-        config = config_from_args(args)
-        if config.overwrite:
-            _remove_if_exists(config.output_dir)
-            _remove_if_exists(config.export_dir)
-        config.output_dir.mkdir(parents=True, exist_ok=True)
-        config.export_dir.mkdir(parents=True, exist_ok=True)
-        materialize_qwen_tts_speaker_grid(
-            text_dataset_factory=TextDatasetFactory(config.texts),
-            speaker_ids=config.speaker_ids,
-            output_dir=config.output_dir,
-            split=config.split,
-            model=config.model,
-            default_language=config.language,
-            batch_size=config.batch_size,
-            num_workers=config.num_workers,
-            prefetch_factor=config.prefetch_factor,
-            write_workers=config.write_workers,
-            write_prefetch=config.write_prefetch,
-            devices=config.devices,
-            load_options=_load_options(config),
-            runtime_kwargs=_runtime_kwargs(config),
-            audio_format=config.audio_format,
-            opus_compression_level=config.opus_compression_level,
+    config = config_from_args(parse_args(argv))
+    summary = run(config)
+    if config.report is not None:
+        write_json(config.report, summary)
+    print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
+
+
+def run(config: SpeakerGridConfig) -> dict[str, object]:
+    """Inspect or advance one pinned speaker-grid materialization."""
+
+    factory = SpeakerGridDatasetFactory(
+        split=config.split,
+        source_filter=config.source_filter,
+        offset=config.offset,
+        limit=config.limit,
+        roles=config.roles,
+        speaker_ids=config.speaker_ids,
+    )
+    materializer = _materializer(config)
+    started = time.perf_counter()
+    if config.command == "status":
+        status = materializer.status(dataset_factory=factory)
+    else:
+        _reject_legacy_produce(config.output_dir)
+        runtime = resolve(
+            qwen_speech_entry(),
+            config.selected_devices,
+            overrides=QWEN_SPEECH_OVERRIDES,
         )
-        write_speaker_grid_manifest(
-            config.output_dir,
-            text_count=len(config.texts),
-            speaker_ids=config.speaker_ids,
+        provider: ProviderFactory = runtime.implementations[0](
+            config.speaker_ids,
+            cache_dir=config.cache_dir,
+            local_files_only=config.local_files_only,
+            provider_id=PROVIDER_ID,
         )
-        manifest = export_grouped_wavs(
-            root=config.output_dir,
-            export_dir=config.export_dir,
-            split=config.split,
+        status = materializer.produce(
+            dataset_factory=factory,
+            provider_factory=cast(Any, provider),
+            device=runtime.devices,
+            max_new_samples=config.max_new_samples,
         )
-        print(json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True))
+        if status.sealed:
+            _publish_manifest(config, factory.source_rows, status)
+    return {
+        "command": config.command,
+        "config": _report_config(config),
+        "provider_id": PROVIDER_ID,
+        "status": status.to_dict(),
+        "seconds": time.perf_counter() - started,
+    }
+
+
+def _materializer(config: SpeakerGridConfig) -> ModalityMaterializer:
+    text_ref = (Role.DEFAULT, Modality.TEXT)
+    audio_ref = (Role.DEFAULT, Modality.AUDIO)
+    return ModalityMaterializer(
+        config.output_dir,
+        staging_dir=config.staging_dir,
+        split=config.split,
+        dataset_id=DATASET_ID,
+        input_id_factory=speaker_grid_input_id,
+        provider_id=PROVIDER_ID,
+        output=AudioView.FILE,
+        keep_schema={
+            text_ref: TextReq(
+                views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
+                meta=frozenset({TextMeta.SOURCE_INDEX, TextMeta.LANG}),
+            )
+        },
+        schema={
+            text_ref: TextReq(
+                views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
+                meta=frozenset({TextMeta.SOURCE_INDEX, TextMeta.LANG}),
+            ),
+            audio_ref: AudioReq(
+                views=frozenset({AudioView.FILE}),
+                meta=frozenset({AudioMeta.DURATION, AudioMeta.SPEAKER_ID}),
+            ),
+        },
+        roles=frozenset({Role.DEFAULT}),
+        max_shard_samples=config.max_shard_samples,
+        fragment_samples=config.fragment_samples,
+        batch_size=config.batch_size,
+        num_workers=config.num_workers,
+        prefetch_factor=config.prefetch_factor,
+        write_workers=config.write_workers,
+        write_prefetch=config.write_prefetch,
+    )
+
+
+@dataclass
+class SpeakerGridDatasetFactory:
+    """Reopen one WMT19 view while freezing its ordered source identity."""
+
+    split: str
+    source_filter: wmt19.Filter | None
+    offset: int
+    limit: int
+    roles: tuple[Role, ...]
+    speaker_ids: tuple[str, ...]
+    _source_rows: tuple[SourceRow, ...] | None = field(
+        default=None,
+        init=False,
+        repr=False,
+    )
+
+    @property
+    def source_rows(self) -> tuple[SourceRow, ...]:
+        if self._source_rows is None:
+            raise RuntimeError("speaker-grid source snapshot has not been opened.")
+        return self._source_rows
+
+    def __call__(self) -> SpeakerGridDataset:
+        source = WMT19TextFactory(self.split, self.source_filter)()
+        try:
+            dataset = SpeakerGridDataset(
+                source,
+                split=self.split,
+                source_filter=self.source_filter,
+                offset=self.offset,
+                limit=self.limit,
+                roles=self.roles,
+                speaker_ids=self.speaker_ids,
+            )
+        except BaseException:
+            _close(source)
+            raise
+        if self._source_rows is None:
+            self._source_rows = dataset.source_rows
+        elif self._source_rows != dataset.source_rows:
+            dataset.close()
+            raise ValueError("WMT19 speaker-grid source snapshot changed between opens.")
+        return dataset
 
 
 @dataclass(frozen=True)
-class TextDatasetFactory:
-    texts: tuple[str, ...]
+class WMT19TextFactory:
+    split: str
+    source_filter: wmt19.Filter | None
 
-    def __call__(self) -> TextDataset:
-        return TextDataset(self.texts)
+    def __call__(self) -> MapStyleABC:
+        if self.source_filter is None:
+            return wmt19.raw(split=self.split)
+        return wmt19.load(split=self.split, filter=self.source_filter)
 
 
-@dataclass(frozen=True)
-class TextDataset:
-    texts: tuple[str, ...]
+class SpeakerGridDataset(MapStyleABC):
+    """Flat text-major Qwen tasks over one frozen WMT19 source prefix."""
+
+    def __init__(
+        self,
+        dataset: MapStyleABC,
+        *,
+        split: str,
+        source_filter: wmt19.Filter | None,
+        offset: int,
+        limit: int,
+        roles: tuple[Role, ...],
+        speaker_ids: tuple[str, ...],
+    ) -> None:
+        self.split = _non_empty_str(split)
+        self.source_filter = source_filter
+        self.roles = _roles(roles)
+        self.speaker_ids = _speaker_ids(speaker_ids)
+        start = _non_negative_int(offset, name="offset")
+        count = min(_positive_int(limit, name="limit"), max(0, len(dataset) - start))
+        if count == 0:
+            raise ValueError(
+                "WMT19 speaker-grid source selection is empty; adjust offset, limit, "
+                "split, or source filter."
+            )
+        self.sources = OrderedIndexView(dataset, tuple(range(start, start + count)))
+        self.source_rows = tuple(
+            SourceRow(
+                source_index=self.sources.global_index(index),
+                sample_id=_sample_id(self.sources, index),
+            )
+            for index in range(len(self.sources))
+        )
+        self._closed = False
 
     def __len__(self) -> int:
-        return len(self.texts)
+        self._ensure_open()
+        return len(self.source_rows) * len(self.roles) * len(self.speaker_ids)
 
     def __getitem__(self, index: int) -> Sample:
+        self._ensure_open()
+        position = _position(index, len(self))
+        task = speaker_grid_task(
+            position,
+            roles=self.roles,
+            speaker_ids=self.speaker_ids,
+        )
+        source = self.sources[task.source_position]
+        row = self.source_rows[task.source_position]
+        text = _text_item(source[task.role, Modality.TEXT], task.role)
         return {
             (Role.DEFAULT, Modality.TEXT): TextItem(
-                views={TextView.TEXT: self.texts[index]}
+                views={
+                    TextView.TEXT: text.text(),
+                    TextView.SPEAKERS: task.speaker_id,
+                },
+                meta={
+                    **text.meta,
+                    TextMeta.SOURCE_INDEX: row.source_index,
+                    TextMeta.LANG: _role_lang(task.role),
+                },
             )
         }
 
+    def sample_id(self, index: int) -> str:
+        position = _position(index, len(self))
+        task = speaker_grid_task(
+            position,
+            roles=self.roles,
+            speaker_ids=self.speaker_ids,
+        )
+        source_id = self.source_rows[task.source_position].sample_id
+        return f"{source_id}:{task.role.value}:{task.speaker_id}"
 
-def write_speaker_grid_manifest(
-    root: Path,
+    @property
+    def sealed(self) -> bool:
+        self._ensure_open()
+        value = getattr(self.sources.dataset, "sealed", True)
+        if type(value) is not bool:
+            raise TypeError("WMT19 source sealed must be a boolean.")
+        return value
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self.sources.close()
+
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("SpeakerGridDataset is closed.")
+
+
+@dataclass(frozen=True)
+class SpeakerGridTask:
+    source_position: int
+    role: Role
+    speaker_id: str
+
+
+def speaker_grid_task(
+    flat_index: int,
     *,
-    text_count: int,
+    roles: tuple[Role, ...],
     speaker_ids: tuple[str, ...],
-) -> Path:
-    path = speaker_grid_manifest_path(root)
-    with path.open("w", encoding="utf-8") as handle:
-        for source_index in range(text_count):
-            for speaker_index, speaker_id in enumerate(speaker_ids):
-                flat_index = source_index * len(speaker_ids) + speaker_index
-                entry = {
-                    "flat_index": flat_index,
-                    "source_index": source_index,
-                    "role": Role.DEFAULT.value,
-                    "speaker_id": speaker_id,
-                }
-                handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
-    return path
-
-
-def export_grouped_wavs(
-    *,
-    root: Path,
-    export_dir: Path,
-    split: str,
-) -> dict[str, Any]:
-    dataset = qwen_tts.speaker_grid(root=root, split=split).load()
-    samples: list[dict[str, Any]] = []
-    for source_index in dataset.source_indices:
-        block = dataset.select(source=source_index).load()
-        waveform = block.waveforms
-        sample_rate = block.sample_rate
-        text_entries: list[dict[str, Any]] = []
-        for text_index, text_role in enumerate(block.roles):
-            exports: list[dict[str, Any]] = []
-            for speaker_index, speaker_id in enumerate(block.speaker_ids):
-                length = int(block.lengths[text_index, speaker_index].item())
-                speaker_waveform = waveform[text_index, speaker_index, :, :length]
-                filename = (
-                    f"source{source_index:04d}_{text_role.value}_{_safe_name(speaker_id)}.wav"
-                )
-                path = export_dir / filename
-                write_wav(path, speaker_waveform, int(sample_rate))
-                exports.append(
-                    {
-                        "speaker_id": speaker_id,
-                        "path": str(path),
-                        "sample_rate": int(sample_rate),
-                        "samples": length,
-                    }
-                )
-            text_entries.append(
-                {
-                    "role": text_role.value,
-                    "text": block.texts[text_index],
-                    "exports": exports,
-                }
-            )
-        samples.append({"source_index": source_index, "texts": text_entries})
-    manifest = {
-        "root": str(root),
-        "export_dir": str(export_dir),
-        "speaker_ids": list(dataset.speaker_ids),
-        "text_roles": [role.value for role in dataset.text_roles],
-        "samples": samples,
-    }
-    (export_dir / "manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
+) -> SpeakerGridTask:
+    position = _non_negative_int(flat_index, name="flat_index")
+    task_count = len(roles) * len(speaker_ids)
+    source_position, task_index = divmod(position, task_count)
+    role_index, speaker_index = divmod(task_index, len(speaker_ids))
+    return SpeakerGridTask(
+        source_position=source_position,
+        role=roles[role_index],
+        speaker_id=speaker_ids[speaker_index],
     )
-    return manifest
 
 
-def write_wav(path: Path, waveform: torch.Tensor, sample_rate: int) -> None:
-    value = waveform.detach().to("cpu", dtype=torch.float32)
-    if value.ndim != 2:
-        raise ValueError("waveform must have shape [channel, time].")
-    value = (value.clamp(-1.0, 1.0) * 32767.0).round().to(torch.int16)
-    frames = value.transpose(0, 1).contiguous().numpy().tobytes()
-    with wave.open(str(path), "wb") as handle:
-        handle.setnchannels(int(value.shape[0]))
-        handle.setsampwidth(2)
-        handle.setframerate(sample_rate)
-        handle.writeframes(frames)
+def speaker_grid_input_id(dataset: object) -> str:
+    if not isinstance(dataset, SpeakerGridDataset):
+        raise TypeError("speaker-grid input identity requires SpeakerGridDataset.")
+    payload = {
+        "schema": INPUT_SCHEMA,
+        "source": {
+            "dataset": "wmt19",
+            "split": dataset.split,
+            "filter": _filter_name(dataset.source_filter),
+            "rows": [
+                {"sample_id": row.sample_id, "source_index": row.source_index}
+                for row in dataset.source_rows
+            ],
+        },
+        "roles": [role.value for role in dataset.roles],
+        "speaker_ids": list(dataset.speaker_ids),
+    }
+    return _semantic_id("wmt19-qwen-speaker-grid-input-v2", payload)
+
+
+def _publish_manifest(
+    config: SpeakerGridConfig,
+    source_rows: tuple[SourceRow, ...],
+    status: MaterializationStatus,
+) -> None:
+    entries = tuple(_manifest_entries(config, source_rows))
+    if len(entries) != status.completed_samples:
+        raise ValueError(
+            f"speaker-grid manifest has {len(entries)} cells but materialized store has "
+            f"{status.completed_samples}."
+        )
+    manifest_payload = _jsonl_payload(entries)
+    summary = {
+        "schema": "workspace-wmt19-qwen-speaker-grid-manifest-v2",
+        "dataset_id": DATASET_ID,
+        "input_id": _semantic_id(
+            "wmt19-qwen-speaker-grid-input-v2",
+            {
+                "schema": INPUT_SCHEMA,
+                "source": {
+                    "dataset": "wmt19",
+                    "split": config.split,
+                    "filter": _filter_name(config.source_filter),
+                    "rows": [
+                        {"sample_id": row.sample_id, "source_index": row.source_index}
+                        for row in source_rows
+                    ],
+                },
+                "roles": [role.value for role in config.roles],
+                "speaker_ids": list(config.speaker_ids),
+            },
+        ),
+        "provider_id": PROVIDER_ID,
+        "output": AudioView.FILE.value,
+        "source_count": len(source_rows),
+        "flat_sample_count": len(entries),
+        "manifest_sha256": hashlib.sha256(manifest_payload).hexdigest(),
+        "roles": [role.value for role in config.roles],
+        "speaker_ids": list(config.speaker_ids),
+    }
+    summary_payload = (
+        json.dumps(
+            summary,
+            allow_nan=False,
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    ).encode("utf-8")
+    _publish_sidecars(
+        speaker_grid_manifest_path(config.output_dir),
+        manifest_payload,
+        speaker_grid_summary_manifest_path(config.output_dir),
+        summary_payload,
+    )
+
+
+def _manifest_entries(
+    config: SpeakerGridConfig,
+    source_rows: tuple[SourceRow, ...],
+) -> Sequence[dict[str, object]]:
+    entries: list[dict[str, object]] = []
+    total = len(source_rows) * len(config.roles) * len(config.speaker_ids)
+    for flat_index in range(total):
+        task = speaker_grid_task(
+            flat_index,
+            roles=config.roles,
+            speaker_ids=config.speaker_ids,
+        )
+        source = source_rows[task.source_position]
+        entries.append(
+            {
+                "flat_index": flat_index,
+                "source_index": source.source_index,
+                "sample_id": source.sample_id,
+                "role": task.role.value,
+                "speaker_id": task.speaker_id,
+            }
+        )
+    return entries
+
+
+def _reject_legacy_produce(root: Path) -> None:
+    if not (root / ".ready").is_file():
+        return
+    dataset = AnyDataset.from_store(root, views=())
+    try:
+        manifest = getattr(dataset.dataset, "manifest", None)
+        provenance = getattr(manifest, "provenance", {})
+        provider_id = provenance.get("provider_id") if isinstance(provenance, Mapping) else None
+    finally:
+        _close(dataset)
+    if provider_id == LEGACY_PROVIDER_ID:
+        raise RuntimeError(
+            "legacy qwen-tts-speaker-grid-opus stores are read-only; choose the "
+            "versioned v2 output path for new production."
+        )
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--text", action="append", type=_non_empty_str, default=None)
-    parser.add_argument("--speaker-id", action="append", type=_non_empty_str, default=None)
-    parser.add_argument("--root", type=Path, default=None)
-    parser.add_argument("--output-dir", type=Path, default=None)
-    parser.add_argument("--export-dir", type=Path, default=None)
+    commands = parser.add_subparsers(dest="command", required=True)
+    status = commands.add_parser("status")
+    produce = commands.add_parser("produce")
+    for command in (status, produce):
+        _add_source_args(command)
+    _add_execution_args(produce)
+    return parser.parse_args(argv)
+
+
+def _add_source_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--split", default="train")
-    parser.add_argument("--model", default=None)
-    parser.add_argument("--language", default="Auto")
-    parser.add_argument("--audio-format", choices=QWEN_AUDIO_FORMATS, default="opus")
-    parser.add_argument("--opus-compression-level", type=_unit_interval, default=0.8)
-    parser.add_argument("--batch-size", type=_positive_int, default=2)
-    parser.add_argument("--num-workers", type=_non_negative_int, default=2)
-    parser.add_argument("--prefetch-factor", type=_positive_int, default=2)
-    parser.add_argument("--write-workers", type=_non_negative_int, default=2)
-    parser.add_argument("--write-prefetch", type=_positive_int, default=4)
+    source_filter = parser.add_mutually_exclusive_group()
+    source_filter.add_argument(
+        "--source-filter",
+        type=wmt19.Filter,
+        choices=tuple(wmt19.Filter),
+    )
+    source_filter.add_argument(
+        "--raw-source",
+        dest="source_filter",
+        action="store_const",
+        const=None,
+    )
+    parser.add_argument("--offset", type=_non_negative_int_arg, default=0)
+    parser.add_argument("--limit", type=_positive_int_arg, default=DEFAULT_LIMIT)
+    parser.add_argument("--role", action="append", type=_role)
+    parser.add_argument("--speaker-id", action="append", type=_non_empty_str)
+    parser.add_argument("--report", type=Path)
+    parser.set_defaults(source_filter=DEFAULT_SOURCE_FILTER)
+
+
+def _add_execution_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--staging-dir", type=Path)
     parser.add_argument("--devices", default="auto")
-    parser.add_argument("--device-map", default=None)
-    parser.add_argument("--dtype", default=None)
-    parser.add_argument("--attn-implementation", default=None)
-    parser.add_argument("--top-k", type=int, default=None)
-    parser.add_argument("--top-p", type=float, default=None)
-    parser.add_argument("--temperature", type=float, default=None)
-    parser.add_argument("--overwrite", action="store_true")
-    args = parser.parse_args(argv)
-    if args.output_dir is None or args.export_dir is None:
-        default_root = (
-            dynamic_home() / "debug" / "qwen_tts_speaker_grid_smoke"
-            if args.root is None
-            else args.root
-        )
-        if args.output_dir is None:
-            args.output_dir = default_root / "store"
-        if args.export_dir is None:
-            args.export_dir = default_root / "wavs"
-    if args.text is None:
-        args.text = list(DEFAULT_TEXTS)
-    if args.speaker_id is None:
-        args.speaker_id = list(DEFAULT_SPEAKERS)
-    if not args.text:
-        raise ValueError("at least one --text is required.")
-    if not args.speaker_id:
-        raise ValueError("at least one --speaker-id is required.")
-    if args.num_workers == 0:
-        args.prefetch_factor = None
-    if args.write_workers == 0:
-        args.write_prefetch = None
-    return args
+    parser.add_argument("--device", action="append", type=_non_empty_str)
+    parser.add_argument("--cache-dir", type=Path)
+    parser.add_argument(
+        "--local-files-only",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+    parser.add_argument("--batch-size", type=_positive_int_arg, default=DEFAULT_BATCH_SIZE)
+    parser.add_argument(
+        "--num-workers",
+        type=_non_negative_int_arg,
+        default=DEFAULT_NUM_WORKERS,
+    )
+    parser.add_argument(
+        "--prefetch-factor",
+        type=_positive_int_arg,
+        default=DEFAULT_PREFETCH_FACTOR,
+    )
+    parser.add_argument(
+        "--write-workers",
+        type=_non_negative_int_arg,
+        default=DEFAULT_WRITE_WORKERS,
+    )
+    parser.add_argument(
+        "--write-prefetch",
+        type=_positive_int_arg,
+        default=DEFAULT_WRITE_PREFETCH,
+    )
+    parser.add_argument("--max-shard-samples", type=_positive_int_arg, default=100_000)
+    parser.add_argument(
+        "--fragment-samples",
+        type=_positive_int_arg,
+        default=DEFAULT_FRAGMENT_SAMPLES,
+    )
+    parser.add_argument("--max-new-samples", type=_positive_int_arg)
 
 
 def config_from_args(args: argparse.Namespace) -> SpeakerGridConfig:
+    roles = DEFAULT_ROLES if args.role is None else _roles(tuple(args.role))
+    speakers = DEFAULT_SPEAKERS if args.speaker_id is None else _speaker_ids(tuple(args.speaker_id))
+    output = speaker_grid_root(
+        args.output_dir,
+        variant=_published_variant(
+            split=args.split,
+            source_filter=args.source_filter,
+            offset=args.offset,
+            limit=args.limit,
+            roles=roles,
+            speaker_ids=speakers,
+        ),
+    )
+    produce = args.command == "produce"
+    num_workers = args.num_workers if produce else DEFAULT_NUM_WORKERS
+    write_workers = args.write_workers if produce else DEFAULT_WRITE_WORKERS
     return SpeakerGridConfig(
-        texts=tuple(args.text),
-        speaker_ids=_speaker_ids(tuple(args.speaker_id)),
-        output_dir=args.output_dir.expanduser(),
-        export_dir=args.export_dir.expanduser(),
+        command=args.command,
+        output_dir=output,
         split=args.split,
-        model=args.model,
-        language=args.language,
-        audio_format=args.audio_format,
-        opus_compression_level=args.opus_compression_level,
-        batch_size=args.batch_size,
-        num_workers=args.num_workers,
-        prefetch_factor=args.prefetch_factor,
-        write_workers=args.write_workers,
-        write_prefetch=args.write_prefetch,
-        devices=args.devices,
-        device_map=args.device_map,
-        dtype=args.dtype,
-        attn_implementation=args.attn_implementation,
-        top_k=args.top_k,
-        top_p=args.top_p,
-        temperature=args.temperature,
-        overwrite=args.overwrite,
+        source_filter=args.source_filter,
+        offset=args.offset,
+        limit=args.limit,
+        roles=roles,
+        speaker_ids=speakers,
+        report=args.report,
+        staging_dir=args.staging_dir if produce else None,
+        devices=args.devices if produce else "auto",
+        explicit_devices=tuple(args.device or ()) if produce else (),
+        cache_dir=args.cache_dir if produce else None,
+        local_files_only=args.local_files_only if produce else True,
+        batch_size=args.batch_size if produce else DEFAULT_BATCH_SIZE,
+        num_workers=num_workers,
+        prefetch_factor=(None if num_workers == 0 else args.prefetch_factor)
+        if produce
+        else DEFAULT_PREFETCH_FACTOR,
+        write_workers=write_workers,
+        write_prefetch=(None if write_workers == 0 else args.write_prefetch)
+        if produce
+        else DEFAULT_WRITE_PREFETCH,
+        max_shard_samples=args.max_shard_samples if produce else 100_000,
+        fragment_samples=(args.fragment_samples if produce else DEFAULT_FRAGMENT_SAMPLES),
+        max_new_samples=args.max_new_samples if produce else None,
     )
 
 
-def _load_options(config: SpeakerGridConfig) -> dict[str, object]:
-    options: dict[str, object] = {}
-    if config.device_map is not None:
-        options["device_map"] = config.device_map
-    if config.dtype is not None:
-        options["torch_dtype"] = _torch_dtype(config.dtype)
-    if config.attn_implementation is not None:
-        options["attn_implementation"] = config.attn_implementation
-    return options
+def _published_variant(
+    *,
+    split: str,
+    source_filter: wmt19.Filter | None,
+    offset: int,
+    limit: int,
+    roles: tuple[Role, ...],
+    speaker_ids: tuple[str, ...],
+) -> str:
+    return published_speaker_grid_variant(
+        split=split,
+        source_filter=_filter_name(source_filter),
+        offset=offset,
+        limit=limit,
+        roles=roles,
+        speaker_ids=speaker_ids,
+        provider_id=PROVIDER_ID,
+    )
 
 
-def _runtime_kwargs(config: SpeakerGridConfig) -> dict[str, object]:
-    kwargs: dict[str, object] = {}
-    if config.top_k is not None:
-        kwargs["top_k"] = config.top_k
-    if config.top_p is not None:
-        kwargs["top_p"] = config.top_p
-    if config.temperature is not None:
-        kwargs["temperature"] = config.temperature
-    return kwargs
+def _semantic_id(prefix: str, value: Mapping[str, object]) -> str:
+    encoded = json.dumps(
+        value,
+        allow_nan=False,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"{prefix}:{hashlib.sha256(encoded).hexdigest()}"
 
 
-def _torch_dtype(value: str) -> torch.dtype:
-    dtype = getattr(torch, value, None)
-    if not isinstance(dtype, torch.dtype):
-        raise ValueError(f"unknown torch dtype: {value!r}")
-    return dtype
+def _jsonl_payload(values: Sequence[Mapping[str, object]]) -> bytes:
+    return "".join(
+        json.dumps(
+            value,
+            allow_nan=False,
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        + "\n"
+        for value in values
+    ).encode("utf-8")
 
 
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("value must be positive.")
-    return parsed
+def _publish_sidecars(
+    manifest_path: Path,
+    manifest_payload: bytes,
+    summary_path: Path,
+    summary_payload: bytes,
+) -> None:
+    if manifest_path.parent != summary_path.parent:
+        raise ValueError("speaker-grid sidecars must share one parent directory.")
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    staged_manifest = _stage_bytes(manifest_path, manifest_payload)
+    staged_summary = _stage_bytes(summary_path, summary_payload)
+    try:
+        # The digest-bearing summary makes an interrupted two-file publish
+        # detectably inconsistent until the matching JSONL replacement lands.
+        os.replace(staged_summary, summary_path)
+        staged_summary = None
+        os.replace(staged_manifest, manifest_path)
+        staged_manifest = None
+    finally:
+        if staged_manifest is not None:
+            staged_manifest.unlink(missing_ok=True)
+        if staged_summary is not None:
+            staged_summary.unlink(missing_ok=True)
 
 
-def _non_negative_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 0:
-        raise argparse.ArgumentTypeError("value must be non-negative.")
-    return parsed
+def _stage_bytes(path: Path, payload: bytes) -> Path:
+    with tempfile.NamedTemporaryFile(
+        mode="wb",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        delete=False,
+    ) as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+        return Path(stream.name)
 
 
-def _unit_interval(value: str) -> float:
-    parsed = float(value)
-    if not 0.0 <= parsed <= 1.0:
-        raise argparse.ArgumentTypeError("value must be between 0 and 1.")
-    return parsed
+def _report_config(config: SpeakerGridConfig) -> dict[str, object]:
+    value: dict[str, object] = {
+        "output_dir": str(config.output_dir),
+        "split": config.split,
+        "source_filter": _filter_name(config.source_filter),
+        "offset": config.offset,
+        "limit": config.limit,
+        "roles": [role.value for role in config.roles],
+        "speaker_ids": list(config.speaker_ids),
+    }
+    if config.command == "produce":
+        value.update(
+            {
+                "devices": config.selected_devices,
+                "batch_size": config.batch_size,
+                "num_workers": config.num_workers,
+                "prefetch_factor": config.prefetch_factor,
+                "write_workers": config.write_workers,
+                "write_prefetch": config.write_prefetch,
+                "fragment_samples": config.fragment_samples,
+                "max_new_samples": config.max_new_samples,
+            }
+        )
+    return value
+
+
+def _sample_id(dataset: OrderedIndexView, index: int) -> str:
+    method = getattr(dataset.dataset, "sample_id", None)
+    if callable(method):
+        source_index = dataset.indices[index]
+        value = method(source_index)
+        if not isinstance(value, str) or not value:
+            raise ValueError("WMT19 sample_id() must return a non-empty string.")
+        return value
+    return f"wmt19:{dataset.global_index(index)}"
+
+
+def _role(value: str) -> Role:
+    try:
+        role = Role(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("role must be source or target") from exc
+    if role not in {Role.SOURCE, Role.TARGET}:
+        raise argparse.ArgumentTypeError("role must be source or target")
+    return role
+
+
+def _roles(values: tuple[Role, ...]) -> tuple[Role, ...]:
+    if not values:
+        raise ValueError("at least one role is required.")
+    if len(set(values)) != len(values):
+        raise ValueError("roles must be unique.")
+    return values
+
+
+def _speaker_ids(values: tuple[str, ...]) -> tuple[str, ...]:
+    if not values:
+        raise ValueError("at least one speaker id is required.")
+    if len(set(values)) != len(values):
+        raise ValueError("speaker ids must be unique.")
+    return tuple(_non_empty_str(value) for value in values)
+
+
+def _text_item(value: object, role: Role) -> TextItem:
+    if not isinstance(value, TextItem):
+        raise TypeError(f"{role.value} text entry must be a TextItem.")
+    return value
+
+
+def _role_lang(role: Role) -> Lang:
+    if role is Role.SOURCE:
+        return Lang.ZH
+    if role is Role.TARGET:
+        return Lang.EN
+    raise ValueError(f"speaker-grid role {role.value!r} has no language.")
+
+
+def _filter_name(value: wmt19.Filter | None) -> str | None:
+    return None if value is None else value.value
+
+
+def _position(value: object, length: int) -> int:
+    if type(value) is not int:
+        raise TypeError("speaker-grid index must be an integer.")
+    index = cast(int, value)
+    if index < 0:
+        index += length
+    if index < 0 or index >= length:
+        raise IndexError(index)
+    return index
+
+
+def _positive_int(value: int, *, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer.")
+    return value
+
+
+def _non_negative_int(value: int, *, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer.")
+    return value
+
+
+def _positive_int_arg(value: str) -> int:
+    try:
+        return _positive_int(int(value), name="value")
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _non_negative_int_arg(value: str) -> int:
+    try:
+        return _non_negative_int(int(value), name="value")
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def _non_empty_str(value: str) -> str:
-    if value == "":
+    if not isinstance(value, str) or not value:
         raise argparse.ArgumentTypeError("value must be non-empty.")
     return value
 
 
-def _speaker_ids(values: tuple[str, ...]) -> tuple[str, ...]:
-    if len(set(values)) != len(values):
-        raise ValueError("--speaker-id values must be unique.")
-    return values
-
-
-def _safe_name(value: str) -> str:
-    return "".join(char if char.isalnum() or char in {"-", "_"} else "_" for char in value)
-
-
-def _remove_if_exists(path: Path) -> None:
-    if not path.exists():
+def _close(value: object) -> None:
+    close = getattr(value, "close", None)
+    if callable(close):
+        close()
         return
-    if path.is_dir():
-        shutil.rmtree(path)
-    else:
-        path.unlink()
+    dataset = getattr(value, "dataset", None)
+    nested = getattr(dataset, "close", None)
+    if callable(nested):
+        nested()
 
 
 if __name__ == "__main__":

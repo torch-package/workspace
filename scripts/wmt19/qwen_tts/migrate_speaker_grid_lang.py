@@ -1,27 +1,26 @@
-"""Add TextMeta.LANG to existing Qwen TTS speaker-grid store manifests.
-
-The migration uses speaker_grid_manifest.jsonl to recover each flat cell's
-source/target role and rewrites only the samples manifest. Payload shards are
-not decoded or rewritten.
-"""
+"""Transactionally add TextMeta.LANG to a Qwen speaker-grid store."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import shutil
-import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from anydataset.store.manifest.io import read_samples_manifest, write_samples_manifest
-from anydataset.store.manifest.schema import SampleManifestEntry
-from anydataset.store.paths import samples_parquet_path
-from anydataset.store.reader import read_store_dataset
-from anydataset.types import Lang, Modality, Role, TextMeta, remap_lang
+from anydataset import AnyDataset
+from anydataset.store import ItemMetadataPatch, patch_item_metadata
+from anydataset.types import (
+    Lang,
+    Modality,
+    Role,
+    TextItem,
+    TextMeta,
+    TextView,
+    remap_lang,
+)
 
-from zhuyin.datasets.wmt19.qwen_tts import (
+from zhuyin.datasets.wmt19._qwen_tts_resource import (
     load_speaker_grid_manifest,
     speaker_grid_manifest_path,
 )
@@ -34,60 +33,55 @@ class Config:
     source_lang: Lang = Lang.ZH
     target_lang: Lang = Lang.EN
     overwrite: bool = False
-    backup: Path | None = None
     dry_run: bool = False
     log_every: int = 10_000
 
 
+@dataclass(frozen=True)
+class ManifestCell:
+    source_index: int
+    role: Role
+    speaker_id: str
+    sample_id: str | None
+
+
 def main(argv: Sequence[str] | None = None) -> None:
-    args = parse_args(argv)
-    config = config_from_args(args)
-    summary = migrate(config)
-    print(json.dumps(summary, indent=2, sort_keys=True))
+    config = config_from_args(parse_args(argv))
+    print(json.dumps(migrate(config), indent=2, sort_keys=True))
 
 
 def migrate(config: Config) -> dict[str, object]:
     store = config.store.expanduser().resolve()
     _validate_config(config, store)
-    roles = _flat_roles(store)
-    stats = _scan(store, config=config, roles=roles)
+    cells = _manifest_cells(store)
+    audit = _audit(store, config=config, cells=cells)
     summary: dict[str, object] = {
         "store": str(store),
         "manifest": str(speaker_grid_manifest_path(store)),
         "text_ref": [config.text_role.value, Modality.TEXT.value],
         "source_lang": config.source_lang.value,
         "target_lang": config.target_lang.value,
-        "pending_text_items": stats["pending"],
+        "pending_text_items": audit["pending"],
         "updated_text_items": 0,
-        "skipped_text_items": stats["skipped"],
-        "mismatched_text_items": stats["mismatched"],
+        "skipped_text_items": audit["skipped"],
+        "mismatched_text_items": audit["mismatched"],
         "dry_run": config.dry_run,
-        "backup": None,
     }
-    if stats["mismatched"] and not config.overwrite:
+    if audit["mismatched"] and not config.overwrite:
         raise ValueError(
             "Qwen TTS speaker-grid text language metadata has mismatches; "
             "rerun with --overwrite to replace existing lang values."
         )
-    if stats["pending"] == 0 or config.dry_run:
+    if config.dry_run or audit["pending"] == 0:
         return summary
 
-    backup = config.backup
-    if backup is not None:
-        backup = backup.expanduser().resolve()
-        if backup.exists():
-            raise FileExistsError(backup)
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(samples_parquet_path(store), backup)
-        summary["backup"] = str(backup)
-
-    write_stats = {"updated": 0}
-    write_samples_manifest(
+    result = patch_item_metadata(
         store,
-        _entries(store, config=config, roles=roles, stats=write_stats),
+        _patches(store, config=config, cells=cells),
+        on_mismatch="overwrite" if config.overwrite else "error",
     )
-    read_store_dataset(store, views=())
-    summary["updated_text_items"] = write_stats["updated"]
+    summary.update(result.to_dict())
+    summary["updated_text_items"] = result.updated
     return summary
 
 
@@ -98,135 +92,143 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--text-role",
         choices=tuple(role.value for role in Role),
         default=Role.DEFAULT.value,
-        help="text item role to patch in each flat speaker-grid sample",
     )
     parser.add_argument("--source-lang", type=_lang, default=Lang.ZH)
     parser.add_argument("--target-lang", type=_lang, default=Lang.EN)
-    parser.add_argument(
-        "--overwrite",
-        action="store_true",
-        help="replace existing language metadata instead of only filling gaps",
-    )
-    parser.add_argument("--backup", type=Path, help="manifest backup path")
-    parser.add_argument(
-        "--no-backup",
-        action="store_true",
-        help="rewrite the manifest without retaining a backup",
-    )
+    parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--log-every", type=_positive_int, default=10_000)
     return parser.parse_args(argv)
 
 
 def config_from_args(args: argparse.Namespace) -> Config:
-    if args.no_backup and args.backup is not None:
-        raise ValueError("--backup and --no-backup cannot be used together.")
-    backup = None
-    if not args.no_backup:
-        backup = args.backup or _default_backup(args.store)
     return Config(
         store=args.store,
         text_role=Role(args.text_role),
         source_lang=args.source_lang,
         target_lang=args.target_lang,
         overwrite=args.overwrite,
-        backup=backup,
         dry_run=args.dry_run,
         log_every=args.log_every,
     )
 
 
-def _scan(
+def _patches(
     store: Path,
     *,
     config: Config,
-    roles: Sequence[Role],
+    cells: Sequence[ManifestCell],
+) -> Iterator[ItemMetadataPatch]:
+    text_ref = (config.text_role, Modality.TEXT)
+    dataset = AnyDataset.from_store(
+        store,
+        views=((config.text_role, Modality.TEXT, TextView.SPEAKERS),),
+    )
+    try:
+        _validate_shape(dataset, cells)
+        for index, cell in enumerate(cells):
+            _cell_text(dataset, index, cell, text_ref)
+            yield ItemMetadataPatch(
+                sample_id=dataset.sample_id(index),
+                sample_index=index,
+                ref=text_ref,
+                values={TextMeta.LANG.value: _expected_lang(cell.role, config).value},
+            )
+    finally:
+        _close(dataset)
+
+
+def _audit(
+    store: Path,
+    *,
+    config: Config,
+    cells: Sequence[ManifestCell],
 ) -> dict[str, int]:
+    text_ref = (config.text_role, Modality.TEXT)
+    dataset = AnyDataset.from_store(
+        store,
+        views=((config.text_role, Modality.TEXT, TextView.SPEAKERS),),
+    )
     stats = {"pending": 0, "skipped": 0, "mismatched": 0}
-    lang_key = TextMeta.LANG.value
-    text_ref = (config.text_role, Modality.TEXT)
-    for entry in read_samples_manifest(store):
-        expected = _expected_lang(entry.sample_index, roles=roles, config=config)
-        item = entry.item(text_ref)
-        if item is None:
-            raise ValueError(
-                f"Sample {entry.sample_index} is missing text item {text_ref!r}."
-            )
-        current = item[1].get(lang_key)
-        if current is None:
-            stats["pending"] += 1
-            continue
-        if _same_lang(current, expected):
-            if config.overwrite:
+    try:
+        _validate_shape(dataset, cells)
+        for index, cell in enumerate(cells):
+            item = _cell_text(dataset, index, cell, text_ref)
+            expected = _expected_lang(cell.role, config)
+            current = item.meta.get(TextMeta.LANG)
+            if current is None:
                 stats["pending"] += 1
+            elif _same_lang(current, expected):
+                if config.overwrite:
+                    stats["pending"] += 1
+                else:
+                    stats["skipped"] += 1
             else:
-                stats["skipped"] += 1
-            continue
-        stats["mismatched"] += 1
-        if config.overwrite:
-            stats["pending"] += 1
-    return stats
+                stats["mismatched"] += 1
+                if config.overwrite:
+                    stats["pending"] += 1
+        return stats
+    finally:
+        _close(dataset)
 
 
-def _entries(
-    store: Path,
-    *,
-    config: Config,
-    roles: Sequence[Role],
-    stats: dict[str, int],
-) -> Iterator[SampleManifestEntry]:
-    lang_key = TextMeta.LANG.value
-    text_ref = (config.text_role, Modality.TEXT)
-    for position, entry in enumerate(read_samples_manifest(store)):
-        expected = _expected_lang(entry.sample_index, roles=roles, config=config)
-        items = []
-        found = False
-        for ref, meta in entry.items:
-            values = dict(meta)
-            if ref == text_ref:
-                found = True
-                current = values.get(lang_key)
-                if current is None or config.overwrite:
-                    values[lang_key] = expected.value
-                    stats["updated"] += 1
-                elif not _same_lang(current, expected):
-                    raise ValueError(
-                        f"Sample {entry.sample_index} text lang {current!r} "
-                        f"does not match expected {expected.value!r}."
-                    )
-            items.append((ref, values))
-        if not found:
-            raise ValueError(
-                f"Sample {entry.sample_index} is missing text item {text_ref!r}."
-            )
-        if config.log_every and (position + 1) % config.log_every == 0:
-            print(
-                f"processed {position + 1} samples; updated {stats['updated']} text items",
-                file=sys.stderr,
-            )
-        yield SampleManifestEntry(
-            sample_id=entry.sample_id,
-            sample_index=entry.sample_index,
-            items=tuple(items),
-        )
-
-
-def _flat_roles(store: Path) -> tuple[Role, ...]:
-    speaker_ids, rows = load_speaker_grid_manifest(store)
-    return tuple(row.role for row in rows for _speaker_id in speaker_ids)
-
-
-def _expected_lang(
-    sample_index: int,
-    *,
-    roles: Sequence[Role],
-    config: Config,
-) -> Lang:
-    if sample_index < 0 or sample_index >= len(roles):
+def _validate_shape(dataset: AnyDataset, cells: Sequence[ManifestCell]) -> None:
+    if len(dataset) != len(cells):
         raise ValueError(
-            f"Sample index {sample_index} is outside speaker-grid manifest size {len(roles)}."
+            f"speaker-grid manifest has {len(cells)} cells but store has {len(dataset)} samples."
         )
-    role = roles[sample_index]
+    sample_ids = tuple(dataset.sample_id(index) for index in range(len(dataset)))
+    if len(set(sample_ids)) != len(sample_ids):
+        raise ValueError("speaker-grid store sample_id values must be unique.")
+
+
+def _manifest_cells(store: Path) -> tuple[ManifestCell, ...]:
+    speaker_ids, rows = load_speaker_grid_manifest(store)
+    return tuple(
+        ManifestCell(
+            source_index=row.source_index,
+            role=row.role,
+            speaker_id=speaker_id,
+            sample_id=row.sample_id,
+        )
+        for row in rows
+        for speaker_id in speaker_ids
+    )
+
+
+def _cell_text(
+    dataset: AnyDataset,
+    index: int,
+    cell: ManifestCell,
+    text_ref: tuple[Role, Modality],
+) -> TextItem:
+    sample_id = dataset.sample_id(index)
+    item = dataset[index].get(text_ref)
+    if not isinstance(item, TextItem):
+        raise ValueError(f"Sample {sample_id!r} is missing text item {text_ref!r}.")
+    source_index = item.meta.get(TextMeta.SOURCE_INDEX)
+    if source_index != cell.source_index:
+        raise ValueError(
+            f"speaker-grid store sample {sample_id!r} has source index "
+            f"{source_index!r}; expected {cell.source_index}."
+        )
+    speaker_id = item.views.get(TextView.SPEAKERS)
+    if speaker_id != cell.speaker_id:
+        raise ValueError(
+            f"speaker-grid store sample {sample_id!r} has speaker {speaker_id!r}; "
+            f"expected {cell.speaker_id!r}."
+        )
+    if cell.sample_id is not None:
+        expected_sample_id = f"{cell.sample_id}:{cell.role.value}:{cell.speaker_id}"
+        if sample_id != expected_sample_id:
+            raise ValueError(
+                f"speaker-grid store sample id {sample_id!r} does not match manifest "
+                f"identity {expected_sample_id!r}."
+            )
+    return item
+
+
+def _expected_lang(role: Role, config: Config) -> Lang:
     if role is Role.SOURCE:
         return config.source_lang
     if role is Role.TARGET:
@@ -249,8 +251,10 @@ def _validate_config(config: Config, store: Path) -> None:
     _positive_int(config.log_every, name="log_every")
 
 
-def _default_backup(store: Path) -> Path:
-    return store / "samples.before-text-lang.parquet"
+def _close(dataset: AnyDataset) -> None:
+    close = getattr(dataset.dataset, "close", None)
+    if callable(close):
+        close()
 
 
 def _lang(value: object) -> Lang:

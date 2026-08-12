@@ -9,10 +9,10 @@ Consumer defaults should point only at **Published** assets.
 
 | Asset | Path | Status | Consumer contract |
 |---|---|---|---|
-| LongCat BPE | `/mnt/pami202/zhuyin/bpe/longcat` | `vocab_1k`, `vocab_10k`, `vocab_100k` artifacts present | `zhuyin.audio_tokenizers.bpe("longcat", ...)` |
-| Qwen-TTS speaker grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000` | ready, manifest present | `qwen_tts.speaker_grid()` waveform variant |
-| Qwen-TTS BiCodec tokenizer grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/bicodec/train_0_10000` | ready, `semantic/global`, manifest present | `qwen_tts.speaker_grid(tokenizer="bicodec")` |
-| Qwen-TTS LongCat tokenizer grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/longcat/train_0_10000` | ready, manifest present | `qwen_tts.speaker_grid(tokenizer="longcat")` |
+| LongCat BPE | `/mnt/pami202/zhuyin/bpe/longcat` | `vocab_1k`, `vocab_10k`, `vocab_100k` artifacts present | `zhuyin.tokenizers.Artifact(...).load()` |
+| Qwen-TTS speaker grid v1 | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000` | ready, manifest present | current `qwen_speaker_grid()` waveform read default |
+| Qwen-TTS BiCodec tokenizer grid v1 | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/bicodec/train_0_10000` | ready, `semantic/global`, manifest present | current `qwen_speaker_grid(tokenizer="bicodec")` read default |
+| Qwen-TTS LongCat tokenizer grid v1 | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/longcat/train_0_10000` | ready, manifest present | current `qwen_speaker_grid(tokenizer="longcat")` read default |
 | WMT19 Qwen cycle-v1 translation speech | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train` | published growing prefixes for `zh-en` and `en-zh`; Fudan default | `translations(...).language(...).synthesize("qwen")` with `LOCATION=fudan` |
 | WMT19 Qwen cycle-v1 BiCodec `zh-en` | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/tokenizer/bicodec/branches/zh-en` | 3,521 committed aligned pairs | `synthesize("qwen").tokenize("bicodec").load()` |
 | WMT19 Qwen cycle-v1 GLM4 `zh-en` | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/tokenizer/glm4/branches/zh-en` | 3,521 committed aligned pairs | `synthesize("qwen").tokenize("glm4").load()` |
@@ -36,12 +36,16 @@ Consumer defaults should point only at **Published** assets.
 |---|---|---|---|
 | WMT19 MOSS waveform view | `$STATIC_HOME/datasets/wmt19/moss_tts/waveform/<split>` | source-owned speech view | produce with `WMT19(...).synthesize("moss").produce(...)` |
 | WMT19 LongCat token view | `$STATIC_HOME/datasets/wmt19/moss_tts/longcat/<split>` | aligned source-owned token view | produce after waveform with `.tokenize("longcat").produce(...)` |
-| Qwen-TTS GLM4 tokenizer grid | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/glm4/train_0_10000` | new tokenizer resource | produce with `jobs/wmt19/qwen_tts/speaker_grid/glm4.sh`, then verify the manifest |
+| Qwen-TTS speaker grid v2 family | `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/speaker_grid/{waveform,tokenizer/<name>}/train_0_10000_v2_<digest>` | new production identity binds source filter, roles, speakers, provider and output | produce waveform first, then tokenizer/BPE siblings with the shared `QWEN_TTS_SPEAKER_GRID_VARIANT`; verify each manifest before changing loader defaults |
+| Qwen-TTS GLM4 tokenizer grid v2 | `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/speaker_grid/tokenizer/glm4/train_0_10000_v2_<digest>` | new tokenizer resource over the matching v2 waveform | produce with `jobs/wmt19/qwen_tts/speaker_grid/glm4.sh`, then verify the manifest |
 
 ## Promotion Rules
 
 - Published assets live under the canonical logical root and match their declared loader contract;
   staging roots are never searched as compatibility fallbacks.
+- The unversioned-looking `train_0_10000` speaker-grid rows above are historical v1
+  published stores and remain the loader defaults. New production jobs derive a
+  `train_0_10000_v2_<digest>` variant and must not overwrite or relabel those v1 stores.
 - Historical `/mnt/pami202/zhuyin/datasets/wmt19_tts/{base,longcat,...}` data may remain on disk,
   but workspace no longer registers, probes, builds or reads it.
 - Qwen translation-speech lineage is a logical identity. `LOCATION=fudan` selects `cycle_v1`;

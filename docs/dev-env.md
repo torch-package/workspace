@@ -6,7 +6,8 @@
 
 ## Scope
 
-- `jobs/env.sh` 是 workspace 唯一共享环境入口，负责激活 Python 环境、解析 `LOCATION`、设置 cache 默认值和 location-wide 资源根。
+- `jobs/env.sh` 是 workspace 唯一共享环境入口，负责激活 Python 环境、解析 `LOCATION`、设置 cache 默认值和分派 location profile。
+- `jobs/_locations/fudan.sh` 私有持有 Fudan 的共享 runtime 校验、checkout 回落、镜像和 location-wide 资源默认值；调用方不直接 source profile。
 - `src/zhuyin/env.py` 只做纯路径解析和临时环境上下文，不修改全局 `os.environ`。
 - `scripts/`、loader 和普通 job wrapper 不感知服务器名，也不复制环境激活或 cache 派生逻辑。
 - 下游项目可以 source `workspace/jobs/env.sh`，但 GPU 选择、训练 launcher 和项目专属路径仍由下游持有。
@@ -59,9 +60,15 @@ jobs/wmt19_tts/dynamic/moss_longcat_probe.sh --split 'train[:4]'
 - `WORKSPACE_ENV_HOME` 是 runtime family 的 cache home；未显式设置时从共享 Conda/venv runtime 路径推导，本地短名环境则使用 `$DYNAMIC_HOME/envs/$WORKSPACE_CONDA_ENV`。
 - `HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE`、`ANYTRAIN_HOME` 和 `TORCH_HOME` 默认从 `WORKSPACE_ENV_HOME` 派生。
 - `ANYDATASET_HOME` 默认指向 `$STATIC_HOME/anydataset`，用于复用稳定的 prepare、filter 和 cache 产物。
+- `WMT19_QWEN_SPEECH_LINEAGE` 统一选择 Qwen translation-speech lineage；代码的 canonical
+  默认值和 Fudan profile 均为 `cycle_v1`，恢复旧 store 时可在 source 前覆写为 `random_v2`。
 - `zhuyin.env.filter_cache_roots()` 是观察工具读取 filter generation 的 source-owned 根列表；
   `ANYDATASET_HOME` 仍是唯一规范写入根，列表中的后续路径不参与普通 AnyDataset 加载或发布。
-- job wrapper 不设置 `CUDA_VISIBLE_DEVICES`；GPU 由调度器分配，或由人工在提交命令前显式设置。
+- job wrapper 不设置 `CUDA_VISIBLE_DEVICES`。已有值视为调度器或当前 shell 给出的可见范围；
+  未设置时，`device="auto"` 通过 PyTorch 探测整机可见 GPU。
+- GPU-backed workspace producer 默认使用 `device="auto"`。多张可见 GPU 时，AnyDataset
+  默认每张卡启动一个 spawn worker；每个 worker 只继承自己的物理卡并使用本地 `cuda:0`。
+- 下游项目只 source 自己的 `jobs/env.sh`，由它组合本项目入口；不需要再设置一套设备环境。
 
 ## Maintenance
 

@@ -23,7 +23,7 @@ from os import PathLike
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, cast
 
-from anydataset.dataset.collate import Batch, collate_fn
+from anydataset.dataset.collate import SchemaBatch, collate_fn
 from anydataset.provider import SourceReferenceTTSProvider
 from anydataset.types import (
     AudioItem,
@@ -56,7 +56,7 @@ class _MossProvider(Protocol):
 
     def call_batch(
         self,
-        batch: Batch,
+        batch: SchemaBatch,
     ) -> Sequence[Any] | Mapping[tuple[Role, Modality], Sequence[Any]]: ...
 
 

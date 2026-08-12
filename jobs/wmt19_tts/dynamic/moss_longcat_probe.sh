@@ -6,4 +6,4 @@ source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 cd "$WORKSPACE_ROOT"
 
-"$WORKSPACE_PYTHON" -m scripts.wmt19_tts.dynamic_view "$@"
+exec "$WORKSPACE_PYTHON" -m scripts.wmt19_tts.moss_longcat_probe "$@"

@@ -1,0 +1,524 @@
+"""Best-effort, bounded GPU telemetry for workspace workflows."""
+
+from __future__ import annotations
+
+import csv
+import os
+import shutil
+import subprocess
+import threading
+import time
+from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TextIO
+
+_QUERY_FIELDS = (
+    "timestamp",
+    "index",
+    "uuid",
+    "name",
+    "utilization.gpu",
+    "utilization.memory",
+    "memory.used",
+    "memory.total",
+    "power.draw",
+    "power.limit",
+)
+_CSV_FIELDS = (
+    "sample_time_unix",
+    "sample_time_utc",
+    "timestamp",
+    "index",
+    "uuid",
+    "name",
+    "utilization_gpu_percent",
+    "utilization_memory_percent",
+    "memory_used_mb",
+    "memory_total_mb",
+    "power_draw_w",
+    "power_limit_w",
+)
+_METRICS = (
+    "utilization_gpu_percent",
+    "utilization_memory_percent",
+    "memory_used_mb",
+    "memory_total_mb",
+    "power_draw_w",
+    "power_limit_w",
+)
+
+
+@dataclass(frozen=True)
+class _Sample:
+    timestamp: str
+    index: str
+    uuid: str
+    name: str
+    utilization_gpu_percent: float | None
+    utilization_memory_percent: float | None
+    memory_used_mb: float | None
+    memory_total_mb: float | None
+    power_draw_w: float | None
+    power_limit_w: float | None
+
+
+@dataclass
+class _Stats:
+    count: int = 0
+    minimum: float | None = None
+    maximum: float | None = None
+    total: float = 0.0
+
+    def add(self, value: float | None) -> None:
+        if value is None:
+            return
+        self.count += 1
+        self.total += value
+        self.minimum = value if self.minimum is None else min(self.minimum, value)
+        self.maximum = value if self.maximum is None else max(self.maximum, value)
+
+    def value(self) -> dict[str, float] | None:
+        if self.count == 0 or self.minimum is None or self.maximum is None:
+            return None
+        return {
+            "min": self.minimum,
+            "max": self.maximum,
+            "mean": self.total / self.count,
+        }
+
+
+@dataclass
+class _Aggregate:
+    samples: int = 0
+    devices: dict[str, tuple[str, str]] = field(default_factory=dict)
+    metrics: dict[str, _Stats] = field(
+        default_factory=lambda: {name: _Stats() for name in _METRICS}
+    )
+
+    def add(self, sample: _Sample) -> None:
+        self.samples += 1
+        self.devices[sample.index] = (sample.uuid, sample.name)
+        for name in _METRICS:
+            self.metrics[name].add(getattr(sample, name))
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "gpu_count": len(self.devices),
+            "devices": [
+                _device_value(index, *self.devices[index])
+                for index in sorted(self.devices, key=_device_sort_key)
+            ],
+            **{name: self.metrics[name].value() for name in _METRICS},
+        }
+
+
+class GpuTelemetry:
+    """Context-managed observer that never selects or changes GPU devices."""
+
+    def __init__(
+        self,
+        *,
+        reports_dir: Path,
+        name: str,
+        sample_interval: float,
+        command: str = "nvidia-smi",
+        poll_timeout: float = 15.0,
+    ) -> None:
+        if sample_interval < 0:
+            raise ValueError("GPU telemetry sample_interval must be non-negative.")
+        if poll_timeout <= 0:
+            raise ValueError("GPU telemetry poll_timeout must be positive.")
+        self._reports_dir = reports_dir
+        self._name = _safe_name(name)
+        self._sample_interval = sample_interval
+        self._command = command
+        self._poll_timeout = poll_timeout
+        self._binary: str | None = None
+        self._csv_path: Path | None = None
+        self._file: TextIO | None = None
+        self._writer: csv.DictWriter[str] | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._aggregate = _Aggregate()
+        self._errors: deque[str] = deque(maxlen=5)
+        self._visible, self._mask_error = _visible_devices(
+            os.environ.get("CUDA_VISIBLE_DEVICES")
+        )
+        self._available = False
+        self._reason: str | None = None
+        self._started_at: float | None = None
+        self._ended_at: float | None = None
+        self._state = "new"
+
+    def __enter__(self) -> GpuTelemetry:
+        self.start()
+        return self
+
+    def __exit__(self, _type: object, _value: object, _traceback: object) -> None:
+        self.stop()
+
+    def start(self) -> None:
+        if self._state != "new":
+            raise RuntimeError("GPU telemetry cannot be started more than once.")
+        self._state = "running"
+        self._started_at = time.time()
+        if self._sample_interval == 0:
+            self._finish_unavailable("disabled")
+            return
+        if self._mask_error is not None:
+            self._record_error(self._mask_error)
+            self._finish_unavailable(self._mask_error)
+            return
+
+        binary = shutil.which(self._command)
+        if binary is None:
+            self._finish_unavailable(f"{self._command} not found")
+            return
+
+        self._binary = binary
+        self._reports_dir.mkdir(parents=True, exist_ok=True)
+        self._csv_path = self._reports_dir / f"gpu_{self._name}.csv"
+        self._file = self._csv_path.open("w", encoding="utf-8", newline="")
+        self._writer = csv.DictWriter(self._file, fieldnames=_CSV_FIELDS)
+        self._writer.writeheader()
+        self._file.flush()
+
+        if not self._poll_once():
+            self._finish_unavailable(self._reason or "initial GPU poll failed")
+            self._close_file()
+            return
+
+        self._available = True
+        self._thread = threading.Thread(
+            target=self._poll_loop,
+            name=f"workspace-{self._name}-gpu-telemetry",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        if self._state == "new":
+            return
+        if self._state == "stopped":
+            return
+        self._stop.set()
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=self._poll_timeout + 1.0)
+            if thread.is_alive():
+                message = "GPU telemetry poll did not stop before timeout"
+                self._record_error(message)
+                self._reason = message
+                self._ended_at = time.time()
+                self._state = "stopped"
+                return
+        self._ended_at = time.time()
+        self._close_file()
+        self._state = "stopped"
+
+    def summary(self) -> dict[str, object]:
+        with self._lock:
+            aggregate = _aggregate_copy(self._aggregate)
+            errors = list(self._errors)
+        summary: dict[str, object] = {
+            "available": self._available,
+            "reason": self._reason,
+            "sample_interval_seconds": self._sample_interval,
+            "csv_path": None if self._csv_path is None else str(self._csv_path),
+            "visible_devices": (
+                None
+                if self._visible is None
+                else sorted(self._visible, key=_device_sort_key)
+            ),
+            "samples": aggregate.samples,
+            "started_at": _timestamp(self._started_at),
+            "ended_at": _timestamp(self._ended_at),
+            "duration_seconds": (
+                None
+                if self._started_at is None or self._ended_at is None
+                else self._ended_at - self._started_at
+            ),
+        }
+        if errors:
+            summary["errors"] = errors
+        if aggregate.samples:
+            summary.update(aggregate.payload())
+        return summary
+
+    def _poll_loop(self) -> None:
+        try:
+            while not self._stop.wait(self._sample_interval):
+                self._poll_once()
+        finally:
+            if self._stop.is_set():
+                self._ended_at = time.time()
+                self._close_file()
+
+    def _poll_once(self) -> bool:
+        if self._binary is None:
+            self._reason = f"{self._command} not found"
+            return False
+        try:
+            completed = subprocess.run(
+                [
+                    self._binary,
+                    f"--query-gpu={','.join(_QUERY_FIELDS)}",
+                    "--format=csv,noheader,nounits",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=self._poll_timeout,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            self._record_error(str(error))
+            self._reason = str(error)
+            return False
+        if completed.returncode != 0:
+            reason = completed.stderr.strip() or completed.stdout.strip()
+            self._record_error(reason)
+            self._reason = f"{self._command} failed: {reason}"
+            return False
+
+        rows = _filter_visible_rows(_parse_rows(completed.stdout), self._visible)
+        if not rows:
+            self._reason = f"{self._command} returned no visible GPU rows"
+            self._record_error(self._reason)
+            return False
+
+        sample_time = time.time()
+        with self._lock:
+            for row in rows:
+                self._aggregate.add(row)
+                if self._writer is not None:
+                    self._writer.writerow(_csv_row(sample_time, row))
+            if self._file is not None:
+                self._file.flush()
+        return True
+
+    def _finish_unavailable(self, reason: str) -> None:
+        self._reason = reason
+        self._ended_at = self._started_at
+        self._state = "stopped"
+
+    def _record_error(self, message: str) -> None:
+        with self._lock:
+            self._errors.append(message or "unknown error")
+
+    def _close_file(self) -> None:
+        with self._lock:
+            if self._file is not None:
+                self._file.flush()
+                self._file.close()
+                self._file = None
+                self._writer = None
+
+
+@contextmanager
+def gpu_monitor(
+    reports_dir: Path,
+    name: str,
+    sample_interval: float,
+) -> Iterator[GpuTelemetry]:
+    monitor = GpuTelemetry(
+        reports_dir=reports_dir,
+        name=name,
+        sample_interval=sample_interval,
+    )
+    with monitor:
+        yield monitor
+
+
+def summarize_gpu_csv(
+    path: Path,
+    *,
+    started_at_unix: float | None = None,
+    ended_at_unix: float | None = None,
+) -> dict[str, object]:
+    """Summarize one time window without retaining its samples in memory."""
+
+    if not path.is_file():
+        return {
+            "available": False,
+            "reason": f"GPU telemetry CSV not found: {path}",
+            "csv_path": str(path),
+            "samples": 0,
+        }
+
+    aggregate = _Aggregate()
+    first: float | None = None
+    last: float | None = None
+    with path.open(encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            sample_time = _float(row.get("sample_time_unix", ""))
+            if sample_time is None:
+                continue
+            if started_at_unix is not None and sample_time < started_at_unix:
+                continue
+            if ended_at_unix is not None and sample_time > ended_at_unix:
+                continue
+            first = sample_time if first is None else min(first, sample_time)
+            last = sample_time if last is None else max(last, sample_time)
+            aggregate.add(_sample_from_csv(row))
+
+    effective_start = started_at_unix if started_at_unix is not None else first
+    effective_end = ended_at_unix if ended_at_unix is not None else last
+    summary: dict[str, object] = {
+        "available": aggregate.samples > 0,
+        "reason": (
+            None
+            if aggregate.samples
+            else "no GPU telemetry samples in the requested window"
+        ),
+        "csv_path": str(path),
+        "samples": aggregate.samples,
+        "started_at": _timestamp(effective_start),
+        "ended_at": _timestamp(effective_end),
+        "duration_seconds": (
+            None
+            if effective_start is None or effective_end is None
+            else max(0.0, effective_end - effective_start)
+        ),
+    }
+    if aggregate.samples:
+        summary.update(aggregate.payload())
+    return summary
+
+
+def _parse_rows(output: str) -> list[_Sample]:
+    rows: list[_Sample] = []
+    for raw in csv.reader(output.splitlines()):
+        if len(raw) != len(_QUERY_FIELDS):
+            continue
+        rows.append(
+            _Sample(
+                timestamp=raw[0].strip(),
+                index=raw[1].strip(),
+                uuid=raw[2].strip(),
+                name=raw[3].strip(),
+                utilization_gpu_percent=_float(raw[4]),
+                utilization_memory_percent=_float(raw[5]),
+                memory_used_mb=_float(raw[6]),
+                memory_total_mb=_float(raw[7]),
+                power_draw_w=_float(raw[8]),
+                power_limit_w=_float(raw[9]),
+            )
+        )
+    return rows
+
+
+def _sample_from_csv(row: dict[str, str]) -> _Sample:
+    return _Sample(
+        timestamp=row.get("timestamp", "").strip(),
+        index=row.get("index", "").strip(),
+        uuid=row.get("uuid", "").strip(),
+        name=row.get("name", "").strip(),
+        utilization_gpu_percent=_float(row.get("utilization_gpu_percent", "")),
+        utilization_memory_percent=_float(
+            row.get("utilization_memory_percent", "")
+        ),
+        memory_used_mb=_float(row.get("memory_used_mb", "")),
+        memory_total_mb=_float(row.get("memory_total_mb", "")),
+        power_draw_w=_float(row.get("power_draw_w", "")),
+        power_limit_w=_float(row.get("power_limit_w", "")),
+    )
+
+
+def _csv_row(sample_time: float, sample: _Sample) -> dict[str, object]:
+    return {
+        "sample_time_unix": sample_time,
+        "sample_time_utc": _timestamp(sample_time),
+        "timestamp": sample.timestamp,
+        "index": sample.index,
+        "uuid": sample.uuid,
+        "name": sample.name,
+        **{name: getattr(sample, name) for name in _METRICS},
+    }
+
+
+def _float(value: str) -> float | None:
+    value = value.strip()
+    if not value or value.upper() == "N/A":
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def _visible_devices(
+    value: str | None,
+) -> tuple[frozenset[str] | None, str | None]:
+    if value is None:
+        return None, None
+    stripped = value.strip()
+    if not stripped or stripped in {"-1", "none", "None"}:
+        return frozenset(), None
+    identifiers: list[str] = []
+    for raw in value.split(","):
+        item = raw.strip()
+        if item.isdecimal():
+            identifiers.append(str(int(item)))
+        elif item.startswith(("GPU-", "MIG-")) and len(item) > 4:
+            identifiers.append(item)
+        else:
+            return frozenset(), f"invalid CUDA_VISIBLE_DEVICES entry: {item!r}"
+    return frozenset(identifiers), None
+
+
+def _filter_visible_rows(
+    rows: list[_Sample],
+    visible: frozenset[str] | None,
+) -> list[_Sample]:
+    if visible is None:
+        return rows
+    return [row for row in rows if row.index in visible or row.uuid in visible]
+
+
+def _aggregate_copy(value: _Aggregate) -> _Aggregate:
+    result = _Aggregate(samples=value.samples, devices=dict(value.devices))
+    result.metrics = {
+        name: _Stats(
+            count=stats.count,
+            minimum=stats.minimum,
+            maximum=stats.maximum,
+            total=stats.total,
+        )
+        for name, stats in value.metrics.items()
+    }
+    return result
+
+
+def _device_value(index: str, uuid: str, name: str) -> dict[str, str]:
+    value = {"index": index, "name": name}
+    if uuid:
+        value["uuid"] = uuid
+    return value
+
+
+def _device_sort_key(value: str) -> tuple[int, str]:
+    try:
+        return int(value), value
+    except ValueError:
+        return 0, value
+
+
+def _safe_name(value: str) -> str:
+    safe = "".join(
+        char if char.isalnum() or char in {"-", "_"} else "_" for char in value
+    )
+    return safe or "stage"
+
+
+def _timestamp(value: float | None) -> str | None:
+    if value is None:
+        return None
+    return datetime.fromtimestamp(value, UTC).isoformat()
+
+
+__all__ = ["GpuTelemetry", "gpu_monitor", "summarize_gpu_csv"]
