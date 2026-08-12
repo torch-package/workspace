@@ -96,6 +96,7 @@ DDP/NCCL 正式任务放到 144。需要利用 144 多张卡时，优先提交�
 | `py39-cu121` | `/mnt/pami202/zhuyin/dynamic/envs/py39-cu121/conda` | Python 3.9, Torch `2.4.0+cu121`, Stable Codec, flash-attn | `121` A100、`122` RTX 2080 Ti、`144` RTX 4090 |
 | `py312-cu124` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda` | Python 3.12, Torch `2.5.1+cu124`, Transformers 4.51.3, BiCodec, flash-attn | `121` A100、`144` RTX 4090、`145` RTX 4090 D |
 | `py312-cu128-cosyvoice-vllm` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu128-cosyvoice-vllm/conda` | Python 3.12, Torch `2.8.0+cu128`, Transformers 4.57.1, vLLM 0.11.0, ONNX Runtime GPU 1.20.2, CosyVoice2/3 | `145` RTX 4090 D real provider smoke and concurrency sweep |
+| `py312-cu130-vllm-omni` | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu130-vllm-omni/conda` | Python 3.12, Torch `2.11.0+cu130`, Transformers 5.15.0, vLLM/vLLM-Omni 0.26.0 | `121` A100 MOSS stage probe、`144` RTX 4090 Qwen3-TTS sweep |
 | `py312-cu129` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129/venv` | Python 3.12, Torch `2.9.0+cu129`, TensorFlow 2.20, Transformers 4.57.3, Bicleaner AI 3.6 | `125` RTX 3090、`144` RTX 4090 |
 | `py312-cu129-moss-tts` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda` | Python 3.12, Torch `2.9.0+cu129`, isolated Transformers 5.0.0 MOSS-TTS runtime | `121` A100、`144` RTX 4090 import smoke |
 
@@ -226,6 +227,65 @@ stdin 启动。ONNX Runtime GPU 需要把该环境 `site-packages/nvidia/*/lib` 
 WeText 的 ModelScope lookup 在无 token 环境返回 403，上游会记录 text frontend 不可用并退回
 基础 normalization；当前吞吐只代表该 fallback。完整 sweep、修复边界、revision 和证据见
 [`014-wmt19-cosyvoice-vllm-concurrency.md`](experiments/results/014-wmt19-cosyvoice-vllm-concurrency.md)。
+
+### TensorRT Acoustic Decoder
+
+2026-08-13 在 `145 / GPU6,7` 的 matched fp16 对照中，CosyVoice3 的 vLLM +
+TensorRT 并发 4 达到 2.1948 sample/s、10.392x audio realtime 和 14,569 MiB
+峰值板卡显存；vLLM + Torch 为 1.0923 sample/s、4.997x 和 9,445 MiB。
+TensorRT request throughput 加速为 2.009x，生产长任务应启用
+`acoustic_engine=tensorrt`。
+
+首次运行会把 1.3 GB ONNX estimator 编译成约 667 MB plan，本次耗时 85.9 秒；不要让多个
+worker 并发构建同一 plan，生产启动前先串行生成并复用。包含首次 plan 构建的 load time 为
+218.0 秒，Torch 对照为 110.7 秒；短任务若没有已有 plan，TensorRT 的 cold-start 成本可能
+超过 steady gain。两点的 ONNX Runtime 都因 `libcudnn_adv.so.9` 未加入 `LD_LIBRARY_PATH`
+回退 CPU，后续 CUDA-ONNX 重测必须同时更新两边，不能只优化其中一个点。
+
+## AnyTrain TTS vLLM-Omni Performance
+
+Qwen3-TTS 和 MOSS-TTS 共用 `py312-cu130-vllm-omni` family。直接调用完整 Python
+路径仍不够：vLLM-Omni stage 子进程需要该 prefix 下的 `ninja`，提交时必须把
+`$FAMILY/bin` 放在 `PATH` 前部。`first_completed_request.seconds` 是离线完整 waveform
+延迟，不是流式 TTFA。
+
+### Qwen3-TTS CustomVoice
+
+2026-08-13 在 `144` 的独立 RTX 4090 上，vLLM-Omni 0.26 使用
+`gpu_memory_utilization=0.45` 和 256 max tokens 的 sweep 为：
+
+| Concurrency | Sample/s | Audio realtime | Peak MiB |
+| ---: | ---: | ---: | ---: |
+| 1 | 2.0779 | 6.483x | 17,259 |
+| 2 | 2.4882 | 10.649x | 17,259 |
+| 4 | 4.2493 | 18.399x | 17,953 |
+| 8 | 4.6875 | 24.797x | 19,245 |
+
+生产起点固定并发 4；并发 8 只增加 10.3% request throughput，却多用 1,292 MiB。
+PyTorch batch-4 对照仅为 0.3332 sample/s 和 1.433x realtime，因此 vLLM-Omni c4
+request throughput 快 12.75x。不要使用常见的 `gpu_memory_utilization=0.85`：Code2Wav
+stage 初始化会 OOM，失败点峰值为 24,047 MiB。
+
+### MOSS-TTS v1.5
+
+vLLM-Omni 0.26 的默认 `moss_tts.yaml` 在 24 GB RTX 4090 和 40 GB A100 都不能启动
+完整两阶段 pipeline。A100 上 stage 0 权重为 16.33 GiB，并按 0.85 utilization 分配
+16.53 GiB KV cache，板卡达到 34,517 MiB；stage 1 codec 已占约 5.77 GiB 后再申请
+20 MiB 时只剩 5.38 MiB，明确 OOM。24 GB 卡更早在 stage-1 初始化失败，不作为候选设备。
+
+40 GB A100 必须使用 low-memory deploy 配置：stage 0/1 utilization 为 0.60/0.12，
+stage 1 强制 eager 并禁用 FlashInfer autotune。stage 0 仍保留 48,608 KV tokens，足以容纳
+11.87 个满 4,096-token 请求。完整边界和失败证据见
+[`015-anytrain-tts-engine-performance.md`](experiments/results/015-anytrain-tts-engine-performance.md)。
+low-memory 配置已经解决 A100 40GB 上的初始化 OOM（峰值约 33,674 MiB），但上游
+MOSS Audio Tokenizer 权重映射只加载 `1600/1606` 个张量，缺少 6 个参数；因此尚无
+有效音频吞吐结果，也不要把 MOSS vLLM-Omni 标记为 production-ready。修复映射后再跑
+c1 音频 smoke，确认成功后才继续 c2/c4 sweep。
+
+MOSS 大 checkpoint 不要直接从拥塞的 `/mnt/pami*` 冷加载。一次共享盘尝试使 stage 0
+超过 vLLM-Omni 默认 600 秒 orchestrator timeout；复制到 host-local/tmpfs 后四个 shard
+只需 5.65 秒。共享盘恢复后仍应为大模型启动显式设置更高的 `init_timeout` 和
+`stage_init_timeout`，避免 I/O 抖动被误判为模型或显存失败。
 
 ## WMT19 MOSS Translation-Speech Performance
 
