@@ -59,6 +59,11 @@ jobs/wmt19_tts/dynamic/moss_longcat_probe.sh --split 'train[:4]'
 - 组合式 venv 设置 `WORKSPACE_SKIP_CONDA_ACTIVATE=1` 和共享 `/mnt` 下的 `WORKSPACE_PYTHON`。
 - `WORKSPACE_ENV_HOME` 是 runtime family 的 cache home；未显式设置时从共享 Conda/venv runtime 路径推导，本地短名环境则使用 `$DYNAMIC_HOME/envs/$WORKSPACE_CONDA_ENV`。
 - `HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE`、`ANYTRAIN_HOME` 和 `TORCH_HOME` 默认从 `WORKSPACE_ENV_HOME` 派生。
+- `MODELS_HOME` 是 workspace 已发布、不可变 model artifact 的可选根；未设置时为
+  `$STATIC_HOME/models`。Hub 下载 cache 仍属于 `HF_HOME`，不能把 `HF_HOME` 当作 ready artifact
+  目录。显式模型 path 也必须带匹配的 `.workspace-model.json`，不会接受裸 snapshot。
+- `$ANYTRAIN_HOME/workspace-model-runtime` 只保存依赖运行时生成的派生模型配置。目前 LongCat
+  的 YAML 和 checkpoint symlink 放在这里；原始 `$MODELS_HOME` artifact 不得被 loader 改写。
 - `ANYDATASET_HOME` 默认指向 `$STATIC_HOME/anydataset`，用于复用稳定的 prepare、filter 和 cache 产物。
 - `WMT19_QWEN_SPEECH_LINEAGE` 统一选择 Qwen translation-speech lineage；代码的 canonical
   默认值和 Fudan profile 均为 `cycle_v1`，恢复旧 store 时可在 source 前覆写为 `random_v2`。

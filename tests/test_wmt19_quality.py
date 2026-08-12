@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
 from anydataset.filter import FilterDecision
-from anydataset.quality import QualityLabel
+from anydataset.quality import BicleanerAIScorer, QualityLabel
 from anydataset.quality import text as text_quality
 from anydataset.types import Lang, Modality, Role, TextItem, TextMeta, TextView
 
 from zhuyin.datasets.wmt19 import _quality as module
 from zhuyin.datasets.wmt19._filter_policy import Filter, policy
+from zhuyin.models import Artifact, ArtifactState
 
 
 class _Scorer:
@@ -50,10 +52,21 @@ def _flags(decision: FilterDecision) -> list[str]:
 
 
 def test_model_v1_uses_one_shared_batch_per_chain_rule(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     correct_calls: list[tuple[tuple[str, ...], dict[str, Any]]] = []
     score_calls: list[tuple[tuple[str, ...], dict[str, Any]]] = []
+    ensures: list[Artifact] = []
+    paths = {
+        module.WMT19_GEC: tmp_path / module.WMT19_GEC.name / module.WMT19_GEC.revision,
+        module.WMT19_COLA: tmp_path / module.WMT19_COLA.name / module.WMT19_COLA.revision,
+    }
+
+    def ensure(artifact: Artifact, **kwargs: Any) -> Path:
+        assert kwargs == {}
+        ensures.append(artifact)
+        return paths[artifact]
 
     def correct_batch(
         texts: Sequence[str],
@@ -78,6 +91,7 @@ def test_model_v1_uses_one_shared_batch_per_chain_rule(
 
     monkeypatch.setattr(text_quality, "_correct_batch", correct_batch)
     monkeypatch.setattr(text_quality, "_score_batch", score_batch)
+    monkeypatch.setattr(Artifact, "ensure", ensure)
     quality = module.ModelV1Factory()()
 
     decisions = quality.call_batch(
@@ -97,8 +111,8 @@ def test_model_v1_uses_one_shared_batch_per_chain_rule(
         (
             ("你好世界", "错误很多", "文本正常"),
             {
-                "model": module.GEC_MODEL,
-                "revision": module.GEC_MODEL_REVISION,
+                "model": str(paths[module.WMT19_GEC]),
+                "revision": None,
                 "device": "cpu",
                 "max_length": module.GEC_MAX_INPUT_TOKENS,
                 "max_new_tokens": module.GEC_MAX_NEW_TOKENS,
@@ -116,14 +130,76 @@ def test_model_v1_uses_one_shared_batch_per_chain_rule(
                 "Bad grammar sentence.",
             ),
             {
-                "model": module.ACCEPTABILITY_MODEL,
-                "revision": module.ACCEPTABILITY_MODEL_REVISION,
+                "model": str(paths[module.WMT19_COLA]),
+                "revision": None,
                 "device": "cpu",
                 "max_length": module.ACCEPTABILITY_MAX_INPUT_TOKENS,
                 "dtype": None,
             },
         )
     ]
+    assert ensures == [module.WMT19_GEC, module.WMT19_COLA]
+
+
+def test_model_v1_artifact_paths_and_rule_identity_are_read_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODELS_HOME", str(tmp_path))
+
+    def unexpected_ensure(_artifact: Artifact, **_kwargs: Any) -> Path:
+        pytest.fail("path, status, and rule construction must not ensure artifacts")
+
+    monkeypatch.setattr(Artifact, "ensure", unexpected_ensure)
+
+    for artifact in (module.WMT19_GEC, module.WMT19_COLA):
+        assert artifact.path() == tmp_path / artifact.name / artifact.revision
+        assert artifact.status().state is ArtifactState.MISSING
+    rule = module.model_v1_rule()
+    assert rule.content_id == module._MODEL_V1_CONTENT_ID
+
+
+def test_model_v2_factory_lazily_ensures_local_bicleaner_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model_path = tmp_path / "bicleaner"
+    ensures: list[Artifact] = []
+
+    def ensure(artifact: Artifact, **kwargs: Any) -> Path:
+        assert kwargs == {}
+        ensures.append(artifact)
+        return model_path
+
+    monkeypatch.setattr(Artifact, "ensure", ensure)
+    factory = module.ModelV2Factory()
+    assert ensures == []
+
+    quality = factory()
+
+    assert ensures == [module.WMT19_BICLEANER]
+    assert isinstance(quality.scorer, BicleanerAIScorer)
+    assert quality.scorer.model == module.BICLEANER_MODEL
+    assert quality.scorer.revision == module.BICLEANER_MODEL_REVISION
+    assert quality.scorer.model_path == str(model_path.resolve())
+
+
+def test_model_v2_artifact_path_status_and_rule_are_read_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MODELS_HOME", str(tmp_path))
+
+    def unexpected_ensure(_artifact: Artifact, **_kwargs: Any) -> Path:
+        pytest.fail("path, status, and rule construction must not ensure artifacts")
+
+    monkeypatch.setattr(Artifact, "ensure", unexpected_ensure)
+    artifact = module.WMT19_BICLEANER
+
+    assert artifact.path() == tmp_path / artifact.name / artifact.revision
+    assert artifact.status().state is ArtifactState.MISSING
+    rule = module.model_v2_rule()
+    assert rule.content_id == module._MODEL_V2_CONTENT_ID
 
 
 def test_model_v2_batches_only_non_hard_rows_and_keeps_metrics_compact() -> None:

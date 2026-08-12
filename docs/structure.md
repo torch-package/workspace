@@ -116,6 +116,36 @@ runtime/cache 环境，由 `jobs/env.sh` 按 `$WORKSPACE_ENV_HOME` 统一派生�
 `filter_cache_roots()` 不改变 AnyDataset 的单一写入根；当显式 `ANYDATASET_HOME` 不等于 location
 默认主根时，只返回该显式根，避免把其他 location 的历史 cache 混入当前进程。
 
+### Model Artifacts
+
+`zhuyin.models.Artifact` 是 workspace 具体模型的统一不可变契约。声明固定逻辑名称、Hugging
+Face repo 和 40 位 commit revision；默认物理路径是
+`$MODELS_HOME/<name>/<revision>`，未设置 `$MODELS_HOME` 时使用
+`static_home() / "models"`。`path()` 和 `status()` 只解析或检查，不创建目录、不导入
+`huggingface_hub`，也不加载模型；`ensure()` 才允许下载。
+
+`ensure()` 在目标同级取得进程锁，把 pinned snapshot 下载到隔离临时目录，写入
+`.workspace-model.json` 后原子发布。重复和并发调用复用同一 ready 目录；失败的临时目录不会被
+loader 当作 ready。现有目录缺少 manifest、manifest identity 不匹配或没有 payload 时明确报错，
+不会覆盖或回退到第三方 cache。`local_files_only=True` 仍经过相同发布流程，只限制 downloader
+从已有 Hub cache 读取。
+
+显式 `model_path` 只是 canonical target override，不是未校验的本地模型入口。该目录必须已经由
+相同 `Artifact` 发布，并包含完全匹配的 workspace manifest；裸 Hugging Face snapshot 或另一个
+repo/revision 的目录会报 `ArtifactConflictError`。导入外部 snapshot 时应先通过同一 artifact
+发布契约生成 manifest，不允许 provider 绕过 identity 校验。
+
+自定义 repo 使用 `Artifact.custom(prefix, repo, revision)`；其逻辑名称含 repo identity digest，
+因此不同 repo 即使 revision 相同也不会共享物理目录。provider identity 继续只由模型语义决定，
+机器路径和 download cache 不进入 identity。
+
+模型 artifact 发布后保持只读语义。LongCat 必须生成指向 checkpoint 的运行时 YAML，因此
+workspace 把这类派生文件放到
+`$ANYTRAIN_HOME/workspace-model-runtime/<artifact>/<revision>/<source-digest>`，只从 artifact
+链接 checkpoint，不在 artifact 内创建 `configs/`。Qwen translation 的模型 loader 和 token
+estimator、Qwen TTS 的 provider 和 prompt estimator 都先解析同一个 workspace artifact，再用
+`local_files_only=True` 从本地路径加载。
+
 `context()` 只临时修改 `LOCATION`、`STATIC_HOME`、`DYNAMIC_HOME` 和调用方显式传入的
 额外变量，退出时恢复现场。显式 override、当前环境和 location 默认值使用同一套纯解析
 逻辑。`context()` 只用于确实要求环境变量的第三方代码或脚本，不是 loader 解析路径的

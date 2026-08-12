@@ -42,10 +42,12 @@ from anydataset.types import (
     TextView,
 )
 
-DEFAULT_MODEL = "OpenMOSS-Team/MOSS-TTS-v1.5"
-DEFAULT_CODEC_MODEL = "OpenMOSS-Team/MOSS-Audio-Tokenizer"
-DEFAULT_MODEL_REVISION = "cdd3b911b1585e3f2dbc7775ef10f9926f58850a"
-DEFAULT_CODEC_REVISION = "3cd226ba2947efa357ef453bcad111b6eafba782"
+from zhuyin.models import MOSS_AUDIO_TOKENIZER, MOSS_TTS, Artifact
+
+DEFAULT_MODEL = MOSS_TTS.repo
+DEFAULT_CODEC_MODEL = MOSS_AUDIO_TOKENIZER.repo
+DEFAULT_MODEL_REVISION = MOSS_TTS.revision
+DEFAULT_CODEC_REVISION = MOSS_AUDIO_TOKENIZER.revision
 
 _BACKEND_ID = "anytrain-moss-tts-v1.5"
 _PAIRED_ADAPTER_ID = "anydataset-paired-moss-reference-v1"
@@ -221,28 +223,36 @@ class MossProviderFactory:
         )
 
     def _model_source(self) -> str:
-        if self.model_path is not None:
-            return str(Path(self.model_path).expanduser())
-        return self._snapshot_source(self.model, self.revision)
+        return str(self._artifact("model").ensure(
+            path=self.model_path,
+            cache_dir=self.cache_dir,
+            local_files_only=self.local_files_only,
+        ))
 
     def _codec_source(self) -> str:
-        if self.codec_model_path is not None:
-            return str(Path(self.codec_model_path).expanduser())
-        return self._snapshot_source(self.codec_model, self.codec_revision)
-
-    def _snapshot_source(self, repo_id: str, revision: str) -> str:
-        try:
-            from huggingface_hub import snapshot_download
-        except ImportError as exc:
-            raise ImportError(
-                "Resolving pinned MOSS snapshots requires `huggingface-hub`."
-            ) from exc
-        return snapshot_download(
-            repo_id=repo_id,
-            revision=revision,
-            cache_dir=(None if self.cache_dir is None else str(Path(self.cache_dir).expanduser())),
+        return str(self._artifact("codec").ensure(
+            path=self.codec_model_path,
+            cache_dir=self.cache_dir,
             local_files_only=self.local_files_only,
-        )
+        ))
+
+    def _artifact(self, kind: str) -> Artifact:
+        if kind == "model":
+            if self.model == DEFAULT_MODEL and self.revision == DEFAULT_MODEL_REVISION:
+                return MOSS_TTS
+            return Artifact.custom("moss-tts", self.model, self.revision)
+        if kind == "codec":
+            if (
+                self.codec_model == DEFAULT_CODEC_MODEL
+                and self.codec_revision == DEFAULT_CODEC_REVISION
+            ):
+                return MOSS_AUDIO_TOKENIZER
+            return Artifact.custom(
+                "moss-audio-tokenizer",
+                self.codec_model,
+                self.codec_revision,
+            )
+        raise ValueError(f"unsupported MOSS artifact kind {kind!r}.")
 
 
 @dataclass

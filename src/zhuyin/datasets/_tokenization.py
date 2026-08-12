@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar
 
 from anydataset.filter import FilterPipeline, FilterRule
-from anydataset.store import ViewMaterializationOptions
+from anydataset.store import MaterializedViewAccess, ViewMaterializationOptions
 
 from zhuyin import _runtime, _runtime_bindings
 
@@ -118,6 +118,7 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
         )
         binding = replace(
             self._binding(),
+            access=MaterializedViewAccess.WRITE,
             provider_factory=resolved.implementations[0],
         )
         return binding.produce(
@@ -127,6 +128,8 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
         )
 
     def _binding(self) -> MaterializedViewBinding:
+        """Return the read-only binding used by load and status operations."""
+
         return self.source._tokenization_binding(self.tokenizer, root=self.root)
 
 

@@ -28,8 +28,10 @@ from anydataset.types import (
     TextView,
 )
 
-DEFAULT_MODEL = "SparkAudio/Spark-TTS-0.5B"
-DEFAULT_REVISION = "642071559bfc6346c2359d19dcb6be3f9dd8a05d"
+from zhuyin.models import SPARK_TTS, Artifact
+
+DEFAULT_MODEL = SPARK_TTS.repo
+DEFAULT_REVISION = SPARK_TTS.revision
 
 _BACKEND_ID = "anytrain-spark-tts-0.5b"
 _PAIRED_ADAPTER_ID = "anydataset-paired-spark-reference-v2"
@@ -131,11 +133,9 @@ class SparkProviderFactory:
         )
         load_options: dict[str, Any] = {
             "device": device,
-            "local_files_only": self.local_files_only,
-            "revision": self.revision,
+            "local_files_only": True,
+            "revision": None,
         }
-        if self.cache_dir is not None:
-            load_options["cache_dir"] = str(Path(self.cache_dir).expanduser())
         provider = SparkTTSProvider(
             self._model_source(),
             options=options,
@@ -151,9 +151,16 @@ class SparkProviderFactory:
         )
 
     def _model_source(self) -> str:
-        if self.model_path is not None:
-            return str(Path(self.model_path).expanduser())
-        return self.model
+        artifact = (
+            SPARK_TTS
+            if self.model == DEFAULT_MODEL and self.revision == DEFAULT_REVISION
+            else Artifact.custom("spark-tts", self.model, self.revision)
+        )
+        return str(artifact.ensure(
+            path=self.model_path,
+            cache_dir=self.cache_dir,
+            local_files_only=self.local_files_only,
+        ))
 
 
 @dataclass

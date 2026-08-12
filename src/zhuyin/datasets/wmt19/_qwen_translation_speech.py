@@ -23,8 +23,10 @@ from anydataset.types import (
     TextView,
 )
 
-DEFAULT_MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
-DEFAULT_MODEL_REVISION = "0c0e3051f131929182e2c023b9537f8b1c68adfe"
+from zhuyin.models import QWEN_TTS
+
+DEFAULT_MODEL = QWEN_TTS.repo
+DEFAULT_MODEL_REVISION = QWEN_TTS.revision
 DEFAULT_SAMPLE_RATE = 24_000
 DEFAULT_DTYPE = "bfloat16"
 DEFAULT_ATTN_IMPLEMENTATION = "flash_attention_2"
@@ -138,23 +140,73 @@ class QwenSpeechPromptCost:
 
     @property
     def identity(self) -> str:
-        return self._load_estimator().identity
+        if self._estimator is not None:
+            return self._estimator.identity
+        return _qwen_prompt_delegate().identity
 
     def _load_estimator(self) -> Any:
         if self._estimator is None:
-            try:
-                from anytrain.tts.qwen import QwenCustomVoicePromptEstimator
-            except ImportError as exc:
-                raise ImportError(
-                    "Qwen speech prompt costs require anytrain[qwen-tts]."
-                ) from exc
-            self._estimator = QwenCustomVoicePromptEstimator(
-                model=DEFAULT_MODEL,
-                revision=DEFAULT_MODEL_REVISION,
-                cache_dir=None if self.cache_dir is None else Path(self.cache_dir),
+            source = QWEN_TTS.ensure(
+                cache_dir=self.cache_dir,
                 local_files_only=self.local_files_only,
             )
+            self._estimator = _QwenPromptEstimator(source)
         return self._estimator
+
+
+@dataclass
+class _QwenPromptEstimator:
+    source: Path
+    _estimator: Any = field(default=None, init=False, repr=False)
+    _processor: Any = field(default=None, init=False, repr=False)
+
+    @property
+    def identity(self) -> str:
+        return self._delegate().identity
+
+    def estimate(self, text: str) -> int:
+        estimator = self._delegate()
+        if not estimator.processor_loaded:
+            estimator._processor = self._load_processor()
+        return estimator.estimate(text)
+
+    def _delegate(self) -> Any:
+        if self._estimator is None:
+            self._estimator = _qwen_prompt_delegate()
+        return self._estimator
+
+    def _load_processor(self) -> Any:
+        if self._processor is None:
+            try:
+                from transformers import AutoProcessor
+            except ImportError as exc:
+                raise ImportError(
+                    "Qwen speech prompt costs require transformers; install "
+                    "anytrain[qwen-tts]."
+                ) from exc
+            self._processor = AutoProcessor.from_pretrained(
+                str(self.source),
+                fix_mistral_regex=True,
+                local_files_only=True,
+            )
+        return self._processor
+
+    def __getstate__(self) -> dict[str, object]:
+        return {"source": self.source, "_estimator": None, "_processor": None}
+
+
+def _qwen_prompt_delegate() -> Any:
+    try:
+        from anytrain.tts.qwen import QwenCustomVoicePromptEstimator
+    except ImportError as exc:
+        raise ImportError(
+            "Qwen speech prompt costs require anytrain[qwen-tts]."
+        ) from exc
+    return QwenCustomVoicePromptEstimator(
+        model=DEFAULT_MODEL,
+        revision=DEFAULT_MODEL_REVISION,
+        local_files_only=True,
+    )
 
 
 @dataclass(frozen=True)
@@ -186,16 +238,15 @@ class QwenSpeechProviderFactory:
             raise ValueError("Qwen speech device must be a non-empty string.")
         import torch
 
-        source = _snapshot_source(
-            DEFAULT_MODEL,
-            DEFAULT_MODEL_REVISION,
+        source = QWEN_TTS.ensure(
             cache_dir=self.cache_dir,
             local_files_only=self.local_files_only,
         )
         provider = QwenTTSProvider(
-            source,
+            str(source),
             default_language="Auto",
             runtime_kwargs={},
+            local_files_only=True,
             device_map=device,
             dtype=torch.bfloat16,
             attn_implementation=DEFAULT_ATTN_IMPLEMENTATION,
@@ -210,35 +261,6 @@ class QwenSpeechProviderFactory:
                     f"{', '.join(supported)}."
                 )
         return WaveformToFileProvider(provider, DEFAULT_OPUS_ENCODER)
-
-
-def _snapshot_source(
-    model: str,
-    revision: str,
-    *,
-    cache_dir: str | PathLike[str] | None,
-    local_files_only: bool,
-) -> str:
-    path = Path(model).expanduser()
-    if path.exists():
-        return str(path.resolve())
-    try:
-        from huggingface_hub import snapshot_download
-    except ImportError as exc:
-        raise ImportError(
-            "Resolving the pinned Qwen TTS snapshot requires huggingface-hub."
-        ) from exc
-    return snapshot_download(
-        repo_id=model,
-        revision=revision,
-        cache_dir=(
-            None
-            if cache_dir is None
-            else str(Path(cache_dir).expanduser())
-        ),
-        local_files_only=local_files_only,
-    )
-
 
 __all__ = [
     "DEFAULT_MODEL",

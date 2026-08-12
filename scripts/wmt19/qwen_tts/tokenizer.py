@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from anydataset.store import (
     MaterializationStatus,
+    MaterializedViewAccess,
     MaterializedViewBinding,
     ViewMaterializationOptions,
 )
@@ -112,7 +113,7 @@ def status(config: TokenizerConfig) -> dict[str, object]:
 
     _validate_roots(config.input_root, config.output_root)
     source = _manifest_contract(config.input_root, split=config.split)
-    binding = _binding(config, source=source)
+    binding = _binding(config, source=source, access=MaterializedViewAccess.READ)
     materialization = binding.status()
     if materialization.sealed:
         _validate_published_manifest(config, source=source, recover=False)
@@ -129,7 +130,7 @@ def produce(config: TokenizerConfig) -> dict[str, object]:
 
     _validate_roots(config.input_root, config.output_root)
     source = _manifest_contract(config.input_root, split=config.split)
-    binding = _binding(config, source=source)
+    binding = _binding(config, source=source, access=MaterializedViewAccess.READ)
     marker = _recovery_marker(config.output_root)
     recovery = _recovery_contract(config, source=source, binding=binding)
     initial = binding.status()
@@ -165,10 +166,15 @@ def produce(config: TokenizerConfig) -> dict[str, object]:
         write_workers=config.write_workers,
         write_prefetch=config.write_prefetch,
     )
-    binding.materializer(options).write(
-        dataset_factory=binding.dataset_factory,
+    write_binding = _binding(
+        config,
+        source=source,
+        access=MaterializedViewAccess.WRITE,
         provider_factory=runtime.implementations[0],
-        devices=runtime.devices,
+    )
+    write_binding.produce(
+        options,
+        device=runtime.devices,
     )
     materialization = binding.status(options)
     if not materialization.sealed:
@@ -314,10 +320,13 @@ def _binding(
     config: TokenizerConfig,
     *,
     source: Mapping[str, object],
+    access: MaterializedViewAccess = MaterializedViewAccess.READ,
+    provider_factory: Any | None = None,
 ) -> MaterializedViewBinding:
     descriptor = audio_tokenizer_binding(config.tokenizer.value)
     return MaterializedViewBinding(
         output_dir=config.output_root,
+        access=access,
         split=config.split,
         dataset_id=config.output_root.name,
         dataset_factory=StoreDatasetFactory(
@@ -325,7 +334,7 @@ def _binding(
             config.split,
             str(source["manifest_digest"]),
         ),
-        provider_factory=descriptor,
+        provider_factory=provider_factory,
         input_id=_input_id(config),
         provider_id=descriptor.provider_id,
         output=descriptor.output,
@@ -430,7 +439,7 @@ def _validate_published_manifest(
                 "ready Qwen tokenizer store is missing its source manifest and "
                 "has no valid recovery contract."
             )
-        binding = _binding(config, source=source)
+        binding = _binding(config, source=source, access=MaterializedViewAccess.READ)
         expected = _recovery_contract(config, source=source, binding=binding)
         with marker.open(encoding="utf-8") as handle:
             observed = json.load(handle)

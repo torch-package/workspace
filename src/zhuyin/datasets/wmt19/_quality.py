@@ -24,24 +24,26 @@ from anydataset.quality import (
 )
 from anydataset.types import Role, Sample
 
+from zhuyin.models import WMT19_BICLEANER, WMT19_COLA, WMT19_GEC
+
 MODEL_FILTER_RULE = "wmt19_zh_en_model_quality_v1"
 MODEL_V2_FILTER_RULE = "wmt19_zh_en_model_quality_v2"
 _MODEL_FILTER_RULE_ID = "wmt19_zh_en_model_quality"
 
-GEC_MODEL = "shibing624/mengzi-t5-base-chinese-correction"
-GEC_MODEL_REVISION = "e770b823df9e3ca89759f45685e5ed248236dcfb"
+GEC_MODEL = WMT19_GEC.repo
+GEC_MODEL_REVISION = WMT19_GEC.revision
 GEC_MAX_EDIT_RATIO = 0.05
 GEC_MAX_INPUT_TOKENS = 256
 GEC_MAX_NEW_TOKENS = 256
 
-ACCEPTABILITY_MODEL = "textattack/roberta-base-CoLA"
-ACCEPTABILITY_MODEL_REVISION = "3ccf3a400f2fa75ff257eac171047603ffbe84f1"
+ACCEPTABILITY_MODEL = WMT19_COLA.repo
+ACCEPTABILITY_MODEL_REVISION = WMT19_COLA.revision
 ACCEPTABILITY_MIN_SCORE = 0.7
 ACCEPTABILITY_MAX_INPUT_TOKENS = 256
 
 BICLEANER_PACKAGE_VERSION = "3.6"
-BICLEANER_MODEL = "bitextor/bicleaner-ai-full-en-zh"
-BICLEANER_MODEL_REVISION = "7bed823cb30402e331d3d653b3898bbc1b38a386"
+BICLEANER_MODEL = WMT19_BICLEANER.repo
+BICLEANER_MODEL_REVISION = WMT19_BICLEANER.revision
 BICLEANER_ACCEPT_MIN_SCORE = 0.45
 BICLEANER_REJECT_MAX_SCORE = 0.2
 BICLEANER_THRESHOLD_MARGIN = 0.001
@@ -96,6 +98,8 @@ class ModelV1Factory:
     def __call__(self) -> QualityChain:
         device = os.environ.get(self.device_env, "cpu")
         dtype = "bfloat16" if device.startswith("cuda") else None
+        gec_model = str(WMT19_GEC.ensure())
+        acceptability_model = str(WMT19_COLA.ensure())
         return QualityChain(
             (
                 Rule(
@@ -103,8 +107,7 @@ class ModelV1Factory:
                     ChineseGEC(
                         Role.SOURCE,
                         max_edit_ratio=GEC_MAX_EDIT_RATIO,
-                        model=GEC_MODEL,
-                        revision=GEC_MODEL_REVISION,
+                        model=gec_model,
                         device=device,
                         max_length=GEC_MAX_INPUT_TOKENS,
                         max_new_tokens=GEC_MAX_NEW_TOKENS,
@@ -119,8 +122,7 @@ class ModelV1Factory:
                         Role.TARGET,
                         Lang.EN,
                         min_score=ACCEPTABILITY_MIN_SCORE,
-                        model=ACCEPTABILITY_MODEL,
-                        revision=ACCEPTABILITY_MODEL_REVISION,
+                        model=acceptability_model,
                         device=device,
                         max_length=ACCEPTABILITY_MAX_INPUT_TOKENS,
                         dtype=dtype,
@@ -138,10 +140,12 @@ class ModelV2Factory:
 
     def __call__(self) -> ModelV2Quality:
         device = os.environ.get(self.device_env, "cpu")
+        model_path = WMT19_BICLEANER.ensure()
         return ModelV2Quality(
             BicleanerAIScorer(
                 model=BICLEANER_MODEL,
                 revision=BICLEANER_MODEL_REVISION,
+                model_path=model_path,
                 package_version=BICLEANER_PACKAGE_VERSION,
                 source_lang=Lang.EN,
                 target_lang=Lang.ZH,

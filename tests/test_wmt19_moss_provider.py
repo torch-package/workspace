@@ -34,6 +34,7 @@ from zhuyin.datasets.wmt19._moss import (
     token_schema,
     waveform_schema,
 )
+from zhuyin.models import MOSS_TTS
 
 
 def test_paired_moss_provider_generates_two_waveforms_with_source_reference() -> None:
@@ -300,6 +301,16 @@ def test_moss_provider_factory_loads_backend_only_when_called(
         "MossTTSProvider",
         FakeMossTTSProvider,
     )
+    monkeypatch.setattr(
+        MossProviderFactory,
+        "_model_source",
+        lambda self: str(Path(self.model_path or tmp_path / "moss")),
+    )
+    monkeypatch.setattr(
+        MossProviderFactory,
+        "_codec_source",
+        lambda self: str(Path(self.codec_model_path or tmp_path / "codec")),
+    )
     factory = MossProviderFactory(
         model_path=tmp_path / "moss",
         codec_model_path=tmp_path / "codec",
@@ -333,8 +344,6 @@ def test_moss_provider_factory_resolves_remote_artifacts_to_pinned_snapshots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import anydataset.provider as provider_module
-    import huggingface_hub
-
     calls: list[dict[str, Any]] = []
     model_snapshot = tmp_path / "model-snapshot"
     codec_snapshot = tmp_path / "codec-snapshot"
@@ -351,14 +360,11 @@ def test_moss_provider_factory_resolves_remote_artifacts_to_pinned_snapshots(
             raise AssertionError("factory test must not synthesize")
 
     monkeypatch.setattr(provider_module, "MossTTSProvider", FakeMossTTSProvider)
-    monkeypatch.setattr(
-        huggingface_hub,
-        "snapshot_download",
-        lambda **kwargs: (
-            calls.append(kwargs)
-            or str(model_snapshot if kwargs["repo_id"] == DEFAULT_MODEL else codec_snapshot)
-        ),
-    )
+    def ensure(artifact: Any, **kwargs: Any) -> Path:
+        calls.append({"repo_id": artifact.repo, **kwargs})
+        return model_snapshot if artifact.repo == DEFAULT_MODEL else codec_snapshot
+
+    monkeypatch.setattr(type(MOSS_TTS), "ensure", ensure)
     factory = MossProviderFactory(
         cache_dir=tmp_path / "cache",
         local_files_only=True,
@@ -368,15 +374,15 @@ def test_moss_provider_factory_resolves_remote_artifacts_to_pinned_snapshots(
 
     assert calls[0] == {
         "repo_id": DEFAULT_MODEL,
-        "revision": DEFAULT_MODEL_REVISION,
-        "cache_dir": str(tmp_path / "cache"),
+        "cache_dir": tmp_path / "cache",
         "local_files_only": True,
+        "path": None,
     }
     assert calls[1] == {
         "repo_id": DEFAULT_CODEC_MODEL,
-        "revision": DEFAULT_CODEC_REVISION,
-        "cache_dir": str(tmp_path / "cache"),
+        "cache_dir": tmp_path / "cache",
         "local_files_only": True,
+        "path": None,
     }
     assert calls[2]["codec_model"] == str(codec_snapshot)
     assert calls[2]["revision"] is None

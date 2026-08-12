@@ -361,6 +361,12 @@ filter cache identity 使用
 2. target 英文可接受性：`textattack/roberta-base-CoLA`，固定 revision
    `3ccf3a400f2fa75ff257eac171047603ffbe84f1`，`min_score=0.7`。
 
+两个 Hub snapshot 分别声明为 `zhuyin.models.WMT19_GEC` 和 `WMT19_COLA`。路径查询与
+artifact status 是只读的；model worker 首次构造 predicate 时才调用幂等 `ensure()`，原子发布到
+`$MODELS_HOME/<artifact>/<revision>`（未配置时使用 `$STATIC_HOME/models`），再把本地 snapshot
+路径交给 Transformers。filter rule 的 `content_id` 仍由上述 repo、revision 和推理语义固定，物理
+路径不进入 identity。
+
 两条模型规则都通过 batch predicate 执行。GEC reject 后 acceptability accept 会形成
 `review`；公开 `model_v1` loader 只保留最终 `accept`。模型、revision、阈值、token 上限和
 规则顺序共同进入 filter `content_id`，语义变化不会复用旧 cache。
@@ -394,6 +400,10 @@ checkpoint 固定到 revision `7bed823cb30402e331d3d653b3898bbc1b38a386`。该�
 `bicleaner-ai` 使用 GPL-3.0，运行入口要求可选依赖 `bicleaner-ai==3.6` / TensorFlow；普通
 `wmt19.load()`、`raw()` 和 `model_v1` 导入不加载这些依赖。每条 metrics 只保存 label、flags、
 Bicleaner score 和长度统计，正文通过 metrics index 回查输入 dataset。
+
+BiCleaner snapshot 声明为 `zhuyin.models.WMT19_BICLEANER`。worker 构造 scorer 时先通过相同
+artifact 契约确保本地 snapshot，再把目录作为 `model_path` 交给 `BicleanerAIScorer`；repo 和
+revision 仍单独保留为语义 identity，本地路径只控制加载且不会触发 scorer 内部的 Hub 下载。
 
 生产与 probe 共用一个入口：
 

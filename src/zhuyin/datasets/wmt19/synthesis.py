@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, cast
 
 from anydataset.filter import FilterPipeline, FilterRule, FilterStage
-from anydataset.store import MaterializedViewBinding
+from anydataset.store import MaterializedViewAccess, MaterializedViewBinding
 from anydataset.types import AudioView
 
 from zhuyin import _runtime, _runtime_bindings
@@ -266,6 +266,7 @@ class SpeechSynthesis:
         custom_output = root is not None or self.root is not None
         return MaterializedViewBinding(
             output_dir=output_dir,
+            access=MaterializedViewAccess.READ,
             staging_dir=materialization_staging_dir(
                 staging_base,
                 custom_root=output_dir if custom_output else None,
@@ -275,7 +276,6 @@ class SpeechSynthesis:
             dataset_factory=self._complete_factory(),
             selection_factory=self._selection_factory(),
             input_id=self._waveform_input_id(),
-            provider_factory=descriptor,
             provider_id=descriptor.provider_id,
             output=descriptor.output,
             keep_schema=text_schema(),

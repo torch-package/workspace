@@ -15,6 +15,7 @@ from anydataset.provider import AudioTokenizerSpec
 from anydataset.store import (
     DatasetWriter,
     MaterializationStatus,
+    MaterializedViewAccess,
     MaterializedViewBinding,
     ViewMaterializationOptions,
 )
@@ -121,6 +122,7 @@ def test_binding_lookup_requires_a_string() -> None:
 
 @dataclass
 class _RecordingBinding:
+    access: MaterializedViewAccess = MaterializedViewAccess.READ
     provider_factory: object = None
     opened: int = 0
     status_calls: int = 0
@@ -202,7 +204,7 @@ def test_tokenized_view_delegates_shared_binding_and_execution_options(
     assert (status.completed_samples, produced.sealed) == (4, True)
     assert len(binding.produce_calls) == 1
     provider_factory, options, device, max_new_samples = binding.produce_calls[0]
-    assert provider_factory is audio_tokenizer_binding("longcat")
+    assert provider_factory is _runtime_bindings.audio_tokenizer_entry("longcat").base
     assert device == ("cuda:0", "cuda:1")
     assert max_new_samples == 16
     assert options.max_shard_samples == 64
@@ -223,7 +225,7 @@ def test_audio_tokenizer_runtime_entries_bind_published_semantics(name: str) -> 
     capability = cast(Any, entry.capability)
 
     assert entry.key == f"audio_tokenizer.{name}"
-    assert entry.base is descriptor
+    assert cast(Any, entry.base).descriptor is descriptor
     assert capability.provider_id == descriptor.provider_id
     assert capability.output is descriptor.output
     assert capability.spec == descriptor.spec
@@ -266,7 +268,7 @@ def test_tokenized_view_produce_freezes_auto_devices_once(
     assert calls == ["auto"]
     assert len(binding.produce_calls) == 1
     provider_factory, _options, devices, _limit = binding.produce_calls[0]
-    assert provider_factory is audio_tokenizer_binding("longcat")
+    assert provider_factory is _runtime_bindings.audio_tokenizer_entry("longcat").base
     assert devices == ("cuda:0", "cuda:1")
 
 
@@ -304,6 +306,30 @@ def test_tokenized_view_produce_injects_one_uniform_runtime_implementation(
     provider_factory, _options, devices, _limit = binding.produce_calls[0]
     assert provider_factory is implementation
     assert devices == ("cuda:0", "cuda:1")
+
+
+def test_longcat_runtime_cache_keeps_artifact_immutable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from zhuyin._audio_tokenizer_runtime import _longcat_runtime_dir
+    from zhuyin.models import LONGCAT_AUDIO_CODEC
+
+    artifact = tmp_path / "artifact"
+    checkpoints = artifact / "ckpts"
+    checkpoints.mkdir(parents=True)
+    checkpoints.joinpath("encoder.pt").write_bytes(b"weights")
+    runtime_home = tmp_path / "runtime"
+    monkeypatch.setenv("ANYTRAIN_HOME", str(runtime_home))
+
+    first = _longcat_runtime_dir(artifact, LONGCAT_AUDIO_CODEC)
+    repeated = _longcat_runtime_dir(artifact, LONGCAT_AUDIO_CODEC)
+
+    assert first == repeated
+    assert first.is_relative_to(runtime_home / "workspace-model-runtime")
+    assert first.joinpath("ckpts").is_symlink()
+    assert first.joinpath("ckpts").resolve() == checkpoints.resolve()
+    assert sorted(path.name for path in artifact.iterdir()) == ["ckpts"]
 
 
 def test_tokenized_view_produce_rejects_heterogeneous_implementations(
@@ -477,11 +503,11 @@ class _ReadySource:
 def _binding(tmp_path: Path) -> MaterializedViewBinding:
     return MaterializedViewBinding(
         output_dir=tmp_path / "canonical",
+        access=MaterializedViewAccess.READ,
         staging_dir=tmp_path / "staging",
         split="train",
         dataset_id="train",
         dataset_factory=_DatasetFactory(),
-        provider_factory=_ProviderFactory(),
         provider_id="audio-tokenizer-v1:test",
         output=AudioView.LONGCAT,
         keep_schema={
@@ -503,11 +529,11 @@ def _binding(tmp_path: Path) -> MaterializedViewBinding:
 def _ready_binding(tmp_path: Path, *, input_id: str) -> MaterializedViewBinding:
     return MaterializedViewBinding(
         output_dir=tmp_path / "ready-canonical",
+        access=MaterializedViewAccess.READ,
         staging_dir=tmp_path / "ready-staging",
         split="train",
         dataset_id="train",
         dataset_factory=_FailDatasetFactory(),
-        provider_factory=_FailProviderFactory(),
         provider_id="audio-tokenizer-v1:ready-test",
         output=TextView.TEXT,
         schema={

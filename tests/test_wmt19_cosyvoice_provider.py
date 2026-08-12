@@ -108,7 +108,8 @@ def test_cosyvoice_factory_identity_is_lazy_and_location_neutral(
         CosyVoiceProviderFactory(provider="cosyvoice2")._model_revision()
         == DEFAULT_REVISION_V2
     )
-    assert CosyVoiceProviderFactory(model="custom/model")._model_revision() is None
+    with pytest.raises(ValueError, match="require a pinned revision"):
+        CosyVoiceProviderFactory(model="custom/model")
     assert (
         CosyVoiceProviderFactory(
             model="custom/model",
@@ -141,6 +142,11 @@ def test_cosyvoice_factory_loads_anydataset_provider_only_when_called(
 
     monkeypatch.setattr(provider_module, "CosyVoiceTTSProvider", FakeProvider)
     monkeypatch.setattr(provider_module, "PairedCosyVoiceTTSProvider", FakePaired)
+    monkeypatch.setattr(
+        CosyVoiceProviderFactory,
+        "_model_source",
+        lambda self: str(Path(self.model_path or tmp_path / "model")),
+    )
     factory = CosyVoiceProviderFactory(
         provider="cosyvoice2",
         model_path=tmp_path / "model",
@@ -172,6 +178,20 @@ def test_cosyvoice_factory_loads_anydataset_provider_only_when_called(
         "source_role": factory.source_role,
         "target_role": factory.target_role,
     }
+
+
+def test_cosyvoice_revision_override_selects_matching_artifact() -> None:
+    revision = "1" * 40
+    factory = CosyVoiceProviderFactory(
+        provider="cosyvoice3",
+        revision=revision,
+    )
+
+    artifact = factory._artifact()
+
+    assert artifact.repo == DEFAULT_MODEL_V3
+    assert artifact.revision == revision
+    assert factory._model_revision() == artifact.revision
 
 
 def test_cosyvoice_factory_requires_prompt_only_at_execution() -> None:

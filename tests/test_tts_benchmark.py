@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
 import torch
 from anytrain.tts import TTSOptions, TTSOutput
 
@@ -10,10 +11,19 @@ from scripts.tts.benchmark import (
     BenchmarkConfig,
     TTSAcousticEngine,
     TTSTransformerEngine,
+    _codec_artifact,
+    _model_artifact,
     aggregate,
     config_payload,
     telemetry_summary,
     timed_synthesis,
+)
+from zhuyin.models import (
+    COSYVOICE2,
+    COSYVOICE3,
+    MOSS_AUDIO_TOKENIZER,
+    MOSS_TTS,
+    QWEN_TTS,
 )
 
 
@@ -41,6 +51,7 @@ def _config(tmp_path: Path) -> BenchmarkConfig:
         model=None,
         codec_model="codec",
         revision=None,
+        codec_revision=None,
         cache_dir=None,
         local_files_only=True,
         transformer_engine=TTSTransformerEngine.VLLM_OMNI,
@@ -127,3 +138,26 @@ def test_telemetry_summary_aggregates_each_board() -> None:
     device = cast(list[dict[str, Any]], summary["devices"])[0]
     assert device["memory_used_mib_peak"] == 200.0
     assert device["utilization_gpu_percent_mean"] == 30.0
+
+
+def test_benchmark_model_artifacts_resolve_defaults_and_pinned_customs() -> None:
+    assert _model_artifact("qwen", None, None) is QWEN_TTS
+    assert _model_artifact("moss", None, None) is MOSS_TTS
+    assert _model_artifact("cosyvoice", None, None) is COSYVOICE3
+    assert _model_artifact("cosyvoice", COSYVOICE2.repo, None) is COSYVOICE2
+    assert _codec_artifact(MOSS_AUDIO_TOKENIZER.repo, None) is MOSS_AUDIO_TOKENIZER
+
+    revision = "f" * 40
+    custom = _model_artifact("qwen", "owner/custom-qwen", revision)
+    codec = _codec_artifact("owner/custom-codec", revision)
+    cosyvoice2 = _model_artifact("cosyvoice", COSYVOICE2.repo, revision)
+    assert (custom.repo, custom.revision) == ("owner/custom-qwen", revision)
+    assert (codec.repo, codec.revision) == ("owner/custom-codec", revision)
+    assert (cosyvoice2.repo, cosyvoice2.revision) == (COSYVOICE2.repo, revision)
+
+
+def test_benchmark_custom_models_require_revisions() -> None:
+    with pytest.raises(ValueError, match="custom TTS models require"):
+        _model_artifact("qwen", "owner/custom-qwen", None)
+    with pytest.raises(ValueError, match="custom MOSS codec models require"):
+        _codec_artifact("owner/custom-codec", None)

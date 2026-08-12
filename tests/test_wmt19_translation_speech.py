@@ -28,7 +28,10 @@ from zhuyin.datasets.wmt19 import translation as translation_module
 from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
 from zhuyin.datasets.wmt19._cosyvoice import CosyVoiceProviderFactory
 from zhuyin.datasets.wmt19._moss import MossProviderFactory
-from zhuyin.datasets.wmt19._qwen_translation_speech import QwenSpeechPromptCost
+from zhuyin.datasets.wmt19._qwen_translation_speech import (
+    QwenSpeechPromptCost,
+    _QwenPromptEstimator,
+)
 from zhuyin.datasets.wmt19._spark import SparkProviderFactory
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_SPEAKER_SEED,
@@ -38,6 +41,7 @@ from zhuyin.datasets.wmt19.translation_speech import (
     _speech_audio_seconds,
     _speech_codec_token_equivalent,
 )
+from zhuyin.models import QWEN_TTS
 
 
 class _Pairs(MapStyleABC):
@@ -760,6 +764,89 @@ def test_qwen_speech_prompt_cost_uses_larger_role_prompt() -> None:
     assert value == len("a longer target") + 10
     assert estimator.texts == ["short", "a longer target"]
     assert cost.identity == estimator.identity
+
+
+def test_qwen_speech_prompt_identity_does_not_ensure_artifact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        type(QWEN_TTS),
+        "ensure",
+        lambda *_args, **_kwargs: pytest.fail("identity ensured the model artifact"),
+    )
+
+    assert QwenSpeechPromptCost().identity
+
+
+def test_qwen_prompt_estimator_matches_anytrain_semantics(
+    tmp_path: Path,
+) -> None:
+    from anytrain.tts.qwen import QwenCustomVoicePromptEstimator
+
+    calls: list[dict[str, object]] = []
+
+    class Processor:
+        def __call__(self, **kwargs: object) -> dict[str, torch.Tensor]:
+            calls.append(kwargs)
+            return {"input_ids": torch.arange(6).reshape(1, 6)}
+
+    workspace_estimator = _QwenPromptEstimator(tmp_path)
+    delegate = QwenCustomVoicePromptEstimator(
+        model=QWEN_PROMPT_MODEL,
+        revision=QWEN_PROMPT_MODEL_REVISION,
+    )
+    delegate._processor = Processor()
+    workspace_estimator._estimator = delegate
+    anytrain_estimator = QwenCustomVoicePromptEstimator(
+        model=QWEN_PROMPT_MODEL,
+        revision=QWEN_PROMPT_MODEL_REVISION,
+    )
+
+    assert workspace_estimator.estimate("hello") == 6
+    assert workspace_estimator.identity == anytrain_estimator.identity
+    assert calls == [
+        {
+            "text": "<|im_start|>assistant\nhello<|im_end|>\n<|im_start|>assistant\n",
+            "return_tensors": "pt",
+            "padding": True,
+        }
+    ]
+    for value in (123, "  "):
+        with pytest.raises((TypeError, ValueError)) as workspace_error:
+            workspace_estimator.estimate(value)  # type: ignore[arg-type]
+        anytrain_estimator._processor = Processor()
+        with pytest.raises(type(workspace_error.value)) as anytrain_error:
+            anytrain_estimator.estimate(value)  # type: ignore[arg-type]
+        assert str(workspace_error.value) == str(anytrain_error.value)
+
+
+def test_qwen_prompt_estimator_loads_processor_from_artifact_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    class Processor:
+        def __call__(self, **_kwargs: object) -> dict[str, torch.Tensor]:
+            return {"input_ids": torch.arange(4).reshape(1, 4)}
+
+    from transformers import AutoProcessor
+
+    def from_pretrained(source: str, **kwargs: object) -> Processor:
+        calls.append((source, kwargs))
+        return Processor()
+
+    monkeypatch.setattr(AutoProcessor, "from_pretrained", from_pretrained)
+    estimator = _QwenPromptEstimator(tmp_path / "artifact")
+
+    assert estimator.estimate("hello") == 4
+    assert estimator.estimate("again") == 4
+    assert calls == [
+        (
+            str(tmp_path / "artifact"),
+            {"fix_mistral_regex": True, "local_files_only": True},
+        )
+    ]
 
 
 def test_translation_speech_exposes_prompt_costs_only_for_qwen(tmp_path) -> None:

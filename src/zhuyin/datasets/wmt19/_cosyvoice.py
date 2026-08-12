@@ -27,10 +27,12 @@ from anydataset.types import (
     TextView,
 )
 
-DEFAULT_MODEL_V2 = "FunAudioLLM/CosyVoice2-0.5B"
-DEFAULT_MODEL_V3 = "FunAudioLLM/Fun-CosyVoice3-0.5B-2512"
-DEFAULT_REVISION_V2 = "eec1ae6c79877dbd9379285cf8789c9e0879293d"
-DEFAULT_REVISION_V3 = "29e01c4e8d000f4bcd70751be16fa94bf3d85a18"
+from zhuyin.models import COSYVOICE2, COSYVOICE3, Artifact
+
+DEFAULT_MODEL_V2 = COSYVOICE2.repo
+DEFAULT_MODEL_V3 = COSYVOICE3.repo
+DEFAULT_REVISION_V2 = COSYVOICE2.revision
+DEFAULT_REVISION_V3 = COSYVOICE3.revision
 DEFAULT_PROMPT_ID = "cosyvoice-official-zero-shot-v1"
 DEFAULT_PROMPT_TEXT = "希望你以后能够做的比我还好呦。"
 PROMPT_AUDIO_ENV = "COSYVOICE_PROMPT_AUDIO"
@@ -80,6 +82,10 @@ class CosyVoiceProviderFactory:
             _non_empty("model", self.model)
         if self.revision is not None:
             _non_empty("revision", self.revision)
+        if self.model is not None and self.revision is None:
+            raise ValueError(
+                "Custom CosyVoice models require a pinned revision."
+            )
         for name, value in (
             ("load_vllm", self.load_vllm),
             ("load_trt", self.load_trt),
@@ -192,26 +198,22 @@ class CosyVoiceProviderFactory:
         )
 
     def _model_source(self) -> str:
-        if self.model_path is not None:
-            return str(Path(self.model_path).expanduser())
+        artifact = self._artifact()
+        return str(artifact.ensure(
+            path=self.model_path,
+            cache_dir=self.cache_dir,
+            local_files_only=self.local_files_only,
+        ))
+
+    def _artifact(self) -> Artifact:
+        default = COSYVOICE2 if self.provider == "cosyvoice2" else COSYVOICE3
         model = self._model_id()
         revision = self._model_revision()
-        if revision is None and self.cache_dir is None and not self.local_files_only:
-            return model
-        try:
-            from huggingface_hub import snapshot_download
-        except ImportError as exc:
-            raise ImportError(
-                "Resolving a pinned CosyVoice snapshot requires huggingface-hub."
-            ) from exc
-        return snapshot_download(
-            repo_id=model,
-            revision=revision,
-            cache_dir=(
-                None if self.cache_dir is None else str(Path(self.cache_dir).expanduser())
-            ),
-            local_files_only=self.local_files_only,
-        )
+        if revision is None:
+            raise ValueError("Custom CosyVoice models require a pinned revision.")
+        if model == default.repo and revision == default.revision:
+            return default
+        return Artifact.custom(self.provider, model, revision)
 
     def _prompt_audio_path(self) -> str:
         value: str | PathLike[str] | None = self.prompt_audio_path

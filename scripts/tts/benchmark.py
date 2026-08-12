@@ -33,12 +33,20 @@ from anytrain.tts import (
     TTSTransformerEngine,
 )
 from anytrain.tts.cosyvoice import CosyVoiceTTS
-from anytrain.tts.moss import DEFAULT_CODEC_MODEL, MossTTS
+from anytrain.tts.moss import MossTTS
 from anytrain.tts.qwen import QwenCustomVoiceTTS
 
 from scripts._argparse import positive_float, positive_int
 from scripts._io import write_json
 from zhuyin.env import dynamic_home
+from zhuyin.models import (
+    COSYVOICE2,
+    COSYVOICE3,
+    MOSS_AUDIO_TOKENIZER,
+    MOSS_TTS,
+    QWEN_TTS,
+    Artifact,
+)
 
 DEFAULT_TEXTS = (
     "The quick brown fox jumps over the lazy dog.",
@@ -67,6 +75,7 @@ class BenchmarkConfig:
     model: str | None
     codec_model: str
     revision: str | None
+    codec_revision: str | None
     cache_dir: Path | None
     local_files_only: bool
     transformer_engine: TTSTransformerEngine
@@ -151,12 +160,19 @@ def load_backend(config: BenchmarkConfig) -> TTSBackend:
         max_concurrency=config.max_concurrency,
     )
     load_kwargs = dict(config.load_kwargs)
+    artifact = _model_artifact(config.backend, config.model, config.revision)
+    source = artifact.ensure(
+        cache_dir=config.cache_dir,
+        local_files_only=config.local_files_only,
+    )
     if config.backend == "cosyvoice":
+        if artifact.repo == COSYVOICE2.repo:
+            load_kwargs.setdefault("version", "v2")
         loader = cast(Any, CosyVoiceTTS.from_pretrained)
         return cast(
             TTSBackend,
             loader(
-                config.model,
+                source,
                 device=config.device,
                 inference=inference,
                 **load_kwargs,
@@ -165,18 +181,14 @@ def load_backend(config: BenchmarkConfig) -> TTSBackend:
     common: dict[str, object] = {
         "inference": inference,
         "omni_kwargs": config.omni_kwargs,
-        "local_files_only": config.local_files_only,
+        "local_files_only": True,
     }
-    if config.cache_dir is not None:
-        common["cache_dir"] = config.cache_dir
-    if config.revision is not None:
-        common["revision"] = config.revision
     if config.backend == "qwen":
         loader = cast(Any, QwenCustomVoiceTTS.from_pretrained)
         return cast(
             TTSBackend,
             loader(
-                config.model or "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+                source,
                 speaker=config.speaker,
                 language=config.language,
                 **common,
@@ -184,18 +196,58 @@ def load_backend(config: BenchmarkConfig) -> TTSBackend:
             ),
         )
     if config.backend == "moss":
+        codec = _codec_artifact(config.codec_model, config.codec_revision).ensure(
+            cache_dir=config.cache_dir,
+            local_files_only=config.local_files_only,
+        )
         loader = cast(Any, MossTTS.from_pretrained)
         return cast(
             TTSBackend,
             loader(
-                config.model or "OpenMOSS-Team/MOSS-TTS-v1.5",
-                codec_model=config.codec_model,
+                source,
+                codec_model=codec,
                 language=config.language,
                 **common,
                 **load_kwargs,
             ),
         )
     raise ValueError(f"unsupported TTS backend: {config.backend!r}")
+
+
+def _model_artifact(
+    backend: str,
+    model: str | None,
+    revision: str | None,
+) -> Artifact:
+    defaults = {
+        "cosyvoice": (COSYVOICE2, COSYVOICE3),
+        "qwen": (QWEN_TTS,),
+        "moss": (MOSS_TTS,),
+    }
+    try:
+        candidates = defaults[backend]
+    except KeyError as exc:
+        raise ValueError(f"unsupported TTS backend: {backend!r}") from exc
+    primary = candidates[-1]
+    repo = primary.repo if model is None else model
+    declared = next((item for item in candidates if item.repo == repo), None)
+    if revision is None:
+        if declared is None:
+            raise ValueError("custom TTS models require a pinned revision.")
+        return declared
+    if declared is not None and revision == declared.revision:
+        return declared
+    return Artifact.custom(f"{backend}-tts", repo, revision)
+
+
+def _codec_artifact(model: str, revision: str | None) -> Artifact:
+    if model == MOSS_AUDIO_TOKENIZER.repo and revision is None:
+        return MOSS_AUDIO_TOKENIZER
+    if model == MOSS_AUDIO_TOKENIZER.repo and revision == MOSS_AUDIO_TOKENIZER.revision:
+        return MOSS_AUDIO_TOKENIZER
+    if revision is None:
+        raise ValueError("custom MOSS codec models require a pinned revision.")
+    return Artifact.custom("moss-audio-tokenizer", model, revision)
 
 
 def timed_synthesis(
@@ -396,8 +448,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=("cosyvoice", "qwen", "moss"), required=True)
     parser.add_argument("--model")
-    parser.add_argument("--codec-model", default=DEFAULT_CODEC_MODEL)
+    parser.add_argument("--codec-model", default=MOSS_AUDIO_TOKENIZER.repo)
     parser.add_argument("--revision")
+    parser.add_argument("--codec-revision")
     parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--local-files-only", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument(
@@ -444,6 +497,7 @@ def config_from_args(args: argparse.Namespace) -> BenchmarkConfig:
         model=args.model,
         codec_model=args.codec_model,
         revision=args.revision,
+        codec_revision=args.codec_revision,
         cache_dir=args.cache_dir,
         local_files_only=args.local_files_only,
         transformer_engine=TTSTransformerEngine(args.transformer_engine),

@@ -24,6 +24,7 @@ from anydataset.translation import TranslationBranch, TranslationSource
 from zhuyin.assets import MaterializedAssetDeclaration
 from zhuyin.datasets._tokenization import staging_dir as materialization_staging_dir
 from zhuyin.env import dynamic_home
+from zhuyin.models import QWEN_TRANSLATION
 
 from . import wmt19
 from ._cosyvoice import DEFAULT_PROMPT_ID
@@ -37,8 +38,8 @@ if TYPE_CHECKING:
 
     from .translation_speech import WMT19TranslationSpeech
 
-DEFAULT_MODEL = "Qwen/Qwen3-0.6B"
-DEFAULT_MODEL_REVISION = "c1899de289a04d12100db370d81485cdf75e47ca"
+DEFAULT_MODEL = QWEN_TRANSLATION.repo
+DEFAULT_MODEL_REVISION = QWEN_TRANSLATION.revision
 DEFAULT_MAX_NEW_TOKENS = 256
 DEFAULT_BATCH_SIZE = 1024
 DEFAULT_MAX_BATCH_MEMORY = 55_000

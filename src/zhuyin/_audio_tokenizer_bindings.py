@@ -17,10 +17,12 @@ from anydataset.provider import (
 )
 from anydataset.types import AudioView
 
+from zhuyin.models import BICODEC, GLM4_VOICE_TOKENIZER, LONGCAT_AUDIO_CODEC
+
 _BICODEC = PinnedAudioTokenizerFactory(
     preset="bicodec",
-    artifact="SparkAudio/Spark-TTS-0.5B",
-    revision="642071559bfc6346c2359d19dcb6be3f9dd8a05d",
+    artifact=BICODEC.repo,
+    revision=BICODEC.revision,
     spec=AudioTokenizerSpec(
         sample_rate=16_000,
         streams=(
@@ -33,11 +35,8 @@ _BICODEC = PinnedAudioTokenizerFactory(
 
 _GLM4 = PinnedAudioTokenizerFactory(
     preset="glm4",
-    artifact="zai-org/glm-4-voice-tokenizer",
-    revision=(
-        "a5f2404e63c84e92f5238908e1706316324ebafa"
-        "+anytrain-batched-chunked-v1"
-    ),
+    artifact=GLM4_VOICE_TOKENIZER.repo,
+    revision=f"{GLM4_VOICE_TOKENIZER.revision}+anytrain-batched-chunked-v1",
     spec=AudioTokenizerSpec(
         sample_rate=16_000,
         streams=(
@@ -50,8 +49,8 @@ _GLM4 = PinnedAudioTokenizerFactory(
 
 _LONGCAT = PinnedAudioTokenizerFactory(
     preset="longcat",
-    artifact="meituan-longcat/LongCat-Audio-Codec",
-    revision="5c2493c6c68959bd9ad4b06cc3df9292fc1d670f",
+    artifact=LONGCAT_AUDIO_CODEC.repo,
+    revision=LONGCAT_AUDIO_CODEC.revision,
     spec=AudioTokenizerSpec(
         sample_rate=16_000,
         streams=(

@@ -166,6 +166,11 @@ def test_spark_provider_factory_passes_pinned_revision_to_backend(
             raise AssertionError("factory test must not synthesize")
 
     monkeypatch.setattr(provider_module, "SparkTTSProvider", FakeSparkTTSProvider)
+    monkeypatch.setattr(
+        SparkProviderFactory,
+        "_model_source",
+        lambda self: str(Path(self.model_path or tmp_path / "model")),
+    )
     factory = SparkProviderFactory(
         reference_audio=tmp_path / "reference.wav",
         reference_text="reference",
@@ -180,10 +185,9 @@ def test_spark_provider_factory_passes_pinned_revision_to_backend(
     assert isinstance(paired, PairedSparkProvider)
     model, kwargs = calls[0]
     assert model == str(tmp_path / "model")
-    assert kwargs["cache_dir"] == str(tmp_path / "cache")
     assert kwargs["device"] == "cuda:2"
     assert kwargs["local_files_only"] is True
-    assert kwargs["revision"] == DEFAULT_REVISION
+    assert kwargs["revision"] is None
     assert kwargs["prompt_text"] == "reference"
 
 

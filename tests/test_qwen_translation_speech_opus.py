@@ -67,6 +67,8 @@ def test_translation_speech_provider_identity_marks_opus_v2() -> None:
 
 
 def test_qwen_factory_composes_shared_waveform_file_provider(monkeypatch) -> None:
+    calls = []
+
     class FakeTTS:
         @staticmethod
         def supported_speakers() -> tuple[str, ...]:
@@ -74,19 +76,25 @@ def test_qwen_factory_composes_shared_waveform_file_provider(monkeypatch) -> Non
 
     class FakeQwenProvider:
         def __init__(self, *args, **kwargs) -> None:
+            calls.append((args, kwargs))
             self.tts = FakeTTS()
 
         def __call__(self, value):
             return value
 
     monkeypatch.setattr(
-        provider_module,
-        "_snapshot_source",
-        lambda *args, **kwargs: "qwen",
+        type(provider_module.QWEN_TTS),
+        "ensure",
+        lambda _self, **_kwargs: "qwen",
     )
     monkeypatch.setattr(provider_module, "QwenTTSProvider", FakeQwenProvider)
 
-    provider = provider_module.QwenSpeechProviderFactory(("vivian",))("cpu")
+    provider = provider_module.QwenSpeechProviderFactory(
+        ("vivian",),
+        local_files_only=False,
+    )("cpu")
 
     assert isinstance(provider, WaveformToFileProvider)
     assert provider.encoder is provider_module.DEFAULT_OPUS_ENCODER
+    assert calls[0][0] == ("qwen",)
+    assert calls[0][1]["local_files_only"] is True

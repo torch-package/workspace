@@ -11,7 +11,6 @@ import pytest
 import torch
 from anydataset import FilterRule
 from anydataset.dataset import MapStyleABC
-from anydataset.provider import PinnedAudioTokenizerFactory
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -25,6 +24,7 @@ from anydataset.types import (
     TextView,
 )
 
+from zhuyin._audio_tokenizer_runtime import ArtifactAudioTokenizerFactory
 from zhuyin.datasets.wmt19 import synthesis as synthesis_module
 from zhuyin.datasets.wmt19 import wmt19 as wmt19_module
 from zhuyin.datasets.wmt19._moss import token_schema
@@ -444,7 +444,7 @@ def test_tokenization_processes_both_waveforms_preserves_lineage_and_ready_is_la
         lambda _self, _device: _PairProvider(synthesis_calls),
     )
     monkeypatch.setattr(
-        PinnedAudioTokenizerFactory,
+        ArtifactAudioTokenizerFactory,
         "__call__",
         lambda _self, _device: _TokenizerProvider(token_calls),
     )
@@ -480,7 +480,7 @@ def test_tokenization_processes_both_waveforms_preserves_lineage_and_ready_is_la
         lambda _self, _device: pytest.fail("ready token store must not load MOSS"),
     )
     monkeypatch.setattr(
-        PinnedAudioTokenizerFactory,
+        ArtifactAudioTokenizerFactory,
         "__call__",
         lambda _self, _device: pytest.fail("ready token store must not load LongCat"),
     )
@@ -522,7 +522,7 @@ def test_complete_filtered_chain_materializes_every_stage_before_returning_inter
         lambda _self, _device: _PairProvider(synthesis_calls),
     )
     monkeypatch.setattr(
-        PinnedAudioTokenizerFactory,
+        ArtifactAudioTokenizerFactory,
         "__call__",
         lambda _self, _device: _TokenizerProvider(token_calls),
     )
@@ -597,7 +597,7 @@ def test_token_filter_scans_complete_token_universe_and_only_changes_returned_se
         lambda _self, _device: _PairProvider(synthesis_calls),
     )
     monkeypatch.setattr(
-        PinnedAudioTokenizerFactory,
+        ArtifactAudioTokenizerFactory,
         "__call__",
         lambda _self, _device: _TokenizerProvider(token_calls),
     )

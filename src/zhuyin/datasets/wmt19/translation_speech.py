@@ -34,6 +34,7 @@ from anydataset.dataset import (
 from anydataset.dataset.speaker import SpeakerAssignment, SpeakerIdDataset
 from anydataset.store import (
     MaterializationStatus,
+    MaterializedViewAccess,
     MaterializedViewBinding,
     ModalityMaterializer,
     SampleMaterializer,
@@ -354,6 +355,7 @@ class WMT19TranslationSpeech:
         roles = self._roles()
         return MaterializedViewBinding(
             output_dir=output_dir,
+            access=MaterializedViewAccess.READ,
             staging_dir=tokenization_staging_dir(
                 staging_base,
                 custom_root=(output_dir if root is not None or self.root is not None else None),
@@ -367,7 +369,6 @@ class WMT19TranslationSpeech:
                 else _TranslationSpeechFactory(self)
             ),
             input_id=_token_input_id(complete),
-            provider_factory=descriptor,
             provider_id=descriptor.provider_id,
             output=descriptor.output,
             keep_schema=_text_schema(roles),

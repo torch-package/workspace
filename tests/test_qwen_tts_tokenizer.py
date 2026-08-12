@@ -72,13 +72,10 @@ def test_produce_uses_one_binding_write_and_removes_recovery_marker(
         )
     )
     writes: list[dict[str, object]] = []
+    binding_calls: list[dict[str, object]] = []
     validations: list[str] = []
     runtime_factory = object()
     resolve_calls: list[tuple[str, object]] = []
-
-    class FakeMaterializer:
-        def write(self, **kwargs: object) -> None:
-            writes.append(kwargs)
 
     class FakeBinding:
         input_id = "qwen-tts-grid-waveform-train"
@@ -93,11 +90,17 @@ def test_produce_uses_one_binding_write_and_removes_recovery_marker(
             return next(statuses)
 
         @staticmethod
-        def materializer(_options: object) -> FakeMaterializer:
-            return FakeMaterializer()
+        def produce(_options: object, **kwargs: object) -> None:
+            writes.append(kwargs)
 
     monkeypatch.setattr(script, "_manifest_contract", lambda *_args, **_kwargs: _source())
-    monkeypatch.setattr(script, "_binding", lambda *_args, **_kwargs: FakeBinding())
+    monkeypatch.setattr(
+        script,
+        "_binding",
+        lambda *_args, **kwargs: (
+            binding_calls.append(kwargs) or FakeBinding()
+        ),
+    )
     monkeypatch.setattr(
         script,
         "resolve",
@@ -124,8 +127,8 @@ def test_produce_uses_one_binding_write_and_removes_recovery_marker(
 
     assert len(writes) == 1
     assert resolve_calls == [("audio_tokenizer.bicodec", "auto")]
-    assert writes[0]["devices"] == ("cuda:0", "cuda:1")
-    assert writes[0]["provider_factory"] is runtime_factory
+    assert writes[0]["device"] == ("cuda:0", "cuda:1")
+    assert binding_calls[-1]["provider_factory"] is runtime_factory
     assert validations == ["manifest", "grid"]
     assert summary["sealed"] is True
     assert not script._recovery_marker(config.output_root).exists()

@@ -9,14 +9,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from typing import Protocol as TypingProtocol
 
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import MaterializationStatus
 from anydataset.types import Modality, TextItem, TextMeta, TextView
-from anytrain.translation.qwen import (
-    QwenTranslationLoadOptions,
-    QwenTranslationTokenEstimator,
-)
+from anytrain.translation.qwen import QwenTranslationLoadOptions
 
 from scripts._argparse import non_negative_int, positive_int
 from scripts._io import write_json
@@ -24,6 +22,7 @@ from zhuyin import _runtime
 from zhuyin._runtime_bindings import (
     QWEN_TRANSLATION_OVERRIDES,
     qwen_translation_entry,
+    qwen_translation_estimator,
 )
 from zhuyin.datasets.wmt19 import translations
 from zhuyin.datasets.wmt19._direction import DIRECTIONS, Direction
@@ -34,8 +33,19 @@ from zhuyin.datasets.wmt19.translation import (
     DEFAULT_MAX_NEW_TOKENS,
     DEFAULT_MODEL,
     DEFAULT_MODEL_REVISION,
-    qwen_spec,
 )
+
+
+class QwenTranslationTokenEstimator(TypingProtocol):
+    def planned_tokens(
+        self,
+        text: str,
+        *,
+        source_language: str,
+        target_language: str,
+    ) -> int: ...
+
+    def decoded_target_tokens(self, text: str) -> int: ...
 
 
 @dataclass
@@ -231,7 +241,7 @@ def _costs(
     return {
         direction.branch_id: QwenPromptCost(
             direction,
-            qwen_spec().token_estimator(load_options),
+            qwen_translation_estimator(load_options),
         )
         for direction in DIRECTIONS
     }
@@ -245,7 +255,7 @@ def _work_metrics(
         direction.branch_id: {
             "target_tokens": QwenDecodedTargetTokens(
                 direction,
-                qwen_spec().token_estimator(load_options),
+                qwen_translation_estimator(load_options),
             )
         }
         for direction in DIRECTIONS

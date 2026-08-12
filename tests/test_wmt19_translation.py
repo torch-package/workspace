@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from anydataset import FilterRule, Lang
@@ -13,15 +13,13 @@ from anydataset.dataset import MapStyleABC, SampleIdentity
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import MaterializationStatus
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextView
-from anytrain.translation.qwen import (
-    QwenTranslationLoadOptions,
-    QwenTranslatorFactory,
-)
+from anytrain.translation.qwen import QwenTranslationLoadOptions
 
 from scripts.wmt19 import translation as translation_script
 from scripts.wmt19.translation import (
     QwenDecodedTargetTokens,
     QwenPromptCost,
+    _costs,
     _new_sample_limit,
 )
 from scripts.wmt19.translation import (
@@ -32,6 +30,7 @@ from zhuyin.datasets.wmt19 import translation as resource_module
 from zhuyin.datasets.wmt19 import translations
 from zhuyin.datasets.wmt19._direction import branch as translation_direction
 from zhuyin.datasets.wmt19.translation import qwen_spec
+from zhuyin.models import QWEN_TRANSLATION
 
 
 class _Pairs(MapStyleABC):
@@ -69,6 +68,8 @@ class _Backend:
 
 
 class _Tokenizer:
+    padding_side = "left"
+
     def apply_chat_template(self, messages, **_options):
         return "\n".join(message["content"] for message in messages)
 
@@ -225,6 +226,65 @@ def test_output_metric_counts_decoded_target_token_proxy() -> None:
     assert value == 2
 
 
+def test_translation_cost_estimator_uses_workspace_artifact(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def ensure(_self: object, **kwargs: object) -> Path:
+        calls.append(kwargs)
+        return tmp_path / "snapshot"
+
+    class AutoTokenizer:
+        @staticmethod
+        def from_pretrained(source: str, **kwargs: object) -> _Tokenizer:
+            assert source == str(tmp_path / "snapshot")
+            assert kwargs == {"local_files_only": True}
+            tokenizer = _Tokenizer()
+            tokenizer.padding_side = "right"
+            return tokenizer
+
+    import transformers
+
+    monkeypatch.setattr(type(QWEN_TRANSLATION), "ensure", ensure)
+    monkeypatch.setattr(transformers, "AutoTokenizer", AutoTokenizer)
+    load_options = QwenTranslationLoadOptions(
+        cache_dir=tmp_path / "cache",
+        local_files_only=True,
+    )
+    cost = _costs(load_options)["zh-en"]
+
+    value = cost({"translation": {"zh": "source sentence", "en": "unused"}})
+
+    assert value > 256
+    assert calls == [
+        {"cache_dir": tmp_path / "cache", "local_files_only": True}
+    ]
+    assert cast(Any, cost.estimator).tokenizer_loaded
+
+
+def test_translation_artifact_estimator_matches_anytrain_validation() -> None:
+    workspace = translation_script.qwen_translation_estimator(
+        QwenTranslationLoadOptions(local_files_only=True)
+    )
+    upstream = qwen_spec().token_estimator(
+        QwenTranslationLoadOptions(local_files_only=True)
+    )
+    workspace._tokenizer = _Tokenizer()
+    upstream._tokenizer = _Tokenizer()
+
+    assert workspace.decoded_target_tokens("translated text") == (
+        upstream.decoded_target_tokens("translated text")
+    )
+    for value in (123, "  "):
+        with pytest.raises((TypeError, ValueError)) as workspace_error:
+            workspace.decoded_target_tokens(value)  # type: ignore[arg-type]
+        with pytest.raises(type(workspace_error.value)) as upstream_error:
+            upstream.decoded_target_tokens(value)  # type: ignore[arg-type]
+        assert str(workspace_error.value) == str(upstream_error.value)
+
+
 def test_default_production_limit_covers_all_remaining_samples() -> None:
     assert _new_sample_limit(expected=100, completed=12, requested=None) == 88
     assert _new_sample_limit(expected=100, completed=12, requested=10) == 10
@@ -237,8 +297,7 @@ def test_translation_runtime_keeps_published_identity() -> None:
 
     assert entry.key == "wmt19.translation.qwen"
     assert pickle.loads(pickle.dumps(entry.base)) is entry.base
-    assert isinstance(factory, QwenTranslatorFactory)
-    assert factory.spec == spec
+    assert cast(Any, factory).spec == spec
     assert resource_module.DEFAULT_DATASET_ID == "wmt19-qwen-machine-translation-v1"
     assert resource_module.DEFAULT_PROVIDER_ID == (
         "qwen-translation-v1:Qwen/Qwen3-0.6B:"

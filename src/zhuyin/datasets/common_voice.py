@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from anydataset.filter import FilterLabel, FilterPipeline, FilterRule
-from anydataset.store import MaterializedViewBinding
+from anydataset.store import MaterializedViewAccess, MaterializedViewBinding
 
 from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
 from zhuyin.datasets._tokenization import TokenizedView
@@ -127,6 +127,7 @@ class CommonVoice:
         )
         return MaterializedViewBinding(
             output_dir=output_dir,
+            access=MaterializedViewAccess.READ,
             staging_dir=tokenization_staging_dir(
                 staging_base,
                 custom_root=root,
@@ -138,7 +139,6 @@ class CommonVoice:
             ),
             selection_factory=self.filters.selection_factory(self._dataset_factory()),
             input_id_factory=_input_id,
-            provider_factory=descriptor,
             provider_id=descriptor.provider_id,
             output=descriptor.output,
             keep_schema=_keep_schema(),
