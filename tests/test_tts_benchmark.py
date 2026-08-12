@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import torch
-from anytrain.tts import TTSOutput
+from anytrain.tts import TTSOptions, TTSOutput
 
 from scripts.tts.benchmark import (
     BenchmarkConfig,
@@ -18,8 +18,11 @@ from scripts.tts.benchmark import (
 
 
 class FakeBackend:
+    options: TTSOptions | None = None
+
     def synthesize(self, text, options=None, **kwargs):
-        del options, kwargs
+        self.options = options
+        del kwargs
         count = 1 if isinstance(text, str) else len(text)
         outputs = [
             TTSOutput(
@@ -62,12 +65,26 @@ def _config(tmp_path: Path) -> BenchmarkConfig:
 
 
 def test_timed_synthesis_and_aggregate_report_batch_rates(tmp_path: Path) -> None:
-    outputs, run = timed_synthesis(FakeBackend(), _config(tmp_path), 2)
+    backend = FakeBackend()
+    outputs, run = timed_synthesis(backend, _config(tmp_path), 2)
 
     assert len(outputs) == 2
     assert run.samples == 2
     assert run.audio_seconds == 0.02
     assert aggregate([run, run]).samples == 4
+    assert backend.options is not None
+    assert backend.options.language == "English"
+
+
+def test_cosyvoice_request_does_not_receive_unsupported_language(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    config = BenchmarkConfig(**{**config.__dict__, "backend": "cosyvoice"})
+    backend = FakeBackend()
+
+    timed_synthesis(backend, config, 1)
+
+    assert backend.options is not None
+    assert backend.options.language is None
 
 
 def test_config_payload_serializes_engine_and_paths(tmp_path: Path) -> None:

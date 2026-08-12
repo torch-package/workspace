@@ -204,9 +204,12 @@ def timed_synthesis(
     count: int,
 ) -> tuple[list[TTSOutput], RunMetrics]:
     texts = [config.texts[index % len(config.texts)] for index in range(count)]
-    options_kwargs: dict[str, object] = {"language": config.language}
+    options_kwargs: dict[str, object] = {}
     if config.backend == "qwen":
         options_kwargs["speaker"] = config.speaker
+        options_kwargs["language"] = config.language
+    elif config.backend == "moss":
+        options_kwargs["language"] = config.language
     if config.instruction is not None:
         options_kwargs["instruction"] = config.instruction
     if config.max_new_tokens is not None:
