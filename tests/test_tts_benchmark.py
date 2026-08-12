@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, cast
+
+import torch
+from anytrain.tts import TTSOutput
+
+from scripts.tts.benchmark import (
+    BenchmarkConfig,
+    TTSAcousticEngine,
+    TTSTransformerEngine,
+    aggregate,
+    config_payload,
+    telemetry_summary,
+    timed_synthesis,
+)
+
+
+class FakeBackend:
+    def synthesize(self, text, options=None, **kwargs):
+        del options, kwargs
+        count = 1 if isinstance(text, str) else len(text)
+        outputs = [
+            TTSOutput(
+                waveform=torch.ones(1, 240),
+                sample_rate=24000,
+                duration=0.01,
+            )
+            for _ in range(count)
+        ]
+        return outputs[0] if count == 1 else outputs
+
+
+def _config(tmp_path: Path) -> BenchmarkConfig:
+    return BenchmarkConfig(
+        backend="qwen",
+        model=None,
+        codec_model="codec",
+        revision=None,
+        cache_dir=None,
+        local_files_only=True,
+        transformer_engine=TTSTransformerEngine.VLLM_OMNI,
+        acoustic_engine=TTSAcousticEngine.TORCH,
+        max_concurrency=2,
+        batch_size=2,
+        warmup_repeats=0,
+        repeats=1,
+        max_new_tokens=16,
+        speaker="Vivian",
+        language="English",
+        instruction=None,
+        reference_audio=None,
+        prompt_text=None,
+        device="auto",
+        load_kwargs={},
+        omni_kwargs={},
+        telemetry_interval=0.5,
+        output_dir=tmp_path,
+        texts=("first", "second"),
+    )
+
+
+def test_timed_synthesis_and_aggregate_report_batch_rates(tmp_path: Path) -> None:
+    outputs, run = timed_synthesis(FakeBackend(), _config(tmp_path), 2)
+
+    assert len(outputs) == 2
+    assert run.samples == 2
+    assert run.audio_seconds == 0.02
+    assert aggregate([run, run]).samples == 4
+
+
+def test_config_payload_serializes_engine_and_paths(tmp_path: Path) -> None:
+    payload = config_payload(_config(tmp_path))
+
+    assert payload["transformer_engine"] == "vllm_omni"
+    assert payload["acoustic_engine"] == "torch"
+    assert payload["output_dir"] == str(tmp_path)
+
+
+def test_telemetry_summary_aggregates_each_board() -> None:
+    samples = [
+        {
+            "devices": [
+                {
+                    "index": 6,
+                    "name": "GPU",
+                    "memory_used_mib": 100.0,
+                    "utilization_gpu_percent": 20.0,
+                    "power_watts": 50.0,
+                }
+            ]
+        },
+        {
+            "devices": [
+                {
+                    "index": 6,
+                    "name": "GPU",
+                    "memory_used_mib": 200.0,
+                    "utilization_gpu_percent": 40.0,
+                    "power_watts": 70.0,
+                }
+            ]
+        },
+    ]
+
+    summary = telemetry_summary(samples)
+
+    assert summary["sample_count"] == 2
+    device = cast(list[dict[str, Any]], summary["devices"])[0]
+    assert device["memory_used_mib_peak"] == 200.0
+    assert device["utilization_gpu_percent_mean"] == 30.0

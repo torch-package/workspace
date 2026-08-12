@@ -60,6 +60,9 @@ ordinary job wrappers by location.
 Implemented wrappers:
 
 ```bash
+jobs/tts/cosyvoice.sh
+jobs/tts/qwen.sh
+jobs/tts/moss.sh
 jobs/common_voice/tokenizer/longcat.sh
 jobs/wmt19_tts/dynamic/moss_longcat_probe.sh
 jobs/qwen_tts/speaker_grid/smoke.sh
@@ -78,6 +81,26 @@ jobs/wmt19/translation/speech/produce.sh
 jobs/wmt19/translation/speech/tokenize.sh
 jobs/wmt19/translation/speech/audit.sh
 ```
+
+The TTS performance wrappers run one AnyTrain backend on the GPU range exposed
+by the submitter and write a structured report below
+`$DYNAMIC_HOME/debug/anytrain/tts-performance`. Each invocation measures cold
+load time, first completed request latency, steady batch throughput, generated
+audio realtime and board-level `nvidia-smi` telemetry. Run separate processes
+for separate concurrency points so vLLM engine-core state cannot leak between
+measurements:
+
+```bash
+jobs/tts/qwen.sh \
+  --transformer-engine vllm_omni \
+  --max-concurrency 4 \
+  --batch-size 4 \
+  --max-new-tokens 256
+```
+
+This is an offline, non-streaming API, so `first_completed_request.seconds` is
+not TTFA. Model ids, revisions, engine kwargs and visible GPUs stay explicit at
+submission time; the wrapper does not encode a machine profile.
 
 The Common Voice wrapper materializes the native AnyTrain LongCat token contract
 selected by `CommonVoice(...).tokenize("longcat")`:
