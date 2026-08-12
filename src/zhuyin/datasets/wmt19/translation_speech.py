@@ -34,10 +34,11 @@ from anydataset.dataset import (
 from anydataset.dataset.speaker import SpeakerAssignment, SpeakerIdDataset
 from anydataset.store import (
     MaterializationStatus,
+    MaterializedModalityBinding,
+    MaterializedSampleBinding,
     MaterializedViewAccess,
     MaterializedViewBinding,
-    ModalityMaterializer,
-    SampleMaterializer,
+    ViewMaterializationOptions,
 )
 from anydataset.types import (
     AudioItem,
@@ -293,11 +294,12 @@ class WMT19TranslationSpeech:
     def load(self) -> MapStyleABC:
         """Open the fixed, read-filtered waveform prefix visible now."""
 
-        materializer = self._materializer(self._provider())
-        dataset = materializer.open(
-            dataset_factory=self._input_factory(),
-            selection_factory=self._selection_factory(),
-        )
+        provider = self._provider()
+        dataset = self._binding(
+            MaterializedViewAccess.READ,
+            provider=provider,
+            selection=True,
+        ).open()
         return _WaveformDataset(dataset, self._roles())
 
     def open_live(
@@ -308,7 +310,11 @@ class WMT19TranslationSpeech:
     ) -> MapStyleABC:
         """Open the unfiltered growing waveform prefix for this branch."""
 
-        dataset = self._materializer(self._provider()).open_live(
+        provider = self._provider()
+        dataset = self._binding(
+            MaterializedViewAccess.READ,
+            provider=provider,
+        ).open_live(
             timeout=timeout,
             poll_interval=poll_interval,
         )
@@ -330,7 +336,10 @@ class WMT19TranslationSpeech:
                 completed_samples=0,
                 sealed=False,
             )
-        return self._materializer(self._provider()).status()
+        return self._binding(
+            MaterializedViewAccess.READ,
+            provider=self._provider(),
+        ).status()
 
     def _tokenization_binding(
         self,
@@ -428,30 +437,40 @@ class WMT19TranslationSpeech:
                 f"runtime implementation for {entry.key!r} changed the published "
                 "speech provider contract."
             )
-        options: dict[str, Any] = {
-            "batch_size": self._batch_size(batch_size),
-            "fragment_samples": fragment_samples,
-            "num_workers": num_workers,
-            "prefetch_factor": prefetch_factor,
-            "write_workers": write_workers,
-            "write_prefetch": write_prefetch,
-        }
+        options = ViewMaterializationOptions(
+            batch_size=self._batch_size(batch_size),
+            fragment_samples=fragment_samples,
+            num_workers=num_workers,
+            prefetch_factor=prefetch_factor,
+            write_workers=write_workers,
+            write_prefetch=write_prefetch,
+            work_metrics={
+                "audio_seconds": _speech_audio_seconds,
+                "codec_token_equivalent": _speech_codec_token_equivalent,
+            },
+        )
         if costs is not None:
-            options["costs"] = costs
-            options["cost_name"] = self._cost_name()
+            options = replace(
+                options,
+                costs=costs,
+                cost_name=self._cost_name(),
+            )
         if max_batch_memory is not None:
-            options["max_batch_memory"] = max_batch_memory
+            options = replace(options, max_batch_memory=max_batch_memory)
         if (
             cost_batching is None
             and max_batch_memory is not None
             and self.provider == _QWEN_PROVIDER
         ):
-            options["cost_batching"] = DEFAULT_QWEN_COST_BATCHING
+            options = replace(options, cost_batching=DEFAULT_QWEN_COST_BATCHING)
         elif cost_batching is not None:
-            options["cost_batching"] = cost_batching
-        return self._materializer(provider, **options).produce(
-            dataset_factory=self._input_factory(),
+            options = replace(options, cost_batching=cost_batching)
+        return self._binding(
+            MaterializedViewAccess.WRITE,
+            provider=provider,
             provider_factory=provider,
+        ).produce(
+            options,
             device=resolved.devices,
             max_new_samples=max_new_samples,
         )
@@ -516,33 +535,35 @@ class WMT19TranslationSpeech:
             local_files_only=local_files_only,
         )
 
-    def _materializer(
+    def _binding(
         self,
+        access: MaterializedViewAccess,
+        *,
         provider: SpeechProviderFactory,
-        **options: Any,
-    ) -> ModalityMaterializer | SampleMaterializer:
+        provider_factory: SpeechProviderFactory | None = None,
+        selection: bool = False,
+    ) -> MaterializedModalityBinding | MaterializedSampleBinding:
         output, provider_id = _provider_contract(provider)
         source_role, target_role = self._roles()
         if self.provider != _QWEN_PROVIDER and output is not AudioView.WAVEFORM:
             raise ValueError(
                 "Reference-conditioned translation speech providers must output waveform audio."
             )
-        common: dict[str, Any] = {
+        common = {
             "output_dir": self.output_dir,
+            "access": access,
+            "dataset_factory": self._input_factory(),
+            "selection_factory": self._selection_factory() if selection else None,
             "staging_dir": self._staging_dir(),
             "split": self.source.resource.split,
             "dataset_id": f"{self._dataset_id()}:{self.source.branch_id}",
             "input_id": self._input_id(),
             "provider_id": provider_id,
             "output": output,
-            "work_metrics": {
-                "audio_seconds": _speech_audio_seconds,
-                "codec_token_equivalent": _speech_codec_token_equivalent,
-            },
-            **options,
+            "provider_factory": provider_factory,
         }
         if self.provider != _QWEN_PROVIDER:
-            return SampleMaterializer(
+            return MaterializedSampleBinding(
                 keep_schema=(
                     moss_text_schema(source_role, target_role)
                     if self.provider == _MOSS_PROVIDER
@@ -560,7 +581,7 @@ class WMT19TranslationSpeech:
                 **common,
             )
         roles = frozenset((source_role, target_role))
-        return ModalityMaterializer(
+        return MaterializedModalityBinding(
             keep_schema=_text_schema(roles),
             schema=_speech_schema(roles, output, speaker=True),
             roles=roles,

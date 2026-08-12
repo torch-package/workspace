@@ -242,7 +242,7 @@ class WMT19TranslationLanguage:
                 completed_samples=0,
                 sealed=False,
             )
-        return self._branch().materializer().status()
+        return self._branch().status()
 
     def synthesize(
         self,

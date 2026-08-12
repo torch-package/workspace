@@ -151,17 +151,26 @@ def test_speaker_grid_dataset_rejects_empty_source_selection() -> None:
 
 def test_status_does_not_construct_provider(tmp_path: Path, monkeypatch) -> None:
     source = _Source((3,))
+    factory = None
 
-    class FakeMaterializer:
-        def status(self, *, dataset_factory) -> MaterializationStatus:
-            dataset = dataset_factory()
+    class FakeBinding:
+        def status(self, _options) -> MaterializationStatus:
+            assert factory is not None
+            dataset = factory()
             try:
                 assert len(dataset) == 4
             finally:
                 dataset.close()
             return MaterializationStatus(tmp_path / "grid", 4, 0, False)
 
-    monkeypatch.setattr(script, "_materializer", lambda _config: FakeMaterializer())
+    def binding(_config, dataset_factory, *, access, provider_factory=None):
+        nonlocal factory
+        assert access is script.MaterializedViewAccess.READ
+        assert provider_factory is None
+        factory = dataset_factory
+        return FakeBinding()
+
+    monkeypatch.setattr(script, "_binding", binding)
     monkeypatch.setattr(script.WMT19TextFactory, "__call__", lambda _self: source)
     monkeypatch.setattr(
         script,
@@ -184,14 +193,10 @@ def test_produce_uses_new_identity_and_publishes_snapshot_manifest(
     source = _Source((11,))
     captured: dict[str, Any] = {}
 
-    class FakeMaterializer:
-        def produce(self, **kwargs: Any) -> MaterializationStatus:
+    class FakeBinding:
+        def produce(self, options, **kwargs: Any) -> MaterializationStatus:
+            captured["options"] = options
             captured.update(kwargs)
-            dataset = kwargs["dataset_factory"]()
-            try:
-                assert len(dataset) == 4
-            finally:
-                dataset.close()
             return MaterializationStatus(tmp_path / "grid", 4, 4, True)
 
     class AlternateFactory:
@@ -218,7 +223,17 @@ def test_produce_uses_new_identity_and_publishes_snapshot_manifest(
             implementations=(AlternateFactory, AlternateFactory),
         )
 
-    monkeypatch.setattr(script, "_materializer", lambda _config: FakeMaterializer())
+    def binding(_config, dataset_factory, *, access, provider_factory=None):
+        assert access is script.MaterializedViewAccess.WRITE
+        captured["provider_factory"] = provider_factory
+        dataset = dataset_factory()
+        try:
+            assert len(dataset) == 4
+        finally:
+            dataset.close()
+        return FakeBinding()
+
+    monkeypatch.setattr(script, "_binding", binding)
     monkeypatch.setattr(script.WMT19TextFactory, "__call__", lambda _self: source)
     monkeypatch.setattr(script, "resolve", resolve)
     config = _config(tmp_path / "grid", command="produce")

@@ -11,7 +11,12 @@ from anydataset import Lang
 from anydataset.dataset import CostBatching, MapStyleABC, SampleIdentity
 from anydataset.dataset.speaker import speaker_for_index
 from anydataset.provider import TranslationProviderFactory
-from anydataset.store import ModalityMaterializer, SampleMaterializer
+from anydataset.store import (
+    MaterializedModalityBinding,
+    MaterializedSampleBinding,
+    MaterializedViewAccess,
+    ViewMaterializationOptions,
+)
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -244,7 +249,7 @@ def test_translation_speech_grows_by_committed_branch_segments(
         _close(live)
 
     status = speech.status()
-    assert status.expected_samples is None
+    assert status.expected_samples == 2
     assert status.completed_samples == 2
     assert status.sealed
 
@@ -398,28 +403,31 @@ def test_translation_speech_switches_all_supported_backends(tmp_path) -> None:
     assert cosyvoice3.output_dir == tmp_path / "speech/cosyvoice3/branches/zh-en"
     assert qwen.output_dir != moss.output_dir
     assert spark.output_dir not in {qwen.output_dir, moss.output_dir}
-    assert isinstance(qwen._materializer(qwen._provider()), ModalityMaterializer)
+    qwen_binding = qwen._binding(
+        MaterializedViewAccess.READ,
+        provider=qwen._provider(),
+    )
+    assert isinstance(qwen_binding, MaterializedModalityBinding)
+    assert qwen_binding.roles == frozenset({Role.SOURCE, Role.TARGET})
     moss_provider = moss._provider()
     assert isinstance(moss_provider, MossProviderFactory)
     assert moss_provider.reference_seconds == 3.0
     assert moss_provider.source_role is Role.SOURCE
     assert moss_provider.target_role is Role.TARGET
-    materializer = moss._materializer(moss_provider)
-    assert isinstance(materializer, SampleMaterializer)
-    assert materializer.schema is not None
+    binding = moss._binding(MaterializedViewAccess.READ, provider=moss_provider)
+    assert isinstance(binding, MaterializedSampleBinding)
     for role in (Role.SOURCE, Role.TARGET):
-        requirement = materializer.schema[role, Modality.AUDIO]
+        requirement = binding.schema[role, Modality.AUDIO]
         assert requirement.meta == frozenset({AudioMeta.DURATION})
     spark_provider = spark._provider()
     assert isinstance(spark_provider, SparkProviderFactory)
     assert spark_provider.reference_audio == tmp_path / "reference.wav"
     assert spark_provider.reference_text == "reference transcript"
     assert spark_provider.reference_id == "spark-reference-v1"
-    spark_materializer = spark._materializer(spark_provider)
-    assert isinstance(spark_materializer, SampleMaterializer)
-    assert spark_materializer.schema is not None
+    spark_binding = spark._binding(MaterializedViewAccess.READ, provider=spark_provider)
+    assert isinstance(spark_binding, MaterializedSampleBinding)
     for role in (Role.SOURCE, Role.TARGET):
-        requirement = spark_materializer.schema[role, Modality.AUDIO]
+        requirement = spark_binding.schema[role, Modality.AUDIO]
         assert requirement.meta == frozenset({AudioMeta.DURATION})
     cosyvoice_provider = cosyvoice2._provider()
     assert isinstance(cosyvoice_provider, CosyVoiceProviderFactory)
@@ -434,8 +442,8 @@ def test_translation_speech_switches_all_supported_backends(tmp_path) -> None:
     assert cosyvoice_provider.source_role is Role.SOURCE
     assert cosyvoice_provider.target_role is Role.TARGET
     assert isinstance(
-        cosyvoice2._materializer(cosyvoice_provider),
-        SampleMaterializer,
+        cosyvoice2._binding(MaterializedViewAccess.READ, provider=cosyvoice_provider),
+        MaterializedSampleBinding,
     )
     assert cosyvoice3.provider == "cosyvoice3"
     assert cosyvoice3._input_id().startswith("wmt19-translation-cosyvoice3-speech-v1:")
@@ -891,20 +899,31 @@ def test_translation_speech_produce_forwards_cost_options(tmp_path, monkeypatch)
     captured: dict[str, Any] = {}
     expected = object()
 
-    class _Materializer:
-        def produce(self, **kwargs: Any) -> object:
+    class _Binding:
+        def produce(
+            self,
+            options: ViewMaterializationOptions,
+            **kwargs: Any,
+        ) -> object:
+            captured["options"] = options
             captured["produce"] = kwargs
             return expected
 
-    def materializer(
+    def binding(
         _self: WMT19TranslationSpeech,
-        _provider: _SpeechProviderFactory,
-        **options: Any,
-    ) -> _Materializer:
-        captured["options"] = options
-        return _Materializer()
+        access: MaterializedViewAccess,
+        *,
+        provider: _SpeechProviderFactory,
+        provider_factory: _SpeechProviderFactory | None = None,
+        selection: bool = False,
+    ) -> _Binding:
+        assert not selection
+        captured["access"] = access
+        captured["provider"] = provider
+        captured["provider_factory"] = provider_factory
+        return _Binding()
 
-    monkeypatch.setattr(WMT19TranslationSpeech, "_materializer", materializer)
+    monkeypatch.setattr(WMT19TranslationSpeech, "_binding", binding)
     speech = (
         translations(
             root=tmp_path / "translation",
@@ -935,18 +954,20 @@ def test_translation_speech_produce_forwards_cost_options(tmp_path, monkeypatch)
     )
 
     assert result is expected
-    assert captured["options"] == {
-        "batch_size": 32,
-        "fragment_samples": 2,
-        "num_workers": 0,
-        "prefetch_factor": None,
-        "write_workers": 1,
-        "write_prefetch": None,
-        "costs": costs,
-        "cost_name": "qwen_pair_max_prompt_tokens",
-        "max_batch_memory": 512,
-        "cost_batching": cost_batching,
-    }
+    options = captured["options"]
+    assert isinstance(options, ViewMaterializationOptions)
+    assert options.batch_size == 32
+    assert options.fragment_samples == 2
+    assert options.num_workers == 0
+    assert options.prefetch_factor is None
+    assert options.write_workers == 1
+    assert options.write_prefetch is None
+    assert options.costs == costs
+    assert options.cost_name == "qwen_pair_max_prompt_tokens"
+    assert options.max_batch_memory == 512
+    assert options.cost_batching == cost_batching
+    assert captured["access"] is MaterializedViewAccess.WRITE
+    assert captured["provider_factory"] is captured["provider"]
 
 
 def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
@@ -955,20 +976,30 @@ def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
 ) -> None:
     captured: dict[str, Any] = {}
 
-    class _Materializer:
-        def produce(self, **kwargs: Any) -> object:
+    class _Binding:
+        def produce(
+            self,
+            options: ViewMaterializationOptions,
+            **kwargs: Any,
+        ) -> object:
+            captured["options"] = options
             captured["produce"] = kwargs
             return object()
 
-    def materializer(
+    def binding(
         _self: WMT19TranslationSpeech,
-        _provider: _SpeechProviderFactory,
-        **options: Any,
-    ) -> _Materializer:
-        captured.update(options)
-        return _Materializer()
+        _access: MaterializedViewAccess,
+        *,
+        provider: _SpeechProviderFactory,
+        provider_factory: _SpeechProviderFactory | None = None,
+        selection: bool = False,
+    ) -> _Binding:
+        assert not selection
+        captured["provider"] = provider
+        captured["provider_factory"] = provider_factory
+        return _Binding()
 
-    monkeypatch.setattr(WMT19TranslationSpeech, "_materializer", materializer)
+    monkeypatch.setattr(WMT19TranslationSpeech, "_binding", binding)
     speech = (
         translations(
             root=tmp_path / "translation",
@@ -987,7 +1018,9 @@ def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
         max_batch_memory=800,
     )
 
-    assert captured["cost_batching"] == CostBatching(oldest_pending_policy="include")
+    options = captured["options"]
+    assert isinstance(options, ViewMaterializationOptions)
+    assert options.cost_batching == CostBatching(oldest_pending_policy="include")
     assert captured["produce"]["device"] == ("cpu",)
 
     captured.clear()
@@ -1009,7 +1042,9 @@ def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
         max_batch_memory=800,
     )
 
-    assert "cost_batching" not in captured
+    moss_options = captured["options"]
+    assert isinstance(moss_options, ViewMaterializationOptions)
+    assert moss_options.cost_batching == CostBatching()
 
 
 def test_translation_speech_status_does_not_open_source(tmp_path, monkeypatch) -> None:

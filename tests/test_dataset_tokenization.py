@@ -19,6 +19,7 @@ from anydataset.store import (
     MaterializedViewBinding,
     ViewMaterializationOptions,
 )
+from anydataset.store.materialize.materializer import ViewMaterializer
 from anydataset.types import (
     AudioReq,
     AudioView,
@@ -385,7 +386,16 @@ def test_explicit_input_id_opens_ready_store_without_source_or_provider(
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
     input_id = "wmt19-base-selection-v1:published"
     binding = _ready_binding(tmp_path, input_id=input_id)
-    output_id = binding.materializer()._output_id
+    materializer = ViewMaterializer(
+        binding.output_dir,
+        split=binding.split,
+        dataset_id=binding.dataset_id,
+        input_id=binding.input_id,
+        provider_id=binding.provider_id,
+        output=binding.output,
+        schema=binding.schema,
+    )
+    output_id = materializer._output_id
     assert output_id is not None
     DatasetWriter(
         binding.output_dir,

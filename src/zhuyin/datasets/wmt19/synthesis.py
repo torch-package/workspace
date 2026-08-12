@@ -22,7 +22,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, cast
 
 from anydataset.filter import FilterPipeline, FilterRule, FilterStage
-from anydataset.store import MaterializedViewAccess, MaterializedViewBinding
+from anydataset.store import (
+    MaterializedSampleBinding,
+    MaterializedViewAccess,
+    MaterializedViewBinding,
+    ViewMaterializationOptions,
+)
 from anydataset.types import AudioView
 
 from zhuyin import _runtime, _runtime_bindings
@@ -46,7 +51,7 @@ from ._moss import MossProviderFactory
 if TYPE_CHECKING:
     from anydataset.dataset import MapStyleABC
     from anydataset.filter import FilterLabel
-    from anydataset.store import MaterializationStatus, SampleMaterializer
+    from anydataset.store import MaterializationStatus
 
     from .wmt19 import WMT19, _DatasetFactory
 
@@ -162,10 +167,7 @@ class SpeechSynthesis:
     def status(self) -> MaterializationStatus:
         """Inspect canonical/staging coverage without loading a TTS backend."""
 
-        provider = self._provider_factory()
-        return self._materializer(provider).status(
-            dataset_factory=self.source._dataset_factory(),
-        )
+        return self._binding(MaterializedViewAccess.READ).status()
 
     def produce(
         self,
@@ -200,8 +202,7 @@ class SpeechSynthesis:
                 f"runtime implementation for {entry.key!r} changed the published "
                 "speech provider contract."
             )
-        return self._materializer(
-            provider,
+        options = ViewMaterializationOptions(
             max_shard_samples=max_shard_samples,
             batch_size=self._batch_size(batch_size),
             fragment_samples=commit_samples,
@@ -209,9 +210,12 @@ class SpeechSynthesis:
             prefetch_factor=prefetch_factor,
             write_workers=write_workers,
             write_prefetch=write_prefetch,
-        ).produce(
-            dataset_factory=self.source._dataset_factory(),
+        )
+        return self._binding(
+            MaterializedViewAccess.WRITE,
             provider_factory=provider,
+        ).produce(
+            options,
             device=resolved.devices,
             max_new_samples=max_new_samples,
         )
@@ -310,6 +314,29 @@ class SpeechSynthesis:
             provider_factory=provider,
         )
 
+    def _binding(
+        self,
+        access: MaterializedViewAccess,
+        *,
+        provider_factory: SpeechProviderFactory | None = None,
+    ) -> MaterializedSampleBinding:
+        descriptor = self._provider_factory()
+        return MaterializedSampleBinding(
+            output_dir=self._output_dir(),
+            access=access,
+            dataset_factory=self.source._dataset_factory(),
+            selection_factory=self._selection_factory(),
+            staging_dir=self._staging_dir(),
+            split=self.source.split,
+            dataset_id=self.source.split,
+            input_id=_wmt19_input_id(self.source._dataset_factory()),
+            provider_id=descriptor.provider_id,
+            output=descriptor.output,
+            provider_factory=provider_factory,
+            keep_schema=text_schema(),
+            schema=waveform_schema(),
+        )
+
     def _provider_factory(
         self,
         *,
@@ -336,28 +363,6 @@ class SpeechSynthesis:
             fp16=self.fp16,
             speed=self.speed,
             text_frontend=self.text_frontend,
-        )
-
-    def _materializer(
-        self,
-        provider: SpeechProviderFactory,
-        **options: Any,
-    ) -> SampleMaterializer:
-        from anydataset.store import SampleMaterializer
-
-        if provider.output is not AudioView.WAVEFORM:
-            raise ValueError("WMT19 speech providers must output waveform audio.")
-        return SampleMaterializer(
-            self._output_dir(),
-            staging_dir=self._staging_dir(),
-            split=self.source.split,
-            dataset_id=self.source.split,
-            keep_schema=text_schema(),
-            input_id=_wmt19_input_id(self.source._dataset_factory()),
-            provider_id=provider.provider_id,
-            output=provider.output,
-            schema=waveform_schema(),
-            **options,
         )
 
     def _output_dir(self) -> Path:
@@ -451,10 +456,10 @@ class _SynthesisFactory:
     provider_factory: SpeechProviderFactory
 
     def __call__(self) -> MapStyleABC:
-        from anydataset.store import SampleMaterializer
-
-        return SampleMaterializer(
+        return MaterializedSampleBinding(
             self.output_dir,
+            access=MaterializedViewAccess.READ,
+            dataset_factory=self.dataset_factory,
             staging_dir=self.staging_dir,
             split=self.split,
             dataset_id=self.dataset_id,
@@ -463,10 +468,8 @@ class _SynthesisFactory:
             provider_id=self.provider_factory.provider_id,
             output=self.provider_factory.output,
             schema=waveform_schema(),
-        ).open(
-            dataset_factory=self.dataset_factory,
             selection_factory=self.selection_factory,
-        )
+        ).open()
 
 
 def _wmt19_input_id(factory: _DatasetFactory) -> str:

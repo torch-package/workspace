@@ -16,7 +16,12 @@ from typing import Any, Protocol, cast
 
 import torch
 from anydataset.dataset import MapStyleABC
-from anydataset.store import MaterializationStatus, ModalityMaterializer
+from anydataset.store import (
+    MaterializationStatus,
+    MaterializedModalityBinding,
+    MaterializedViewAccess,
+    ViewMaterializationOptions,
+)
 from anydataset.types import (
     AudioMeta,
     AudioReq,
@@ -186,9 +191,12 @@ def materialize(config: SpeakerGridConfig) -> Path:
         local_files_only=config.local_files_only,
         provider_id=PROVIDER_ID,
     )
-    result = _materializer(config).write(
-        dataset_factory=factory,
-        provider_factory=cast(Any, provider),
+    result = _binding(
+        config,
+        factory,
+        provider_factory=provider,
+    ).write(
+        _options(config),
         devices=runtime.devices,
     )
     if isinstance(result, MaterializationStatus):
@@ -199,15 +207,23 @@ def materialize(config: SpeakerGridConfig) -> Path:
     return result
 
 
-def _materializer(config: SpeakerGridConfig) -> ModalityMaterializer:
+def _binding(
+    config: SpeakerGridConfig,
+    dataset_factory: SmokeDatasetFactory,
+    *,
+    provider_factory: ProviderFactory,
+) -> MaterializedModalityBinding:
     text_ref = (Role.DEFAULT, Modality.TEXT)
     audio_ref = (Role.DEFAULT, Modality.AUDIO)
     text_req = TextReq(
         views=frozenset({TextView.TEXT, TextView.SPEAKERS}),
         meta=frozenset({TextMeta.SOURCE_INDEX, TextMeta.LANG}),
     )
-    return ModalityMaterializer(
+    return MaterializedModalityBinding(
         config.output_dir,
+        access=MaterializedViewAccess.WRITE,
+        dataset_factory=dataset_factory,
+        provider_factory=provider_factory,
         split=config.split,
         dataset_id=DATASET_ID,
         input_id_factory=smoke_input_id,
@@ -222,6 +238,11 @@ def _materializer(config: SpeakerGridConfig) -> ModalityMaterializer:
             ),
         },
         roles=frozenset({Role.DEFAULT}),
+    )
+
+
+def _options(config: SpeakerGridConfig) -> ViewMaterializationOptions:
+    return ViewMaterializationOptions(
         batch_size=config.batch_size,
         num_workers=config.num_workers,
         prefetch_factor=config.prefetch_factor,

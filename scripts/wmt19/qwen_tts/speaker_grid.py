@@ -11,11 +11,16 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import Literal, Protocol, cast
 
 from anydataset import AnyDataset
 from anydataset.dataset import MapStyleABC, OrderedIndexView
-from anydataset.store import MaterializationStatus, ModalityMaterializer
+from anydataset.store import (
+    MaterializationStatus,
+    MaterializedModalityBinding,
+    MaterializedViewAccess,
+    ViewMaterializationOptions,
+)
 from anydataset.types import (
     AudioMeta,
     AudioReq,
@@ -130,10 +135,13 @@ def run(config: SpeakerGridConfig) -> dict[str, object]:
         roles=config.roles,
         speaker_ids=config.speaker_ids,
     )
-    materializer = _materializer(config)
     started = time.perf_counter()
     if config.command == "status":
-        status = materializer.status(dataset_factory=factory)
+        status = _binding(
+            config,
+            factory,
+            access=MaterializedViewAccess.READ,
+        ).status(_options(config))
     else:
         _reject_legacy_produce(config.output_dir)
         runtime = resolve(
@@ -147,9 +155,13 @@ def run(config: SpeakerGridConfig) -> dict[str, object]:
             local_files_only=config.local_files_only,
             provider_id=PROVIDER_ID,
         )
-        status = materializer.produce(
-            dataset_factory=factory,
-            provider_factory=cast(Any, provider),
+        status = _binding(
+            config,
+            factory,
+            access=MaterializedViewAccess.WRITE,
+            provider_factory=provider,
+        ).produce(
+            _options(config),
             device=runtime.devices,
             max_new_samples=config.max_new_samples,
         )
@@ -164,11 +176,20 @@ def run(config: SpeakerGridConfig) -> dict[str, object]:
     }
 
 
-def _materializer(config: SpeakerGridConfig) -> ModalityMaterializer:
+def _binding(
+    config: SpeakerGridConfig,
+    dataset_factory: SpeakerGridDatasetFactory,
+    *,
+    access: MaterializedViewAccess,
+    provider_factory: ProviderFactory | None = None,
+) -> MaterializedModalityBinding:
     text_ref = (Role.DEFAULT, Modality.TEXT)
     audio_ref = (Role.DEFAULT, Modality.AUDIO)
-    return ModalityMaterializer(
+    return MaterializedModalityBinding(
         config.output_dir,
+        access=access,
+        dataset_factory=dataset_factory,
+        provider_factory=provider_factory,
         staging_dir=config.staging_dir,
         split=config.split,
         dataset_id=DATASET_ID,
@@ -192,6 +213,11 @@ def _materializer(config: SpeakerGridConfig) -> ModalityMaterializer:
             ),
         },
         roles=frozenset({Role.DEFAULT}),
+    )
+
+
+def _options(config: SpeakerGridConfig) -> ViewMaterializationOptions:
+    return ViewMaterializationOptions(
         max_shard_samples=config.max_shard_samples,
         fragment_samples=config.fragment_samples,
         batch_size=config.batch_size,

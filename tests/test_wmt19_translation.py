@@ -96,7 +96,7 @@ def test_resource_reads_fixed_flat_and_language_views(tmp_path, monkeypatch) -> 
         batch_size=2,
         fragment_samples=1,
     )
-    assert source.branch("zh-en").materializer().cost_batching.oldest_pending_policy == "include"
+    assert source.branch("zh-en")._options().cost_batching.oldest_pending_policy == "include"
     source.branch("zh-en").produce(device="cpu", max_new_samples=2)
     source.branch("en-zh").produce(device="cpu", max_new_samples=2)
     source.seal()

@@ -94,8 +94,9 @@ def test_materialize_uses_pinned_shared_provider(
 ) -> None:
     calls = {}
 
-    class FakeMaterializer:
-        def write(self, **kwargs):
+    class FakeBinding:
+        def write(self, options, **kwargs):
+            calls["options"] = options
             calls.update(kwargs)
             return tmp_path / "store"
 
@@ -123,7 +124,12 @@ def test_materialize_uses_pinned_shared_provider(
             implementations=(AlternateFactory,),
         )
 
-    monkeypatch.setattr(speaker_grid, "_materializer", lambda _config: FakeMaterializer())
+    def binding(_config, dataset_factory, *, provider_factory):
+        calls["provider_factory"] = provider_factory
+        calls["dataset_factory"] = dataset_factory
+        return FakeBinding()
+
+    monkeypatch.setattr(speaker_grid, "_binding", binding)
     monkeypatch.setattr(speaker_grid, "resolve", resolve)
     config = _config(tmp_path)
 
