@@ -10,13 +10,22 @@ ROOT = Path(__file__).parents[1]
 WAVEFORM_JOB = ROOT / "jobs/wmt19/qwen_tts/speaker_grid/waveform.sh"
 SPEECH_JOB = ROOT / "jobs/wmt19/qwen_tts/translation_speech.sh"
 TOKENIZER_JOB = ROOT / "jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh"
+QWEN_TRANSLATION_JOB = ROOT / "jobs/wmt19/translation/qwen3.sh"
+TRANSLATION_FILTER_JOB = ROOT / "jobs/wmt19/translation/filter/model_v2.sh"
+SPEECH_AUDIT_JOB = ROOT / "jobs/wmt19/translation/speech/audit.sh"
+SPEECH_TOKENIZER_JOB = ROOT / "jobs/wmt19/translation/speech/tokenize.sh"
+SPEECH_PRODUCE_JOB = ROOT / "jobs/wmt19/translation/speech/produce.sh"
 
 
 def _environment(tmp_path: Path) -> tuple[dict[str, str], Path]:
     capture = tmp_path / "arguments.txt"
     python = tmp_path / "python"
     python.write_text(
-        '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$JOB_ARGUMENTS_CAPTURE"\n',
+        "#!/usr/bin/env bash\n"
+        'printf "%s\\n" "$@" > "$JOB_ARGUMENTS_CAPTURE"\n'
+        'if [[ -n "${JOB_PROFILE_CAPTURE:-}" ]]; then\n'
+        '  printf "%s\\n" "$WORKSPACE_PROFILE_ID" > "$JOB_PROFILE_CAPTURE"\n'
+        "fi\n",
         encoding="utf-8",
     )
     python.chmod(0o755)
@@ -143,3 +152,58 @@ def test_qwen_translation_speech_jobs_forward_execution_options(
     arguments = capture.read_text(encoding="utf-8").splitlines()
     assert arguments[:3] == ["-m", module, "produce"]
     assert arguments[-2:] == ["--device", "cuda:1"]
+
+
+@pytest.mark.parametrize(
+    ("job", "arguments", "profile"),
+    [
+        (QWEN_TRANSLATION_JOB, ["zh-en"], "qwen_translation"),
+        (TRANSLATION_FILTER_JOB, ["status"], "translation_quality"),
+        (SPEECH_AUDIT_JOB, ["status"], "speech_quality"),
+        (SPEECH_TOKENIZER_JOB, ["zh-en", "bicodec"], "bicodec"),
+        (TOKENIZER_JOB, ["zh-en", "glm4"], "glm4"),
+        (SPEECH_JOB, ["zh-en"], "qwen_torch"),
+        (SPEECH_PRODUCE_JOB, ["zh-en"], "cosyvoice_vllm"),
+        (SPEECH_PRODUCE_JOB, ["zh-en", "--provider", "qwen"], "qwen_torch"),
+        (SPEECH_PRODUCE_JOB, ["zh-en", "--provider=moss"], "moss_torch"),
+        (SPEECH_PRODUCE_JOB, ["zh-en", "--provider=spark"], "bicodec"),
+    ],
+)
+def test_workflow_jobs_select_required_profile(
+    job: Path,
+    arguments: list[str],
+    profile: str,
+    tmp_path: Path,
+) -> None:
+    environment, _capture = _environment(tmp_path)
+    capture = tmp_path / "profile.txt"
+    environment["JOB_PROFILE_CAPTURE"] = str(capture)
+
+    result = subprocess.run(
+        ["bash", str(job), *arguments],
+        cwd=ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert capture.read_text(encoding="utf-8").strip() == profile
+
+
+def test_workflow_job_rejects_conflicting_requested_profile(tmp_path: Path) -> None:
+    environment, _capture = _environment(tmp_path)
+    environment["WORKSPACE_PROFILE_ID"] = "qwen_torch"
+
+    result = subprocess.run(
+        ["bash", str(QWEN_TRANSLATION_JOB), "zh-en"],
+        cwd=ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert "conflicts with required profile qwen_translation" in result.stderr

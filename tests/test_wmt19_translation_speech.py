@@ -30,6 +30,7 @@ from anydataset.types import (
 )
 
 from zhuyin.datasets.wmt19 import translation as translation_module
+from zhuyin.datasets.wmt19 import translation_speech as translation_speech_module
 from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
 from zhuyin.datasets.wmt19._cosyvoice import CosyVoiceProviderFactory
 from zhuyin.datasets.wmt19._moss import MossProviderFactory
@@ -46,6 +47,7 @@ from zhuyin.datasets.wmt19.translation_speech import (
     _speech_audio_seconds,
     _speech_codec_token_equivalent,
 )
+from zhuyin.datasets.wmt19.wmt19 import Filter
 from zhuyin.models import QWEN_TTS
 
 
@@ -326,6 +328,69 @@ def test_translation_speech_tokenizer_views_share_one_aligned_input(
     for role in (Role.SOURCE, Role.TARGET):
         assert bicodec.schema[role, Modality.AUDIO].views == frozenset({AudioView.BICODEC})
         assert glm4.schema[role, Modality.AUDIO].views == frozenset({AudioView.GLM4})
+
+
+def test_quality_tokenizer_projects_selection_but_keeps_physical_input_identity(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    speech = (
+        translations(
+            root=tmp_path / "translation",
+            split="train[:2]",
+            filter=None,
+        )
+        .direction(source=Lang.ZH, target=Lang.EN)
+        .synthesize("qwen", root=tmp_path / "speech", qwen_lineage="cycle_v1")
+    )
+
+    raw = speech.tokenize("bicodec")._binding()
+    quality = speech.quality()
+    selected = quality.tokenize("bicodec")._binding()
+
+    assert quality.source.resource.filter_revision is Filter.MODEL_V2
+    assert quality.quality_filter is True
+    assert raw.input_id == selected.input_id
+    assert raw.dataset_id == selected.dataset_id
+    raw_factory = cast(Any, raw.dataset_factory)
+    selected_factory = cast(Any, selected.dataset_factory)
+    selected_selection = cast(Any, selected.selection_factory)
+    assert raw_factory.source.quality_filter is False
+    assert selected_factory.source.quality_filter is False
+    assert selected.selection_factory is not None
+    assert selected_selection.source is quality
+
+
+def test_quality_tokenizer_selection_factory_reads_the_shared_quality_decisions(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    speech = (
+        translations(
+            root=tmp_path / "translation",
+            split="train[:2]",
+            filter=None,
+        )
+        .direction(source=Lang.ZH, target=Lang.EN)
+        .synthesize("qwen", root=tmp_path / "speech", qwen_lineage="cycle_v1")
+        .quality()
+    )
+    expected = object()
+
+    class _Decisions:
+        def open(self) -> object:
+            return expected
+
+    monkeypatch.setattr(
+        translation_speech_module,
+        "_speech_quality_decisions",
+        lambda source: _Decisions(),
+    )
+    selection_factory = speech.tokenize("bicodec")._binding().selection_factory
+
+    assert selection_factory is not None
+    assert selection_factory() is expected
 
 
 def test_translation_speech_tokenizer_root_is_exact_and_path_isolated(

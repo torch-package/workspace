@@ -17,19 +17,25 @@ dependency closure unless a combined profile is separately registered and verifi
 | --- | --- | --- | --- | --- |
 | `bicodec` | production | training | workspace | BiCodec views; separate from GLM-4 |
 | `longcat` | production | producer | workspace | LongCat codec view production |
-| `glm4` | production | producer | sidecar | pinned Transformers 4.44.1 source producer |
+| `glm4` | production | producer | workspace | GLM-4 tokenizer producer; pinned Transformers 4.44.1 source |
+| `qwen_translation` | production | producer | workspace | Qwen3 WMT19 translation generation |
+| `translation_quality` | production | producer | workspace | WMT19 model-v2 decisions with Bicleaner |
 | `qwen_torch` | production | producer | workspace | Qwen3-TTS PyTorch, Transformers 4.57.3 |
 | `moss_torch` | production | producer | workspace | MOSS-TTS PyTorch, Transformers 5.0.0 |
 | `cosyvoice_vllm` | production | producer | workspace | CosyVoice embedded vLLM 0.11 |
 | `vllm_omni` | production | producer | workspace | Qwen3-TTS through vLLM-Omni 0.26 |
 | `moss_vllm_omni` | probe | producer | workspace | blocked on 1600/1606 codec weights |
-| `speech_quality` | production | sidecar | sidecar | pinned Whisper and UTMOS evaluation |
+| `speech_quality` | production | sidecar | workspace | pinned Whisper and UTMOS audit job |
 | `stable_codec` | legacy | sidecar | sidecar | Python 3.9 historical closure only |
 
 `workspace` runtimes install the local projects in dependency order:
 AnyDataset, AnyTrain with the selected extras, Workspace, and the optional
 consumer. Sidecars install AnyTrain plus the selected extra but not packages
 whose Python or dependency constraints conflict with the sidecar.
+
+`glm4` and `speech_quality` are `workspace` runtimes even though their scopes
+are tokenizer production and quality evaluation: their launchers import Workspace
+jobs and therefore require the complete Workspace runtime.
 
 ## Install
 
@@ -58,6 +64,12 @@ resolution instead of mutating the environment before verification. It then inst
 the local project chain. It finishes with `pip check`, the profile verifier and
 `<sys.prefix>/.workspace-environment.json`. It is fail-fast and can be rerun on
 the same prefix. It never uses `--no-deps`.
+
+When a job sets `WORKSPACE_PROFILE_ID`, `jobs/env.sh` invokes the activation
+validator with the active Python. The manifest must identify exactly that profile,
+carry its registered `status` and `kind`, and record the same resolved Python
+executable. A missing or mismatched manifest is an error, not an invitation to
+install or patch dependencies from a job wrapper.
 
 Workspace installs base `anydataset`, `datasets` without its `audio` extra, and
 `huggingface-hub`. Audio decoding remains on Workspace/AnyDataset's explicit AV

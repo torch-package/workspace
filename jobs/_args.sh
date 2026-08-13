@@ -25,3 +25,13 @@ jobs_reject_options() {
     done
   done
 }
+
+jobs_require_profile() {
+  local launcher="$1"
+  local profile="$2"
+  if [[ -n "${WORKSPACE_PROFILE_ID:-}" && "$WORKSPACE_PROFILE_ID" != "$profile" ]]; then
+    echo "$launcher: WORKSPACE_PROFILE_ID=$WORKSPACE_PROFILE_ID conflicts with required profile $profile" >&2
+    return 2
+  fi
+  export WORKSPACE_PROFILE_ID="$profile"
+}

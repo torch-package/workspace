@@ -32,6 +32,7 @@ from anydataset.dataset import (
     SampleIdentity,
 )
 from anydataset.dataset.speaker import SpeakerAssignment, SpeakerIdDataset
+from anydataset.filter import DecisionView, FilterFactory
 from anydataset.runtime import resolve_devices
 from anydataset.store import (
     MaterializationStatus,
@@ -63,6 +64,7 @@ from zhuyin.env import datasets_home, dynamic_home
 from . import _qwen_translation_speech
 from ._cosyvoice import DEFAULT_PROMPT_ID
 from ._direction import pair as translation_pair
+from ._filter_policy import Stage, policy
 from ._qwen_translation_speech import DEFAULT_SAMPLE_RATE
 from ._qwen_tts_resource import (
     QWEN_TRANSLATION_SPEECH_LINEAGES,
@@ -77,8 +79,20 @@ from ._translation_speech_provider import (
     translation_speech_provider_binding,
 )
 from ._translation_speech_provider import provider_contract as _provider_contract
+from ._translation_speech_quality import (
+    SPEECH_DECISION_SAMPLES,
+    SPEECH_FILTER_LABELS,
+    SPEECH_FILTER_METRICS,
+    speech_quality_rule,
+)
+from ._translation_speech_quality import (
+    decision_input_id as speech_quality_input_id,
+)
 from .translation import (
     DEFAULT_DATASET_ID as TRANSLATION_DATASET_ID,
+)
+from .translation import (
+    DEFAULT_FRAGMENT_SAMPLES as TRANSLATION_DECISION_SAMPLES,
 )
 from .translation import (
     DEFAULT_PROVIDER_ID as TRANSLATION_PROVIDER_ID,
@@ -89,6 +103,7 @@ from .translation import (
     translation,
     translations,
 )
+from .wmt19 import Filter
 
 DEFAULT_SPEAKERS = ("vivian", "ryan")
 DEFAULT_SPEAKER_SEED = 0
@@ -122,6 +137,7 @@ class WMT19TranslationSpeech:
     reference_id: str = DEFAULT_PROMPT_ID
     load_vllm: bool = False
     max_concurrency: int = 1
+    quality_filter: bool = False
     _bound_provider: SpeechProviderFactory | None = field(
         default=None,
         repr=False,
@@ -131,6 +147,8 @@ class WMT19TranslationSpeech:
     def __post_init__(self) -> None:
         if not isinstance(self.source, WMT19TranslationDirection):
             raise TypeError("translation speech source must be a translation direction.")
+        if type(self.quality_filter) is not bool:
+            raise TypeError("translation speech quality_filter must be a boolean.")
         self._provider_binding()
         if self._bound_provider is not None:
             _provider_contract(self._bound_provider)
@@ -171,6 +189,15 @@ class WMT19TranslationSpeech:
 
         canonical = None if root is None else Path(root).expanduser()
         return TokenizedView(self, tokenizer, canonical)
+
+    def quality(self) -> WMT19TranslationSpeech:
+        """Return the published model-v2 plus speech-quality selection."""
+
+        source = replace(
+            self.source,
+            resource=self.source.resource.filter(Filter.MODEL_V2),
+        )
+        return replace(self, source=source, quality_filter=True)
 
     def prompt_costs(
         self,
@@ -290,11 +317,7 @@ class WMT19TranslationSpeech:
             split=self.source.resource.split,
             dataset_id=f"{self._dataset_id()}:{self.source.branch_id}",
             dataset_factory=_TranslationSpeechFactory(complete),
-            selection_factory=(
-                None
-                if self.source.resource.filter_revision is None
-                else _TranslationSpeechFactory(self)
-            ),
+            selection_factory=self._token_selection_factory(),
             input_id=_token_input_id(complete),
             provider_id=descriptor.provider_id,
             output=descriptor.output,
@@ -443,9 +466,28 @@ class WMT19TranslationSpeech:
         )
 
     def _selection_factory(self) -> Callable[[], Any] | None:
+        if self.quality_filter:
+            return _TranslationSpeechQualitySelectionFactory(self)
         if self.source.resource.filter_revision is None:
             return None
         return _TranslationSelectionFactory(self.source)
+
+    def _token_selection_factory(self) -> Callable[[], MapStyleABC] | None:
+        revision = self.source.resource.filter_revision
+        if revision is None:
+            return None
+        if self.quality_filter:
+            return _TranslationSpeechQualitySelectionFactory(self)
+        return _TranslationSpeechFactory(self)
+
+    def quality_decisions(
+        self,
+        *,
+        factory: FilterFactory | None = None,
+    ) -> DecisionView:
+        """Bind the published speech-quality decisions for this waveform branch."""
+
+        return _speech_quality_decisions(self, factory=factory)
 
     def _roles(self) -> tuple[Role, Role]:
         branch = self.source._branch()
@@ -505,13 +547,13 @@ class WMT19TranslationSpeech:
         return base / "tokenizer" / tokenizer / "branches" / self.source.branch_id
 
     def _without_filter(self) -> WMT19TranslationSpeech:
-        if self.source.resource.filter_revision is None:
+        if self.source.resource.filter_revision is None and not self.quality_filter:
             return self
         source = replace(
             self.source,
             resource=self.source.resource.filter(None),
         )
-        return replace(self, source=source)
+        return replace(self, source=source, quality_filter=False)
 
     def _resource_dir(self) -> Path:
         return self._provider_binding().resource_dir
@@ -768,6 +810,80 @@ class _TranslationSelectionFactory:
 
     def __call__(self) -> Any:
         return self.source._branch().selection_factory()
+
+
+@dataclass(frozen=True)
+class _TranslationSpeechQualityInputFactory:
+    source: WMT19TranslationSpeech
+
+    def __call__(self) -> MapStyleABC:
+        complete = self.source._without_filter()
+        speech = _TranslationSpeechFactory(complete)()
+        translation = _translation_filter_stage().bind(
+            dataset_factory=_TranslationBranchFactory(complete.source),
+            input_id=complete.source.input_id,
+            max_new_samples=TRANSLATION_DECISION_SAMPLES,
+        ).open()
+        try:
+            selected = translation.project(DatasetUniverse(speech))
+            translation = None
+            speech = None
+            return selected
+        finally:
+            _close(translation)
+            _close(speech)
+
+
+@dataclass(frozen=True)
+class _TranslationSpeechQualitySelectionFactory:
+    source: WMT19TranslationSpeech
+
+    def __call__(self) -> MapStyleABC:
+        return _speech_quality_decisions(self.source).open()
+
+
+@dataclass(frozen=True)
+class _TranslationBranchFactory:
+    source: WMT19TranslationDirection
+
+    def __call__(self) -> MapStyleABC:
+        return self.source.load()
+
+
+def _translation_filter_stage() -> Stage:
+    resolved = policy(Filter.MODEL_V2)
+    if len(resolved.stages) != 1:
+        raise RuntimeError(
+            "translation speech quality requires one model-v2 translation stage."
+        )
+    return resolved.stages[0]
+
+
+def _speech_quality_decisions(
+    source: WMT19TranslationSpeech,
+    *,
+    factory: FilterFactory | None = None,
+) -> DecisionView:
+    complete = source._without_filter()
+    stage = _translation_filter_stage()
+    input_id = speech_quality_input_id(
+        branch=complete.source.branch_id,
+        speech_input_id=complete.input_id,
+        translation_filter={
+            "content_id": stage.rule.content_id,
+            "labels": stage.labels,
+            "metrics": stage.metrics,
+            "rule_id": stage.rule.rule_id,
+            "version": stage.rule.version,
+        },
+    )
+    return speech_quality_rule(factory).bind(
+        dataset_factory=_TranslationSpeechQualityInputFactory(complete),
+        labels=SPEECH_FILTER_LABELS,
+        input_id=input_id,
+        metrics=SPEECH_FILTER_METRICS,
+        max_new_samples=SPEECH_DECISION_SAMPLES,
+    )
 
 
 def _token_input_id(source: WMT19TranslationSpeech) -> str:

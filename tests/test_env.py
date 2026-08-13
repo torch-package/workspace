@@ -30,6 +30,9 @@ def _jobs_environment(**overrides: str) -> dict[str, str]:
         "WORKSPACE_ENV_HOME",
         "WORKSPACE_LOCATION_EXPLICIT",
         "WORKSPACE_PYTHON",
+        "WORKSPACE_PROFILE_ID",
+        "WORKSPACE_ACTIVE_PROFILE_ID",
+        "WORKSPACE_PROFILE_LOG",
         "WORKSPACE_SKIP_CONDA_ACTIVATE",
         "CONDA_DEFAULT_ENV",
         "HF_ENDPOINT",
@@ -491,6 +494,14 @@ def test_jobs_env_delegates_fudan_details_to_location_profile() -> None:
         assert detail in profile
 
 
+def test_jobs_env_validates_explicit_profile_with_the_active_python() -> None:
+    source = (Path(__file__).parents[1] / "jobs" / "env.sh").read_text()
+
+    assert '"$WORKSPACE_PYTHON" \\' in source
+    assert '"$WORKSPACE_ROOT/environments/_common/activate.py" \\' in source
+    assert '"$WORKSPACE_PROFILE_ID"' in source
+
+
 def test_jobs_env_keeps_local_py312_default() -> None:
     root = Path(__file__).parents[1]
     result = _run_jobs_env(
@@ -645,6 +656,121 @@ def test_jobs_env_variant_failure_does_not_mark_environment_initialized() -> Non
     assert result.returncode != 0
     assert "failed to derive QWEN_TTS_SPEAKER_GRID_VARIANT" in result.stderr
     assert result.stdout.strip() == "initialized=unset"
+
+
+def test_jobs_env_fails_fast_when_profile_manifest_is_missing(tmp_path: Path) -> None:
+    root = Path(__file__).parents[1]
+    python = tmp_path / "python"
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ \"$1\" == */environments/_common/activate.py ]]; then\n"
+        "  printf 'initialized=%s\\n' \"${WORKSPACE_ENV_INITIALIZED-unset}\"\n"
+        "  echo 'WORKSPACE_PROFILE_ID=qwen_translation requires verified manifest' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        f'exec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+
+    result = _run_failing_jobs_env(
+        _jobs_environment(
+            LOCATION="us",
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
+            WORKSPACE_PYTHON=str(python),
+            WORKSPACE_PROFILE_ID="qwen_translation",
+        )
+    )
+
+    assert result.returncode == 1
+    assert "requires verified manifest" in result.stderr
+    assert result.stdout.strip() == "initialized=unset"
+
+
+def test_jobs_env_uses_profile_activator_before_marking_initialized(
+    tmp_path: Path,
+) -> None:
+    root = Path(__file__).parents[1]
+    log = tmp_path / "profiles.log"
+    python = tmp_path / "python"
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ \"$1\" == */environments/_common/activate.py ]]; then\n"
+        "  printf '%s\\n' \"$2\" >> \"$WORKSPACE_PROFILE_LOG\"\n"
+        "  exit 0\n"
+        "fi\n"
+        f'exec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+
+    result = _run_jobs_env(
+        _jobs_environment(
+            LOCATION="us",
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
+            WORKSPACE_PYTHON=str(python),
+            WORKSPACE_PROFILE_ID="translation_quality",
+            WORKSPACE_PROFILE_LOG=str(log),
+        ),
+        output='printf "%s\\n" "$WORKSPACE_ENV_INITIALIZED" "$WORKSPACE_ACTIVE_PROFILE_ID"',
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["1", "translation_quality"]
+    assert log.read_text(encoding="utf-8").splitlines() == ["translation_quality"]
+
+
+def test_jobs_env_rejects_requested_profile_that_conflicts_with_active_profile() -> None:
+    root = Path(__file__).parents[1]
+    result = _run_failing_jobs_env(
+        _jobs_environment(
+            WORKSPACE_ROOT=str(root),
+            WORKSPACE_ENV_INITIALIZED="1",
+            WORKSPACE_PROFILE_ID="qwen_translation",
+            WORKSPACE_ACTIVE_PROFILE_ID="translation_quality",
+        )
+    )
+
+    assert result.returncode == 2
+    assert "conflicts with active profile translation_quality" in result.stderr
+
+
+def test_jobs_env_binds_profile_after_unprofiled_initialization(tmp_path: Path) -> None:
+    root = Path(__file__).parents[1]
+    log = tmp_path / "profiles.log"
+    python = tmp_path / "python"
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ \"$1\" == */environments/_common/activate.py ]]; then\n"
+        "  printf '%s\\n' \"$2\" >> \"$WORKSPACE_PROFILE_LOG\"\n"
+        "  exit 0\n"
+        "fi\n"
+        f'exec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    result = _run_jobs_env(
+        _jobs_environment(
+            WORKSPACE_ROOT=str(root),
+            WORKSPACE_ENV_INITIALIZED="1",
+            WORKSPACE_PYTHON=str(python),
+            WORKSPACE_PROFILE_ID="qwen_translation",
+            WORKSPACE_PROFILE_LOG=str(log),
+        ),
+        output='printf "%s\\n" "$WORKSPACE_ACTIVE_PROFILE_ID"',
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "qwen_translation"
+    assert log.read_text(encoding="utf-8").splitlines() == ["qwen_translation"]
 
 
 def test_jobs_env_rejects_empty_derived_speaker_grid_variant(tmp_path: Path) -> None:

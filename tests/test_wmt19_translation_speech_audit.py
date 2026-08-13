@@ -4,8 +4,8 @@ from pathlib import Path
 from typing import NoReturn, cast
 
 import pytest
-from anydataset.dataset import MapStyleABC
-from anydataset.filter import DecisionStatus
+from anydataset.dataset import MapStyleABC, SampleIdentity
+from anydataset.filter import DecisionStatus, FilterFactory
 from anydataset.store import MaterializationStatus
 from anydataset.types import Sample
 
@@ -212,7 +212,7 @@ def test_audit_resolves_evaluator_once_and_shares_frozen_runtime(
     ) -> dict[str, _AuditFactory]:
         return factories
 
-    def summary(_decisions: object) -> dict[str, object]:
+    def summary(_decisions: object, **_kwargs: object) -> dict[str, object]:
         return {}
 
     def write_json(*_args: object, **_kwargs: object) -> None:
@@ -246,7 +246,7 @@ def test_audit_resolves_evaluator_once_and_shares_frozen_runtime(
     )
 
 
-def test_audit_input_identity_includes_branch_and_sample_limit(tmp_path: Path) -> None:
+def test_audit_input_identity_excludes_the_execution_budget(tmp_path: Path) -> None:
     def factory(branch: str, samples: int) -> script.SpeechDatasetFactory:
         return script.SpeechDatasetFactory(
             branch=branch,
@@ -262,20 +262,20 @@ def test_audit_input_identity_includes_branch_and_sample_limit(tmp_path: Path) -
     shorter = factory("zh-en", 100)
 
     assert zh_en.input_id != en_zh.input_id
-    assert zh_en.input_id != shorter.input_id
+    assert zh_en.input_id == shorter.input_id
 
 
-def test_audit_dataset_requires_the_requested_sample_count(
+def test_audit_dataset_factory_keeps_the_complete_selected_universe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    dataset = _Dataset(3)
+    dataset = _Dataset(5)
     factory = script.SpeechDatasetFactory(
         branch="zh-en",
         translation_root=None,
         translation_staging_dir=None,
         speech_root=None,
         split="train",
-        samples=4,
+        samples=2,
     )
 
     def open_selected(_factory: script.SpeechDatasetFactory) -> _Dataset:
@@ -283,25 +283,164 @@ def test_audit_dataset_requires_the_requested_sample_count(
 
     monkeypatch.setattr(script.SpeechDatasetFactory, "open_selected", open_selected)
 
-    with pytest.raises(
-        RuntimeError,
-        match="requested 4 samples, but only 3 are available",
-    ):
-        factory()
+    selected = factory()
+    assert isinstance(selected, SampleIdentity)
+    try:
+        assert len(selected) == 5
+        assert [selected.sample_id(index) for index in range(len(selected))] == [
+            f"sample-{index}" for index in range(5)
+        ]
+    finally:
+        script._close(selected)
 
     assert dataset.closed is True
 
 
-def test_ordered_view_keeps_the_exact_requested_prefix() -> None:
-    dataset = script.OrderedIndexView(_Dataset(5), (0, 1, 2))
+def test_audit_samples_target_a_prefix_without_waiting_for_full_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    factory = _AuditFactory("zh-en", samples=2)
+    decisions = _BudgetDecisions(total=5, step=2)
+    summary_calls: list[int | None] = []
 
-    try:
-        assert len(dataset) == 3
-        assert dataset.global_index(2) == 2
-        with pytest.raises(IndexError):
-            dataset[3]
-    finally:
-        dataset.close()
+    def configured_factories(
+        _resource: script.AuditResourceConfig,
+    ) -> dict[str, _AuditFactory]:
+        return {"zh-en": factory}
+
+    def bind(
+        _factory: _AuditFactory,
+        *,
+        quality_factory: object,
+    ) -> _BudgetDecisions:
+        assert isinstance(quality_factory, script.SpeechQualityFactory)
+        return decisions
+
+    def summary(_decisions: object, *, max_samples: int | None = None) -> dict[str, object]:
+        summary_calls.append(max_samples)
+        return {}
+
+    monkeypatch.setattr(script.AuditResourceConfig, "factories", configured_factories)
+    monkeypatch.setattr(script, "_audit_decisions", bind)
+    monkeypatch.setattr(script, "_summary", summary)
+    def resolve_devices(_devices: object) -> tuple[str, ...]:
+        return ("cuda:0",)
+
+    def write_json(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(script, "resolve_devices", resolve_devices)
+    monkeypatch.setattr(script, "write_json", write_json)
+
+    report = script.audit(
+        script.AuditConfig(
+            script.AuditResourceConfig(branches=("zh-en",), samples=2),
+            script.AuditOptions(device="auto", reports_dir=tmp_path),
+        )
+    )
+
+    assert decisions.produce_calls == 1
+    assert summary_calls == [2]
+    branch = cast(dict[str, object], cast(dict[str, object], report["branches"])["zh-en"])
+    assert branch["requested_samples"] == 2
+
+
+def test_audit_prefix_target_allows_fixed_window_overproduction(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    factory = _AuditFactory("zh-en", samples=2)
+    decisions = _BudgetDecisions(total=2_000, step=1_000)
+
+    def configured_factories(
+        _resource: script.AuditResourceConfig,
+    ) -> dict[str, _AuditFactory]:
+        return {"zh-en": factory}
+
+    def bind(
+        _factory: _AuditFactory,
+        *,
+        quality_factory: object,
+    ) -> _BudgetDecisions:
+        assert isinstance(quality_factory, script.SpeechQualityFactory)
+        return decisions
+
+    def summary(_decisions: object, *, max_samples: int | None = None) -> dict[str, object]:
+        assert max_samples == 2
+        return {}
+
+    def resolve_devices(_devices: object) -> tuple[str, ...]:
+        return ("cuda:0",)
+
+    def write_json(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(script.AuditResourceConfig, "factories", configured_factories)
+    monkeypatch.setattr(script, "_audit_decisions", bind)
+    monkeypatch.setattr(script, "_summary", summary)
+    monkeypatch.setattr(script, "resolve_devices", resolve_devices)
+    monkeypatch.setattr(script, "write_json", write_json)
+
+    report = script.audit(
+        script.AuditConfig(
+            script.AuditResourceConfig(branches=("zh-en",), samples=2),
+            script.AuditOptions(device="auto", reports_dir=tmp_path),
+        )
+    )
+
+    branch = cast(dict[str, object], cast(dict[str, object], report["branches"])["zh-en"])
+    assert decisions.produce_calls == 1
+    assert branch["requested_samples"] == 2
+    assert branch["completed_samples"] == 1_000
+
+
+def test_audit_quality_decisions_bind_the_complete_selected_factory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = script.SpeechDatasetFactory(
+        branch="zh-en",
+        translation_root=None,
+        translation_staging_dir=None,
+        speech_root=None,
+        split="train",
+        samples=2,
+    )
+    selected = _Dataset(5)
+    captured: dict[str, object] = {}
+    expected = object()
+
+    class _Rule:
+        def bind(self, **kwargs: object) -> object:
+            captured.update(kwargs)
+            return expected
+
+    def input_id(_self: script.SpeechDatasetFactory) -> str:
+        return "quality-input"
+
+    def open_selected(_self: script.SpeechDatasetFactory) -> _Dataset:
+        return selected
+
+    def quality_rule(_factory: FilterFactory | None) -> _Rule:
+        return _Rule()
+
+    monkeypatch.setattr(script.SpeechDatasetFactory, "input_id", property(input_id))
+    monkeypatch.setattr(script.SpeechDatasetFactory, "open_selected", open_selected)
+    monkeypatch.setattr(script, "speech_quality_rule", quality_rule)
+
+    result = script._audit_decisions(
+        factory,
+        quality_factory=cast(FilterFactory, script.SpeechQualityFactory()),
+    )
+
+    assert result is expected
+    dataset_factory = captured["dataset_factory"]
+    assert callable(dataset_factory)
+    assert dataset_factory() is selected
+    assert captured["input_id"] == factory.input_id
+    assert captured["max_new_samples"] == script.SPEECH_DECISION_SAMPLES
+    assert captured["labels"] == script.SPEECH_FILTER_LABELS
+    assert captured["metrics"] is script.SPEECH_FILTER_METRICS
 
 
 def test_numeric_summary_rejects_non_finite_metrics() -> None:
@@ -362,8 +501,9 @@ class _StatusDecisions:
 
 
 class _AuditFactory:
-    def __init__(self, branch: str) -> None:
+    def __init__(self, branch: str, *, samples: int = 1) -> None:
         self.branch = branch
+        self.samples = samples
         self.input_id = f"audit-{branch}"
 
     def __call__(self) -> _Dataset:
@@ -387,6 +527,25 @@ class _AuditDecisions:
 
     def open(self) -> _Dataset:
         return _Dataset(1)
+
+
+class _BudgetDecisions:
+    def __init__(self, *, total: int, step: int) -> None:
+        self.total = total
+        self.step = step
+        self.completed = 0
+        self.produce_calls = 0
+
+    def status(self) -> DecisionStatus:
+        return DecisionStatus(self.total, self.completed, {"accept": self.completed})
+
+    def produce(self, **_kwargs: object) -> DecisionStatus:
+        self.produce_calls += 1
+        self.completed = min(self.total, self.completed + self.step)
+        return self.status()
+
+    def open(self) -> _Dataset:
+        return _Dataset(self.completed)
 
 
 def test_audit_decision_injects_factory_without_changing_rule_identity(

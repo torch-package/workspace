@@ -20,6 +20,7 @@ Common environment:
 | `REPOS_ROOT` | Parent directory containing `workspace/`, `third_party`, and experiment repos. |
 | `LOCATION` | Resolved machine profile; when unset, `jobs/location.sh` follows the registry priority `us > hz > fudan`; currently only Fudan has concrete markers/profile defaults. |
 | `WORKSPACE_CONDA_ENV` | Conda environment activated by `jobs/env.sh`; local runs default to `py312`, while Fudan requires a shared `/mnt/.../envs/<family>/conda` prefix. |
+| `WORKSPACE_PROFILE_ID` | Optional for generic interactive work; required by a profile-bound workflow job. The active Python prefix must carry the exact verified profile manifest. |
 | `STATIC_HOME` | Resolved stable asset root. |
 | `DYNAMIC_HOME` | Resolved training/debug output root. |
 | `PYTHONPATH` | Prepends `workspace/src` and required `third_party` packages. |
@@ -131,6 +132,17 @@ shared workspace runtime, location roots, and cache defaults. Project-specific
 roots, dependency paths, model discovery, dataset overrides, and GPU selection
 belong to the consuming project's environment or job wrapper.
 
+For a workflow job, export `WORKSPACE_PROFILE_ID` before sourcing the wrapper.
+The environment entry validates `<sys.prefix>/.workspace-environment.json` and
+fails on a missing manifest, another profile, another status/kind, or another
+Python executable. `LOCATION` selects roots, not package versions; installation
+belongs exclusively to `environments/profiles/<id>/install.sh`. The WMT19 stage
+mapping is `qwen_translation` for generated text, `translation_quality` for the
+model-v2 decision job, `cosyvoice_vllm` or `qwen_torch` for speech synthesis,
+`speech_quality` for the audit, and `longcat`/`bicodec`/`glm4` for tokenizer
+production. See [`WORKFLOW.md`](../WORKFLOW.md) for inputs, outputs, and access
+requirements.
+
 Native WMT19 model filters use `jobs/wmt19/filter/model_v1.sh` and
 `jobs/wmt19/filter/model_v2.sh`. Both call `scripts.wmt19.filter`; v1 first uses the
 lightweight accept partition, while v2 deliberately starts from raw WMT19. Select GPUs and
@@ -154,10 +166,13 @@ The filter scans each complete growing branch; selected labels affect only the
 returned reader and do not reduce later speech production.
 
 The explicit cycle-speaker v1 translation-speech audit reads the committed
-lineage selected by Fudan's Qwen default. It first applies
-the model-v2 translation selection, then evaluates the requested fixed prefix
-with pinned Whisper large-v3 and UTMOS22 metrics. This workflow is an audit and
-does not alter the public loader's location-owned default:
+lineage selected by Fudan's Qwen default. It first applies the model-v2
+translation selection, then evaluates the complete visible waveform universe
+with pinned Whisper large-v3 and UTMOS22 metrics. `--samples` selects the prefix
+that must be covered and summarized; it is not part of the decision identity.
+Physical decision production uses stable windows of at most 1,000 rows, so a run
+may publish beyond that prefix and repeated runs append to the same growing
+selection. This workflow does not alter the public loader's location-owned default:
 
 ```bash
 jobs/wmt19/translation/speech/audit.sh status --branch both --samples 1000
@@ -173,6 +188,17 @@ recommends `batch_size=16`, `num_workers=1`, and `write_workers=1` on a clean
 batch 16 as the production headroom point. The reader itself remained about
 7.6x faster than the evaluator, and its single worker only prefetches decoded
 samples; it does not duplicate the GPU predicate.
+
+The audit publishes a reusable speech-quality decision view. Translation-speech
+tokenizer reads use the intersection of model-v2-selected rows and rows labeled
+`accept` by that speech-quality view. The selection is read-time only: waveform
+and tokenizer physical stores and their input identities remain unchanged. Token
+production therefore follows the complete waveform prefix and may intentionally
+materialize rows that the quality-gated reader excludes. The library form of this
+closure is
+`translations().synthesize().quality().tokenize("longcat")` (or `bicodec`/
+`glm4`); an unqualified `.tokenize(...)` call continues to expose the complete
+waveform universe.
 
 BiCodec BPE reads only the semantic stream from the materialized Qwen TTS
 speaker grid. Acoustic speaker/style slots stay as raw structured IDs. The
@@ -260,8 +286,10 @@ Both retained Qwen wrappers reject a caller-supplied `--provider`; use the
 provider-neutral wrappers when provider selection is required.
 
 Translation-speech tokenizer views are separate canonical siblings of each
-branch's waveform store. They read the committed waveform prefix and keep the
-tokenizer provider alive for the duration of each bounded producer call:
+branch's waveform store. Producers follow the complete physical waveform prefix;
+quality-bound reads separately apply the model-v2 ∩ speech-quality `accept`
+selection. Each bounded producer call keeps the tokenizer provider alive for its
+duration:
 
 ```bash
 jobs/wmt19/translation/speech/tokenize.sh zh-en longcat \

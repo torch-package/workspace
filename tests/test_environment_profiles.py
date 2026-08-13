@@ -18,6 +18,8 @@ REQUIRED_PROFILES = {
     "bicodec",
     "longcat",
     "glm4",
+    "qwen_translation",
+    "translation_quality",
     "qwen_torch",
     "moss_torch",
     "cosyvoice_vllm",
@@ -46,6 +48,16 @@ def _verify_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     path = ENVIRONMENTS / "_common" / "verify.py"
     monkeypatch.syspath_prepend(str(path.parent))
     spec = importlib.util.spec_from_file_location("workspace_environment_verify", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _activate_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    path = ENVIRONMENTS / "_common" / "activate.py"
+    monkeypatch.syspath_prepend(str(path.parent))
+    spec = importlib.util.spec_from_file_location("workspace_environment_activate", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -84,6 +96,14 @@ def test_environment_registry_has_required_profiles_and_contract_fields() -> Non
             assert isinstance(profile[field], list)
         assert (ENVIRONMENTS / profile["installer"]).is_file()
         assert (ENVIRONMENTS / profile["verifier"]).is_file()
+        readme = ENVIRONMENTS / "profiles" / profile["id"] / "README.md"
+        assert readme.is_file()
+        documentation = readme.read_text()
+        if profile["status"] == "legacy":
+            assert "not a supported installer" in documentation
+        else:
+            assert f"environments/profiles/{profile['id']}/install.sh" in documentation
+            assert "/absolute/path/to/python" in documentation
 
 
 def test_registry_loader_validates_cross_profile_references() -> None:
@@ -152,6 +172,21 @@ def test_conflicting_tts_closures_are_explicit() -> None:
         "qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@"
         "022e286b98fbec7e1e916cb940cdf532cd9f488e"
     ]
+
+
+def test_workflow_profiles_use_workspace_runtimes() -> None:
+    profiles = {profile["id"]: profile for profile in _registry()["profiles"]}
+
+    assert profiles["qwen_translation"]["kind"] == "workspace"
+    assert profiles["qwen_translation"]["anytrain_extras"] == ["translation"]
+    assert profiles["translation_quality"]["kind"] == "workspace"
+    assert profiles["translation_quality"]["requirements"] == [
+        "bicleaner-ai==3.6",
+        "tensorflow==2.20.0",
+        "tf-keras==2.20.1",
+    ]
+    assert profiles["glm4"]["kind"] == "workspace"
+    assert profiles["speech_quality"]["kind"] == "workspace"
 
 
 def test_nonproduction_profiles_expose_their_blocker() -> None:
@@ -246,6 +281,27 @@ def test_registry_empty_package_group_stays_empty() -> None:
                 "transformers==5.0.0",
             },
             set(),
+        ),
+        (
+            "qwen_translation",
+            {
+                "torch==2.9.0+cu129",
+                "torchaudio==2.9.0+cu129",
+                "transformers==4.57.3",
+            },
+            {"torchcodec>=0.8,<0.9"},
+        ),
+        (
+            "translation_quality",
+            {
+                "torch==2.9.0+cu129",
+                "torchaudio==2.9.0+cu129",
+                "transformers==4.57.3",
+                "bicleaner-ai==3.6",
+                "tensorflow==2.20.0",
+                "tf-keras==2.20.1",
+            },
+            {"torchcodec>=0.8,<0.9"},
         ),
     ),
 )
@@ -413,6 +469,66 @@ def test_legacy_installer_fails_before_running_target_python() -> None:
     )
     assert result.returncode == 2
     assert "legacy sidecar" in result.stderr
+
+
+def test_activate_accepts_verified_workspace_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    activate = cast(Any, _activate_module(monkeypatch))
+    profile_id = "qwen_translation"
+    profile = activate.load_profiles()[profile_id]
+    python = tmp_path / "bin" / "python"
+    python.parent.mkdir()
+    python.touch()
+    (tmp_path / activate.MANIFEST).write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "profile": profile_id,
+                "status": profile["status"],
+                "kind": profile["kind"],
+                "python": str(python),
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(activate.sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(activate.sys, "executable", str(python))
+
+    assert activate.validate(profile_id)["profile"] == profile_id
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    (("profile", "translation_quality"), ("kind", "sidecar"), ("python", "")),
+)
+def test_activate_rejects_manifest_that_does_not_match_active_runtime(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: str,
+) -> None:
+    activate = cast(Any, _activate_module(monkeypatch))
+    profile_id = "qwen_translation"
+    profile = activate.load_profiles()[profile_id]
+    python = tmp_path / "bin" / "python"
+    python.parent.mkdir()
+    python.touch()
+    manifest = {
+        "schema": 1,
+        "profile": profile_id,
+        "status": profile["status"],
+        "kind": profile["kind"],
+        "python": str(python),
+    }
+    manifest[field] = value
+    (tmp_path / activate.MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(activate.sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(activate.sys, "executable", str(python))
+
+    with pytest.raises(RuntimeError, match="manifest"):
+        activate.validate(profile_id)
 
 
 @pytest.mark.parametrize("profile", sorted(REQUIRED_PROFILES))

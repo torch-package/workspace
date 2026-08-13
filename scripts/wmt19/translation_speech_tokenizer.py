@@ -7,8 +7,9 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol, cast
 
+from anydataset.filter import DecisionStatus
 from anydataset.store import MaterializationStatus
 
 from scripts._argparse import (
@@ -33,6 +34,43 @@ from zhuyin._audio_tokenizer_bindings import (
 
 Command = Literal["status", "produce"]
 Device = str | tuple[str, ...]
+
+
+class TokenizerView(Protocol):
+    def status(self) -> MaterializationStatus: ...
+
+    def produce(
+        self,
+        *,
+        device: Device,
+        max_new_samples: int,
+        max_shard_samples: int,
+        batch_size: int,
+        commit_samples: int | None,
+        num_workers: int,
+        prefetch_factor: int | None,
+        write_workers: int,
+        write_prefetch: int | None,
+    ) -> MaterializationStatus: ...
+
+
+class TokenizerSpeechResource(SpeechReportResource, Protocol):
+    def quality(self) -> TokenizerSpeechResource: ...
+
+    def quality_decisions(self) -> QualityDecisions: ...
+
+    def status(self) -> MaterializationStatus: ...
+
+    def tokenize(
+        self,
+        tokenizer: str,
+        *,
+        root: Path | None = None,
+    ) -> TokenizerView: ...
+
+
+class QualityDecisions(Protocol):
+    def status(self) -> DecisionStatus: ...
 
 
 @dataclass(frozen=True)
@@ -100,24 +138,29 @@ def run(config: TokenizerConfig) -> dict[str, object]:
 
 
 def status(config: TokenizerStatusConfig) -> dict[str, object]:
-    """Inspect coverage without loading speech or tokenizer backends."""
+    """Inspect quality-gated coverage without loading model backends."""
 
     _translation, speech = config.resource.resources()
+    speech = _quality_resource(cast(TokenizerSpeechResource, speech))
     view = speech.tokenize(config.tokenizer, root=config.token_root)
+    quality_status = _quality_status(speech)
     return _status_report(
         config.resource,
         config.tokenizer,
         speech,
+        quality_status=quality_status,
         speech_status=speech.status(),
         token_status=view.status(),
     )
 
 
 def produce(config: TokenizerProduceConfig) -> dict[str, object]:
-    """Follow committed speech through one bounded tokenizer producer."""
+    """Follow complete committed speech and report its read-time quality gate."""
 
     _translation, speech = config.resource.resources()
+    speech = _quality_resource(cast(TokenizerSpeechResource, speech))
     view = speech.tokenize(config.tokenizer, root=config.token_root)
+    quality_status = _quality_status(speech)
     options = config.options
 
     def produce_samples(samples: int) -> MaterializationStatus:
@@ -149,6 +192,7 @@ def produce(config: TokenizerProduceConfig) -> dict[str, object]:
     report: dict[str, object] = {
         "branch": config.resource.branch,
         "speech": resource_value(config.resource, speech),
+        "quality_gate": _quality_status_value(quality_status),
         "tokenizer": {
             "name": config.tokenizer,
             "output_dir": str(result.status.output_dir),
@@ -257,8 +301,9 @@ def _view_arguments(parser: argparse.ArgumentParser) -> None:
 def _status_report(
     resource: TranslationSpeechConfig,
     tokenizer: str,
-    speech: SpeechReportResource,
+    speech: TokenizerSpeechResource,
     *,
+    quality_status: DecisionStatus,
     speech_status: MaterializationStatus,
     token_status: MaterializationStatus,
 ) -> dict[str, object]:
@@ -267,6 +312,7 @@ def _status_report(
         "branch": resource.branch,
         "speech": resource_value(resource, speech),
         "speech_status": status_value(speech_status),
+        "quality_gate": _quality_status_value(quality_status),
         "tokenizer": {
             "name": tokenizer,
             "output_dir": str(token_status.output_dir),
@@ -298,6 +344,23 @@ def _production_device(value: str) -> bool:
         return True
     prefix = "cuda:"
     return value.startswith(prefix) and value.removeprefix(prefix).isdecimal()
+
+
+def _quality_resource(speech: TokenizerSpeechResource) -> TokenizerSpeechResource:
+    return speech.quality()
+
+
+def _quality_status(speech: TokenizerSpeechResource) -> DecisionStatus:
+    return speech.quality_decisions().status()
+
+
+def _quality_status_value(status: DecisionStatus) -> dict[str, object]:
+    return {
+        "available_samples": status.total_samples,
+        "completed_samples": status.completed_samples,
+        "complete": status.completed_samples == status.total_samples,
+        "counts": dict(status.counts),
+    }
 
 
 if __name__ == "__main__":

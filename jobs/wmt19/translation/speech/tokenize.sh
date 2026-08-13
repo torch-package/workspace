@@ -2,7 +2,7 @@
 set -euo pipefail
 
 JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-source "${JOB_DIR%/jobs/*}/jobs/env.sh"
+source "${JOB_DIR%/jobs/*}/jobs/_args.sh"
 
 if [[ $# -lt 2 ]]; then
   echo "usage: jobs/wmt19/translation/speech/tokenize.sh {zh-en|en-zh} TOKENIZER [producer options...]" >&2
@@ -12,6 +12,16 @@ fi
 branch="$1"
 tokenizer="$2"
 shift 2
+
+case "$tokenizer" in
+  bicodec|glm4|longcat) ;;
+  *)
+    echo "jobs/wmt19/translation/speech/tokenize.sh: unsupported tokenizer $tokenizer" >&2
+    exit 2
+    ;;
+esac
+jobs_require_profile "jobs/wmt19/translation/speech/tokenize.sh" "$tokenizer"
+source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 arguments=(
   produce

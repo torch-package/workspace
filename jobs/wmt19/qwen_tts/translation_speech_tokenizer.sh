@@ -12,6 +12,14 @@ tokenizer="$2"
 shift 2
 
 source "${JOB_DIR%/jobs/*}/jobs/_args.sh"
+case "$tokenizer" in
+  bicodec|glm4|longcat) ;;
+  *)
+    echo "jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh: unsupported tokenizer $tokenizer" >&2
+    exit 2
+    ;;
+esac
+jobs_require_profile "jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh" "$tokenizer"
 jobs_reject_options \
   "jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh" \
   --provider \

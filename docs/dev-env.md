@@ -64,6 +64,10 @@ jobs/wmt19_tts/dynamic/moss_longcat_probe.sh --split 'train[:4]'
 - `WORKSPACE_CONDA_ENV` 是 conda 环境名称或 prefix；Fudan 任务必须使用共享 `/mnt` 完整 prefix。
 - 组合式 venv 设置 `WORKSPACE_SKIP_CONDA_ACTIVATE=1` 和共享 `/mnt` 下的 `WORKSPACE_PYTHON`。
 - `WORKSPACE_ENV_HOME` 是 runtime family 的 cache home；未显式设置时从共享 Conda/venv runtime 路径推导，本地短名环境则使用 `$DYNAMIC_HOME/envs/$WORKSPACE_CONDA_ENV`。
+- `WORKSPACE_PROFILE_ID` 对通用交互式使用可选，但 profile-bound workflow job 必须设置。Python
+  激活后，`jobs/env.sh` 会将 `<sys.prefix>/.workspace-environment.json` 与 registry 比对；profile、
+  status、kind 或 Python executable 不同都会 fail-fast。必须在第一次 `source jobs/env.sh` 前设置，
+  不要让一个 prefix 冒充多个冲突 profile，也不要在 wrapper 中修补依赖。
 - `HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE`、`ANYTRAIN_HOME` 和 `TORCH_HOME` 默认从 `WORKSPACE_ENV_HOME` 派生。
 - `MODELS_HOME` 是 workspace 已发布、不可变 model artifact 的可选根；未设置时为
   `$STATIC_HOME/models`。Hub 下载 cache 仍属于 `HF_HOME`，不能把 `HF_HOME` 当作 ready artifact
@@ -86,6 +90,10 @@ jobs/wmt19_tts/dynamic/moss_longcat_probe.sh --split 'train[:4]'
 - 新建或维护环境时，先从 `environments.toml` 选择 profile，再调用对应
   `environments/profiles/<id>/install.sh /absolute/path/to/python`。`LOCATION` 只决定 prefix 所在位置，
   不能改变 profile 中的依赖版本。
+- WMT19 workflow 使用 `qwen_translation` 生成翻译、`translation_quality` 生成 model-v2 decision、
+  `speech_quality` 执行 fixed-prefix speech audit，使用 `longcat`/`bicodec`/`glm4` 生成 tokenizer view；
+  speech producer 使用 provider profile `cosyvoice_vllm` 或 `qwen_torch`。完整阶段矩阵和当前
+  audit/tokenizer 边界见 [`../WORKFLOW.md`](../WORKFLOW.md)。
 - 安装器完成后必须通过 `pip check` 和 profile verifier，并保留 prefix 根下的
   `.workspace-environment.json`；安装后在另一台兼容服务器验证真实 import/GPU 路径。
 - 缺少普通依赖也不能原地改变 profile 核心闭包；先更新 registry、installer、verifier 和说明，再重跑安装。

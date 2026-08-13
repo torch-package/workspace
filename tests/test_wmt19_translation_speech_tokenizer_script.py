@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
+from anydataset.filter import DecisionStatus
 from anydataset.store import MaterializationStatus
 
 from scripts._materialization import FollowOptions
@@ -129,9 +130,10 @@ def test_produce_rejects_cpu_device() -> None:
 def test_produce_reports_provider_lineage_and_tokenizer_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    speech_status = MaterializationStatus(Path("speech"), 2, 2, True)
-    token_before = MaterializationStatus(Path("tokens"), 2, 0, False)
-    token_after = MaterializationStatus(Path("tokens"), 2, 2, True)
+    speech_status = MaterializationStatus(Path("speech"), 3, 3, True)
+    token_before = MaterializationStatus(Path("tokens"), 3, 0, False)
+    token_after = MaterializationStatus(Path("tokens"), 3, 3, True)
+    quality_status = DecisionStatus(3, 3, {"accept": 2, "reject": 1})
     produce_options: list[dict[str, object]] = []
 
     class FakeView:
@@ -157,6 +159,13 @@ def test_produce_reports_provider_lineage_and_tokenizer_identity(
         def status() -> MaterializationStatus:
             return speech_status
 
+        def quality(self) -> FakeSpeech:
+            return self
+
+        @staticmethod
+        def quality_decisions() -> SimpleNamespace:
+            return SimpleNamespace(status=lambda: quality_status)
+
         @staticmethod
         def tokenize(_tokenizer: str, *, root: Path | None = None) -> FakeView:
             assert root is None
@@ -181,10 +190,65 @@ def test_produce_reports_provider_lineage_and_tokenizer_identity(
     report = script.produce(config)
 
     assert produce_options[0]["device"] == ("cuda:0", "cuda:1")
-    assert produce_options[0]["max_new_samples"] == 2
+    assert produce_options[0]["max_new_samples"] == 3
     speech_value = cast(dict[str, object], report["speech"])
     tokenizer_value = cast(dict[str, object], report["tokenizer"])
+    quality_value = cast(dict[str, object], report["quality_gate"])
     assert speech_value["qwen_lineage"] == "cycle_v1"
+    assert quality_value["completed_samples"] == 3
+    assert quality_value["counts"] == {"accept": 2, "reject": 1}
+    recent_events = cast(list[dict[str, Any]], report["recent_events"])
+    assert recent_events[0]["upstream"]["completed_samples"] == 3
     assert tokenizer_value["name"] == "longcat"
     assert str(tokenizer_value["provider_id"]).startswith("audio-tokenizer-v1:")
     assert tokenizer_value["output_view"] == "longcat"
+
+
+def test_status_reports_quality_gate_without_reducing_physical_token_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    speech_status = MaterializationStatus(Path("speech"), 3, 3, True)
+    token_status = MaterializationStatus(Path("tokens"), 3, 3, True)
+    quality_status = DecisionStatus(3, 3, {"accept": 2, "reject": 1})
+
+    class FakeView:
+        @staticmethod
+        def status() -> MaterializationStatus:
+            return token_status
+
+    class FakeSpeech:
+        provider = "qwen"
+        output_dir = Path("speech")
+        resolved_qwen_lineage = "cycle_v1"
+
+        @staticmethod
+        def status() -> MaterializationStatus:
+            return speech_status
+
+        def quality(self) -> FakeSpeech:
+            return self
+
+        @staticmethod
+        def quality_decisions() -> SimpleNamespace:
+            return SimpleNamespace(status=lambda: quality_status)
+
+        @staticmethod
+        def tokenize(_tokenizer: str, *, root: Path | None = None) -> FakeView:
+            assert root is None
+            return FakeView()
+
+    resource = script.TranslationSpeechConfig(branch="zh-en", provider="qwen")
+    monkeypatch.setattr(
+        script.TranslationSpeechConfig,
+        "resources",
+        lambda _self: (SimpleNamespace(), FakeSpeech()),
+    )
+
+    report = script.status(script.TokenizerStatusConfig(resource, "longcat"))
+
+    speech_value = cast(dict[str, object], report["speech_status"])
+    token_value = cast(dict[str, object], report["tokenizer_status"])
+    quality_value = cast(dict[str, object], report["quality_gate"])
+    assert speech_value["completed_samples"] == 3
+    assert token_value["completed_samples"] == 3
+    assert quality_value["counts"] == {"accept": 2, "reject": 1}

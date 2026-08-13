@@ -11,6 +11,7 @@ branch="$1"
 shift
 
 source "${JOB_DIR%/jobs/*}/jobs/_args.sh"
+jobs_require_profile "jobs/wmt19/qwen_tts/translation_speech.sh" qwen_torch
 jobs_reject_options \
   "jobs/wmt19/qwen_tts/translation_speech.sh" \
   --provider \

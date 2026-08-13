@@ -2,6 +2,20 @@
 set -euo pipefail
 
 if [[ "${WORKSPACE_ENV_INITIALIZED:-}" == 1 ]]; then
+  if [[ -n "${WORKSPACE_PROFILE_ID:-}" ]]; then
+    if [[ -z "${WORKSPACE_ACTIVE_PROFILE_ID:-}" ]]; then
+      "$WORKSPACE_PYTHON" \
+        "$WORKSPACE_ROOT/environments/_common/activate.py" \
+        "$WORKSPACE_PROFILE_ID" || {
+          status=$?
+          return "$status" 2>/dev/null || exit "$status"
+        }
+      export WORKSPACE_ACTIVE_PROFILE_ID="$WORKSPACE_PROFILE_ID"
+    elif [[ "$WORKSPACE_PROFILE_ID" != "$WORKSPACE_ACTIVE_PROFILE_ID" ]]; then
+      echo "WORKSPACE_PROFILE_ID=$WORKSPACE_PROFILE_ID conflicts with active profile $WORKSPACE_ACTIVE_PROFILE_ID" >&2
+      return 2 2>/dev/null || exit 2
+    fi
+  fi
   return 0 2>/dev/null || exit 0
 fi
 
@@ -106,6 +120,13 @@ PY
 )"
 
 workspace_location_profile_adjust_root
+
+if [[ -n "${WORKSPACE_PROFILE_ID:-}" ]]; then
+  "$WORKSPACE_PYTHON" \
+    "$WORKSPACE_ROOT/environments/_common/activate.py" \
+    "$WORKSPACE_PROFILE_ID"
+  export WORKSPACE_ACTIVE_PROFILE_ID="$WORKSPACE_PROFILE_ID"
+fi
 
 export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
 export PYTHONUNBUFFERED=1

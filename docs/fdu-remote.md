@@ -105,6 +105,13 @@ DDP/NCCL 正式任务放到 144。需要利用 144 多张卡时，优先提交�
 额外的明确隔离入口包括 `py39-cu121-stable-train` 和
 `py312-cu124-bicodec-glm4-debug`。
 
+上面的 inventory 包含历史 combined instance。设置 `WORKSPACE_PROFILE_ID` 的 workflow job
+现在要求 active prefix 带有完全匹配的 `.workspace-environment.json`；一个 combined
+`py312-cu129` prefix 不能同时声明 `qwen_torch`、`longcat` 和 `speech_quality`。启动
+profile-bound job 前必须为所选 profile 重新安装或发布独立带 manifest 的 prefix。尤其
+`qwen_translation` 和 `translation_quality` 是独立 production profile，而 `glm4` 和
+`speech_quality` 现在是 Workspace runtime，不是 sidecar。
+
 WMT19 动态链的 MOSS backend 使用该隔离 Transformers 5.0.0 runtime。
 环境变更前后的 `pip freeze`、安装日志和导入验证记录保存在 family 的
 `maintenance/2026-08-06-transformers-5.0.0/`。
@@ -114,43 +121,34 @@ WMT19 动态链的 MOSS backend 使用该隔离 Transformers 5.0.0 runtime。
 Transformers 4.51.3 的版本，并已在 A100、RTX 4090 上交叉验证；Transformers 4.46.2 的旧环境
 已删除。
 
-### WMT19 Filter
+### WMT19 Translation Filter
 
-WMT19 `model_v2` 过滤使用通用 `py312-cu129`。Bicleaner 和 TensorFlow 可以与该环境中的
-Torch 共存，因此不增加 Bicleaner 用途后缀：
-
-```text
-/mnt/pami202/zhuyin/dynamic/envs/py312-cu129
-```
-
-Runtime 包含 Python 3.12.12、TensorFlow 2.20.0、Bicleaner AI 3.6、`tf_keras 2.20.1`、
-Transformers 4.57.3 和 Hugging Face Hub 0.36.2。family 内固定
-`bitextor/bicleaner-ai-full-en-zh` checkpoint cache；venv 继承隔离的共享 MOSS base 中的
-Python、Torch 和 NVIDIA 用户态库，但由 overlay 提供 Transformers 4 和 Bicleaner 依赖：
-
-```text
-/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda/bin/python
-```
-
-2026-08-06 已在 `125` 的 6 张 RTX 3090（`sm86`）上验证 TensorFlow 能看到全部 GPU，并完成
-单条 Bicleaner GPU 真实推理；同一环境也已在 `144` 验证 Torch 和 TensorFlow 同时看到 GPU。
-激活方式：
+WMT19 generated-translation `model_v2` decision 使用隔离的
+`translation_quality` profile。它将 Bicleaner、TensorFlow、legacy Keras 和
+Torch/Transformers closure 一起 pin；不要假设历史的通用 `py312-cu129` instance 带有该
+profile 所需的 manifest 或依赖 identity。active prefix 必须同时作为 Python runtime 和
+profile identity 导出：
 
 ```bash
-BASE=/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda
-FAMILY=/mnt/pami202/zhuyin/dynamic/envs/py312-cu129
-NVIDIA_LIBS="$(find "$BASE/lib/python3.12/site-packages/nvidia" \
-  -mindepth 2 -maxdepth 2 -type d -name lib | paste -sd:)"
-
-export LOCATION=fudan
+export WORKSPACE_PROFILE_ID=translation_quality
 export WORKSPACE_SKIP_CONDA_ACTIVATE=1
-export WORKSPACE_PYTHON="$FAMILY/venv/bin/python"
-export WORKSPACE_ENV_HOME="$FAMILY"
+export WORKSPACE_PYTHON=/mnt/<shared-root>/envs/py312-cu129-translation-quality/venv/bin/python
+export WORKSPACE_ENV_HOME=/mnt/<shared-root>/envs/py312-cu129-translation-quality
 export TF_USE_LEGACY_KERAS=1
-export LD_LIBRARY_PATH="$NVIDIA_LIBS:$BASE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-
-jobs/wmt19/filter/model_v2.sh --devices cuda:0
 ```
+
+The historical `py312-cu129` overlay carried Python 3.12.12, TensorFlow 2.20.0,
+Bicleaner AI 3.6, `tf_keras 2.20.1`, Transformers 4.57.3 and the Bicleaner
+checkpoint cache. On 2026-08-06 it completed real Bicleaner GPU inference on
+`125` RTX 3090 and exposed Torch and TensorFlow GPUs on `144`. That observation
+does not make the combined overlay a current profile-bound runtime.
+
+For a newly installed `translation_quality` prefix, export `LOCATION=fudan`,
+`WORKSPACE_PROFILE_ID=translation_quality`, `WORKSPACE_SKIP_CONDA_ACTIVATE=1`,
+`WORKSPACE_PYTHON`, `WORKSPACE_ENV_HOME`, and `TF_USE_LEGACY_KERAS=1` before
+launching the wrapper. If the verified prefix relies on a separately published
+CUDA runtime overlay, its documented `LD_LIBRARY_PATH` must be set before Python
+starts; do not point `WORKSPACE_PYTHON` at an unmanifested historical prefix.
 
 `TF_USE_LEGACY_KERAS=1` 必须在 Python 启动前设置，否则 Bicleaner generator 会走 Keras 3
 `PyDataset`，与 Transformers legacy TensorFlow model 使用的 `tf_keras` data adapter 冲突。
@@ -161,11 +159,12 @@ jobs/wmt19/filter/model_v2.sh --devices cuda:0
 "$WORKSPACE_PYTHON" -c \
   'import bicleaner_ai, tensorflow as tf, transformers; print(tf.__version__, transformers.__version__, tf.config.list_physical_devices("GPU"))'
 
-jobs/wmt19/filter/model_v2.sh \
-  --split 'train[:16]' \
-  --devices cuda:0 \
+jobs/wmt19/translation/filter/model_v2.sh produce \
+  --branch zh-en \
+  --device cuda:0 \
   --batch-size 16 \
-  --no-metrics
+  --once \
+  --split 'train[:16]'
 ```
 
 如果 GPU 列表为空，先检查 `LD_LIBRARY_PATH` 是否包含 shared base 下的 `nvidia/*/lib`；不要退回
@@ -180,7 +179,7 @@ host-local Python，也不要原地修改已验证的核心 runtime 组合。
 激活时使用完整 prefix，例如：
 
 ```bash
-conda activate /mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda
+conda activate /mnt/<shared-root>/envs/py312-cu129-translation-quality/conda
 ```
 
 ## WMT19 CosyVoice vLLM Performance

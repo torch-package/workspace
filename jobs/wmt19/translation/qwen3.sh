@@ -2,6 +2,8 @@
 set -euo pipefail
 
 JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "${JOB_DIR%/jobs/*}/jobs/_args.sh"
+jobs_require_profile "jobs/wmt19/translation/qwen3.sh" qwen_translation
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 if [[ $# -lt 1 ]]; then

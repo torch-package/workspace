@@ -10,28 +10,19 @@ pinned Whisper/UTMOS speech rule evaluates both waveform roles.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import os
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import islice
 from math import ceil, isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 from anydataset import FilterRule
-from anydataset.dataset import DatasetUniverse, MapStyleABC, OrderedIndexView
+from anydataset.dataset import DatasetUniverse, MapStyleABC
 from anydataset.filter import DecisionRecord, DecisionStatus, DecisionView, FilterFactory
-from anydataset.quality.rules import QualityLabel
-from anydataset.quality.speech import SpeechQuality, SpeechQualityProfile
 from anydataset.runtime import resolve_devices
-from anytrain.evaluator.speech import (
-    SpeechEvaluatorConfig,
-    SpeechEvaluatorLoadOptions,
-    UTMOSLoadOptions,
-    WhisperLoadOptions,
-)
 
 from scripts._argparse import non_negative_int, optional_positive_int, positive_int
 from scripts._io import write_json
@@ -40,6 +31,23 @@ from zhuyin.datasets.wmt19 import translations, wmt19
 from zhuyin.datasets.wmt19._direction import DIRECTIONS
 from zhuyin.datasets.wmt19._direction import branch as direction
 from zhuyin.datasets.wmt19._filter_policy import Stage, policy
+from zhuyin.datasets.wmt19._translation_speech_quality import (
+    SPEECH_DECISION_SAMPLES,
+    SPEECH_FILTER_LABELS,
+    SPEECH_FILTER_METRICS,
+    SPEECH_FILTER_NAME,
+    SPEECH_FILTER_RULE_ID,
+    SPEECH_FILTER_VERSION,
+    SpeechQualityFactory,
+    evaluator_identity,
+    evaluator_payload,
+    profile_payload,
+    rule_payload,
+    speech_quality_rule,
+)
+from zhuyin.datasets.wmt19._translation_speech_quality import (
+    decision_input_id as speech_quality_input_id,
+)
 from zhuyin.datasets.wmt19.translation import (
     DEFAULT_FRAGMENT_SAMPLES as TRANSLATION_DECISION_SAMPLES,
 )
@@ -55,13 +63,7 @@ DEFAULT_NUM_WORKERS = 1
 DEFAULT_COMMIT_SAMPLES = 64
 DEFAULT_MAX_SHARD_SAMPLES = 1_000
 
-SPEECH_FILTER_NAME = "wmt19_translation_speech_quality_v1"
-SPEECH_FILTER_RULE_ID = "wmt19_translation_speech_quality"
-SPEECH_FILTER_VERSION = "1"
-
 _BRANCHES = tuple(item.branch_id for item in DIRECTIONS)
-_PROFILE = SpeechQualityProfile()
-_EVALUATOR_CONFIG = SpeechEvaluatorConfig()
 
 
 @dataclass(frozen=True)
@@ -161,7 +163,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     status_parser = subparsers.add_parser("status", help="inspect durable audit coverage")
     _resource_arguments(status_parser)
 
-    audit_parser = subparsers.add_parser("audit", help="evaluate the requested fixed prefix")
+    audit_parser = subparsers.add_parser("audit", help="ensure and report a decision prefix")
     _resource_arguments(audit_parser)
     audit_parser.add_argument("--device", default="cpu")
     audit_parser.add_argument("--batch-size", type=positive_int, default=DEFAULT_BATCH_SIZE)
@@ -229,41 +231,8 @@ def config_from_args(args: argparse.Namespace) -> Config:
 
 
 @dataclass(frozen=True)
-class SpeechQualityFactory:
-    """Construct the pinned evaluator inside an AnyDataset filter worker."""
-
-    def __call__(self) -> SpeechQuality:
-        device = os.environ.get("ANYDATASET_FILTER_DEVICE")
-        if not device:
-            raise RuntimeError("ANYDATASET_FILTER_DEVICE must be set for speech audit workers.")
-        evaluator = _EVALUATOR_CONFIG.evaluator(
-            SpeechEvaluatorLoadOptions(
-                whisper=WhisperLoadOptions(device=device, local_files_only=True),
-                utmos=UTMOSLoadOptions(
-                    device=device,
-                    allow_remote_code=True,
-                    local_files_only=True,
-                ),
-            )
-        )
-        return SpeechQuality(profile=_PROFILE, evaluator=evaluator)
-
-
-def speech_filter_rule(factory: FilterFactory | None = None) -> FilterRule:
-    """Return the immutable audit rule identity for generated bilingual speech."""
-
-    return FilterRule(
-        SPEECH_FILTER_NAME,
-        SpeechQualityFactory() if factory is None else factory,
-        rule_id=SPEECH_FILTER_RULE_ID,
-        version=SPEECH_FILTER_VERSION,
-        content_id=_speech_filter_content_id(),
-    )
-
-
-@dataclass(frozen=True)
 class SpeechDatasetFactory:
-    """Open one fixed model-v2-selected prefix from the cycle-speaker v1 store."""
+    """Bind the complete waveform universe and expose a bounded audit budget."""
 
     branch: str
     translation_root: Path | None
@@ -279,17 +248,16 @@ class SpeechDatasetFactory:
             raise ValueError("speech audit samples must be positive")
 
     def __call__(self) -> MapStyleABC:
-        selected = self.open_selected()
-        try:
-            if self.samples > len(selected):
-                raise RuntimeError(
-                    f"speech audit requested {self.samples} samples, but only "
-                    f"{len(selected)} are available."
-                )
-            return OrderedIndexView(selected, tuple(range(self.samples)))
-        except BaseException:
-            _close(selected)
-            raise
+        """Open the complete model-v2-selected waveform universe.
+
+        ``samples`` is a decision-prefix target, not a dataset-boundary
+        restriction. Keeping the factory identity and universe independent of
+        that target lets stable production windows append to the same cache and
+        permits downstream readers to apply the quality selection without
+        changing the physical waveform input.
+        """
+
+        return self.open_selected()
 
     def open_selected(self) -> MapStyleABC:
         """Open the complete model-v2-selected speech prefix visible now."""
@@ -337,19 +305,17 @@ class SpeechDatasetFactory:
     def input_id(self) -> str:
         speech = self.speech()
         stage = _translation_stage()
-        payload = {
-            "branch": self.branch,
-            "samples": self.samples,
-            "speech_input_id": speech.input_id,
-            "translation_filter": {
+        return speech_quality_input_id(
+            branch=self.branch,
+            speech_input_id=speech.input_id,
+            translation_filter={
                 "content_id": stage.rule.content_id,
                 "labels": stage.labels,
                 "metrics": stage.metrics,
                 "rule_id": stage.rule.rule_id,
                 "version": stage.rule.version,
             },
-        }
-        return "wmt19-translation-speech-audit-v1:" + _digest(payload)
+        )
 
 
 @dataclass(frozen=True)
@@ -408,7 +374,7 @@ def _status(
                     "translation_decisions": _decision_status(translation_decisions),
                 },
                 "audit": {
-                    **_decision_status(audit_status),
+                    **_budget_status(audit_status, factory.samples),
                     "input_id": factory.input_id,
                 },
             }
@@ -425,9 +391,15 @@ def audit(config: AuditConfig) -> dict[str, object]:
     quality_factory = SpeechQualityFactory()
     report: dict[str, object] = {}
     for branch, factory in factories.items():
+        requested_samples = getattr(factory, "samples", SPEECH_DECISION_SAMPLES)
         decisions = _audit_decisions(factory, quality_factory=quality_factory)
         before = decisions.status()
-        while before.completed_samples < before.total_samples:
+        if before.total_samples < requested_samples:
+            raise RuntimeError(
+                f"speech audit requested {requested_samples} samples, but only "
+                f"{before.total_samples} are available."
+            )
+        while before.completed_samples < requested_samples:
             after = decisions.produce(
                 device=devices,
                 batch_size=options.batch_size,
@@ -443,13 +415,14 @@ def audit(config: AuditConfig) -> dict[str, object]:
             before = after
         result = decisions.open()
         try:
-            summary = _summary(decisions)
+            summary = _summary(decisions, max_samples=requested_samples)
             summary.update(
                 {
                     "completed_samples": before.completed_samples,
                     "input_id": factory.input_id,
-                    "evaluator_identity": _EVALUATOR_CONFIG.semantic_id(),
-                    "evaluator": _EVALUATOR_CONFIG.semantic_payload(),
+                    "requested_samples": requested_samples,
+                    "evaluator_identity": evaluator_identity(),
+                    "evaluator": evaluator_payload(),
                 }
             )
             report[branch] = summary
@@ -459,15 +432,10 @@ def audit(config: AuditConfig) -> dict[str, object]:
             _close(result)
     output = {
         "branches": report,
-        "evaluator": _EVALUATOR_CONFIG.semantic_payload(),
-        "evaluator_identity": _EVALUATOR_CONFIG.semantic_id(),
-        "profile": _profile_payload(),
-        "rule": {
-            "content_id": speech_filter_rule().content_id,
-            "name": SPEECH_FILTER_NAME,
-            "rule_id": SPEECH_FILTER_RULE_ID,
-            "version": SPEECH_FILTER_VERSION,
-        },
+        "evaluator": evaluator_payload(),
+        "evaluator_identity": evaluator_identity(),
+        "profile": profile_payload(),
+        "rule": rule_payload(),
     }
     path = root / "summary.json"
     write_json(path, output)
@@ -479,12 +447,19 @@ def _audit_decisions(
     *,
     quality_factory: FilterFactory | None = None,
 ) -> DecisionView:
-    return speech_filter_rule(quality_factory).bind(
-        dataset_factory=factory,
-        labels=QualityLabel.ACCEPT.value,
+    return speech_quality_rule(quality_factory).bind(
+        dataset_factory=factory.open_selected,
+        labels=SPEECH_FILTER_LABELS,
         input_id=factory.input_id,
-        metrics=True,
+        metrics=SPEECH_FILTER_METRICS,
+        max_new_samples=SPEECH_DECISION_SAMPLES,
     )
+
+
+def speech_filter_rule(factory: FilterFactory | None = None) -> FilterRule:
+    """Compatibility alias for the shared published speech-quality rule."""
+
+    return speech_quality_rule(factory)
 
 
 def _decision_status(status: DecisionStatus) -> dict[str, object]:
@@ -496,15 +471,31 @@ def _decision_status(status: DecisionStatus) -> dict[str, object]:
     }
 
 
+def _budget_status(status: DecisionStatus, requested: int) -> dict[str, object]:
+    return {
+        "completed_samples": min(status.completed_samples, requested),
+        "expected_samples": requested,
+        "published_samples": status.completed_samples,
+        "available_samples": status.total_samples,
+        "complete": status.completed_samples >= requested,
+        "counts": dict(status.counts),
+    }
+
+
 class _MetricsDataset(Protocol):
     def iter_metrics(self) -> Iterable[DecisionRecord]: ...
 
 
-def _summary(dataset: _MetricsDataset) -> dict[str, object]:
+def _summary(
+    dataset: _MetricsDataset,
+    *,
+    max_samples: int | None = None,
+) -> dict[str, object]:
     labels: Counter[str] = Counter()
     flags: Counter[str] = Counter()
     role_metrics: dict[str, dict[str, list[float]]] = {}
-    for row in dataset.iter_metrics():
+    records = dataset.iter_metrics()
+    for row in records if max_samples is None else islice(records, max_samples):
         label, metrics = row.label, row.metrics
         labels[label] += 1
         raw_flags = metrics.get("flags", [])
@@ -575,32 +566,6 @@ def _quantile(values: Sequence[float], fraction: float) -> float:
     return values[rank - 1]
 
 
-def _speech_filter_content_id() -> str:
-    return _digest(
-        {
-            "evaluator_identity": _EVALUATOR_CONFIG.semantic_id(),
-            "profile": _profile_payload(),
-        }
-    )
-
-
-def _profile_payload() -> dict[str, float | None]:
-    return {
-        "max_duration_seconds": _PROFILE.max_duration_seconds,
-        "max_seconds_per_text_unit": _PROFILE.max_seconds_per_text_unit,
-        "max_wer": _PROFILE.max_wer,
-        "min_bleu": _PROFILE.min_bleu,
-        "min_chrf": _PROFILE.min_chrf,
-        "min_peak_amplitude": _PROFILE.min_peak_amplitude,
-        "min_utmos": _PROFILE.min_utmos,
-    }
-
-
-def _digest(value: object) -> str:
-    encoded = json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(encoded).hexdigest()
-
-
 def _selected_branches(value: str) -> tuple[str, ...]:
     return _BRANCHES if value == "both" else (value,)
 
@@ -620,3 +585,13 @@ def _valid_device(value: str) -> bool:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+__all__ = [
+    "SPEECH_FILTER_NAME",
+    "SPEECH_FILTER_RULE_ID",
+    "SPEECH_FILTER_VERSION",
+    "SpeechDatasetFactory",
+    "SpeechQualityFactory",
+    "speech_filter_rule",
+]
