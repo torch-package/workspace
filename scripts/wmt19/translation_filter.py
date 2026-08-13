@@ -23,7 +23,7 @@ from zhuyin.datasets.wmt19._direction import branch as direction
 from zhuyin.datasets.wmt19._filter_policy import Stage, policy
 from zhuyin.datasets.wmt19.translation import (
     DEFAULT_FRAGMENT_SAMPLES,
-    WMT19TranslationLanguage,
+    WMT19TranslationDirection,
 )
 
 
@@ -36,15 +36,19 @@ def main(argv: Sequence[str] | None = None) -> None:
         filter=None,
     )
     selected = _selected_directions(args.branch)
-    languages = {
-        item.branch_id: resource.language(item.target_language) for item in selected
+    directions = {
+        item.branch_id: resource.direction(
+            source=item.source_language,
+            target=item.target_language,
+        )
+        for item in selected
     }
     if args.command == "produce":
-        _produce(languages[args.branch], args)
+        _produce(directions[args.branch], args)
     elif args.command == "status":
-        _status(languages)
+        _status(directions)
     elif args.command == "read":
-        _read(languages, args)
+        _read(directions, args)
     else:
         raise AssertionError(f"unhandled command: {args.command!r}")
 
@@ -109,13 +113,13 @@ def _resource_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _produce(
-    language: WMT19TranslationLanguage,
+    direction: WMT19TranslationDirection,
     args: argparse.Namespace,
 ) -> None:
     stage = _stage()
     devices = resolve_devices(args.device)
     decisions = _decisions(
-        language,
+        direction,
         stage=stage,
         factory=stage.rule.factory,
     )
@@ -123,7 +127,7 @@ def _produce(
     iteration = 0
     while True:
         iteration += 1
-        upstream = language.status()
+        upstream = direction.status()
         before = decisions.status()
         if before.completed_samples < upstream.completed_samples:
             after = decisions.produce(
@@ -140,7 +144,7 @@ def _produce(
             after = before
 
         event = {
-            "branch": language.branch_id,
+            "branch": direction.branch_id,
             "elapsed_seconds": time.monotonic() - started,
             "iteration": iteration,
             "source": _materialization_status(upstream),
@@ -158,26 +162,26 @@ def _produce(
 
 
 def _status(
-    languages: Mapping[str, WMT19TranslationLanguage],
+    directions: Mapping[str, WMT19TranslationDirection],
 ) -> None:
     report = {
         branch: {
-            "source": _materialization_status(language.status()),
-            "decisions": _decision_status(_decisions(language).status()),
+            "source": _materialization_status(direction.status()),
+            "decisions": _decision_status(_decisions(direction).status()),
         }
-        for branch, language in languages.items()
+        for branch, direction in directions.items()
     }
     print(json.dumps({"branches": report}, indent=2, sort_keys=True))
 
 
 def _read(
-    languages: Mapping[str, WMT19TranslationLanguage],
+    directions: Mapping[str, WMT19TranslationDirection],
     args: argparse.Namespace,
 ) -> None:
     readers: dict[str, LiveMapStyleABC] = {}
     try:
-        for branch, language in languages.items():
-            readers[branch] = _decisions(language).open_live(
+        for branch, direction in directions.items():
+            readers[branch] = _decisions(direction).open_live(
                 timeout=args.timeout,
                 poll_interval=min(args.poll_interval, 1.0),
             )
@@ -230,14 +234,14 @@ def _stage() -> Stage:
 
 
 def _decisions(
-    language: WMT19TranslationLanguage,
+    direction: WMT19TranslationDirection,
     *,
     stage: Stage | None = None,
     factory: FilterFactory | None = None,
 ) -> DecisionView:
     selected = _stage() if stage is None else stage
     return selected.bind(
-        dataset_factory=language.open_live,
+        dataset_factory=direction.open_live,
         max_new_samples=DEFAULT_FRAGMENT_SAMPLES,
         input_id=None,
         factory=factory,

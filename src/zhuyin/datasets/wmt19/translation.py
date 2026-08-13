@@ -29,7 +29,6 @@ from zhuyin.models import QWEN_TRANSLATION
 from . import wmt19
 from ._cosyvoice import DEFAULT_PROMPT_ID
 from ._direction import DIRECTIONS, Direction
-from ._direction import language as translation_language
 from ._direction import pair as translation_pair
 from ._qwen_tts_resource import qwen_tts_datasets_home, translation_speech_resource
 
@@ -108,11 +107,15 @@ class WMT19Translations:
         resolved = None if revision is None else wmt19.Filter(revision)
         return replace(self, filter_revision=resolved)
 
-    def language(self, language: Lang | str) -> WMT19TranslationLanguage:
-        """Select one generated target language branch."""
+    def direction(
+        self,
+        *,
+        source: Lang | str,
+        target: Lang | str,
+    ) -> WMT19TranslationDirection:
+        """Select one generated source-to-target translation direction."""
 
-        direction = translation_language(language)
-        return WMT19TranslationLanguage(self, direction)
+        return WMT19TranslationDirection(self, translation_pair(source, target))
 
     def load(self) -> MapStyleABC:
         """Open a fixed, read-filtered flat collection of both directions."""
@@ -120,7 +123,7 @@ class WMT19Translations:
         return self.bind().open()
 
     def status(self) -> Mapping[str, MaterializationStatus]:
-        """Return durable production status for both language branches."""
+        """Return durable production status for both translation directions."""
 
         return self.bind().status()
 
@@ -178,21 +181,30 @@ class WMT19Translations:
 
 
 @dataclass(frozen=True)
-class WMT19TranslationLanguage:
-    """One generated target language within the WMT19 translation resource."""
+class WMT19TranslationDirection:
+    """One generated source-to-target direction within the WMT19 resource."""
 
     resource: WMT19Translations
     direction: Direction
 
     def __post_init__(self) -> None:
         if not isinstance(self.resource, WMT19Translations):
-            raise TypeError("translation language requires a WMT19Translations resource.")
+            raise TypeError("translation direction requires a WMT19Translations resource.")
         if not isinstance(self.direction, Direction):
-            raise TypeError("translation language requires a Direction.")
+            raise TypeError("translation direction requires a Direction.")
+        if self.direction != translation_pair(
+            self.direction.source_language,
+            self.direction.target_language,
+        ):
+            raise ValueError("translation direction must use the canonical WMT19 binding.")
 
     @property
     def branch_id(self) -> str:
         return self.direction.branch_id
+
+    @property
+    def source_language(self) -> Lang:
+        return self.direction.source_language
 
     @property
     def target_language(self) -> Lang:
@@ -329,11 +341,11 @@ def translation(
     split: str,
     source: Lang | str,
     target: Lang | str,
-) -> WMT19TranslationLanguage:
+) -> WMT19TranslationDirection:
     """Select one independently materialized WMT19 translation direction."""
 
     direction = translation_pair(source, target)
-    return WMT19TranslationLanguage(translations(split=split), direction)
+    return WMT19TranslationDirection(translations(split=split), direction)
 
 
 MATERIALIZED_ASSETS = (
@@ -372,7 +384,7 @@ __all__ = [
     "DEFAULT_MAX_NEW_TOKENS",
     "DEFAULT_MODEL",
     "DEFAULT_MODEL_REVISION",
-    "WMT19TranslationLanguage",
+    "WMT19TranslationDirection",
     "WMT19Translations",
     "translation",
     "translations",

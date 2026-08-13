@@ -131,13 +131,23 @@ universe；质量规则只在 fixed read 时投影 selection，不会减少或�
 
 ```python
 from anydataset import Lang
-from zhuyin.datasets.wmt19 import translations
+from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
 from zhuyin.datasets.wmt19.translation import translation
 
 both = translations().load()
-english = translations().language(Lang.EN).load()
-growing_chinese = translations().language(Lang.ZH).open_live()
-atomic_english = translation(split="train", source="zh", target="en")
+zh_en = translations().direction(source=Lang.ZH, target=Lang.EN).load()
+growing_en_zh = translations().direction(source=Lang.EN, target=Lang.ZH).open_live()
+atomic_zh_en = translation(split="train", source="zh", target="en")
+```
+
+方向选择始终显式声明 `(source, target)`；target language 本身不是 branch identity。这样扩展到
+多个 source 共享同一 target 的多语言资源时不会发生选择冲突。训练集合的 `directions` 同样是
+有序 source/target pair 列表，顺序决定合并后的 branch namespace 顺序：
+
+```python
+training_data = translation_speech_dataset(
+    directions=((Lang.ZH, Lang.EN), (Lang.EN, Lang.ZH)),
+).load()
 ```
 
 `load()` 捕获当前 committed segment prefix，并默认应用 WMT19 lightweight `accept`
@@ -153,9 +163,9 @@ selection。`.filter(None)` 可读取完整已生成 universe；`open_live()` �
 from anydataset import Lang
 from zhuyin.datasets.wmt19 import translations, wmt19
 
-language = translations(filter=None).language(Lang.EN)
+direction = translations(filter=None).direction(source=Lang.ZH, target=Lang.EN)
 quality = wmt19.filter_rule(wmt19.Filter.MODEL_V2).bind(
-    dataset_factory=language.open_live,
+    dataset_factory=direction.open_live,
     labels=wmt19.DEFAULT_FILTER_LABEL,
     metrics=True,
 )
@@ -193,17 +203,17 @@ from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
 from zhuyin.datasets.wmt19.translation_speech import translation_speech
 
 resource = translations()
-zh_en = resource.language(Lang.EN).synthesize()
-en_zh = resource.language(Lang.ZH).synthesize()
-cosyvoice2_zh_en = resource.language(Lang.EN).synthesize(
+zh_en = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize()
+en_zh = resource.direction(source=Lang.EN, target=Lang.ZH).synthesize()
+cosyvoice2_zh_en = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize(
     "cosyvoice2",
     reference_audio="/path/to/seed.wav",
     reference_text="seed transcript",
     reference_id="speaker-a-v1",
     reference_seconds=3.0,
 )
-qwen_zh_en = resource.language(Lang.EN).synthesize("qwen")
-moss_zh_en = resource.language(Lang.EN).synthesize(
+qwen_zh_en = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize("qwen")
+moss_zh_en = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize(
     "moss",
     reference_seconds=10.0,
 )
@@ -257,7 +267,7 @@ branch 的训练便捷组合，不注册为额外资产；资产注册只覆盖�
 `translation_speech(...)` 原子资产入口显式选择 Qwen，observer 因而报告环境入口解析出的
 `qwen_lineage`；它不跟随 provider-neutral collection 的 CosyVoice3 默认值。
 
-`Lang.EN` 仍表示 `zh-en`，`Lang.ZH` 仍表示 `en-zh`。两个 speech branch 使用不同物理 root、
+`(Lang.ZH, Lang.EN)` 表示 `zh-en`，`(Lang.EN, Lang.ZH)` 表示 `en-zh`。两个 speech branch 使用不同物理 root、
 producer lock 和 committed watermark，可以分别放到不同设备生产。只有显式 Qwen provider 使用
 `vivian` / `ryan`；`random_v2` 在未显式给 seed 时使用 `speaker_seed=0`，`cycle_v1` 不接受 seed。
 reference-conditioned provider 不接受 speaker 参数。

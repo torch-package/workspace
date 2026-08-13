@@ -32,9 +32,12 @@
 - Fudan 资产发布边界已记录在 `docs/fdu-assets.md`；历史 prepared-store 资产不再属于 workspace loader 或 workflow 契约。
 - 未使用的 runtime entry/capability/location-device override 框架已删除；producer 直接使用 pinned
   factory 和 AnyDataset `resolve_devices()`，读路径不解析设备。
+- Translation speech 的 provider-specific 校验、factory、schema、identity 和路径已收敛到
+  workspace-private typed provider binding；公开派生链与已发布 store identity 保持不变。
+- Store inspection 消费方已统一使用 AnyDataset 公开的 `inspect_store()`，不再依赖私有 store reader。
+- Speaker-grid 读取已使用 `AnyDataset.from_store()` 和 `AudioWaveformView`，公开入口只保留
+  workspace 的 grid、speaker、language 和 variant 契约。
 
 ## Debt Index
 
-- **P1 / Boundary:** `WMT19TranslationSpeech` 仍用同一个 dataclass 的互斥可选字段表达 Qwen、MOSS、
-  Spark 和 CosyVoice 配置，并与 `SpeechSynthesis` 重复 materialization/tokenization 装配。下一步应先
-  固定 provider binding 接口，再合并共享资源装配；不得改变已发布 store identity 或公开派生链。
+当前没有已登记的未完成重构债务。

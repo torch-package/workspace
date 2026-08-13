@@ -43,7 +43,7 @@ from zhuyin.datasets.wmt19._filter_policy import Stage, policy
 from zhuyin.datasets.wmt19.translation import (
     DEFAULT_FRAGMENT_SAMPLES as TRANSLATION_DECISION_SAMPLES,
 )
-from zhuyin.datasets.wmt19.translation import WMT19TranslationLanguage
+from zhuyin.datasets.wmt19.translation import WMT19TranslationDirection
 from zhuyin.env import context, dynamic_home
 
 if TYPE_CHECKING:
@@ -310,15 +310,19 @@ class SpeechDatasetFactory:
             _close(decisions)
             _close(speech)
 
-    def source(self) -> WMT19TranslationLanguage:
+    def source(self) -> WMT19TranslationDirection:
         """Return the public unfiltered translation branch."""
 
+        selected = direction(self.branch)
         return translations(
             root=self.translation_root,
             staging_dir=self.translation_staging_dir,
             split=self.split,
             filter=None,
-        ).language(direction(self.branch).target_language)
+        ).direction(
+            source=selected.source_language,
+            target=selected.target_language,
+        )
 
     def speech(self) -> WMT19TranslationSpeech:
         """Return the public cycle-v1 waveform resource without opening it."""
@@ -350,7 +354,7 @@ class SpeechDatasetFactory:
 
 @dataclass(frozen=True)
 class _TranslationBranchFactory:
-    source: WMT19TranslationLanguage
+    source: WMT19TranslationDirection
 
     def __call__(self) -> MapStyleABC:
         return self.source.load()
@@ -366,7 +370,7 @@ def _translation_stage() -> Stage:
     return resolved.stages[0]
 
 
-def _translation_decisions(source: WMT19TranslationLanguage) -> DecisionView:
+def _translation_decisions(source: WMT19TranslationDirection) -> DecisionView:
     return _translation_stage().bind(
         dataset_factory=_TranslationBranchFactory(source),
         input_id=source.input_id,

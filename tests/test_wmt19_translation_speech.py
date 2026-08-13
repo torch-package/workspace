@@ -197,7 +197,7 @@ def test_translation_speech_grows_by_committed_branch_segments(
     branch.produce(device="cpu", max_new_samples=1)
 
     speech = (
-        resource.language(Lang.EN)
+        resource.direction(source=Lang.ZH, target=Lang.EN)
         .synthesize(
             "qwen",
             root=tmp_path / "speech",
@@ -281,12 +281,16 @@ def test_translation_directions_have_independent_speech_roots(
     source.branch("zh-en").produce(device="cpu", max_new_samples=2)
     source.branch("en-zh").produce(device="cpu", max_new_samples=2)
 
-    english = resource.language(Lang.EN).synthesize("qwen", root=tmp_path / "speech")
-    chinese = resource.language(Lang.ZH).synthesize("qwen", root=tmp_path / "speech")
+    zh_en = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize(
+        "qwen", root=tmp_path / "speech"
+    )
+    en_zh = resource.direction(source=Lang.EN, target=Lang.ZH).synthesize(
+        "qwen", root=tmp_path / "speech"
+    )
 
-    assert english.output_dir == tmp_path / "speech/branches/zh-en"
-    assert chinese.output_dir == tmp_path / "speech/branches/en-zh"
-    assert english.output_dir != chinese.output_dir
+    assert zh_en.output_dir == tmp_path / "speech/branches/zh-en"
+    assert en_zh.output_dir == tmp_path / "speech/branches/en-zh"
+    assert zh_en.output_dir != en_zh.output_dir
 
 
 def test_translation_speech_tokenizer_views_share_one_aligned_input(
@@ -299,7 +303,7 @@ def test_translation_speech_tokenizer_views_share_one_aligned_input(
         staging_dir=tmp_path / "translation-staging",
         split="train[:2]",
         filter="default",
-    ).language(Lang.EN)
+    ).direction(source=Lang.ZH, target=Lang.EN)
     speech = resource.synthesize(
         "qwen",
         root=tmp_path / "speech",
@@ -335,7 +339,7 @@ def test_translation_speech_tokenizer_root_is_exact_and_path_isolated(
             split="train[:2]",
             filter=None,
         )
-        .language(Lang.ZH)
+        .direction(source=Lang.EN, target=Lang.ZH)
         .synthesize("qwen", root=tmp_path / "speech")
     )
     output = tmp_path / "custom/glm4"
@@ -359,18 +363,18 @@ def test_translation_speech_switches_all_supported_backends(tmp_path) -> None:
         split="train[:2]",
         filter=None,
     )
-    qwen = resource.language(Lang.EN).synthesize(
+    qwen = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize(
         "qwen",
         root=tmp_path / "speech",
         staging_dir=tmp_path / "speech-staging",
     )
-    moss = resource.language(Lang.EN).synthesize(
+    moss = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize(
         "moss",
         root=tmp_path / "speech",
         staging_dir=tmp_path / "speech-staging",
         reference_seconds=3.0,
     )
-    spark = resource.language(Lang.EN).synthesize(
+    spark = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize(
         "spark",
         root=tmp_path / "speech",
         staging_dir=tmp_path / "speech-staging",
@@ -378,7 +382,7 @@ def test_translation_speech_switches_all_supported_backends(tmp_path) -> None:
         reference_text="reference transcript",
         reference_id="spark-reference-v1",
     )
-    cosyvoice2 = resource.language(Lang.EN).synthesize(
+    cosyvoice2 = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize(
         "cosyvoice2",
         root=tmp_path / "speech",
         staging_dir=tmp_path / "speech-staging",
@@ -389,7 +393,7 @@ def test_translation_speech_switches_all_supported_backends(tmp_path) -> None:
         load_vllm=True,
         max_concurrency=4,
     )
-    cosyvoice3 = resource.language(Lang.EN).synthesize(
+    cosyvoice3 = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize(
         root=tmp_path / "speech",
         staging_dir=tmp_path / "speech-staging",
         reference_audio=tmp_path / "reference.wav",
@@ -459,7 +463,7 @@ def test_spark_translation_speech_uses_v2_resource_and_reference_identity(
         staging_dir=tmp_path / "translation-staging",
         split="train",
         filter=None,
-    ).language(Lang.EN)
+    ).direction(source=Lang.ZH, target=Lang.EN)
     first = resource.synthesize(
         "spark",
         reference_audio=tmp_path / "machine-a/reference.wav",
@@ -506,7 +510,7 @@ def test_moss_translation_speech_uses_reverse_branch_roles(tmp_path) -> None:
             split="train[:2]",
             filter=None,
         )
-        .language(Lang.ZH)
+        .direction(source=Lang.EN, target=Lang.ZH)
         .synthesize("moss", root=tmp_path / "speech")
     )
 
@@ -546,7 +550,7 @@ def test_moss_translation_speech_materializes_reverse_pair_atomically(
         fragment_samples=1,
     )
     translation_source.branch("en-zh").produce(device="cpu", max_new_samples=1)
-    speech = resource.language(Lang.ZH).synthesize(
+    speech = resource.direction(source=Lang.EN, target=Lang.ZH).synthesize(
         "moss",
         root=tmp_path / "speech",
         staging_dir=tmp_path / "speech-staging",
@@ -580,7 +584,7 @@ def test_translation_speech_rejects_backend_specific_option_mixing(tmp_path) -> 
         staging_dir=tmp_path / "translation-staging",
         split="train[:2]",
         filter=None,
-    ).language(Lang.EN)
+    ).direction(source=Lang.ZH, target=Lang.EN)
 
     with pytest.raises(
         ValueError,
@@ -637,7 +641,7 @@ def test_translation_speech_seed_changes_input_identity(tmp_path) -> None:
         staging_dir=tmp_path / "translation-staging",
         split="train[:2]",
         filter=None,
-    ).language(Lang.EN)
+    ).direction(source=Lang.ZH, target=Lang.EN)
 
     first = resource.synthesize(
         "qwen",
@@ -671,7 +675,7 @@ def test_qwen_translation_speech_uses_canonical_lineage_default(
     monkeypatch.setenv("QWEN_TTS_DATASETS_HOME", str(tmp_path / "datasets"))
     speech = (
         translations(root=tmp_path / "translation", split="train", filter=None)
-        .language(Lang.EN)
+        .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen")
     )
 
@@ -693,7 +697,7 @@ def test_qwen_translation_speech_lineage_uses_environment_override(
     monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "random_v2")
     speech = (
         translations(root=tmp_path / "translation", split="train", filter=None)
-        .language(Lang.EN)
+        .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen", root=tmp_path / "speech", speaker_seed=0)
     )
 
@@ -710,7 +714,7 @@ def test_qwen_translation_speech_freezes_environment_lineage(
     monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "cycle_v1")
     speech = (
         translations(root=tmp_path / "translation", split="train", filter=None)
-        .language(Lang.EN)
+        .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen")
     )
     output_dir = speech.output_dir
@@ -730,7 +734,7 @@ def test_explicit_qwen_lineage_is_independent_of_physical_root(tmp_path) -> None
         root=tmp_path / "translation",
         split="train",
         filter=None,
-    ).language(Lang.EN)
+    ).direction(source=Lang.ZH, target=Lang.EN)
     root = tmp_path / "speech"
     cycle = language.synthesize("qwen", root=root, qwen_lineage="cycle_v1")
     random = language.synthesize("qwen", root=root, qwen_lineage="random_v2")
@@ -747,7 +751,7 @@ def test_cosyvoice_reference_id_changes_input_identity(tmp_path) -> None:
         staging_dir=tmp_path / "translation-staging",
         split="train[:2]",
         filter=None,
-    ).language(Lang.EN)
+    ).direction(source=Lang.ZH, target=Lang.EN)
 
     first = resource.synthesize("cosyvoice3", reference_id="seed-v1")
     repeated = resource.synthesize("cosyvoice3", reference_id="seed-v1")
@@ -862,7 +866,7 @@ def test_translation_speech_exposes_prompt_costs_only_for_qwen(tmp_path) -> None
         root=tmp_path / "translation",
         split="train[:2]",
         filter=None,
-    ).language(Lang.EN)
+    ).direction(source=Lang.ZH, target=Lang.EN)
     qwen = language.synthesize("qwen", root=tmp_path / "speech")
 
     costs = qwen.prompt_costs(
@@ -931,7 +935,7 @@ def test_translation_speech_produce_forwards_cost_options(tmp_path, monkeypatch)
             split="train[:2]",
             filter=None,
         )
-        .language(Lang.EN)
+        .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen", root=tmp_path / "speech")
         .bind(_SpeechProviderFactory())
     )
@@ -1007,7 +1011,7 @@ def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
             split="train[:2]",
             filter=None,
         )
-        .language(Lang.EN)
+        .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen", root=tmp_path / "speech")
         .bind(_SpeechProviderFactory())
     )
@@ -1031,7 +1035,7 @@ def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
             split="train[:2]",
             filter=None,
         )
-        .language(Lang.EN)
+        .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("moss", root=tmp_path / "speech")
         .bind(_SpeechProviderFactory())
     )
@@ -1059,7 +1063,7 @@ def test_translation_speech_status_does_not_open_source(tmp_path, monkeypatch) -
             split="train[:2]",
             filter=None,
         )
-        .language(Lang.EN)
+        .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen", root=tmp_path / "speech")
         .bind(_SpeechProviderFactory())
     )
@@ -1087,7 +1091,7 @@ def test_translation_speech_dataset_combines_fixed_directions(
         provider="qwen",
         root=tmp_path / "speech",
         translation_root=tmp_path / "translation",
-        target_languages=(Lang.ZH, Lang.EN),
+        directions=((Lang.EN, Lang.ZH), (Lang.ZH, Lang.EN)),
     )
 
     dataset = resource.load()
@@ -1099,6 +1103,60 @@ def test_translation_speech_dataset_combines_fixed_directions(
 
     _close(dataset)
     assert all(branch.closed for branch in opened)
+
+
+def test_translation_speech_dataset_preserves_default_direction_order(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        WMT19TranslationSpeech,
+        "load",
+        lambda resource: _LoadedDirection(resource.source.branch_id),
+    )
+    resource = translation_speech_dataset(
+        provider="qwen",
+        root=tmp_path / "speech",
+        translation_root=tmp_path / "translation",
+    )
+
+    dataset = resource.load()
+    assert isinstance(dataset, SampleIdentity)
+    assert dataset.sample_id(0) == "zh-en:row-0"
+    assert dataset.sample_id(1) == "en-zh:row-0"
+    _close(dataset)
+
+
+def test_translation_speech_dataset_validates_complete_directions(tmp_path) -> None:
+    with pytest.raises(ValueError, match="directions must be unique"):
+        translation_speech_dataset(
+            translation_root=tmp_path / "translation",
+            directions=((Lang.ZH, Lang.EN), (Lang.ZH, Lang.EN)),
+        )
+
+    with pytest.raises(ValueError, match="must be zh->en or en->zh"):
+        translation_speech_dataset(
+            translation_root=tmp_path / "translation",
+            directions=((Lang.DE, Lang.EN),),
+        )
+
+    with pytest.raises(ValueError, match="directions must contain .* pairs"):
+        translation_speech_dataset(
+            translation_root=tmp_path / "translation",
+            directions=((Lang.ZH,),),  # type: ignore[arg-type]
+        )
+
+
+@pytest.mark.parametrize("directions", [None, "zh-en", b"zh-en", {("zh", "en")}])
+def test_translation_speech_dataset_rejects_invalid_directions_container(
+    tmp_path,
+    directions: object,
+) -> None:
+    with pytest.raises(TypeError, match="directions must be a sequence of pairs"):
+        translation_speech_dataset(
+            translation_root=tmp_path / "translation",
+            directions=directions,  # type: ignore[arg-type]
+        )
 
 
 def test_translation_speech_dataset_freezes_qwen_lineage(

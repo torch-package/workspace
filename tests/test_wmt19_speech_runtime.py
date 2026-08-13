@@ -272,7 +272,7 @@ def _translation_speech(tmp_path: Path, provider: str) -> WMT19TranslationSpeech
         staging_dir=tmp_path / "translation-staging",
         split="train[:1]",
         filter=None,
-    ).language(Lang.EN)
+    ).direction(source=Lang.ZH, target=Lang.EN)
     if provider == "qwen":
         return language.synthesize(provider, root=tmp_path / "speech", qwen_lineage="cycle_v1")
     if provider == "spark":

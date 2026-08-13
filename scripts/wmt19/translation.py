@@ -190,7 +190,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     status = subparsers.add_parser("status", help="inspect durable branch status")
     _resource_arguments(status)
 
-    produce = subparsers.add_parser("produce", help="produce one language branch")
+    produce = subparsers.add_parser("produce", help="produce one translation direction")
     _resource_arguments(produce)
     produce.add_argument("--branch", choices=_branch_ids(), required=True)
     produce.add_argument("--report", type=Path)

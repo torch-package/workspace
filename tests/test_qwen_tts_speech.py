@@ -6,10 +6,16 @@ from typing import Any, cast
 
 import pytest
 import torch
-from anydataset.dataset import MapStyleABC, OrderedIndexView, SpeechGridView
+from anydataset.dataset import (
+    AudioWaveformView,
+    MapStyleABC,
+    OrderedIndexView,
+    SpeechGridView,
+)
 from anydataset.types import (
     AudioItem,
     AudioView,
+    FileBytes,
     Lang,
     Modality,
     Role,
@@ -56,11 +62,11 @@ def test_qwen_tts_speaker_grid_loader_returns_source_text_speaker_grid(
         ),
     )
 
-    def fake_dataset(spec: Any, parse_fn: Any = None):
-        calls.append(spec)
-        return _parsed_cells(flat, parse_fn)
+    def fake_from_store(path: str | Path, split: str | None = None) -> _ParsedCells:
+        calls.append((Path(path), split))
+        return _parsed_cells(flat)
 
-    monkeypatch.setattr(implementation, "AnyDataset", fake_dataset)
+    monkeypatch.setattr(implementation.AnyDataset, "from_store", fake_from_store)
 
     grid = loader.qwen_speaker_grid(
         root=tmp_path,
@@ -83,8 +89,7 @@ def test_qwen_tts_speaker_grid_loader_returns_source_text_speaker_grid(
         Role.TARGET,
     )
     assert len(grid.cells) == len(flat)
-    assert calls[0].path == str(tmp_path)
-    assert calls[0].split == "dev"
+    assert calls == [(tmp_path, "dev")]
 
 
 def test_qwen_tts_speaker_grid_exposes_row_metadata_and_speaker_axis(
@@ -115,7 +120,7 @@ def test_qwen_tts_speaker_grid_exposes_row_metadata_and_speaker_axis(
         )
     ]
     _write_speaker_grid_manifest(tmp_path, entries)
-    monkeypatch.setattr(implementation, "AnyDataset", _any_dataset(cells))
+    monkeypatch.setattr(implementation.AnyDataset, "from_store", _from_store(cells))
 
     grid = loader.qwen_speaker_grid(root=tmp_path).load()
     source_block = grid[1]
@@ -155,9 +160,9 @@ def test_qwen_tts_speaker_grid_rejects_inconsistent_role_order(
         ),
     )
     monkeypatch.setattr(
-        implementation,
-        "AnyDataset",
-        _any_dataset([{}, {}, {}, {}, {}, {}, {}, {}]),
+        implementation.AnyDataset,
+        "from_store",
+        _from_store([{}, {}, {}, {}, {}, {}, {}, {}]),
     )
 
     with pytest.raises(ValueError, match="text role order"):
@@ -177,7 +182,11 @@ def test_qwen_tts_speaker_grid_loader_rejects_reordered_speakers(
             (0, Role.TARGET, "Vivian"),
         ),
     )
-    monkeypatch.setattr(implementation, "AnyDataset", _any_dataset([{}, {}, {}, {}]))
+    monkeypatch.setattr(
+        implementation.AnyDataset,
+        "from_store",
+        _from_store([{}, {}, {}, {}]),
+    )
 
     with pytest.raises(ValueError, match=r"expected \('Vivian', 'Ryan'\)"):
         loader.qwen_speaker_grid(root=tmp_path).load()
@@ -208,7 +217,7 @@ def test_qwen_tts_speaker_grid_preserves_wmt_rows(
         for text, (source_index, role, speaker_id) in zip(texts, entries, strict=True)
     ]
     _write_speaker_grid_manifest(tmp_path, entries)
-    monkeypatch.setattr(implementation, "AnyDataset", _any_dataset(cells))
+    monkeypatch.setattr(implementation.AnyDataset, "from_store", _from_store(cells))
 
     grid = loader.qwen_speaker_grid(root=tmp_path).load()
     source_block = grid.select(source=0, text=Role.SOURCE, speaker="Vivian").load()
@@ -235,7 +244,7 @@ def test_qwen_tts_speaker_grid_decodes_file_audio(
             source_index=0,
             speaker_id="Vivian",
             audio_view=AudioView.FILE,
-            audio_value=b"encoded-opus",
+            audio_value=FileBytes(b"encoded-opus", ".opus"),
         )
     ]
 
@@ -244,8 +253,16 @@ def test_qwen_tts_speaker_grid_decodes_file_audio(
         assert source.suffix == ".opus"
         return torch.arange(8, dtype=torch.float32).reshape(2, 4), 24_000
 
-    monkeypatch.setattr(implementation, "AnyDataset", _any_dataset(cells))
-    monkeypatch.setattr(implementation, "load_audio_file", fake_load)
+    monkeypatch.setattr(implementation.AnyDataset, "from_store", _from_store(cells))
+    monkeypatch.setattr(
+        implementation,
+        "AudioWaveformView",
+        lambda dataset, roles: AudioWaveformView(
+            dataset,
+            roles,
+            audio_loader=fake_load,
+        ),
+    )
 
     sample = loader.qwen_speaker_grid(root=tmp_path).load().cells[0]
     audio = cast(AudioItem, sample[Role.DEFAULT, Modality.AUDIO])
@@ -256,13 +273,11 @@ def test_qwen_tts_speaker_grid_decodes_file_audio(
     assert sample_rate == 24_000
 
 
-def test_qwen_tts_speaker_grid_decodes_file_audio_path_string(
+def test_qwen_tts_speaker_grid_decodes_store_file_bytes_with_suffix(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = b"encoded-opus-from-path"
-    audio_path = tmp_path / "encoded.ogg"
-    audio_path.write_bytes(payload)
     _write_speaker_grid_manifest(tmp_path, ((0, Role.SOURCE, "Vivian"),))
     cells = [
         _flat_speaker_grid_sample(
@@ -270,16 +285,24 @@ def test_qwen_tts_speaker_grid_decodes_file_audio_path_string(
             source_index=0,
             speaker_id="Vivian",
             audio_view=AudioView.FILE,
-            audio_value=str(audio_path),
+            audio_value=FileBytes(payload, ".ogg"),
         )
     ]
 
     def fake_load(source: Any):
-        assert source == audio_path
+        assert source == FileBytes(payload, ".ogg")
         return torch.arange(4, dtype=torch.float32).reshape(1, 4), 24_000
 
-    monkeypatch.setattr(implementation, "AnyDataset", _any_dataset(cells))
-    monkeypatch.setattr(implementation, "load_audio_file", fake_load)
+    monkeypatch.setattr(implementation.AnyDataset, "from_store", _from_store(cells))
+    monkeypatch.setattr(
+        implementation,
+        "AudioWaveformView",
+        lambda dataset, roles: AudioWaveformView(
+            dataset,
+            roles,
+            audio_loader=fake_load,
+        ),
+    )
 
     sample = loader.qwen_speaker_grid(root=tmp_path).load().cells[0]
     audio = cast(AudioItem, sample[Role.DEFAULT, Modality.AUDIO])
@@ -308,7 +331,7 @@ def test_qwen_tts_speaker_grid_loader_requires_cell_language(
         for _, _, speaker_id in entries
     ]
     _write_speaker_grid_manifest(tmp_path, entries)
-    monkeypatch.setattr(implementation, "AnyDataset", _any_dataset(cells))
+    monkeypatch.setattr(implementation.AnyDataset, "from_store", _from_store(cells))
 
     grid = loader.qwen_speaker_grid(root=tmp_path).load()
 
@@ -340,7 +363,7 @@ def test_qwen_tts_speaker_grid_tokenizer_view_uses_the_same_selection_contract(
         )
     ]
     _write_speaker_grid_manifest(tmp_path, entries)
-    monkeypatch.setattr(implementation, "AnyDataset", _any_dataset(cells))
+    monkeypatch.setattr(implementation.AnyDataset, "from_store", _from_store(cells))
 
     grid = loader.qwen_speaker_grid(
         tokenizer=loader.SpeakerGridTokenizer.LONGCAT,
@@ -379,7 +402,7 @@ def test_qwen_tts_speaker_grid_tokenizer_view_uses_unified_loader(
         )
     ]
     _write_speaker_grid_manifest(tmp_path, entries)
-    monkeypatch.setattr(implementation, "AnyDataset", _any_dataset(cells))
+    monkeypatch.setattr(implementation.AnyDataset, "from_store", _from_store(cells))
 
     grid = loader.qwen_speaker_grid(
         tokenizer=loader.SpeakerGridTokenizer.LONGCAT,
@@ -411,7 +434,11 @@ def test_qwen_tts_speaker_grid_loader_validates_manifest_store_length(
             (0, Role.TARGET, "Ryan"),
         ),
     )
-    monkeypatch.setattr(implementation, "AnyDataset", _any_dataset([{}, {}]))
+    monkeypatch.setattr(
+        implementation.AnyDataset,
+        "from_store",
+        _from_store([{}, {}]),
+    )
 
     with pytest.raises(ValueError, match="describes 4 cells but store has 2"):
         loader.qwen_speaker_grid(root=tmp_path).load()
@@ -431,7 +458,7 @@ def test_qwen_tts_speaker_grid_validates_language_by_manifest_role(
             language=Lang.EN,
         )
     ]
-    monkeypatch.setattr(implementation, "AnyDataset", _any_dataset(cells))
+    monkeypatch.setattr(implementation.AnyDataset, "from_store", _from_store(cells))
 
     grid = loader.qwen_speaker_grid(root=tmp_path).load()
     with pytest.raises(ValueError, match="role 'source'.*expected 'zh'"):
@@ -463,7 +490,11 @@ def test_qwen_tts_speaker_grid_rejects_manifest_sample_id_drift(
         cells,
         sample_ids=("source-a:source:Vivian", "wrong-cell-id"),
     )
-    monkeypatch.setattr(implementation, "AnyDataset", lambda _spec: owner)
+    monkeypatch.setattr(
+        implementation.AnyDataset,
+        "from_store",
+        lambda _root, split=None: owner,
+    )
 
     grid = loader.qwen_speaker_grid(root=tmp_path).load()
     with pytest.raises(ValueError, match="does not match manifest identity"):
@@ -485,7 +516,11 @@ def test_qwen_tts_speaker_grid_context_closes_store_once(
             )
         ]
     )
-    monkeypatch.setattr(implementation, "AnyDataset", lambda _spec: owner)
+    monkeypatch.setattr(
+        implementation.AnyDataset,
+        "from_store",
+        lambda _root, split=None: owner,
+    )
 
     with loader.qwen_speaker_grid(root=tmp_path).load() as grid:
         assert isinstance(grid.cells, OrderedIndexView)
@@ -517,7 +552,11 @@ def test_qwen_tts_speaker_grid_closes_store_when_construction_fails(
             )
         ]
     )
-    monkeypatch.setattr(implementation, "AnyDataset", lambda _spec: owner)
+    monkeypatch.setattr(
+        implementation.AnyDataset,
+        "from_store",
+        lambda _root, split=None: owner,
+    )
 
     with pytest.raises(ValueError, match="describes 2 cells but store has 1"):
         loader.qwen_speaker_grid(root=tmp_path).load()
@@ -577,14 +616,14 @@ class _ParsedCells(MapStyleABC):
         self.close_calls += 1
 
 
-def _any_dataset(cells: list[Any]):
-    def dataset(_spec: Any) -> _ParsedCells:
+def _from_store(cells: list[Any]):
+    def dataset(_root: str | Path, split: str | None = None) -> _ParsedCells:
         return _ParsedCells(cells)
 
     return dataset
 
 
-def _parsed_cells(cells: list[Any], _parse_fn: Any = None) -> _ParsedCells:
+def _parsed_cells(cells: list[Any]) -> _ParsedCells:
     return _ParsedCells(cells)
 
 

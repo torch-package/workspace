@@ -34,7 +34,7 @@ from zhuyin.datasets.wmt19.translation_speech import (
 )
 
 if TYPE_CHECKING:
-    from zhuyin.datasets.wmt19.translation import WMT19TranslationLanguage
+    from zhuyin.datasets.wmt19.translation import WMT19TranslationDirection
     from zhuyin.datasets.wmt19.translation_speech import WMT19TranslationSpeech
 
 
@@ -78,7 +78,7 @@ class TranslationSpeechConfig:
 
     def resources(
         self,
-    ) -> tuple[WMT19TranslationLanguage, WMT19TranslationSpeech]:
+    ) -> tuple[WMT19TranslationDirection, WMT19TranslationSpeech]:
         """Construct the growing translation input and derived speech resource."""
 
         direction = self.direction()
@@ -87,7 +87,10 @@ class TranslationSpeechConfig:
             staging_dir=self.translation_staging_dir,
             split=self.split,
             filter=None,
-        ).language(direction.target_language)
+        ).direction(
+            source=direction.source_language,
+            target=direction.target_language,
+        )
         speech = translation.synthesize(
             self.provider,
             root=self.speech_root,

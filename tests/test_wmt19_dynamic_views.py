@@ -44,6 +44,7 @@ def test_legacy_wmt19_speech_modules_are_removed() -> None:
         "SpeakerGridTokenizer",
         "WMT19TranslationSpeech",
         "WMT19TranslationSpeechCollection",
+        "WMT19TranslationDirection",
         "WMT19Translations",
         "translation_speech_dataset",
         "translations",

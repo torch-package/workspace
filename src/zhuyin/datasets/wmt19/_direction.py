@@ -34,16 +34,6 @@ def branch(value: str) -> Direction:
     raise ValueError(f"unsupported WMT19 translation branch: {value!r}.")
 
 
-def language(value: Lang | str) -> Direction:
-    """Return the direction that generates ``value`` as its target language."""
-
-    target = Lang(value)
-    for direction in DIRECTIONS:
-        if direction.target_language is target:
-            return direction
-    raise ValueError("WMT19 machine translation only contains generated en and zh.")
-
-
 def pair(source: Lang | str, target: Lang | str) -> Direction:
     """Return the direction for one declared source/target language pair."""
 
@@ -58,4 +48,4 @@ def pair(source: Lang | str, target: Lang | str) -> Direction:
     raise ValueError("WMT19 machine translation directions must be zh->en or en->zh.")
 
 
-__all__ = ["DIRECTIONS", "Direction", "branch", "language", "pair"]
+__all__ = ["DIRECTIONS", "Direction", "branch", "pair"]

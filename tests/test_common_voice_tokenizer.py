@@ -102,11 +102,6 @@ class _WorkflowView:
 _OPENED = object()
 
 
-def _return_opened_and_close_lease(dataset: object, lease: Any) -> object:
-    lease.close()
-    return dataset
-
-
 @pytest.fixture(autouse=True)
 def _clear_materializers() -> None:
     _FakeMaterializer.instances.clear()
@@ -121,10 +116,6 @@ def test_tokenize_builds_native_materializer_contract_lazily(
     monkeypatch.setenv("STATIC_HOME", str(static_home))
     monkeypatch.setenv("DYNAMIC_HOME", str(dynamic_home))
     monkeypatch.setattr("anydataset.store.binding.ViewMaterializer", _FakeMaterializer)
-    monkeypatch.setattr(
-        "anydataset.store.binding.own_materialization_resource",
-        _return_opened_and_close_lease,
-    )
     monkeypatch.setattr(
         common_voice_module._CommonVoiceFactory,
         "__call__",
@@ -183,10 +174,6 @@ def test_custom_tokenizer_roots_use_isolated_staging_slots(
     dynamic_home = tmp_path / "dynamic"
     monkeypatch.setenv("DYNAMIC_HOME", str(dynamic_home))
     monkeypatch.setattr("anydataset.store.binding.ViewMaterializer", _FakeMaterializer)
-    monkeypatch.setattr(
-        "anydataset.store.binding.own_materialization_resource",
-        _return_opened_and_close_lease,
-    )
 
     CommonVoice().tokenize("longcat", root=tmp_path / "first").load()
     CommonVoice().tokenize("longcat", root=tmp_path / "second").load()

@@ -89,7 +89,7 @@ location、device 和逻辑资源保持正交，但不再通过 workspace 自建
   模块文档，不聚合导出具体入口。`zhuyin.datasets.wmt19` 是约定中的二级公开资源 facade，应显式导出
   stable logical resources、构造入口和公开返回类型，但不依赖 import side effect，不导出 manifest/path
   helper、provider factory、checkpoint 常量或 workflow helper，也不使用动态 `__getattr__` 聚合。
-- WMT19 facade 至少保留 `Filter`、`WMT19`、`WMT19Translations`、`WMT19TranslationLanguage`、
+- WMT19 facade 至少保留 `Filter`、`WMT19`、`WMT19Translations`、`WMT19TranslationDirection`、
   `WMT19TranslationSpeech`、`WMT19TranslationSpeechCollection`、`SpeechSynthesis`、`translations` 和
   `translation_speech_dataset`。内部 materialized asset factory `translation()`/`translation_speech()`
   由显式 catalog 装配，不进入 facade。
@@ -691,8 +691,8 @@ synthesize_target_batch(texts, *, source_texts, source_audio)
   identity 应来自同一个 pinned WMT19 source descriptor/spec identity，不能再单独维护可能碰撞的
   slug 规则。
 - `zh-en`/`en-zh` 的 branch id、source/target language、`from_role` 和 `into` role 是一份 WMT19
-  direction contract。当前它分别散落在 `language()`、`bind()` 和 `translation()`；应收敛到一个
-  private direction table，并让 `WMT19TranslationLanguage` 持有或验证该 binding。
+  direction contract。它已收敛到一个 private direction table；`direction(source=..., target=...)`、
+  `bind()` 和 `translation()` 复用同一 binding，`WMT19TranslationDirection` 也验证 canonical mapping。
 - 读取现有 store 时不需要 translation backend。当前 `_UnavailableBackendFactory` 只是为了满足
   `machine_translation()` 强制 provider 参数而伪造一个必然报错的 provider；这是 AnyDataset
   reader/producer 契约未拆开的信号，不应成为 workspace 的长期协议。
@@ -772,7 +772,7 @@ synthesize_target_batch(texts, *, source_texts, source_audio)
   `decision-window` 不只是吞吐参数，随意改变会让同一 branch 的 published catalog contract 冲突；canonical
   binding 固定为 translation `DEFAULT_FRAGMENT_SAMPLES`。实验要改变 window 时必须使用隔离的 decision
   namespace/root，不能通过普通生产 CLI 重解释当前 catalog。
-- `_BRANCHES`、`_target_language()` 再次复制 translation direction contract。branch id、target language 和
+- `_BRANCHES`、target-only selector 再次复制 translation direction contract。branch id、source/target language 和
   canonical SOURCE/TARGET role 全部从 `translation.py` 已确认的 private direction table 取得；两个 branch
   继续使用独立 universe/decision identity，但共享同一个 model-v2 policy identity。
 - 当前单个 parser 让 status/read 接受 batch、writer、device、once 等无意义参数。改为 typed subcommands：
@@ -787,7 +787,7 @@ synthesize_target_batch(texts, *, source_texts, source_audio)
   增加通用 serializer。
 - 正数、非负数和 optional-positive argparse validators 已在多个 workflow 重复，统一进入
   workspace-private `scripts/_argparse.py`；不把 CLI 文案和 argparse 类型放进 AnyDataset。
-- 暂不新增公开 `WMT19TranslationLanguage.filter()`/`quality()`。当前 generated-translation quality 只有维护
+- 暂不新增公开 `WMT19TranslationDirection.filter()`/`quality()`。当前 generated-translation quality 只有维护
   workflow 消费，先由 private policy binding 提供；出现真实非 workflow 消费者后再决定是否提升公开链。
 - 回归测试覆盖：produce backlog/caught-up/once/sealed 状态机；status 不构造 predicate；canonical window
   不可由生产 CLI 改写；两个 branch 的 decision universe 不碰撞；read 在第二个 open、wait 或 sample summary

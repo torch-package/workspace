@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
-from anydataset.store.reader import read_store_manifest
+from anydataset.store import inspect_store
 
 from zhuyin.datasets.wmt19._qwen_speaker_grid import _LoadedQwenSpeakerGrid
 from zhuyin.datasets.wmt19._qwen_tts_resource import (
@@ -88,7 +88,7 @@ def identity(
     """Fingerprint the physical store and its logical speaker-grid manifest."""
 
     root = Path(root)
-    store = read_store_manifest(root)
+    store = inspect_store(root)
     if store.split != split:
         raise ValueError(
             f"Qwen TTS speaker-grid store split {store.split!r} does not match {split!r}."
@@ -281,7 +281,7 @@ def snapshot(root: Path) -> str:
     """Fingerprint the immutable anydataset manifests defining a store snapshot."""
 
     root = Path(root)
-    read_store_manifest(root)
+    inspect_store(root)
     paths = [root / "dataset.json", root / "samples.parquet"]
     paths.extend(sorted(root.glob("*/*/*/manifest.parquet")))
     digest_value = hashlib.sha256()

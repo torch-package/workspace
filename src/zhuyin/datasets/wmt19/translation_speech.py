@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from os import PathLike
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, cast
 
 from anydataset import Lang
 from anydataset.dataset import (
@@ -61,22 +61,22 @@ from zhuyin.datasets._tokenization import staging_dir as tokenization_staging_di
 from zhuyin.env import datasets_home, dynamic_home
 
 from . import _qwen_translation_speech
-from ._cosyvoice import (
-    DEFAULT_PROMPT_ID,
-    DEFAULT_PROMPT_TEXT,
-    CosyVoiceProviderFactory,
-)
-from ._moss import MossProviderFactory
-from ._moss import text_schema as moss_text_schema
-from ._moss import waveform_schema as moss_waveform_schema
-from ._qwen_translation_speech import DEFAULT_SAMPLE_RATE, QwenSpeechProviderFactory
+from ._cosyvoice import DEFAULT_PROMPT_ID
+from ._direction import pair as translation_pair
+from ._qwen_translation_speech import DEFAULT_SAMPLE_RATE
 from ._qwen_tts_resource import (
     QWEN_TRANSLATION_SPEECH_LINEAGES,
     TranslationSpeechResource,
     qwen_tts_datasets_home,
     translation_speech_resource,
 )
-from ._spark import SparkProviderFactory
+from ._translation_speech_provider import QWEN_PROVIDER as _QWEN_PROVIDER
+from ._translation_speech_provider import (
+    SpeechProviderFactory,
+    TranslationSpeechProviderBinding,
+    translation_speech_provider_binding,
+)
+from ._translation_speech_provider import provider_contract as _provider_contract
 from .translation import (
     DEFAULT_DATASET_ID as TRANSLATION_DATASET_ID,
 )
@@ -84,7 +84,7 @@ from .translation import (
     DEFAULT_PROVIDER_ID as TRANSLATION_PROVIDER_ID,
 )
 from .translation import (
-    WMT19TranslationLanguage,
+    WMT19TranslationDirection,
     WMT19Translations,
     translation,
     translations,
@@ -98,39 +98,18 @@ DEFAULT_WRITE_WORKERS = 1
 DEFAULT_QWEN_COST_BATCHING = CostBatching(oldest_pending_policy="include")
 DEFAULT_PROVIDER = "cosyvoice3"
 QWEN_LINEAGES = QWEN_TRANSLATION_SPEECH_LINEAGES
-_QWEN_PROVIDER = "qwen"
-_MOSS_PROVIDER = "moss"
-_SPARK_PROVIDER = "spark"
-_COSYVOICE_PROVIDERS = ("cosyvoice2", "cosyvoice3")
-_MOSS_RESOURCE_DIR = (
-    Path("wmt19") / "moss_tts" / "machine_translation" / "qwen3-0.6b-source-reference-v1"
-)
-_SPARK_RESOURCE_DIR = (
-    Path("wmt19") / "spark_tts" / "machine_translation" / "qwen3-0.6b-reference-v2"
-)
-_COSYVOICE_RESOURCE_ROOT = Path("wmt19") / "speech"
-_MOSS_INPUT_SCHEMA = "workspace-wmt19-translation-moss-speech-input-v1"
-_SPARK_INPUT_SCHEMA = "workspace-wmt19-translation-spark-speech-input-v2"
-_COSYVOICE_INPUT_SCHEMA = "workspace-wmt19-translation-cosyvoice-speech-input-v1"
 _TOKEN_INPUT_SCHEMA = "workspace-wmt19-translation-speech-token-input-v1"
-_MOSS_DATASET_ID = "wmt19-moss-translation-speech-v1"
-_SPARK_DATASET_ID = "wmt19-spark-translation-speech-v2"
-_PROMPT_COST_NAME = "qwen_pair_max_prompt_tokens"
 QWEN_PROMPT_MODEL = _qwen_translation_speech.DEFAULT_MODEL
 QWEN_PROMPT_MODEL_REVISION = _qwen_translation_speech.DEFAULT_MODEL_REVISION
 
 CostSource = Sequence[int] | Callable[[Any], int]
 
 
-class SpeechProviderFactory(Protocol):
-    def __call__(self, device: str, /) -> Any: ...
-
-
 @dataclass(frozen=True)
 class WMT19TranslationSpeech:
     """One backend-specific speech store aligned with one translation branch."""
 
-    source: WMT19TranslationLanguage
+    source: WMT19TranslationDirection
     root: str | PathLike[str] | None = None
     staging_dir: str | PathLike[str] | None = None
     speaker_ids: tuple[str, ...] | None = None
@@ -150,75 +129,9 @@ class WMT19TranslationSpeech:
     )
 
     def __post_init__(self) -> None:
-        if not isinstance(self.source, WMT19TranslationLanguage):
-            raise TypeError("translation speech source must be a language branch.")
-        if not isinstance(self.provider, str):
-            raise TypeError("translation speech provider must be a string.")
-        if self.provider not in {
-            _QWEN_PROVIDER,
-            _MOSS_PROVIDER,
-            _SPARK_PROVIDER,
-            *_COSYVOICE_PROVIDERS,
-        }:
-            available = ", ".join(
-                (_QWEN_PROVIDER, _MOSS_PROVIDER, _SPARK_PROVIDER, *_COSYVOICE_PROVIDERS)
-            )
-            raise ValueError(
-                f"Unsupported WMT19 translation speech provider {self.provider!r}; "
-                f"available providers: {available}."
-            )
-        _cosyvoice_batching(self.provider, self.load_vllm, self.max_concurrency)
-        if self.provider == _QWEN_PROVIDER:
-            if self.qwen_lineage is None:
-                raise ValueError(
-                    "Qwen translation speech lineage must be resolved before construction."
-                )
-            _speaker_options(self.speaker_ids, self.speaker_seed)
-            resource = self._qwen_resource()
-            if not resource.speaker_seeded and self.speaker_seed is not None:
-                raise ValueError(
-                    f"Qwen translation speech lineage {resource.lineage!r} "
-                    "does not accept speaker_seed."
-                )
-            if self.reference_seconds is not None:
-                raise ValueError("Qwen translation speech does not accept reference_seconds.")
-            if self.reference_audio is not None or self.reference_text is not None:
-                raise ValueError("Qwen translation speech does not accept reference audio.")
-            _legacy_reference_id(self.provider, self.reference_id)
-        elif self.provider == _MOSS_PROVIDER:
-            _reject_qwen_lineage(self.provider, self.qwen_lineage)
-            if self.speaker_ids is not None or self.speaker_seed is not None:
-                raise ValueError("MOSS translation speech does not accept speaker options.")
-            _positive_float("reference_seconds", self.reference_seconds)
-            if self.reference_audio is not None or self.reference_text is not None:
-                raise ValueError("MOSS translation speech does not accept bootstrap reference.")
-            _legacy_reference_id(self.provider, self.reference_id)
-        elif self.provider == _SPARK_PROVIDER:
-            _reject_qwen_lineage(self.provider, self.qwen_lineage)
-            if self.speaker_ids is not None or self.speaker_seed is not None:
-                raise ValueError("Spark translation speech does not accept speaker options.")
-            if self.reference_seconds is not None:
-                raise ValueError("Spark translation speech does not accept reference_seconds.")
-            _spark_reference(self.reference_audio, self.reference_text)
-            _reference_id(self.provider, self.reference_id)
-        else:
-            _reject_qwen_lineage(self.provider, self.qwen_lineage)
-            if self.speaker_ids is not None or self.speaker_seed is not None:
-                raise ValueError("CosyVoice translation speech does not accept speaker options.")
-            _positive_float("reference_seconds", self.reference_seconds)
-            if self.reference_audio is not None and not isinstance(
-                self.reference_audio,
-                (str, PathLike),
-            ):
-                raise TypeError("CosyVoice translation speech reference_audio must be path-like.")
-            if self.reference_text is not None and (
-                not isinstance(self.reference_text, str) or not self.reference_text.strip()
-            ):
-                raise ValueError(
-                    "CosyVoice translation speech reference_text must be non-empty when set."
-                )
-            if not isinstance(self.reference_id, str) or not self.reference_id.strip():
-                raise ValueError("CosyVoice translation speech reference_id must be non-empty.")
+        if not isinstance(self.source, WMT19TranslationDirection):
+            raise TypeError("translation speech source must be a translation direction.")
+        self._provider_binding()
         if self._bound_provider is not None:
             _provider_contract(self._bound_provider)
 
@@ -475,45 +388,7 @@ class WMT19TranslationSpeech:
                     "cache options cannot override an explicitly bound speech provider."
                 )
             return self._bound_provider
-        if self.provider == _QWEN_PROVIDER:
-            return QwenSpeechProviderFactory(
-                self._speaker_ids(),
-                cache_dir=cache_dir,
-                local_files_only=local_files_only,
-            )
-        source_role, target_role = self._roles()
-        if self.provider == _MOSS_PROVIDER:
-            return MossProviderFactory(
-                reference_seconds=self.reference_seconds,
-                source_role=source_role,
-                target_role=target_role,
-                cache_dir=cache_dir,
-                local_files_only=local_files_only,
-            )
-        if self.provider in _COSYVOICE_PROVIDERS:
-            return CosyVoiceProviderFactory(
-                provider=self.provider,
-                reference_seconds=self.reference_seconds,
-                prompt_audio_path=self.reference_audio,
-                prompt_text=(
-                    DEFAULT_PROMPT_TEXT if self.reference_text is None else self.reference_text
-                ),
-                prompt_id=self.reference_id,
-                load_vllm=self.load_vllm,
-                max_concurrency=self.max_concurrency,
-                source_role=source_role,
-                target_role=target_role,
-                cache_dir=cache_dir,
-                local_files_only=local_files_only,
-            )
-        if self.reference_audio is None or self.reference_text is None:
-            raise RuntimeError("Spark reference options were not initialized.")
-        return SparkProviderFactory(
-            reference_audio=self.reference_audio,
-            reference_text=self.reference_text,
-            reference_id=self.reference_id,
-            source_role=source_role,
-            target_role=target_role,
+        return self._provider_binding().factory(
             cache_dir=cache_dir,
             local_files_only=local_files_only,
         )
@@ -527,11 +402,7 @@ class WMT19TranslationSpeech:
         selection: bool = False,
     ) -> MaterializedModalityBinding | MaterializedSampleBinding:
         output, provider_id = _provider_contract(provider)
-        source_role, target_role = self._roles()
-        if self.provider != _QWEN_PROVIDER and output is not AudioView.WAVEFORM:
-            raise ValueError(
-                "Reference-conditioned translation speech providers must output waveform audio."
-            )
+        binding = self._provider_binding()
         common = {
             "output_dir": self.output_dir,
             "access": access,
@@ -545,41 +416,30 @@ class WMT19TranslationSpeech:
             "output": output,
             "provider_factory": provider_factory,
         }
-        if self.provider != _QWEN_PROVIDER:
+        if not binding.is_qwen:
             return MaterializedSampleBinding(
-                keep_schema=(
-                    moss_text_schema(source_role, target_role)
-                    if self.provider == _MOSS_PROVIDER
-                    else _text_schema((source_role, target_role))
-                ),
-                schema=(
-                    moss_waveform_schema(source_role, target_role)
-                    if self.provider == _MOSS_PROVIDER
-                    else _speech_schema(
-                        (source_role, target_role),
-                        AudioView.WAVEFORM,
-                        speaker=False,
-                    )
-                ),
+                keep_schema=binding.keep_schema(),
+                schema=binding.schema(output),
                 **common,
             )
-        roles = frozenset((source_role, target_role))
+        roles = frozenset(binding.roles)
         return MaterializedModalityBinding(
-            keep_schema=_text_schema(roles),
-            schema=_speech_schema(roles, output, speaker=True),
+            keep_schema=binding.keep_schema(),
+            schema=binding.schema(output),
             roles=roles,
             **common,
         )
 
     def _input_factory(self) -> Callable[[], MapStyleABC]:
-        if self.provider != _QWEN_PROVIDER:
+        binding = self._provider_binding()
+        if not binding.is_qwen:
             return _TranslationInputFactory(self.source)
         return _SpeechInputFactory(
             source=self.source,
-            roles=self._roles(),
-            speaker_ids=self._speaker_ids(),
-            speaker_seed=self._speaker_seed(),
-            speaker_mode=self._qwen_resource().speaker_mode,
+            roles=binding.roles,
+            speaker_ids=binding.resolved_speaker_ids,
+            speaker_seed=binding.resolved_speaker_seed,
+            speaker_mode=binding.qwen_resource.speaker_mode,
         )
 
     def _selection_factory(self) -> Callable[[], Any] | None:
@@ -593,57 +453,24 @@ class WMT19TranslationSpeech:
 
     def _input_id(self) -> str:
         branch = self.source._branch()
+        binding = self._provider_binding()
         payload = {
-            "schema": self._input_schema(),
+            "schema": binding.input_schema,
             "translation": {
                 "dataset_id": TRANSLATION_DATASET_ID,
                 "provider_id": TRANSLATION_PROVIDER_ID,
                 "qualified_branch": branch.qualified_id,
                 "request_id": branch.request_factory.input_id,
             },
+            **binding.input_identity(),
         }
-        if self.provider == _QWEN_PROVIDER:
-            resource = self._qwen_resource()
-            assignment: dict[str, object] = {
-                "mode": resource.speaker_identity_mode,
-                "speaker_ids": self._speaker_ids(),
-            }
-            if resource.speaker_seeded:
-                assignment["seed"] = self._speaker_seed()
-            payload["speaker_assignment"] = assignment
-        elif self.provider == _MOSS_PROVIDER:
-            source_role, target_role = self._roles()
-            payload["paired_reference"] = {
-                "source_role": source_role.value,
-                "target_role": target_role.value,
-                "target_reference": "generated-source-waveform",
-            }
-        elif self.provider in _COSYVOICE_PROVIDERS:
-            source_role, target_role = self._roles()
-            payload["paired_reference"] = {
-                "source_role": source_role.value,
-                "target_role": target_role.value,
-                "reference_id": self.reference_id,
-                "source_reference": "seed-prompt-audio-and-text",
-                "target_reference": "generated-source-waveform-and-text",
-            }
-        else:
-            source_role, target_role = self._roles()
-            payload["paired_reference"] = {
-                "source_role": source_role.value,
-                "target_role": target_role.value,
-                "reference_id": self.reference_id,
-                "source_reference": "explicit-bootstrap-audio",
-                "target_reference": "generated-source-waveform",
-            }
         encoded = json.dumps(
             payload,
             ensure_ascii=True,
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
-        prefix = self._input_prefix()
-        return f"{prefix}:{hashlib.sha256(encoded).hexdigest()}"
+        return f"{binding.input_prefix}:{hashlib.sha256(encoded).hexdigest()}"
 
     def _staging_dir(self) -> Path:
         if self.staging_dir is None:
@@ -687,80 +514,46 @@ class WMT19TranslationSpeech:
         return replace(self, source=source)
 
     def _resource_dir(self) -> Path:
-        if self.provider == _QWEN_PROVIDER:
-            return self._qwen_resource().relative_dir
-        if self.provider == _MOSS_PROVIDER:
-            return _MOSS_RESOURCE_DIR
-        if self.provider in _COSYVOICE_PROVIDERS:
-            return (
-                _COSYVOICE_RESOURCE_ROOT
-                / self.provider
-                / "machine_translation"
-                / "qwen3-0.6b-source-reference-v1"
-            )
-        return _SPARK_RESOURCE_DIR
+        return self._provider_binding().resource_dir
 
     def _dataset_id(self) -> str:
-        if self.provider == _QWEN_PROVIDER:
-            return self._qwen_resource().dataset_id
-        if self.provider == _MOSS_PROVIDER:
-            return _MOSS_DATASET_ID
-        if self.provider in _COSYVOICE_PROVIDERS:
-            return f"wmt19-{self.provider}-translation-speech-v1"
-        return _SPARK_DATASET_ID
+        return self._provider_binding().dataset_id
 
     def _input_schema(self) -> str:
-        if self.provider == _QWEN_PROVIDER:
-            return self._qwen_resource().input_schema
-        if self.provider == _MOSS_PROVIDER:
-            return _MOSS_INPUT_SCHEMA
-        if self.provider in _COSYVOICE_PROVIDERS:
-            return _COSYVOICE_INPUT_SCHEMA
-        return _SPARK_INPUT_SCHEMA
+        return self._provider_binding().input_schema
 
     def _input_prefix(self) -> str:
-        if self.provider == _QWEN_PROVIDER:
-            return self._qwen_resource().input_prefix
-        if self.provider == _MOSS_PROVIDER:
-            return "wmt19-translation-moss-speech-v1"
-        if self.provider in _COSYVOICE_PROVIDERS:
-            return f"wmt19-translation-{self.provider}-speech-v1"
-        return "wmt19-translation-spark-speech-v2"
+        return self._provider_binding().input_prefix
 
     def _speaker_ids(self) -> tuple[str, ...]:
-        if self.provider != _QWEN_PROVIDER:
-            raise RuntimeError("Reference-conditioned translation speech has no speaker ids.")
-        return DEFAULT_SPEAKERS if self.speaker_ids is None else self.speaker_ids
+        return self._provider_binding().resolved_speaker_ids
 
     def _speaker_seed(self) -> int | None:
-        if self.provider != _QWEN_PROVIDER:
-            raise RuntimeError("Reference-conditioned translation speech has no speaker seed.")
-        resource = self._qwen_resource()
-        if not resource.speaker_seeded:
-            return None
-        return DEFAULT_SPEAKER_SEED if self.speaker_seed is None else self.speaker_seed
+        return self._provider_binding().resolved_speaker_seed
 
     def _qwen_resource(self) -> TranslationSpeechResource:
-        if self.provider != _QWEN_PROVIDER:
-            raise RuntimeError("Reference-conditioned translation speech has no Qwen lineage.")
-        lineage = self.qwen_lineage
-        if lineage is None:
-            raise RuntimeError("Qwen translation speech lineage was not frozen at construction.")
-        return translation_speech_resource(lineage)
+        return self._provider_binding().qwen_resource
 
     def _batch_size(self, value: int | None) -> int:
-        if value is not None:
-            return value
-        if self.provider == _QWEN_PROVIDER:
-            return DEFAULT_BATCH_SIZE
-        if self.provider in _COSYVOICE_PROVIDERS:
-            return self.max_concurrency
-        return 1
+        return self._provider_binding().default_batch_size if value is None else value
 
     def _cost_name(self) -> str:
-        if self.provider == _QWEN_PROVIDER:
-            return _PROMPT_COST_NAME
-        return f"{self.provider}_pair_cost"
+        return self._provider_binding().cost_name
+
+    def _provider_binding(self) -> TranslationSpeechProviderBinding:
+        return translation_speech_provider_binding(
+            name=self.provider,
+            roles=self._roles(),
+            qwen_lineage=self.qwen_lineage,
+            speaker_ids=self.speaker_ids,
+            speaker_seed=self.speaker_seed,
+            reference_seconds=self.reference_seconds,
+            reference_audio=self.reference_audio,
+            reference_text=self.reference_text,
+            reference_id=self.reference_id,
+            load_vllm=self.load_vllm,
+            max_concurrency=self.max_concurrency,
+        )
 
 
 @dataclass(frozen=True)
@@ -768,7 +561,10 @@ class WMT19TranslationSpeechCollection:
     """Fixed waveform view over selected generated-translation directions."""
 
     source: WMT19Translations
-    target_languages: tuple[Lang, ...] = (Lang.EN, Lang.ZH)
+    directions: tuple[tuple[Lang, Lang], ...] = (
+        (Lang.ZH, Lang.EN),
+        (Lang.EN, Lang.ZH),
+    )
     root: str | PathLike[str] | None = None
     staging_dir: str | PathLike[str] | None = None
     provider: str = DEFAULT_PROVIDER
@@ -785,12 +581,21 @@ class WMT19TranslationSpeechCollection:
     def __post_init__(self) -> None:
         if not isinstance(self.source, WMT19Translations):
             raise TypeError("translation speech collection source must be WMT19Translations.")
-        if not isinstance(self.target_languages, tuple) or not self.target_languages:
-            raise ValueError("translation speech target_languages must be a non-empty tuple.")
-        if any(not isinstance(language, Lang) for language in self.target_languages):
-            raise TypeError("translation speech target_languages must contain Lang values.")
-        if len(set(self.target_languages)) != len(self.target_languages):
-            raise ValueError("translation speech target_languages must be unique.")
+        if not isinstance(self.directions, tuple) or not self.directions:
+            raise ValueError("translation speech directions must be a non-empty tuple.")
+        if any(
+            not isinstance(value, tuple)
+            or len(value) != 2
+            or any(not isinstance(language, Lang) for language in value)
+            for value in self.directions
+        ):
+            raise TypeError(
+                "translation speech directions must contain (source Lang, target Lang) tuples."
+            )
+        if len(set(self.directions)) != len(self.directions):
+            raise ValueError("translation speech directions must be unique.")
+        for source, target in self.directions:
+            translation_pair(source, target)
         if self.provider == _QWEN_PROVIDER:
             if self.qwen_lineage is None:
                 raise ValueError(
@@ -803,8 +608,8 @@ class WMT19TranslationSpeechCollection:
 
         datasets: list[tuple[str, MapStyleABC]] = []
         try:
-            for language in self.target_languages:
-                speech = self.source.language(language).synthesize(
+            for source, target in self.directions:
+                speech = self.source.direction(source=source, target=target).synthesize(
                     self.provider,
                     root=self.root,
                     staging_dir=self.staging_dir,
@@ -835,7 +640,10 @@ def translation_speech_dataset(
     translation_staging_dir: str | PathLike[str] | None = None,
     split: str = "train",
     filter: str | None = "default",
-    target_languages: Sequence[Lang | str] = (Lang.EN, Lang.ZH),
+    directions: Sequence[tuple[Lang | str, Lang | str]] = (
+        (Lang.ZH, Lang.EN),
+        (Lang.EN, Lang.ZH),
+    ),
     speaker_ids: Sequence[str] | None = None,
     speaker_seed: int | None = None,
     qwen_lineage: str | None = None,
@@ -860,7 +668,7 @@ def translation_speech_dataset(
             split=split,
             filter=filter,
         ),
-        target_languages=tuple(Lang(language) for language in target_languages),
+        directions=_directions(directions),
         root=root,
         staging_dir=staging_dir,
         provider=provider,
@@ -901,7 +709,7 @@ MATERIALIZED_ASSETS = (
 
 @dataclass(frozen=True)
 class _SpeechInputFactory:
-    source: WMT19TranslationLanguage
+    source: WMT19TranslationDirection
     roles: tuple[Role, Role]
     speaker_ids: tuple[str, ...]
     speaker_seed: int | None
@@ -940,7 +748,7 @@ class _SpeechInputFactory:
 
 @dataclass(frozen=True)
 class _TranslationInputFactory:
-    source: WMT19TranslationLanguage
+    source: WMT19TranslationDirection
 
     def __call__(self) -> MapStyleABC:
         return self.source.open_live()
@@ -956,24 +764,10 @@ class _TranslationSpeechFactory:
 
 @dataclass(frozen=True)
 class _TranslationSelectionFactory:
-    source: WMT19TranslationLanguage
+    source: WMT19TranslationDirection
 
     def __call__(self) -> Any:
         return self.source._branch().selection_factory()
-
-
-def _provider_contract(
-    provider: SpeechProviderFactory,
-) -> tuple[AudioView, str]:
-    output = getattr(provider, "output", None)
-    if not isinstance(output, AudioView):
-        raise TypeError("speech provider output must be an AudioView.")
-    provider_id = getattr(provider, "provider_id", None)
-    if not isinstance(provider_id, str) or not provider_id:
-        raise ValueError("speech provider_id must be a non-empty string.")
-    if not callable(provider):
-        raise TypeError("speech provider factory must be callable.")
-    return output, provider_id
 
 
 def _token_input_id(source: WMT19TranslationSpeech) -> str:
@@ -1051,83 +845,21 @@ def _speech_audio_durations(sample: Any) -> tuple[float, ...]:
     return tuple(durations)
 
 
-def _speaker_options(
-    speaker_ids: tuple[str, ...] | None,
-    speaker_seed: int | None,
-) -> None:
-    if speaker_ids is not None:
-        if not isinstance(speaker_ids, tuple) or not speaker_ids:
-            raise ValueError("translation speech speaker_ids must be a non-empty tuple.")
-        if any(not isinstance(speaker, str) or not speaker for speaker in speaker_ids):
-            raise ValueError("translation speech speaker ids must be non-empty strings.")
-        if len(set(speaker_ids)) != len(speaker_ids):
-            raise ValueError("translation speech speaker ids must be unique.")
-    if speaker_seed is not None:
-        if isinstance(speaker_seed, bool) or not isinstance(speaker_seed, int):
-            raise TypeError("translation speech speaker_seed must be an integer.")
-        if speaker_seed < 0:
-            raise ValueError("translation speech speaker_seed must be non-negative.")
-
-
-def _legacy_reference_id(provider: str, reference_id: str) -> None:
-    if reference_id != DEFAULT_PROMPT_ID:
-        raise ValueError(f"{provider} translation speech does not accept reference_id.")
-
-
-def _reference_id(provider: str, reference_id: str) -> None:
-    if not isinstance(reference_id, str) or not reference_id.strip():
-        raise ValueError(f"{provider} translation speech reference_id must be non-empty.")
-
-
-def _reject_qwen_lineage(provider: str, qwen_lineage: str | None) -> None:
-    if qwen_lineage is not None:
-        raise ValueError(f"{provider} translation speech does not accept qwen_lineage.")
-
-
-def _cosyvoice_batching(
-    provider: str,
-    load_vllm: bool,
-    max_concurrency: int,
-) -> None:
-    if not isinstance(load_vllm, bool):
-        raise TypeError("translation speech load_vllm must be a bool.")
-    if isinstance(max_concurrency, bool) or not isinstance(max_concurrency, int):
-        raise TypeError("translation speech max_concurrency must be an integer.")
-    if max_concurrency <= 0:
-        raise ValueError("translation speech max_concurrency must be positive.")
-    if provider not in _COSYVOICE_PROVIDERS:
-        if load_vllm or max_concurrency != 1:
+def _directions(
+    values: object,
+) -> tuple[tuple[Lang, Lang], ...]:
+    if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
+        raise TypeError("translation speech directions must be a sequence of pairs.")
+    output: list[tuple[Lang, Lang]] = []
+    for index, value in enumerate(values):
+        if not isinstance(value, (tuple, list)) or len(value) != 2:
             raise ValueError(
-                f"{provider} translation speech does not accept CosyVoice batching options."
+                "translation speech directions must contain "
+                f"(source, target) pairs; item {index} is invalid."
             )
-        return
-    if max_concurrency > 1 and not load_vllm:
-        raise ValueError("CosyVoice max_concurrency greater than 1 requires load_vllm=True.")
-
-
-def _spark_reference(
-    reference_audio: str | PathLike[str] | None,
-    reference_text: str | None,
-) -> None:
-    if reference_audio is None:
-        raise ValueError("Spark translation speech requires reference_audio.")
-    if not isinstance(reference_audio, (str, PathLike)):
-        raise TypeError("Spark translation speech reference_audio must be path-like.")
-    if not str(Path(reference_audio).expanduser()):
-        raise ValueError("Spark translation speech reference_audio must be non-empty.")
-    if not isinstance(reference_text, str):
-        raise TypeError("Spark translation speech requires string reference_text.")
-    if not reference_text.strip():
-        raise ValueError("Spark translation speech reference_text must be non-empty.")
-
-
-def _positive_float(name: str, value: float | None) -> None:
-    if value is None:
-        return
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"translation speech {name} must be numeric when set.")
-    if value <= 0:
-        raise ValueError(f"translation speech {name} must be positive when set.")
+        source, target = value
+        output.append((Lang(source), Lang(target)))
+    return tuple(output)
 
 
 def _path_component(value: str) -> str:

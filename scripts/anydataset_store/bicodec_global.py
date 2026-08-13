@@ -16,9 +16,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
+from anydataset import AnyDataset
 from anydataset.dataset import MapStyleABC
-from anydataset.store import DatasetWriter
-from anydataset.store.reader import StoreDataset, read_store_dataset, read_store_views
+from anydataset.store import DatasetWriter, inspect_store
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample, View
 from torch import Tensor
 
@@ -59,19 +59,19 @@ def migrate(config: Config) -> dict[str, object]:
     output_dir = config.output_dir.expanduser().resolve()
     _validate_config(config, input_dir=input_dir, output_dir=output_dir)
 
-    views = read_store_views(input_dir)
+    source_info = inspect_store(input_dir)
+    views = source_info.views
     bicodec_views = tuple(view for view in views if view[2] is AudioView.BICODEC)
     if not bicodec_views:
         raise ValueError(f"Store {input_dir} has no AudioView.BICODEC view.")
 
     stats = {"bicodec_items": 0}
-    with read_store_dataset(input_dir) as dataset:
-        manifest = dataset.manifest
-        if manifest.sample_count < 1:
+    with _store(input_dir) as dataset:
+        if source_info.sample_count < 1:
             raise ValueError("BiCodec store migration requires at least one sample.")
         sidecars = _speaker_grid_sidecars(
             input_dir,
-            sample_count=manifest.sample_count,
+            sample_count=source_info.sample_count,
         )
         dropped_sidecars = _validate_sidecar_policy(
             input_dir,
@@ -79,7 +79,7 @@ def migrate(config: Config) -> dict[str, object]:
             copied=sidecars,
         )
         provenance = _migration_provenance(
-            manifest.provenance,
+            source_info.provenance,
         )
 
         output_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -89,8 +89,8 @@ def migrate(config: Config) -> dict[str, object]:
             mapped = _BiCodecGlobalDataset(dataset, stats)
             DatasetWriter(
                 staged,
-                dataset_id=manifest.dataset_id,
-                split=manifest.split,
+                dataset_id=source_info.dataset_id,
+                split=source_info.split,
                 views=views,
                 max_shard_samples=config.max_shard_samples,
                 provenance=provenance,
@@ -99,9 +99,9 @@ def migrate(config: Config) -> dict[str, object]:
             _validate_staged_store(
                 staged,
                 source=dataset,
-                dataset_id=manifest.dataset_id,
-                split=manifest.split,
-                sample_count=manifest.sample_count,
+                dataset_id=source_info.dataset_id,
+                split=source_info.split,
+                sample_count=source_info.sample_count,
                 views=views,
                 provenance=provenance,
                 has_grid_manifest=SPEAKER_GRID_MANIFEST_NAME in sidecars,
@@ -113,9 +113,9 @@ def migrate(config: Config) -> dict[str, object]:
     return {
         "input_dir": str(input_dir),
         "output_dir": str(output_dir),
-        "dataset_id": manifest.dataset_id,
-        "split": manifest.split,
-        "sample_count": manifest.sample_count,
+        "dataset_id": source_info.dataset_id,
+        "split": source_info.split,
+        "sample_count": source_info.sample_count,
         "bicodec_views": [
             [role.value, modality.value, view.value] for role, modality, view in bicodec_views
         ],
@@ -145,7 +145,7 @@ def config_from_args(args: argparse.Namespace) -> Config:
 
 @dataclass(frozen=True)
 class _BiCodecGlobalDataset(MapStyleABC):
-    source: StoreDataset
+    source: AnyDataset
     stats: dict[str, int]
 
     def __len__(self) -> int:
@@ -297,7 +297,7 @@ def _migration_provenance(
 def _validate_staged_store(
     root: Path,
     *,
-    source: StoreDataset,
+    source: AnyDataset,
     dataset_id: str,
     split: str | None,
     sample_count: int,
@@ -305,22 +305,22 @@ def _validate_staged_store(
     provenance: Mapping[str, str],
     has_grid_manifest: bool,
 ) -> None:
-    with read_store_dataset(root, views=()) as dataset:
-        manifest = dataset.manifest
-        if manifest.dataset_id != dataset_id:
-            raise ValueError("Migrated store dataset_id does not match the input store.")
-        if manifest.split != split:
-            raise ValueError("Migrated store split does not match the input store.")
-        if manifest.sample_count != sample_count:
-            raise ValueError("Migrated store sample count does not match the input store.")
-        if dict(manifest.provenance) != dict(provenance):
-            raise ValueError("Migrated store provenance does not match the migration contract.")
+    info = inspect_store(root)
+    if info.dataset_id != dataset_id:
+        raise ValueError("Migrated store dataset_id does not match the input store.")
+    if info.split != split:
+        raise ValueError("Migrated store split does not match the input store.")
+    if info.sample_count != sample_count:
+        raise ValueError("Migrated store sample count does not match the input store.")
+    if dict(info.provenance) != dict(provenance):
+        raise ValueError("Migrated store provenance does not match the migration contract.")
+    with _store(root, views=()) as dataset:
         for index in range(sample_count):
             if dataset.sample_id(index) != source.sample_id(index):
                 raise ValueError(
                     f"Migrated store sample_id changed at index {index}."
                 )
-    if tuple(read_store_views(root)) != views:
+    if info.views != views:
         raise ValueError("Migrated store views do not match the input store.")
     if has_grid_manifest:
         speaker_ids, rows = load_speaker_grid_manifest(root)
@@ -338,6 +338,14 @@ def _validate_config(config: Config, *, input_dir: Path, output_dir: Path) -> No
     if output_dir.exists():
         raise FileExistsError(output_dir)
     _positive_int(config.max_shard_samples)
+
+
+def _store(
+    root: Path,
+    *,
+    views: tuple[tuple[Role, Modality, View], ...] | None = None,
+) -> AnyDataset:
+    return AnyDataset.from_store(root, views=views)
 
 
 def _positive_int(value: object) -> int:

@@ -61,7 +61,7 @@ def test_cycle_v1_reader_matches_published_zh_en_input_identity(tmp_path: Path) 
     source = translations(
         root=tmp_path / "translation",
         filter=None,
-    ).language("en")
+    ).direction(source="zh", target="en")
     speech = source.synthesize(
         "qwen",
         root=tmp_path / "speech",
@@ -93,7 +93,7 @@ def test_translation_decisions_bind_generated_translation_branch(
     source = translations(
         root=tmp_path / "translation",
         filter=None,
-    ).language("en")
+    ).direction(source="zh", target="en")
     captured: dict[str, object] = {}
     expected = object()
 
@@ -104,7 +104,7 @@ def test_translation_decisions_bind_generated_translation_branch(
 
     monkeypatch.setattr(script, "_translation_stage", lambda: _Stage())
     monkeypatch.setattr(
-        script.WMT19TranslationLanguage,
+        script.WMT19TranslationDirection,
         "input_id",
         property(lambda _self: "translation"),
     )

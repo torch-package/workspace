@@ -13,7 +13,7 @@ Consumer defaults should point only at **Published** assets.
 | Qwen-TTS speaker grid v1 | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000` | ready, manifest present | current `qwen_speaker_grid()` waveform read default |
 | Qwen-TTS BiCodec tokenizer grid v1 | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/bicodec/train_0_10000` | ready, `semantic/global`, manifest present | current `qwen_speaker_grid(tokenizer="bicodec")` read default |
 | Qwen-TTS LongCat tokenizer grid v1 | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/longcat/train_0_10000` | ready, manifest present | current `qwen_speaker_grid(tokenizer="longcat")` read default |
-| WMT19 Qwen cycle-v1 translation speech | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train` | published growing prefixes for `zh-en` and `en-zh`; Fudan default | `translations(...).language(...).synthesize("qwen")` with `LOCATION=fudan` |
+| WMT19 Qwen cycle-v1 translation speech | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train` | published growing prefixes for `zh-en` and `en-zh`; Fudan default | `translations(...).direction(source=..., target=...).synthesize("qwen")` with `LOCATION=fudan` |
 | WMT19 Qwen cycle-v1 BiCodec `zh-en` | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/tokenizer/bicodec/branches/zh-en` | 3,521 committed aligned pairs | `synthesize("qwen").tokenize("bicodec").load()` |
 | WMT19 Qwen cycle-v1 GLM4 `zh-en` | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/tokenizer/glm4/branches/zh-en` | 3,521 committed aligned pairs | `synthesize("qwen").tokenize("glm4").load()` |
 

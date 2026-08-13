@@ -9,14 +9,18 @@ from os import PathLike
 from pathlib import Path
 from typing import Any, cast
 
-from anydataset import AnyDataset, Source, Spec
-from anydataset.dataset import MapStyleABC, OrderedIndexView, SpeechGridView, load_audio_file
+from anydataset import AnyDataset
+from anydataset.dataset import (
+    AudioWaveformView,
+    MapStyleABC,
+    OrderedIndexView,
+    SpeechGridView,
+)
 from anydataset.dataset.speaker import TextRef
 from anydataset.types import (
     AudioItem,
     AudioMeta,
     AudioView,
-    FileBytes,
     Lang,
     Modality,
     Role,
@@ -134,13 +138,9 @@ def _grid(
 ) -> _LoadedQwenSpeakerGrid:
     store_root = Path(root).expanduser()
     speaker_ids, row_specs = load_speaker_grid_manifest(store_root)
-    dataset = AnyDataset(
-        Spec(
-            source=Source.STORE,
-            path=str(store_root),
-            split=split,
-        )
-    )
+    dataset: MapStyleABC = AnyDataset.from_store(store_root, split=split)
+    if audio_view is AudioView.WAVEFORM:
+        dataset = AudioWaveformView(dataset, (audio_ref[0],))
     cells: _SpeakerGridCells | None = None
     try:
         cells = _SpeakerGridCells(
@@ -490,14 +490,13 @@ class _SpeakerGridCells(MapStyleABC):
             source_lang=self.source_lang,
             target_lang=self.target_lang,
         )
-        decoded = _decode_audio_file(sample, self.audio_ref)
-        audio = decoded.get(self.audio_ref)
+        audio = sample.get(self.audio_ref)
         if not isinstance(audio, AudioItem) or self.audio_view not in audio.views:
             raise ValueError(
                 f"Qwen TTS speaker cell {index} does not provide the bound "
                 f"{self.audio_view.value!r} audio view."
             )
-        return decoded
+        return sample
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -622,50 +621,6 @@ def _root_for_tokenizer(
         return speaker_grid_root(root)
     resolved = SpeakerGridTokenizer(tokenizer)
     return speaker_grid_root(root, tokenizer=resolved.value)
-
-
-def _decode_audio_file(
-    sample: Sample,
-    audio_ref: tuple[Role, Modality],
-) -> Sample:
-    audio = sample.get(audio_ref)
-    if not isinstance(audio, AudioItem) or AudioView.FILE not in audio.views:
-        return sample
-    if AudioView.WAVEFORM in audio.views:
-        raise ValueError("Qwen TTS speaker cell contains both file and waveform audio views.")
-    payload = audio.views[AudioView.FILE]
-    source = _audio_file_source(payload)
-    try:
-        waveform, sample_rate = load_audio_file(source)
-    except ImportError:
-        raise
-    except Exception as exc:
-        raise ValueError("Failed to decode Qwen TTS audio file.") from exc
-    views = {key: value for key, value in audio.views.items() if key is not AudioView.FILE}
-    views[AudioView.WAVEFORM] = (
-        waveform,
-        int(sample_rate),
-    )
-    result = dict(sample)
-    result[audio_ref] = AudioItem(views=views, meta=audio.meta)
-    return result
-
-
-def _audio_file_source(payload: object) -> str | Path | FileBytes:
-    if isinstance(payload, FileBytes):
-        return payload
-    if isinstance(payload, (bytes, bytearray, memoryview)):
-        return FileBytes(bytes(payload), ".opus")
-    if isinstance(payload, (str, PathLike)):
-        path = Path(cast(str | PathLike[str], payload)).expanduser()
-        if not path.exists():
-            raise FileNotFoundError(f"Qwen TTS speaker cell file view path does not exist: {path}")
-        if not path.is_file():
-            raise ValueError(f"Qwen TTS speaker cell file view path is not a file: {path}")
-        return path
-    raise TypeError(
-        "Qwen TTS speaker cell file view must contain FileBytes, legacy bytes, or a file path."
-    )
 
 
 def _text(sample: Sample, ref: TextRef) -> str:

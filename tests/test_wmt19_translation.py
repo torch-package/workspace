@@ -27,6 +27,7 @@ from scripts.wmt19.translation import (
 from scripts.wmt19.translation_filter import parse_args as parse_filter_args
 from zhuyin.datasets.wmt19 import translation as resource_module
 from zhuyin.datasets.wmt19 import translations
+from zhuyin.datasets.wmt19._direction import Direction
 from zhuyin.datasets.wmt19._direction import branch as translation_direction
 from zhuyin.datasets.wmt19.translation import qwen_spec
 from zhuyin.models import QWEN_TRANSLATION
@@ -81,7 +82,7 @@ def _accept_all_factory():
     return lambda _sample: True
 
 
-def test_resource_reads_fixed_flat_and_language_views(tmp_path, monkeypatch) -> None:
+def test_resource_reads_fixed_flat_and_direction_views(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
     monkeypatch.setattr(resource_module.wmt19, "raw", lambda **_options: _Pairs())
     resource = translations(
@@ -105,12 +106,12 @@ def test_resource_reads_fixed_flat_and_language_views(tmp_path, monkeypatch) -> 
         "resolve_devices",
         lambda *_args, **_kwargs: pytest.fail("loading published translations resolved devices"),
     )
-    english = resource.language(Lang.EN).load()
+    zh_en = resource.direction(source=Lang.ZH, target=Lang.EN).load()
     try:
-        assert len(english) == 2
-        assert _text(english[0], Role.TARGET) == "en:zh-0"
+        assert len(zh_en) == 2
+        assert _text(zh_en[0], Role.TARGET) == "en:zh-0"
     finally:
-        _close(english)
+        _close(zh_en)
     both = resource.load()
     try:
         assert len(both) == 4
@@ -136,8 +137,8 @@ def test_direction_decisions_follow_committed_translation_fragments(
         fragment_samples=1,
     )
     directions = {
-        "zh-en": resource.language(Lang.EN),
-        "en-zh": resource.language(Lang.ZH),
+        "zh-en": resource.direction(source=Lang.ZH, target=Lang.EN),
+        "en-zh": resource.direction(source=Lang.EN, target=Lang.ZH),
     }
     rule = FilterRule(
         "wmt19-generated-translation-test",
@@ -149,11 +150,11 @@ def test_direction_decisions_follow_committed_translation_fragments(
         source.branch(branch).produce(device="cpu", max_new_samples=1)
     decisions = {
         branch: rule.bind(
-            dataset_factory=language.open_live,
+            dataset_factory=direction.open_live,
             labels=True,
             max_new_samples=1,
         )
-        for branch, language in directions.items()
+        for branch, direction in directions.items()
     }
     readers = {
         branch: decision.open_live(poll_interval=0.01) for branch, decision in decisions.items()
@@ -399,18 +400,38 @@ def test_translation_produce_resolves_once_and_passes_frozen_devices(
     assert '"branch": "zh-en"' in capsys.readouterr().out
 
 
-def test_translation_language_exposes_stable_branch_input_identity(tmp_path) -> None:
-    language = translations(
+def test_translation_direction_exposes_pair_and_stable_branch_identity(tmp_path) -> None:
+    direction = translations(
         root=tmp_path / "output",
         staging_dir=tmp_path / "staging",
         split="train[:2]",
         filter=None,
-    ).language(Lang.EN)
+    ).direction(source=Lang.ZH, target=Lang.EN)
 
-    assert language.input_id == language._branch().request_factory.input_id
+    assert direction.source_language is Lang.ZH
+    assert direction.target_language is Lang.EN
+    assert direction.branch_id == "zh-en"
+    assert direction.input_id == direction._branch().request_factory.input_id
 
 
-def test_translation_language_status_does_not_open_source(tmp_path, monkeypatch) -> None:
+def test_translation_direction_rejects_unsupported_pair(tmp_path) -> None:
+    resource = translations(root=tmp_path / "output", filter=None)
+
+    with pytest.raises(ValueError, match="must be zh->en or en->zh"):
+        resource.direction(source=Lang.DE, target=Lang.EN)
+
+
+def test_translation_direction_rejects_noncanonical_binding(tmp_path) -> None:
+    resource = translations(root=tmp_path / "output", filter=None)
+
+    with pytest.raises(ValueError, match="canonical WMT19 binding"):
+        resource_module.WMT19TranslationDirection(
+            resource,
+            Direction("custom", Lang.ZH, Lang.EN, Role.SOURCE, Role.TARGET),
+        )
+
+
+def test_translation_direction_status_does_not_open_source(tmp_path, monkeypatch) -> None:
     def load_source(**_options: object) -> MapStyleABC:
         raise AssertionError("status must not open the WMT19 source")
 
@@ -422,7 +443,7 @@ def test_translation_language_status_does_not_open_source(tmp_path, monkeypatch)
             split="train[:2]",
             filter=None,
         )
-        .language(Lang.EN)
+        .direction(source=Lang.ZH, target=Lang.EN)
         .status()
     )
 

@@ -14,7 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from anydataset.store.reader import read_store_manifest
+from anydataset.store import inspect_store
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample
 
 from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
@@ -161,8 +161,8 @@ def source_contract(
 ) -> dict[str, object]:
     """Build the path-independent grid lineage used by the BPE manifest."""
 
-    manifest = read_store_manifest(store_root)
-    provenance = manifest.provenance
+    store = inspect_store(store_root)
+    provenance = store.provenance
     missing = [name for name in ("input_id", "provider_id", "output_id") if not provenance.get(name)]
     if missing:
         raise ValueError(
@@ -172,7 +172,7 @@ def source_contract(
     provider_id = audio_tokenizer_binding("bicodec").provider_id
     if provenance["provider_id"] != provider_id:
         raise ValueError("BiCodec speaker-grid provider identity does not match the pinned binding.")
-    if manifest.split != split:
+    if store.split != split:
         raise ValueError("BiCodec speaker-grid split does not match the BPE source.")
 
     speaker_ids, rows = load_speaker_grid_manifest(store_root)
@@ -181,7 +181,7 @@ def source_contract(
             "BiCodec BPE requires the speaker-grid manifest with explicit sample_id values."
         )
     expected_cells = len(speaker_ids) * len(rows)
-    if manifest.sample_count != expected_cells:
+    if store.sample_count != expected_cells:
         raise ValueError("speaker-grid manifest cell count does not match the store.")
     selected_cells = expected_cells if cell_limit is None else cell_limit
     if selected_cells < 1 or selected_cells > expected_cells:

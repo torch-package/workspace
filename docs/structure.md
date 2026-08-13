@@ -245,7 +245,7 @@ from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
 from zhuyin.datasets.wmt19.translation import translation
 from zhuyin.datasets.wmt19.translation_speech import translation_speech
 
-zh_en = translations().language(Lang.EN).synthesize()
+zh_en = translations().direction(source=Lang.ZH, target=Lang.EN).synthesize()
 zh_en.produce()
 fixed_branch = zh_en.load()
 

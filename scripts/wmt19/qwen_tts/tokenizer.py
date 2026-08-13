@@ -20,8 +20,8 @@ from anydataset.store import (
     MaterializedViewAccess,
     MaterializedViewBinding,
     ViewMaterializationOptions,
+    inspect_store,
 )
-from anydataset.store.reader import read_store_manifest
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -367,13 +367,13 @@ def _manifest_contract(root: Path, *, split: str) -> dict[str, object]:
         raise ValueError(
             "Qwen tokenizer source manifest requires explicit sample_id values."
         )
-    manifest = read_store_manifest(root)
-    if manifest.split != split:
+    store = inspect_store(root)
+    if store.split != split:
         raise ValueError("Qwen tokenizer source store split does not match.")
     path = speaker_grid_manifest_path(root)
     payload = path.read_bytes()
     sample_count = len(speaker_ids) * len(rows)
-    if manifest.sample_count != sample_count:
+    if store.sample_count != sample_count:
         raise ValueError("Qwen tokenizer source manifest cell count does not match store.")
     return {
         "schema_version": RECOVERY_SCHEMA_VERSION,

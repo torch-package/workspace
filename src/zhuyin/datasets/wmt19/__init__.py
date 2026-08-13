@@ -12,7 +12,7 @@ if TYPE_CHECKING:
         SpeakerGridTokenizer,
         qwen_speaker_grid,
     )
-    from .translation import WMT19Translations, translations
+    from .translation import WMT19TranslationDirection, WMT19Translations, translations
     from .translation_speech import (
         WMT19TranslationSpeech,
         WMT19TranslationSpeechCollection,
@@ -35,10 +35,11 @@ def __getattr__(name: str) -> object:
         }[name]
         globals()[name] = value
         return value
-    if name in {"WMT19Translations", "translations"}:
-        from .translation import WMT19Translations, translations
+    if name in {"WMT19TranslationDirection", "WMT19Translations", "translations"}:
+        from .translation import WMT19TranslationDirection, WMT19Translations, translations
 
         value = {
+            "WMT19TranslationDirection": WMT19TranslationDirection,
             "WMT19Translations": WMT19Translations,
             "translations": translations,
         }[name]
@@ -71,6 +72,7 @@ __all__ = [
     "SpeakerGridTokenizer",
     "WMT19TranslationSpeech",
     "WMT19TranslationSpeechCollection",
+    "WMT19TranslationDirection",
     "WMT19Translations",
     "translation_speech_dataset",
     "translations",

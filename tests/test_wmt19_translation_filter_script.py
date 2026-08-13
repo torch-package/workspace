@@ -12,7 +12,7 @@ from anydataset.store import MaterializationStatus
 
 from scripts.wmt19 import translation_filter as script
 from zhuyin.datasets.wmt19._filter_policy import Execution
-from zhuyin.datasets.wmt19.translation import WMT19TranslationLanguage
+from zhuyin.datasets.wmt19.translation import WMT19TranslationDirection
 
 # pyright: reportPrivateUsage=false
 
@@ -70,9 +70,9 @@ def test_decisions_use_the_complete_policy_contract(
         "policy",
         lambda _name: SimpleNamespace(stages=(stage,)),
     )
-    language = cast(WMT19TranslationLanguage, SimpleNamespace(open_live=lambda: None))
+    direction = cast(WMT19TranslationDirection, SimpleNamespace(open_live=lambda: None))
 
-    result = script._decisions(language)
+    result = script._decisions(direction)
 
     assert result.rule is rule
     assert result.labels == ("accept",)
@@ -90,10 +90,10 @@ def test_live_workflow_rejects_unversioned_multi_stage_policy(
         "policy",
         lambda _name: SimpleNamespace(stages=(stage, stage)),
     )
-    language = cast(WMT19TranslationLanguage, SimpleNamespace(open_live=lambda: None))
+    direction = cast(WMT19TranslationDirection, SimpleNamespace(open_live=lambda: None))
 
     with pytest.raises(RuntimeError, match="single-stage policy"):
-        script._decisions(language)
+        script._decisions(direction)
 
 
 def test_produce_closes_a_sealed_backlog_in_one_iteration(
@@ -105,9 +105,7 @@ def test_produce_closes_a_sealed_backlog_in_one_iteration(
         before=DecisionStatus(2, 1, {"accept": 1}),
         after=DecisionStatus(2, 2, {"accept": 2}),
     )
-    language = _Language(
-        MaterializationStatus(tmp_path, 2, 2, sealed=True)
-    )
+    direction = _Direction(MaterializationStatus(tmp_path, 2, 2, sealed=True))
     device_calls: list[object] = []
 
     def resolve_devices(devices: object) -> tuple[str, ...]:
@@ -116,7 +114,7 @@ def test_produce_closes_a_sealed_backlog_in_one_iteration(
 
     decision_calls: list[dict[str, object]] = []
 
-    def bind_decisions(_language: object, **kwargs: object) -> _Decisions:
+    def bind_decisions(_direction: object, **kwargs: object) -> _Decisions:
         decision_calls.append(kwargs)
         return decisions
 
@@ -124,7 +122,7 @@ def test_produce_closes_a_sealed_backlog_in_one_iteration(
     monkeypatch.setattr(script, "_decisions", bind_decisions)
 
     script._produce(
-        cast(WMT19TranslationLanguage, language),
+        cast(WMT19TranslationDirection, direction),
         _produce_args(),
     )
 
@@ -145,17 +143,17 @@ def test_status_and_read_do_not_resolve_devices(
     tmp_path: Path,
 ) -> None:
     decisions = _ReadDecisions(_Reader())
-    language = _Language(MaterializationStatus(tmp_path, 1, 1, sealed=True))
+    direction = _Direction(MaterializationStatus(tmp_path, 1, 1, sealed=True))
 
     def fail(*_args: object, **_kwargs: object) -> None:
         pytest.fail("read-only translation filtering resolved devices")
 
     monkeypatch.setattr(script, "resolve_devices", fail)
-    monkeypatch.setattr(script, "_decisions", lambda _language: decisions)
+    monkeypatch.setattr(script, "_decisions", lambda _direction: decisions)
 
-    script._status(cast(dict[str, WMT19TranslationLanguage], {"zh-en": language}))
+    script._status(cast(dict[str, WMT19TranslationDirection], {"zh-en": direction}))
     script._read(
-        cast(dict[str, WMT19TranslationLanguage], {"zh-en": language}),
+        cast(dict[str, WMT19TranslationDirection], {"zh-en": direction}),
         Namespace(timeout=1.0, poll_interval=0.1, samples=0),
     )
 
@@ -167,8 +165,8 @@ def test_read_closes_earlier_reader_when_later_open_fails(
     first = object()
     second = object()
 
-    def decisions(language: object) -> _Open:
-        if language is first:
+    def decisions(direction: object) -> _Open:
+        if direction is first:
             return _Open(first_reader)
         return _Open(error=RuntimeError("second open failed"))
 
@@ -177,7 +175,7 @@ def test_read_closes_earlier_reader_when_later_open_fails(
     with pytest.raises(RuntimeError, match="second open failed"):
         script._read(
             cast(
-                dict[str, WMT19TranslationLanguage],
+                dict[str, WMT19TranslationDirection],
                 {"zh-en": first, "en-zh": second},
             ),
             Namespace(timeout=1.0, poll_interval=0.1, samples=1),
@@ -186,7 +184,7 @@ def test_read_closes_earlier_reader_when_later_open_fails(
     assert first_reader.closed is True
 
 
-class _Language:
+class _Direction:
     branch_id = "zh-en"
 
     def __init__(self, status: MaterializationStatus) -> None:
