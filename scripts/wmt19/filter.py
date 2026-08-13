@@ -13,13 +13,12 @@ from typing import Any
 
 from anydataset.dataset import MapStyleABC, SampleIdentity
 from anydataset.filter import DecisionStatus, DecisionView, FilterFactory
+from anydataset.runtime import resolve_devices
 from anydataset.types import Modality, Role, Sample, TextItem, TextView
 
 from scripts._telemetry import gpu_monitor
-from zhuyin import _runtime
 from zhuyin.datasets.wmt19 import wmt19
 from zhuyin.datasets.wmt19._filter_policy import (
-    FILTER_OVERRIDES,
     Execution,
     Policy,
     Stage,
@@ -196,14 +195,9 @@ def _stage_runtime(stage: Stage, config: Config) -> StageRuntime:
         requested = tuple("cpu" for _index in range(config.light_processes))
     else:
         requested = config.devices
-    resolved = _runtime.resolve(
-        stage.runtime_entry(),
-        requested,
-        overrides=FILTER_OVERRIDES,
-    )
     return StageRuntime(
-        devices=resolved.devices,
-        factory=resolved.implementations[0],
+        devices=resolve_devices(requested),
+        factory=stage.rule.factory,
     )
 
 

@@ -12,17 +12,16 @@ from typing import Any
 from typing import Protocol as TypingProtocol
 
 from anydataset.provider import TranslationProviderFactory
+from anydataset.runtime import resolve_devices
 from anydataset.store import MaterializationStatus
 from anydataset.types import Modality, TextItem, TextMeta, TextView
 from anytrain.translation.qwen import QwenTranslationLoadOptions
 
 from scripts._argparse import non_negative_int, positive_int
 from scripts._io import write_json
-from zhuyin import _runtime
-from zhuyin._runtime_bindings import (
-    QWEN_TRANSLATION_OVERRIDES,
-    qwen_translation_entry,
+from zhuyin._model_factories import (
     qwen_translation_estimator,
+    qwen_translation_factory,
 )
 from zhuyin.datasets.wmt19 import translations
 from zhuyin.datasets.wmt19._direction import DIRECTIONS, Direction
@@ -127,13 +126,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         cache_dir=args.cache_dir,
         local_files_only=args.local_files_only,
     )
-    runtime = _runtime.resolve(
-        qwen_translation_entry(),
-        args.device,
-        overrides=QWEN_TRANSLATION_OVERRIDES,
-    )
+    devices = resolve_devices(args.device)
     source = resource.bind(
-        TranslationProviderFactory(runtime.implementations[0](load_options)),
+        TranslationProviderFactory(qwen_translation_factory(load_options)),
         costs=_costs(load_options),
         cost_name="prompt_token_budget",
         work_metrics=_work_metrics(load_options),
@@ -157,7 +152,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         before
         if max_new_samples == 0
         else branch.produce(
-            device=runtime.devices,
+            device=devices,
             max_new_samples=max_new_samples,
         )
     )

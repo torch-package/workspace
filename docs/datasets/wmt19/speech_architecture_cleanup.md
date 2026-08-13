@@ -13,11 +13,11 @@ bounded follower、telemetry、quality policy、Spark v2 identity 以及 audit t
 回归。旧 `_filtering.py`、prepared-store/translation-seed/longcat-view 入口、Qwen 专属 Python CLI、
 旧 speech audit/dynamic probe/telemetry 入口和 provider-specific runtime aliases 已删除。
 
-workspace-private runtime implementation resolver 已按
-`explicit bind > exact device > device family > location > base` 落地，并只在 produce/evaluate 边界
-解析；status/ready/load 等读取路径不解析实现或加载模型。本轮三仓全量验证和 revision 发布结果由
-Git 历史保留。GPU 数据生产和质量审计仍维护在 `docs/experiments/todo.md`，不属于本结构迁移的代码
-完成度。
+2026-08-13 复查后删除了 workspace-private runtime implementation resolver。生产配置从未声明
+location/device implementation override；保留泛型 entry、capability 和 override registry 只是在为
+未使用的扩展点付费。当前 produce/evaluate 直接使用 workspace pinned factory，并在执行边界调用
+`anydataset.runtime.resolve_devices()`；status/ready/load 等读取路径不解析设备或加载模型。GPU 数据生产
+和质量审计仍维护在 `docs/experiments/todo.md`，不属于本结构迁移的代码完成度。
 
 ## Goals
 
@@ -40,27 +40,18 @@ Git 历史保留。GPU 数据生产和质量审计仍维护在 `docs/experiments
 本记录明确列出的 AnyDataset/AnyTrain 改动已经逐项确认；超出这些条目的 shared API 变化仍需另行确认。
 本地清理不能通过复制第三方实现来规避该边界。
 
-## Runtime Binding And Device Dispatch
+## Runtime And Device Dispatch
 
-location、device 和逻辑资源是三个正交维度，不能继续散落为各入口自己的 `if LOCATION`、
-`CUDA_VISIBLE_DEVICES` 或 provider factory 分支：
+location、device 和逻辑资源保持正交，但不再通过 workspace 自建 registry 连接：
 
-| Dimension | Input | Owns | Must not affect |
-| --- | --- | --- | --- |
-| logical entry | provider/tokenizer/resource name | semantic spec、输入输出契约、base binding | 物理路径和设备序号 |
-| location | `LOCATION` + private profile | home、mirror、runtime family、location implementation override | semantic identity |
-| device | executor 探测到的可见设备/capability | process topology、device implementation override、execution defaults | source/store identity |
-
-- 公开入口只选择逻辑名称并返回 frozen binding；实际实现由一个 workspace-private resolver 按
-  `显式 bind > exact device > device family > location > base` 解析。override 以逻辑 entry 为键，因此某个
-  location 或 device 可以只替换 LongCat tokenizer、某个 TTS backend 或某个 evaluator，不需要复制整套
-  registry。resolver 确定性装配，不依赖 import side effect，也不在 worker 启动后修改全局 registry。
-- semantic spec 与 implementation 分离。override 必须声明相同的输入输出 capability；如果实现会改变
-  token、waveform、score 或编码 bytes，就必须发布新的 provider/content identity，不能借由
-  location/device override 隐藏语义变化。device、cache、绝对路径和 worker 数本身不进入 identity。
-- `status()`、`ready()` 和普通已发布 store 的 `load()` 不解析 device implementation，也不加载模型；
-  只有 `produce()`/`evaluate()` 在 executor 已解析可见设备后选择具体实现。解析结果在 spawn 前冻结并可
-  pickle，每个 worker 不重新读取 location 环境或 mutable registry。
+- provider/tokenizer 名称直接选择 workspace 验收过的 pinned factory；需要测试或专用调用替换 provider
+  时，使用资源已有的显式 `bind(factory)` 或直接向 workflow 传 factory，不设置全局 override。
+- `LOCATION` 和 private profile 只负责 home、mirror、cache 和 runtime family，不隐式替换 Python
+  implementation。不同实现如果会改变 token、waveform、score 或编码 bytes，必须成为显式 provider
+  binding 并发布新的 provider/content identity。
+- `status()`、`ready()` 和普通已发布 store 的 `load()` 不解析设备，也不加载模型；只有
+  `produce()`/`evaluate()` 调用 `anydataset.runtime.resolve_devices()`，并把冻结设备序列交给 AnyDataset。
+- device、cache、绝对路径和 worker 数本身不进入 source/store identity。
 - shell 和 location profile 不设置 `CUDA_VISIBLE_DEVICES`。已有值只表示调度器/调用 shell 给予的可见
   范围；未设置时 `device="auto"` 探测当前可见设备。多张可见 GPU 默认一张卡一个 producer process，
   worker 内只看到自己的卡并统一使用本地 `cuda:0`；CPU/MPS 或显式单设备仍是一个 process。
@@ -341,9 +332,9 @@ synthesize_target_batch(texts, *, source_texts, source_audio)
   还未完全归位。目标是由 AnyTrain backend identity 完整描述会改变 token output 的实现，AnyDataset
   adapter identity 只描述 canonical packaging；既有 v1 hash 暂时保留 legacy implementation field，
   新 identity version 再删除重复来源，不就地重算。
-- location/device implementation override 可以替换某个 tokenizer 的具体实现，但必须保持声明的
-  `AudioCodeSpec` 和 backend identity；任何会改变 token output 的实现变化必须发布新 identity。
-  `AudioCodec` 只表示同一 backend 的 tokenizer + detokenizer 组合，不增加第四层 registry。
+- tokenizer implementation 不按 location/device 隐式替换。任何会改变 token output 的实现变化必须
+  显式更新 binding，并发布新 identity。`AudioCodec` 只表示同一 backend 的 tokenizer + detokenizer
+  组合，不增加 workspace registry。
 - 测试从“直接 import 三个大写常量并比较字段”转向行为契约：workspace allowlist 精确包含已支持
   names，返回的 binding 具有固定 output/provider id，unknown name 明确失败，构造和 ready-store read
   不导入 AnyTrain，produce 才校验共享 registry drift。常量仍可作为私有不可变声明存在，不需要为
@@ -610,9 +601,8 @@ synthesize_target_batch(texts, *, source_texts, source_audio)
 - 删除依赖 import side effect 的 `@asset` 全局注册。translation、translation speech 等资源模块提供不可变
   declaration，由一个明确 builtin catalog 确定性装配；查询结果不能依赖调用前碰巧 import 过哪些模块，
   也不在运行时扫描 package。
-- catalog 只保存 logical family、variants 和 factory，不成为 backend bind/service locator。factory 内部继续
-  按已确认的显式 bind > exact device > device family > location > base 解析具体实现；read-only `status()` 不
-  解析设备或加载 provider。
+- catalog 只保存 logical family、variants 和 factory，不成为 backend bind/service locator。factory 直接
+  使用资源声明的 pinned implementation；read-only `status()` 不解析设备或加载 provider。
 - family 按路径 segment 严格校验；variant 参数按 factory signature 顺序 canonicalize，只允许有限 JSON
   scalar。同一 mapping 即使插入顺序不同也必须判定为同一 identity；同 family 参数 schema 必须一致。
 - registered resource 直接返回 AnyDataset `MaterializationStatus`；JSON/status state 转换由 observer 完成，
@@ -1357,8 +1347,8 @@ reference identity 或 input schema 发生语义变化时必须升级 identity�
 本轮已为全部条目补齐 focused regression，并通过 AnyTrain、AnyDataset 和 workspace 全量 gate。
 以下列表保留为设计验收基线，而不是重复的 TODO 清单：
 
-- 相同逻辑 entry 的实现解析严格遵守 `显式 bind > exact device > device family > location > base`；device override 只替换指定
-  entry，status/ready 不触发 resolver 或模型导入，语义变化不能沿用旧 provider/content identity。
+- 资源直接使用 pinned implementation；测试或专用调用只通过显式 factory/bind 注入。status/ready 不解析
+  设备或导入模型，语义变化不能沿用旧 provider/content identity。
 - `LOCATION=fudan/us/hz` 均能被统一入口解析；US/HZ 在显式 homes 下可使用中立 runtime，缺少 homes 时
   fail-fast，不回退 Fudan。job/env/profile 不设置设备 mask。
 - `device="auto"` 在 N 张可见 GPU 上产生 N 个单卡 worker，显式单设备只产生一个；所有 Qwen producer

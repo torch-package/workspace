@@ -12,15 +12,15 @@ from typing import cast
 from anydataset import Lang
 from anydataset.dataset import LiveMapStyleABC, MapStyleABC, SampleIdentity
 from anydataset.filter import DecisionStatus, DecisionView, FilterFactory
+from anydataset.runtime import resolve_devices
 from anydataset.store import MaterializationStatus
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextView
 
 from scripts._argparse import non_negative_int, optional_positive_int, positive_float, positive_int
-from zhuyin import _runtime
 from zhuyin.datasets.wmt19 import translations, wmt19
 from zhuyin.datasets.wmt19._direction import DIRECTIONS, Direction
 from zhuyin.datasets.wmt19._direction import branch as direction
-from zhuyin.datasets.wmt19._filter_policy import FILTER_OVERRIDES, Stage, policy
+from zhuyin.datasets.wmt19._filter_policy import Stage, policy
 from zhuyin.datasets.wmt19.translation import (
     DEFAULT_FRAGMENT_SAMPLES,
     WMT19TranslationLanguage,
@@ -113,15 +113,11 @@ def _produce(
     args: argparse.Namespace,
 ) -> None:
     stage = _stage()
-    runtime = _runtime.resolve(
-        stage.runtime_entry(),
-        args.device,
-        overrides=FILTER_OVERRIDES,
-    )
+    devices = resolve_devices(args.device)
     decisions = _decisions(
         language,
         stage=stage,
-        factory=runtime.implementations[0],
+        factory=stage.rule.factory,
     )
     started = time.monotonic()
     iteration = 0
@@ -131,7 +127,7 @@ def _produce(
         before = decisions.status()
         if before.completed_samples < upstream.completed_samples:
             after = decisions.produce(
-                device=runtime.devices,
+                device=devices,
                 batch_size=args.batch_size,
                 num_workers=args.num_workers,
                 prefetch_factor=args.prefetch_factor,

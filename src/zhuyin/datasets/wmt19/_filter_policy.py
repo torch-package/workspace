@@ -12,8 +12,6 @@ from anydataset.dataset import MapStyleABC
 from anydataset.filter import DecisionView, FilterFactory, FilterPipeline
 from anydataset.quality.translation import TranslationQuality
 
-from zhuyin import _runtime
-
 from ._quality import model_v1_rule, model_v2_rule
 
 DEFAULT_FILTER_RULE = "translation_quality_rules_v2"
@@ -37,16 +35,6 @@ class Execution(StrEnum):
 
 
 @dataclass(frozen=True)
-class RuleCapability:
-    """Semantic identity a runtime filter implementation must preserve."""
-
-    name: str
-    rule_id: str
-    version: str | None
-    content_id: str | None
-
-
-@dataclass(frozen=True)
 class Stage:
     """One published rule and its fixed decision-catalog contract."""
 
@@ -55,20 +43,6 @@ class Stage:
     labels: tuple[str, ...]
     metrics: bool
     execution: Execution
-
-    def runtime_entry(self) -> _runtime.Entry[FilterFactory]:
-        """Return the implementation entry for this immutable rule identity."""
-
-        return _runtime.Entry(
-            key=f"wmt19.filter.{self.key}",
-            capability=RuleCapability(
-                name=self.rule.name,
-                rule_id=self.rule.rule_id,
-                version=self.rule.version,
-                content_id=self.rule.content_id,
-            ),
-            base=self.rule.factory,
-        )
 
     def with_factory(self, factory: FilterFactory) -> FilterRule:
         """Bind a selected implementation without changing decision identity."""
@@ -184,9 +158,6 @@ POLICIES = MappingProxyType(
         Filter.MODEL_V2: build_policy(Filter.MODEL_V2, (MODEL_V2,)),
     }
 )
-FILTER_OVERRIDES: _runtime.Overrides[FilterFactory] = _runtime.Overrides()
-
-
 def policy(value: Filter | str = Filter.DEFAULT) -> Policy:
     """Resolve one complete published policy without performing I/O."""
 
@@ -198,10 +169,8 @@ __all__ = [
     "DEFAULT_FILTER_LABEL",
     "DEFAULT_FILTER_RULE",
     "Execution",
-    "FILTER_OVERRIDES",
     "Filter",
     "Policy",
-    "RuleCapability",
     "Stage",
     "policy",
 ]

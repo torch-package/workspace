@@ -4,7 +4,6 @@ import pickle
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -102,9 +101,9 @@ def test_resource_reads_fixed_flat_and_language_views(tmp_path, monkeypatch) -> 
     source.seal()
 
     monkeypatch.setattr(
-        translation_script._runtime,
-        "resolve",
-        lambda *_args, **_kwargs: pytest.fail("loading published translations resolved a runtime"),
+        translation_script,
+        "resolve_devices",
+        lambda *_args, **_kwargs: pytest.fail("loading published translations resolved devices"),
     )
     english = resource.language(Lang.EN).load()
     try:
@@ -290,13 +289,12 @@ def test_default_production_limit_covers_all_remaining_samples() -> None:
     assert _new_sample_limit(expected=100, completed=12, requested=10) == 10
 
 
-def test_translation_runtime_keeps_published_identity() -> None:
+def test_translation_factory_keeps_published_identity() -> None:
     spec = qwen_spec()
-    entry = translation_script.qwen_translation_entry()
-    factory = entry.base(QwenTranslationLoadOptions())
+    builder = translation_script.qwen_translation_factory
+    factory = builder(QwenTranslationLoadOptions())
 
-    assert entry.key == "wmt19.translation.qwen"
-    assert pickle.loads(pickle.dumps(entry.base)) is entry.base
+    assert pickle.loads(pickle.dumps(builder)) is builder
     assert cast(Any, factory).spec == spec
     assert resource_module.DEFAULT_DATASET_ID == "wmt19-qwen-machine-translation-v1"
     assert resource_module.DEFAULT_PROVIDER_ID == (
@@ -328,7 +326,7 @@ def test_translation_status_has_no_production_arguments() -> None:
     assert not hasattr(args, "cache_dir")
 
 
-def test_translation_status_does_not_resolve_runtime(
+def test_translation_status_does_not_resolve_devices(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -337,10 +335,10 @@ def test_translation_status_does_not_resolve_runtime(
     resource = _ScriptResource(_ScriptSource(_ScriptBranch(status, status)))
 
     def fail(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("translation status resolved a runtime")
+        pytest.fail("translation status resolved devices")
 
     monkeypatch.setattr(translation_script, "translations", lambda **_options: resource)
-    monkeypatch.setattr(translation_script._runtime, "resolve", fail)
+    monkeypatch.setattr(translation_script, "resolve_devices", fail)
 
     translation_script.main(["status", "--root", str(tmp_path)])
 
@@ -360,21 +358,19 @@ def test_translation_produce_resolves_once_and_passes_frozen_devices(
     resource = _ScriptResource(source)
     selected = _BackendFactory()
     builder_calls: list[QwenTranslationLoadOptions] = []
-    resolve_calls: list[tuple[str, object, object]] = []
+    device_calls: list[object] = []
 
     def builder(load_options: QwenTranslationLoadOptions) -> _BackendFactory:
         builder_calls.append(load_options)
         return selected
 
-    def resolve(entry: Any, devices: object, **kwargs: object) -> SimpleNamespace:
-        resolve_calls.append((entry.key, devices, kwargs.get("overrides")))
-        return SimpleNamespace(
-            devices=("cuda:4", "cuda:5"),
-            implementations=(builder, builder),
-        )
+    def resolve_devices(devices: object) -> tuple[str, ...]:
+        device_calls.append(devices)
+        return ("cuda:4", "cuda:5")
 
     monkeypatch.setattr(translation_script, "translations", lambda **_options: resource)
-    monkeypatch.setattr(translation_script._runtime, "resolve", resolve)
+    monkeypatch.setattr(translation_script, "resolve_devices", resolve_devices)
+    monkeypatch.setattr(translation_script, "qwen_translation_factory", builder)
 
     translation_script.main(
         [
@@ -390,13 +386,7 @@ def test_translation_produce_resolves_once_and_passes_frozen_devices(
         ]
     )
 
-    assert resolve_calls == [
-        (
-            "wmt19.translation.qwen",
-            "cuda:7",
-            translation_script.QWEN_TRANSLATION_OVERRIDES,
-        )
-    ]
+    assert device_calls == ["cuda:7"]
     assert len(builder_calls) == 1
     load_options = builder_calls[0]
     assert load_options.cache_dir == tmp_path / "cache"

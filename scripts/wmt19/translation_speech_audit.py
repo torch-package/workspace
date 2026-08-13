@@ -25,6 +25,7 @@ from anydataset.dataset import DatasetUniverse, MapStyleABC, OrderedIndexView
 from anydataset.filter import DecisionRecord, DecisionStatus, DecisionView, FilterFactory
 from anydataset.quality.rules import QualityLabel
 from anydataset.quality.speech import SpeechQuality, SpeechQualityProfile
+from anydataset.runtime import resolve_devices
 from anytrain.evaluator.speech import (
     SpeechEvaluatorConfig,
     SpeechEvaluatorLoadOptions,
@@ -35,7 +36,6 @@ from anytrain.evaluator.speech import (
 from scripts._argparse import non_negative_int, optional_positive_int, positive_int
 from scripts._io import write_json
 from scripts._materialization import status_value
-from zhuyin import _runtime
 from zhuyin.datasets.wmt19 import translations, wmt19
 from zhuyin.datasets.wmt19._direction import DIRECTIONS
 from zhuyin.datasets.wmt19._direction import branch as direction
@@ -249,34 +249,6 @@ class SpeechQualityFactory:
         return SpeechQuality(profile=_PROFILE, evaluator=evaluator)
 
 
-@dataclass(frozen=True)
-class SpeechAuditCapability:
-    """Semantic contract preserved by speech evaluator implementations."""
-
-    evaluator_identity: str
-    rule_id: str
-    version: str
-    content_id: str
-
-
-SPEECH_AUDIT_OVERRIDES: _runtime.Overrides[FilterFactory] = _runtime.Overrides()
-
-
-def speech_audit_entry() -> _runtime.Entry[FilterFactory]:
-    """Return the runtime entry for the pinned audit evaluator."""
-
-    return _runtime.Entry(
-        key="wmt19.translation_speech.audit",
-        capability=SpeechAuditCapability(
-            evaluator_identity=_EVALUATOR_CONFIG.semantic_id(),
-            rule_id=SPEECH_FILTER_RULE_ID,
-            version=SPEECH_FILTER_VERSION,
-            content_id=_speech_filter_content_id(),
-        ),
-        base=SpeechQualityFactory(),
-    )
-
-
 def speech_filter_rule(factory: FilterFactory | None = None) -> FilterRule:
     """Return the immutable audit rule identity for generated bilingual speech."""
 
@@ -445,19 +417,15 @@ def audit(config: AuditConfig) -> dict[str, object]:
     factories = config.resource.factories()
     options = config.options
     root = options.reports_dir or dynamic_home() / "debug" / "wmt19-translation-speech-audit-v1"
-    runtime = _runtime.resolve(
-        speech_audit_entry(),
-        options.device,
-        overrides=SPEECH_AUDIT_OVERRIDES,
-    )
-    quality_factory = runtime.implementations[0]
+    devices = resolve_devices(options.device)
+    quality_factory = SpeechQualityFactory()
     report: dict[str, object] = {}
     for branch, factory in factories.items():
         decisions = _audit_decisions(factory, quality_factory=quality_factory)
         before = decisions.status()
         while before.completed_samples < before.total_samples:
             after = decisions.produce(
-                device=runtime.devices,
+                device=devices,
                 batch_size=options.batch_size,
                 num_workers=options.num_workers,
                 prefetch_factor=options.prefetch_factor,

@@ -15,6 +15,7 @@ from typing import Literal, Protocol, cast
 
 from anydataset import AnyDataset
 from anydataset.dataset import MapStyleABC, OrderedIndexView
+from anydataset.runtime import resolve_devices
 from anydataset.store import (
     MaterializationStatus,
     MaterializedModalityBinding,
@@ -36,10 +37,9 @@ from anydataset.types import (
 )
 
 from scripts._io import write_json
-from zhuyin._runtime import resolve
-from zhuyin._runtime_bindings import QWEN_SPEECH_OVERRIDES, qwen_speech_entry
 from zhuyin.datasets.wmt19 import wmt19
 from zhuyin.datasets.wmt19._qwen_translation_speech import (
+    QwenSpeechProviderFactory,
     qwen_speech_provider_id,
 )
 from zhuyin.datasets.wmt19._qwen_tts_resource import (
@@ -144,12 +144,8 @@ def run(config: SpeakerGridConfig) -> dict[str, object]:
         ).status(_options(config))
     else:
         _reject_legacy_produce(config.output_dir)
-        runtime = resolve(
-            qwen_speech_entry(),
-            config.selected_devices,
-            overrides=QWEN_SPEECH_OVERRIDES,
-        )
-        provider: ProviderFactory = runtime.implementations[0](
+        devices = resolve_devices(config.selected_devices)
+        provider: ProviderFactory = QwenSpeechProviderFactory(
             config.speaker_ids,
             cache_dir=config.cache_dir,
             local_files_only=config.local_files_only,
@@ -162,7 +158,7 @@ def run(config: SpeakerGridConfig) -> dict[str, object]:
             provider_factory=provider,
         ).produce(
             _options(config),
-            device=runtime.devices,
+            device=devices,
             max_new_samples=config.max_new_samples,
         )
         if status.sealed:

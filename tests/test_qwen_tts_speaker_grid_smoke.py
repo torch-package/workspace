@@ -114,15 +114,11 @@ def test_materialize_uses_pinned_shared_provider(
             self.local_files_only = local_files_only
             self.provider_id = provider_id
 
-    resolve_calls: list[tuple[str, object]] = []
+    device_calls: list[object] = []
 
-    def resolve(entry, devices, *, overrides):
-        assert overrides is speaker_grid.QWEN_SPEECH_OVERRIDES
-        resolve_calls.append((entry.key, devices))
-        return SimpleNamespace(
-            devices=("cpu",),
-            implementations=(AlternateFactory,),
-        )
+    def resolve_devices(devices: object) -> tuple[str, ...]:
+        device_calls.append(devices)
+        return ("cpu",)
 
     def binding(_config, dataset_factory, *, provider_factory):
         calls["provider_factory"] = provider_factory
@@ -130,13 +126,14 @@ def test_materialize_uses_pinned_shared_provider(
         return FakeBinding()
 
     monkeypatch.setattr(speaker_grid, "_binding", binding)
-    monkeypatch.setattr(speaker_grid, "resolve", resolve)
+    monkeypatch.setattr(speaker_grid, "resolve_devices", resolve_devices)
+    monkeypatch.setattr(speaker_grid, "QwenSpeechProviderFactory", AlternateFactory)
     config = _config(tmp_path)
 
     result = speaker_grid.materialize(config)
 
     assert result == tmp_path / "store"
-    assert resolve_calls == [("wmt19.translation_speech.qwen", "auto")]
+    assert device_calls == ["auto"]
     assert calls["provider_factory"].provider_id == speaker_grid.PROVIDER_ID
     dataset = calls["dataset_factory"]()
     assert speaker_grid.smoke_input_id(dataset).startswith("qwen-speaker-grid-smoke-input-v1:")

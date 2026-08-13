@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
+from anydataset.runtime import resolve_devices
 from anydataset.store import (
     MaterializationStatus,
     MaterializedViewAccess,
@@ -34,11 +35,7 @@ from anydataset.types import (
 )
 
 from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
-from zhuyin._runtime import resolve
-from zhuyin._runtime_bindings import (
-    AUDIO_TOKENIZER_OVERRIDES,
-    audio_tokenizer_entry,
-)
+from zhuyin._model_factories import audio_tokenizer_factory
 from zhuyin.datasets.wmt19 import SpeakerGridTokenizer, qwen_speaker_grid
 from zhuyin.datasets.wmt19._qwen_tts_resource import (
     SPEAKER_GRID_DEFAULT_VARIANT,
@@ -151,11 +148,7 @@ def produce(config: TokenizerConfig) -> dict[str, object]:
         raise ValueError(
             "incomplete Qwen tokenizer materialization has no source recovery contract."
         )
-    runtime = resolve(
-        audio_tokenizer_entry(config.tokenizer.value),
-        config.devices,
-        overrides=AUDIO_TOKENIZER_OVERRIDES,
-    )
+    devices = resolve_devices(config.devices)
     _write_or_validate_recovery(marker, recovery)
 
     options = ViewMaterializationOptions(
@@ -170,11 +163,11 @@ def produce(config: TokenizerConfig) -> dict[str, object]:
         config,
         source=source,
         access=MaterializedViewAccess.WRITE,
-        provider_factory=runtime.implementations[0],
+        provider_factory=audio_tokenizer_factory(config.tokenizer.value),
     )
     write_binding.produce(
         options,
-        device=runtime.devices,
+        device=devices,
     )
     materialization = binding.status(options)
     if not materialization.sealed:

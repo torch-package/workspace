@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from pathlib import Path
-from types import SimpleNamespace
 from typing import overload
 
 import pytest
@@ -165,16 +164,7 @@ def test_run_trains_with_frozen_trainer_and_publishes_atomically(
 
     monkeypatch.setattr(script, "source_contract", lambda *_args, **_kwargs: _source())
     monkeypatch.setattr(script, "qwen_speaker_grid", lambda **_kwargs: FakeView())
-    resolve_calls: list[tuple[str, object, object]] = []
-
-    def resolve(entry, devices, *, overrides):
-        resolve_calls.append((entry.key, devices, overrides))
-        return SimpleNamespace(
-            devices=("cpu",),
-            implementations=(lambda: FakeBPE,),
-        )
-
-    monkeypatch.setattr(script._runtime, "resolve", resolve)
+    monkeypatch.setattr(script, "audio_bpe", lambda: FakeBPE)
     config = _config(tmp_path, root=tmp_path / "grid")
 
     summary = script.run(config)
@@ -182,13 +172,6 @@ def test_run_trains_with_frozen_trainer_and_publishes_atomically(
     artifact = config.artifact().path(root=config.bpe_root)
     manifest = json.loads((artifact / "meta.json").read_text(encoding="utf-8"))
     assert train_calls[0]["codebook_sizes"] == (8192,)
-    assert resolve_calls == [
-        (
-            "audio_bpe.bicodec.semantic",
-            "auto",
-            script.AUDIO_BPE_OVERRIDES,
-        )
-    ]
     trainer = train_calls[0]["trainer"]
     assert isinstance(trainer, CodecBPETrainerSpec)
     assert trainer.max_frames == 1_000_000_000
@@ -212,7 +195,7 @@ def test_cli_uses_commands_and_cell_limit_name() -> None:
     config = script.config_from_args(args)
 
     assert config.command == "train"
-    assert config.devices == "auto"
+    assert not hasattr(args, "devices")
     assert config.cell_limit == 7
     assert config.artifact().sample_limit == 7
     with pytest.raises(SystemExit):
@@ -221,28 +204,22 @@ def test_cli_uses_commands_and_cell_limit_name() -> None:
         script.parse_args(["train", "--overwrite"])
 
 
-def test_status_does_not_accept_or_resolve_devices(
+def test_cli_does_not_expose_irrelevant_devices(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    config = _config(tmp_path, root=tmp_path / "grid")
     config = script.BPEConfig(
-        **{
-            **config.__dict__,
-            "command": "status",
-            "devices": None,
-        }
+        **{**_config(tmp_path, root=tmp_path / "grid").__dict__, "command": "status"}
     )
     monkeypatch.setattr(script, "source_contract", lambda *_args, **_kwargs: _source())
-    monkeypatch.setattr(
-        script._runtime,
-        "resolve",
-        lambda *_args, **_kwargs: pytest.fail("status resolved a BPE runtime"),
-    )
 
     assert script.run(config)["exists"] is False
-    with pytest.raises(SystemExit):
-        script.parse_args(["status", "--devices", "cpu"])
+    for command in ("status", "train", "evaluate"):
+        arguments = [command, "--devices", "cpu"]
+        if command == "evaluate":
+            arguments.extend(("--report", str(tmp_path / "report.json")))
+        with pytest.raises(SystemExit):
+            script.parse_args(arguments)
 
 
 def test_evaluate_resolves_runtime_once_and_uses_selected_implementation(
@@ -279,21 +256,10 @@ def test_evaluate_resolves_runtime_once_and_uses_selected_implementation(
             assert show_progress is False
             return {"encoded_tokens": 1, "num_sequences": 1}
 
-    calls: list[tuple[str, object]] = []
-
-    def resolve(entry, devices, *, overrides):
-        assert overrides is script.AUDIO_BPE_OVERRIDES
-        calls.append((entry.key, devices))
-        return SimpleNamespace(
-            devices=("cpu",),
-            implementations=(lambda: FakeBPE,),
-        )
-
     config = script.BPEConfig(
         **{
             **_config(tmp_path, root=tmp_path / "grid").__dict__,
             "command": "evaluate",
-            "devices": "auto",
             "report": tmp_path / "evaluation.json",
         }
     )
@@ -309,11 +275,10 @@ def test_evaluate_resolves_runtime_once_and_uses_selected_implementation(
     )
     monkeypatch.setattr(script, "source_contract", lambda *_args, **_kwargs: _source())
     monkeypatch.setattr(script, "qwen_speaker_grid", lambda **_kwargs: FakeView())
-    monkeypatch.setattr(script._runtime, "resolve", resolve)
+    monkeypatch.setattr(script, "audio_bpe", lambda: FakeBPE)
 
     result = script.run(config)
 
-    assert calls == [("audio_bpe.bicodec.semantic", "auto")]
     assert result["eval"] == {"encoded_tokens": 1, "num_sequences": 1}
     assert config.report is not None and config.report.is_file()
 
@@ -360,7 +325,6 @@ def _config(tmp_path: Path, *, root: Path) -> script.BPEConfig:
         cell_limit=None,
         max_frames=1_000_000_000,
         show_progress=False,
-        devices="auto",
     )
 
 

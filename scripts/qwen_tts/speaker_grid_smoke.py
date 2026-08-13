@@ -16,6 +16,7 @@ from typing import Any, Protocol, cast
 
 import torch
 from anydataset.dataset import MapStyleABC
+from anydataset.runtime import resolve_devices
 from anydataset.store import (
     MaterializationStatus,
     MaterializedModalityBinding,
@@ -37,10 +38,9 @@ from anydataset.types import (
 )
 
 from scripts._io import write_json
-from zhuyin._runtime import resolve
-from zhuyin._runtime_bindings import QWEN_SPEECH_OVERRIDES, qwen_speech_entry
 from zhuyin.datasets.wmt19 import qwen_speaker_grid
 from zhuyin.datasets.wmt19._qwen_translation_speech import (
+    QwenSpeechProviderFactory,
     qwen_speech_provider_id,
 )
 from zhuyin.datasets.wmt19._qwen_tts_resource import (
@@ -180,12 +180,8 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 def materialize(config: SpeakerGridConfig) -> Path:
     factory = SmokeDatasetFactory(config.texts, config.speaker_ids)
-    runtime = resolve(
-        qwen_speech_entry(),
-        config.devices,
-        overrides=QWEN_SPEECH_OVERRIDES,
-    )
-    provider: ProviderFactory = runtime.implementations[0](
+    devices = resolve_devices(config.devices)
+    provider: ProviderFactory = QwenSpeechProviderFactory(
         config.speaker_ids,
         cache_dir=config.cache_dir,
         local_files_only=config.local_files_only,
@@ -197,7 +193,7 @@ def materialize(config: SpeakerGridConfig) -> Path:
         provider_factory=provider,
     ).write(
         _options(config),
-        devices=runtime.devices,
+        devices=devices,
     )
     if isinstance(result, MaterializationStatus):
         raise RuntimeError(

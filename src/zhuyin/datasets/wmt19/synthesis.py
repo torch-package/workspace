@@ -19,9 +19,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 from anydataset.filter import FilterPipeline, FilterRule, FilterStage
+from anydataset.runtime import resolve_devices
 from anydataset.store import (
     MaterializedSampleBinding,
     MaterializedViewAccess,
@@ -30,7 +31,6 @@ from anydataset.store import (
 )
 from anydataset.types import AudioView
 
-from zhuyin import _runtime, _runtime_bindings
 from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
 from zhuyin.datasets._tokenization import TokenizedView
 from zhuyin.datasets._tokenization import (
@@ -90,9 +90,6 @@ class SpeechProviderFactory(Protocol):
     def provider_id(self) -> str: ...
 
     def __call__(self, device: str) -> Any: ...
-
-
-type SpeechProviderFactoryBuilder = Callable[..., SpeechProviderFactory]
 
 
 @dataclass(frozen=True)
@@ -185,22 +182,14 @@ class SpeechSynthesis:
         """Run one explicit bounded provider-specific synthesis step."""
 
         descriptor = self._provider_factory()
-        entry = _runtime_bindings.speech_entry(self.provider)
-        resolved = _runtime.resolve(
-            entry,
-            device,
-            overrides=_runtime_bindings.SPEECH_OVERRIDES,
-        )
-        provider = self._provider_factory(
-            builder=cast(SpeechProviderFactoryBuilder, resolved.implementations[0])
-        )
+        devices = resolve_devices(device)
+        provider = self._provider_factory()
         if (
             provider.provider_id != descriptor.provider_id
             or provider.output is not descriptor.output
         ):
             raise ValueError(
-                f"runtime implementation for {entry.key!r} changed the published "
-                "speech provider contract."
+                f"provider {self.provider!r} changed the published speech contract."
             )
         options = ViewMaterializationOptions(
             max_shard_samples=max_shard_samples,
@@ -216,7 +205,7 @@ class SpeechSynthesis:
             provider_factory=provider,
         ).produce(
             options,
-            device=resolved.devices,
+            device=devices,
             max_new_samples=max_new_samples,
         )
 
@@ -337,16 +326,10 @@ class SpeechSynthesis:
             schema=waveform_schema(),
         )
 
-    def _provider_factory(
-        self,
-        *,
-        builder: SpeechProviderFactoryBuilder | None = None,
-    ) -> SpeechProviderFactory:
+    def _provider_factory(self) -> SpeechProviderFactory:
         if self.provider == _MOSS_PROVIDER:
-            factory = MossProviderFactory if builder is None else builder
-            return factory(reference_seconds=self.reference_seconds)
-        factory = CosyVoiceProviderFactory if builder is None else builder
-        return factory(
+            return MossProviderFactory(reference_seconds=self.reference_seconds)
+        return CosyVoiceProviderFactory(
             provider=self.provider,
             reference_seconds=self.reference_seconds,
             model=self.model,

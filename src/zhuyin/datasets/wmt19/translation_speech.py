@@ -32,6 +32,7 @@ from anydataset.dataset import (
     SampleIdentity,
 )
 from anydataset.dataset.speaker import SpeakerAssignment, SpeakerIdDataset
+from anydataset.runtime import resolve_devices
 from anydataset.store import (
     MaterializationStatus,
     MaterializedModalityBinding,
@@ -55,7 +56,6 @@ from anydataset.types import (
     TextView,
 )
 
-from zhuyin import _runtime, _runtime_bindings
 from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
 from zhuyin.assets import MaterializedAssetDeclaration
 from zhuyin.datasets._tokenization import TokenizedView
@@ -126,9 +126,6 @@ CostSource = Sequence[int] | Callable[[Any], int]
 
 class SpeechProviderFactory(Protocol):
     def __call__(self, device: str, /) -> Any: ...
-
-
-type SpeechProviderFactoryBuilder = Callable[..., SpeechProviderFactory]
 
 
 @dataclass(frozen=True)
@@ -407,35 +404,18 @@ class WMT19TranslationSpeech:
             cache_dir=cache_dir,
             local_files_only=local_files_only,
         )
-        entry = _runtime_bindings.speech_entry(self.provider)
-        explicit = (
-            None
-            if self._bound_provider is None
-            else _runtime.Entry(
-                key=entry.key,
-                capability=entry.capability,
-                base=self._bound_provider,
-            )
-        )
-        resolved = _runtime.resolve(
-            entry,
-            device,
-            explicit=explicit,
-            overrides=_runtime_bindings.SPEECH_OVERRIDES,
-        )
+        devices = resolve_devices(device)
         provider = (
-            cast(SpeechProviderFactory, resolved.implementations[0])
-            if explicit is not None
+            self._bound_provider
+            if self._bound_provider is not None
             else self._provider(
                 cache_dir=cache_dir,
                 local_files_only=local_files_only,
-                builder=cast(SpeechProviderFactoryBuilder, resolved.implementations[0]),
             )
         )
         if _provider_contract(provider) != _provider_contract(descriptor):
             raise ValueError(
-                f"runtime implementation for {entry.key!r} changed the published "
-                "speech provider contract."
+                f"provider {self.provider!r} changed the published speech contract."
             )
         options = ViewMaterializationOptions(
             batch_size=self._batch_size(batch_size),
@@ -471,7 +451,7 @@ class WMT19TranslationSpeech:
             provider_factory=provider,
         ).produce(
             options,
-            device=resolved.devices,
+            device=devices,
             max_new_samples=max_new_samples,
         )
 
@@ -480,7 +460,6 @@ class WMT19TranslationSpeech:
         *,
         cache_dir: str | PathLike[str] | None = None,
         local_files_only: bool = True,
-        builder: SpeechProviderFactoryBuilder | None = None,
     ) -> SpeechProviderFactory:
         if self._bound_provider is not None:
             if cache_dir is not None or local_files_only is not True:
@@ -489,16 +468,14 @@ class WMT19TranslationSpeech:
                 )
             return self._bound_provider
         if self.provider == _QWEN_PROVIDER:
-            factory = QwenSpeechProviderFactory if builder is None else builder
-            return factory(
+            return QwenSpeechProviderFactory(
                 self._speaker_ids(),
                 cache_dir=cache_dir,
                 local_files_only=local_files_only,
             )
         source_role, target_role = self._roles()
         if self.provider == _MOSS_PROVIDER:
-            factory = MossProviderFactory if builder is None else builder
-            return factory(
+            return MossProviderFactory(
                 reference_seconds=self.reference_seconds,
                 source_role=source_role,
                 target_role=target_role,
@@ -506,8 +483,7 @@ class WMT19TranslationSpeech:
                 local_files_only=local_files_only,
             )
         if self.provider in _COSYVOICE_PROVIDERS:
-            factory = CosyVoiceProviderFactory if builder is None else builder
-            return factory(
+            return CosyVoiceProviderFactory(
                 provider=self.provider,
                 reference_seconds=self.reference_seconds,
                 prompt_audio_path=self.reference_audio,
@@ -524,8 +500,7 @@ class WMT19TranslationSpeech:
             )
         if self.reference_audio is None or self.reference_text is None:
             raise RuntimeError("Spark reference options were not initialized.")
-        factory = SparkProviderFactory if builder is None else builder
-        return factory(
+        return SparkProviderFactory(
             reference_audio=self.reference_audio,
             reference_text=self.reference_text,
             reference_id=self.reference_id,

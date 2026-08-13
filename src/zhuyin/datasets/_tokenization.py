@@ -15,9 +15,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar
 
 from anydataset.filter import FilterPipeline, FilterRule
+from anydataset.runtime import resolve_devices
 from anydataset.store import MaterializedViewAccess, ViewMaterializationOptions
 
-from zhuyin import _runtime, _runtime_bindings
+from zhuyin._model_factories import audio_tokenizer_factory
 
 if TYPE_CHECKING:
     from anydataset.dataset import MapStyleABC
@@ -110,20 +111,15 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
             write_workers=write_workers,
             write_prefetch=write_prefetch,
         )
-        entry = _runtime_bindings.audio_tokenizer_entry(self.tokenizer)
-        resolved = _runtime.resolve(
-            entry,
-            device,
-            overrides=_runtime_bindings.AUDIO_TOKENIZER_OVERRIDES,
-        )
+        devices = resolve_devices(device)
         binding = replace(
             self._binding(),
             access=MaterializedViewAccess.WRITE,
-            provider_factory=resolved.implementations[0],
+            provider_factory=audio_tokenizer_factory(self.tokenizer),
         )
         return binding.produce(
             options,
-            device=resolved.devices,
+            device=devices,
             max_new_samples=max_new_samples,
         )
 

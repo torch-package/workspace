@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, NoReturn, cast
+from typing import NoReturn, cast
 
 import pytest
 from anydataset.dataset import MapStyleABC
@@ -154,7 +153,7 @@ def test_status_reports_four_layers_without_constructing_evaluator(
         pytest.fail("status constructed the speech evaluator")
 
     def resolve_status(*_args: object, **_kwargs: object) -> NoReturn:
-        pytest.fail("status resolved a runtime")
+        pytest.fail("status resolved devices")
 
     monkeypatch.setattr(script.SpeechDatasetFactory, "source", source_factory)
     monkeypatch.setattr(script.SpeechDatasetFactory, "speech", speech_factory)
@@ -162,7 +161,7 @@ def test_status_reports_four_layers_without_constructing_evaluator(
     monkeypatch.setattr(script, "_translation_decisions", translation_decisions)
     monkeypatch.setattr(script, "_audit_decisions", audit_decisions)
     monkeypatch.setattr(script.SpeechQualityFactory, "__call__", evaluator)
-    monkeypatch.setattr(script._runtime, "resolve", resolve_status)
+    monkeypatch.setattr(script, "resolve_devices", resolve_status)
 
     report = script._status({"zh-en": factory})["zh-en"]
 
@@ -196,16 +195,13 @@ def test_audit_resolves_evaluator_once_and_shares_frozen_runtime(
         "en-zh": _AuditFactory("en-zh"),
     }
     decisions = {branch: _AuditDecisions() for branch in factories}
-    selected_factory = object()
-    resolve_calls: list[tuple[str, object]] = []
+    selected_factory = script.SpeechQualityFactory()
+    device_calls: list[object] = []
     bind_calls: list[tuple[str, object]] = []
 
-    def resolve(entry: Any, devices: object, **_kwargs: object) -> SimpleNamespace:
-        resolve_calls.append((entry.key, devices))
-        return SimpleNamespace(
-            devices=("cuda:4",),
-            implementations=(selected_factory,),
-        )
+    def resolve_devices(devices: object) -> tuple[str, ...]:
+        device_calls.append(devices)
+        return ("cuda:4",)
 
     def bind(factory: _AuditFactory, *, quality_factory: object) -> _AuditDecisions:
         bind_calls.append((factory.branch, quality_factory))
@@ -227,7 +223,8 @@ def test_audit_resolves_evaluator_once_and_shares_frozen_runtime(
         "factories",
         configured_factories,
     )
-    monkeypatch.setattr(script._runtime, "resolve", resolve)
+    monkeypatch.setattr(script, "resolve_devices", resolve_devices)
+    monkeypatch.setattr(script, "SpeechQualityFactory", lambda: selected_factory)
     monkeypatch.setattr(script, "_audit_decisions", bind)
     monkeypatch.setattr(script, "_summary", summary)
     monkeypatch.setattr(script, "write_json", write_json)
@@ -238,7 +235,7 @@ def test_audit_resolves_evaluator_once_and_shares_frozen_runtime(
     )
     script.audit(config)
 
-    assert resolve_calls == [("wmt19.translation_speech.audit", "auto")]
+    assert device_calls == ["auto"]
     assert bind_calls == [
         ("zh-en", selected_factory),
         ("en-zh", selected_factory),

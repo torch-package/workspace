@@ -17,9 +17,8 @@ from typing import TYPE_CHECKING, Literal, Protocol
 from anydataset.store.reader import read_store_manifest
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample
 
-from zhuyin import _runtime
 from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
-from zhuyin._runtime_bindings import AUDIO_BPE_OVERRIDES, audio_bpe_entry
+from zhuyin._model_factories import audio_bpe
 from zhuyin.datasets.wmt19 import SpeakerGridTokenizer, qwen_speaker_grid
 from zhuyin.datasets.wmt19._qwen_tts_resource import (
     SPEAKER_GRID_DEFAULT_VARIANT,
@@ -62,7 +61,6 @@ class BPEConfig:
     cell_limit: int | None
     max_frames: int | None
     show_progress: bool
-    devices: str | tuple[str, ...] | None = None
     report: Path | None = None
 
     def artifact(self) -> Artifact:
@@ -112,14 +110,7 @@ def run(config: BPEConfig) -> dict[str, object]:
     if config.command == "status":
         return _status(artifact, artifact_dir, source=source, trainer=trainer)
 
-    if config.devices is None:
-        raise ValueError(f"{config.command} requires a device selection.")
-    runtime = _runtime.resolve(
-        audio_bpe_entry(),
-        config.devices,
-        overrides=AUDIO_BPE_OVERRIDES,
-    )
-    codec_bpe = runtime.implementations[0]()
+    codec_bpe = audio_bpe()
 
     with qwen_speaker_grid(
         root=store_root,
@@ -415,7 +406,6 @@ def config_from_args(args: argparse.Namespace) -> BPEConfig:
         cell_limit=args.cell_limit,
         max_frames=args.max_frames,
         show_progress=args.show_progress,
-        devices=getattr(args, "devices", None),
         report=getattr(args, "report", None),
     )
 
@@ -426,8 +416,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     for command in ("status", "train", "evaluate"):
         subparser = subparsers.add_parser(command)
         _common_arguments(subparser)
-        if command != "status":
-            subparser.add_argument("--devices", default="auto")
         if command == "evaluate":
             subparser.add_argument("--report", type=Path, required=True)
     return parser.parse_args(argv)

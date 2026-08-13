@@ -108,15 +108,11 @@ def test_produce_closes_a_sealed_backlog_in_one_iteration(
     language = _Language(
         MaterializationStatus(tmp_path, 2, 2, sealed=True)
     )
-    resolved_factory = object()
-    resolve_calls: list[tuple[str, object]] = []
+    device_calls: list[object] = []
 
-    def resolve(entry: Any, devices: object, **_kwargs: object) -> SimpleNamespace:
-        resolve_calls.append((entry.key, devices))
-        return SimpleNamespace(
-            devices=("cuda:6",),
-            implementations=(resolved_factory,),
-        )
+    def resolve_devices(devices: object) -> tuple[str, ...]:
+        device_calls.append(devices)
+        return ("cuda:6",)
 
     decision_calls: list[dict[str, object]] = []
 
@@ -124,7 +120,7 @@ def test_produce_closes_a_sealed_backlog_in_one_iteration(
         decision_calls.append(kwargs)
         return decisions
 
-    monkeypatch.setattr(script._runtime, "resolve", resolve)
+    monkeypatch.setattr(script, "resolve_devices", resolve_devices)
     monkeypatch.setattr(script, "_decisions", bind_decisions)
 
     script._produce(
@@ -133,18 +129,18 @@ def test_produce_closes_a_sealed_backlog_in_one_iteration(
     )
 
     assert len(decisions.produce_calls) == 1
-    assert resolve_calls == [("wmt19.filter.model_v2", "auto")]
+    assert device_calls == ["auto"]
     assert decision_calls == [
         {
             "stage": script._stage(),
-            "factory": resolved_factory,
+            "factory": script._stage().rule.factory,
         }
     ]
     assert decisions.produce_calls[0]["device"] == ("cuda:6",)
     assert '"completed_samples": 2' in capsys.readouterr().out
 
 
-def test_status_and_read_do_not_resolve_runtime(
+def test_status_and_read_do_not_resolve_devices(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -152,9 +148,9 @@ def test_status_and_read_do_not_resolve_runtime(
     language = _Language(MaterializationStatus(tmp_path, 1, 1, sealed=True))
 
     def fail(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("read-only translation filtering resolved a runtime")
+        pytest.fail("read-only translation filtering resolved devices")
 
-    monkeypatch.setattr(script._runtime, "resolve", fail)
+    monkeypatch.setattr(script, "resolve_devices", fail)
     monkeypatch.setattr(script, "_decisions", lambda _language: decisions)
 
     script._status(cast(dict[str, WMT19TranslationLanguage], {"zh-en": language}))

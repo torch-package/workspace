@@ -174,8 +174,8 @@ def test_status_does_not_construct_provider(tmp_path: Path, monkeypatch) -> None
     monkeypatch.setattr(script.WMT19TextFactory, "__call__", lambda _self: source)
     monkeypatch.setattr(
         script,
-        "resolve",
-        lambda *_args, **_kwargs: pytest.fail("status must not resolve runtime"),
+        "resolve_devices",
+        lambda *_args, **_kwargs: pytest.fail("status must not resolve devices"),
     )
     config = _config(tmp_path / "grid", command="status")
 
@@ -213,15 +213,11 @@ def test_produce_uses_new_identity_and_publishes_snapshot_manifest(
             self.local_files_only = local_files_only
             self.provider_id = provider_id
 
-    resolve_calls: list[tuple[str, object]] = []
+    device_calls: list[object] = []
 
-    def resolve(entry, devices, *, overrides):
-        assert overrides is script.QWEN_SPEECH_OVERRIDES
-        resolve_calls.append((entry.key, devices))
-        return SimpleNamespace(
-            devices=("cuda:0", "cuda:1"),
-            implementations=(AlternateFactory, AlternateFactory),
-        )
+    def resolve_devices(devices: object) -> tuple[str, ...]:
+        device_calls.append(devices)
+        return ("cuda:0", "cuda:1")
 
     def binding(_config, dataset_factory, *, access, provider_factory=None):
         assert access is script.MaterializedViewAccess.WRITE
@@ -235,14 +231,15 @@ def test_produce_uses_new_identity_and_publishes_snapshot_manifest(
 
     monkeypatch.setattr(script, "_binding", binding)
     monkeypatch.setattr(script.WMT19TextFactory, "__call__", lambda _self: source)
-    monkeypatch.setattr(script, "resolve", resolve)
+    monkeypatch.setattr(script, "resolve_devices", resolve_devices)
+    monkeypatch.setattr(script, "QwenSpeechProviderFactory", AlternateFactory)
     config = _config(tmp_path / "grid", command="produce")
 
     summary = script.run(config)
 
     assert script.PROVIDER_ID.startswith("qwen-tts-speaker-grid-opus-v2:")
     assert script.PROVIDER_ID != script.LEGACY_PROVIDER_ID
-    assert resolve_calls == [("wmt19.translation_speech.qwen", "auto")]
+    assert device_calls == ["auto"]
     assert captured["device"] == ("cuda:0", "cuda:1")
     assert captured["provider_factory"].provider_id == script.PROVIDER_ID
     assert captured["provider_factory"].speaker_ids == config.speaker_ids

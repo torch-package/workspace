@@ -30,11 +30,12 @@ from anydataset.types import (
     TextView,
 )
 
-from zhuyin import _runtime, _runtime_bindings, env
+from zhuyin import _model_factories
 from zhuyin._audio_tokenizer_bindings import (
     audio_tokenizer_binding,
     audio_tokenizer_names,
 )
+from zhuyin.datasets import _tokenization as tokenization_module
 from zhuyin.datasets._tokenization import TokenizedView, staging_dir
 
 _PROVIDER_IDS = {
@@ -205,7 +206,7 @@ def test_tokenized_view_delegates_shared_binding_and_execution_options(
     assert (status.completed_samples, produced.sealed) == (4, True)
     assert len(binding.produce_calls) == 1
     provider_factory, options, device, max_new_samples = binding.produce_calls[0]
-    assert provider_factory is _runtime_bindings.audio_tokenizer_entry("longcat").base
+    assert cast(Any, provider_factory).descriptor is audio_tokenizer_binding("longcat")
     assert device == ("cuda:0", "cuda:1")
     assert max_new_samples == 16
     assert options.max_shard_samples == 64
@@ -220,28 +221,23 @@ def test_tokenized_view_delegates_shared_binding_and_execution_options(
 
 
 @pytest.mark.parametrize("name", ["bicodec", "glm4", "longcat"])
-def test_audio_tokenizer_runtime_entries_bind_published_semantics(name: str) -> None:
+def test_audio_tokenizer_factories_bind_published_semantics(name: str) -> None:
     descriptor = audio_tokenizer_binding(name)
-    entry = _runtime_bindings.audio_tokenizer_entry(name)
-    capability = cast(Any, entry.capability)
+    factory = _model_factories.audio_tokenizer_factory(name)
 
-    assert entry.key == f"audio_tokenizer.{name}"
-    assert cast(Any, entry.base).descriptor is descriptor
-    assert capability.provider_id == descriptor.provider_id
-    assert capability.output is descriptor.output
-    assert capability.spec == descriptor.spec
+    assert cast(Any, factory).descriptor is descriptor
 
 
-def test_tokenized_view_load_and_status_do_not_resolve_runtime(
+def test_tokenized_view_load_and_status_do_not_resolve_devices(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     binding = _RecordingBinding()
     view = TokenizedView(_RecordingSource(binding, []), "longcat")
 
     monkeypatch.setattr(
-        _runtime,
-        "resolve",
-        lambda *_args, **_kwargs: pytest.fail("read operations must not resolve runtime"),
+        tokenization_module,
+        "resolve_devices",
+        lambda *_args, **_kwargs: pytest.fail("read operations must not resolve devices"),
     )
 
     assert view.load() is _OPENED
@@ -259,8 +255,7 @@ def test_tokenized_view_produce_freezes_auto_devices_once(
         calls.append(devices)
         return ("cuda:0", "cuda:1")
 
-    monkeypatch.setattr(_runtime.anydataset_runtime, "resolve_devices", resolve_devices)
-    monkeypatch.setattr(_runtime.env, "location", lambda: env.Location.US)
+    monkeypatch.setattr(tokenization_module, "resolve_devices", resolve_devices)
     binding = _RecordingBinding()
     view = TokenizedView(_RecordingSource(binding, []), "longcat")
 
@@ -269,43 +264,7 @@ def test_tokenized_view_produce_freezes_auto_devices_once(
     assert calls == ["auto"]
     assert len(binding.produce_calls) == 1
     provider_factory, _options, devices, _limit = binding.produce_calls[0]
-    assert provider_factory is _runtime_bindings.audio_tokenizer_entry("longcat").base
-    assert devices == ("cuda:0", "cuda:1")
-
-
-@dataclass(frozen=True)
-class _RuntimeProviderFactory:
-    name: str
-
-    def __call__(self, device: str) -> tuple[str, str]:
-        return self.name, device
-
-
-def test_tokenized_view_produce_injects_one_uniform_runtime_implementation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    entry = _runtime_bindings.audio_tokenizer_entry("longcat")
-    implementation = _RuntimeProviderFactory("cuda")
-    overrides = _runtime.Overrides(
-        device={
-            "cuda": {
-                entry.key: _runtime.Entry(
-                    entry.key,
-                    entry.capability,
-                    implementation,
-                )
-            }
-        }
-    )
-    monkeypatch.setattr(_runtime_bindings, "AUDIO_TOKENIZER_OVERRIDES", overrides)
-    binding = _RecordingBinding()
-    view = TokenizedView(_RecordingSource(binding, []), "longcat")
-
-    view.produce(device=("cuda:0", "cuda:1"), max_new_samples=1)
-
-    assert len(binding.produce_calls) == 1
-    provider_factory, _options, devices, _limit = binding.produce_calls[0]
-    assert provider_factory is implementation
+    assert cast(Any, provider_factory).descriptor is audio_tokenizer_binding("longcat")
     assert devices == ("cuda:0", "cuda:1")
 
 
@@ -331,32 +290,6 @@ def test_longcat_runtime_cache_keeps_artifact_immutable(
     assert first.joinpath("ckpts").is_symlink()
     assert first.joinpath("ckpts").resolve() == checkpoints.resolve()
     assert sorted(path.name for path in artifact.iterdir()) == ["ckpts"]
-
-
-def test_tokenized_view_produce_rejects_heterogeneous_implementations(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    entry = _runtime_bindings.audio_tokenizer_entry("longcat")
-    overrides = _runtime.Overrides(
-        device={
-            device: {
-                entry.key: _runtime.Entry(
-                    entry.key,
-                    entry.capability,
-                    _RuntimeProviderFactory(device),
-                )
-            }
-            for device in ("cuda:0", "cuda:1")
-        }
-    )
-    monkeypatch.setattr(_runtime_bindings, "AUDIO_TOKENIZER_OVERRIDES", overrides)
-    binding = _RecordingBinding()
-    view = TokenizedView(_RecordingSource(binding, []), "longcat")
-
-    with pytest.raises(ValueError, match="different implementations"):
-        view.produce(device=("cuda:0", "cuda:1"), max_new_samples=1)
-
-    assert binding.produce_calls == []
 
 
 def test_tokenized_view_uses_shared_filter_pipeline(tmp_path: Path) -> None:

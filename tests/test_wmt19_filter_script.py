@@ -3,8 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import cast
 
 import pytest
 from anydataset.dataset import MapStyleABC
@@ -115,21 +114,16 @@ def test_producer_uses_complete_policy_and_one_pinned_source_contract(
     lightweight = _Decisions(total=4, windows=(4,))
     model = _Decisions(total=4, windows=(2, 4))
     bound: dict[str, object] = {}
-    runtime_calls: list[tuple[str, object]] = []
+    device_calls: list[object] = []
     selected = _Dataset((_sample("一", "One"), _sample("二", "Two")))
 
-    def resolve(entry: Any, devices: object, **_kwargs: object) -> SimpleNamespace:
-        runtime_calls.append((entry.key, devices))
+    def resolve_devices(devices: object) -> tuple[str, ...]:
+        device_calls.append(devices)
         if isinstance(devices, str):
-            frozen = (devices,)
+            return (devices,)
         elif isinstance(devices, tuple):
-            frozen = devices
-        else:
-            raise TypeError("test resolver requires string or tuple devices")
-        return SimpleNamespace(
-            devices=frozen,
-            implementations=(entry.base,) * len(frozen),
-        )
+            return devices
+        raise TypeError("test resolver requires string or tuple devices")
 
     def decisions(_policy: Policy, **kwargs: object) -> tuple[DecisionView, ...]:
         bound["decisions"] = kwargs
@@ -141,7 +135,7 @@ def test_producer_uses_complete_policy_and_one_pinned_source_contract(
 
     monkeypatch.setattr(Policy, "decisions", decisions)
     monkeypatch.setattr(FilterPipeline, "open", open_pipeline)
-    monkeypatch.setattr(script._runtime, "resolve", resolve)
+    monkeypatch.setattr(script, "resolve_devices", resolve_devices)
 
     produced = script.produce(resolved, resource, config)
 
@@ -155,9 +149,9 @@ def test_producer_uses_complete_policy_and_one_pinned_source_contract(
     assert pipeline_contract["input_id"] == resource.spec.id
     assert decision_contract["max_new_samples"] == script.wmt19.DEFAULT_DECISION_SAMPLES
     assert pipeline_contract["max_new_samples"] == script.wmt19.DEFAULT_DECISION_SAMPLES
-    assert runtime_calls == [
-        ("wmt19.filter.lightweight", ("cpu", "cpu", "cpu")),
-        ("wmt19.filter.model_v1", ("cuda:0", "cuda:1")),
+    assert device_calls == [
+        ("cpu", "cpu", "cpu"),
+        ("cuda:0", "cuda:1"),
     ]
     factories = cast(dict[str, object], decision_contract["factories"])
     assert set(factories) == {"lightweight", "model_v1"}
@@ -204,14 +198,11 @@ def test_stage_runtime_freezes_auto_before_decision_production(
     config = _config(tmp_path)
     config = script.Config(**{**config.__dict__, "devices": "auto"})
 
-    def resolve(entry: Any, devices: object, **_kwargs: object) -> SimpleNamespace:
+    def resolve_devices(devices: object) -> tuple[str, ...]:
         calls.append(devices)
-        return SimpleNamespace(
-            devices=("cuda:7",),
-            implementations=(entry.base,),
-        )
+        return ("cuda:7",)
 
-    monkeypatch.setattr(script._runtime, "resolve", resolve)
+    monkeypatch.setattr(script, "resolve_devices", resolve_devices)
 
     runtime = script._stage_runtime(stage, config)
 

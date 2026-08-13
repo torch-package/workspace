@@ -30,7 +30,15 @@
 - R004 已通过私有 WMT19 Qwen resource contract 收口：loader、prepare / codec / migration
   脚本和 jobs wrapper 共用同一组 env/root/variant/manifest 规则。
 - Fudan 资产发布边界已记录在 `docs/fdu-assets.md`；历史 prepared-store 资产不再属于 workspace loader 或 workflow 契约。
+- 未使用的 runtime entry/capability/location-device override 框架已删除；producer 直接使用 pinned
+  factory 和 AnyDataset `resolve_devices()`，读路径不解析设备。
 
 ## Debt Index
 
-当前没有登记中的 refactor debt。
+- **P1 / Boundary:** `WMT19TranslationSpeech` 仍用同一个 dataclass 的互斥可选字段表达 Qwen、MOSS、
+  Spark 和 CosyVoice 配置，并与 `SpeechSynthesis` 重复 materialization/tokenization 装配。下一步应先
+  固定 provider binding 接口，再合并共享资源装配；不得改变已发布 store identity 或公开派生链。
+- **P2 / Shared primitive:** `_DirectionalDataset` 为跨方向组合追加 branch identity namespace，
+  `_WaveformDataset` 为 FILE store 提供解码/重采样视图。两者不能无损替换为现有 AnyDataset
+  `SegmentedDataset`/`AudioItem.waveform()`；应先在 AnyDataset 设计 identity-namespaced composition 和
+  lazy FILE-to-waveform view，再删除 workspace wrapper。

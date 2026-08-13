@@ -49,8 +49,8 @@ def test_status_is_read_only_and_reports_shared_status(
     monkeypatch.setattr(script, "_binding", lambda *_args, **_kwargs: FakeBinding())
     monkeypatch.setattr(
         script,
-        "resolve",
-        lambda *_args, **_kwargs: pytest.fail("status must not resolve runtime"),
+        "resolve_devices",
+        lambda *_args, **_kwargs: pytest.fail("status must not resolve devices"),
     )
 
     summary = script.status(config)
@@ -75,7 +75,7 @@ def test_produce_uses_one_binding_write_and_removes_recovery_marker(
     binding_calls: list[dict[str, object]] = []
     validations: list[str] = []
     runtime_factory = object()
-    resolve_calls: list[tuple[str, object]] = []
+    device_calls: list[object] = []
 
     class FakeBinding:
         input_id = "qwen-tts-grid-waveform-train"
@@ -103,15 +103,10 @@ def test_produce_uses_one_binding_write_and_removes_recovery_marker(
     )
     monkeypatch.setattr(
         script,
-        "resolve",
-        lambda entry, devices, *, overrides: (
-            resolve_calls.append((entry.key, devices))
-            or SimpleNamespace(
-                devices=("cuda:0", "cuda:1"),
-                implementations=(runtime_factory, runtime_factory),
-            )
-        ),
+        "resolve_devices",
+        lambda devices: device_calls.append(devices) or ("cuda:0", "cuda:1"),
     )
+    monkeypatch.setattr(script, "audio_tokenizer_factory", lambda _name: runtime_factory)
     monkeypatch.setattr(
         script,
         "_validate_published_manifest",
@@ -126,7 +121,7 @@ def test_produce_uses_one_binding_write_and_removes_recovery_marker(
     summary = script.produce(config)
 
     assert len(writes) == 1
-    assert resolve_calls == [("audio_tokenizer.bicodec", "auto")]
+    assert device_calls == ["auto"]
     assert writes[0]["device"] == ("cuda:0", "cuda:1")
     assert binding_calls[-1]["provider_factory"] is runtime_factory
     assert validations == ["manifest", "grid"]

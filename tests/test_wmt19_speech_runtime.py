@@ -10,7 +10,6 @@ from anydataset.dataset import MapStyleABC
 from anydataset.store import MaterializationStatus, MaterializedViewAccess
 from anydataset.types import AudioView, Role, Sample
 
-from zhuyin import _runtime, _runtime_bindings, env
 from zhuyin.datasets.wmt19 import synthesis as synthesis_module
 from zhuyin.datasets.wmt19 import translation_speech as translation_speech_module
 from zhuyin.datasets.wmt19.synthesis import SpeechSynthesis
@@ -55,12 +54,7 @@ class _Binding:
         return self._status()
 
     def _status(self) -> MaterializationStatus:
-        return MaterializationStatus(
-            output_dir=self.output_dir,
-            expected_samples=0,
-            completed_samples=0,
-            sealed=True,
-        )
+        return MaterializationStatus(self.output_dir, 0, 0, True)
 
 
 @dataclass(frozen=True)
@@ -82,97 +76,19 @@ class _StaticProvider:
 
 
 @pytest.mark.parametrize("provider", _TRANSLATION_PROVIDERS)
-def test_translation_speech_produce_resolves_shared_entry_once(
+def test_translation_speech_produce_uses_pinned_provider_and_frozen_devices(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
 ) -> None:
     speech = _translation_speech(tmp_path, provider)
     descriptor = speech._provider()
-    resolutions: list[tuple[_runtime.Entry[Any], object, object, object]] = []
-    bindings: list[
-        tuple[
-            translation_speech_module.SpeechProviderFactory,
-            MaterializedViewAccess,
-            object | None,
-            _Binding,
-        ]
-    ] = []
+    bindings: list[tuple[object, object | None, _Binding]] = []
+    device_calls: list[object] = []
 
-    def resolve(
-        entry: _runtime.Entry[Any],
-        devices: object,
-        *,
-        explicit: object = None,
-        overrides: object = None,
-    ) -> _runtime.Resolved[Any]:
-        resolutions.append((entry, devices, explicit, overrides))
-        return _runtime.Resolved(
-            devices=("cuda:6", "cuda:7"),
-            implementations=(entry.base, entry.base),
-            location=env.Location.FUDAN,
-        )
-
-    def binding(
-        resource: WMT19TranslationSpeech,
-        access: MaterializedViewAccess,
-        *,
-        provider: translation_speech_module.SpeechProviderFactory,
-        provider_factory: object | None = None,
-        selection: bool = False,
-    ) -> _Binding:
-        assert not selection
-        value = _Binding(resource.output_dir, [])
-        bindings.append((provider, access, provider_factory, value))
-        return value
-
-    monkeypatch.setattr(translation_speech_module._runtime, "resolve", resolve)
-    monkeypatch.setattr(WMT19TranslationSpeech, "_binding", binding)
-
-    status = speech.produce(device="auto", max_new_samples=3)
-
-    assert status.sealed
-    assert len(resolutions) == 1
-    entry, devices, explicit, overrides = resolutions[0]
-    assert entry.key == f"wmt19.translation_speech.{provider}"
-    assert devices == "auto"
-    assert explicit is None
-    assert overrides is _runtime_bindings.SPEECH_OVERRIDES
-    assert len(bindings) == 1
-    selected, access, provider_factory, binding_spy = bindings[0]
-    assert translation_speech_module._provider_contract(
-        selected
-    ) == translation_speech_module._provider_contract(descriptor)
-    assert access is MaterializedViewAccess.WRITE
-    assert provider_factory is selected
-    assert binding_spy.calls[0][0] == "produce"
-    assert binding_spy.calls[0][2]["device"] == ("cuda:6", "cuda:7")
-
-
-def test_translation_speech_bound_provider_is_explicit_runtime_entry(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    bound = _BoundQwenFactory()
-    speech = _translation_speech(tmp_path, "qwen").bind(bound)
-    resolutions: list[tuple[_runtime.Entry[Any], _runtime.Entry[Any] | None]] = []
-    selected: list[object] = []
-
-    def resolve(
-        entry: _runtime.Entry[Any],
-        _devices: object,
-        *,
-        explicit: _runtime.Entry[Any] | None = None,
-        overrides: object = None,
-    ) -> _runtime.Resolved[Any]:
-        assert overrides is _runtime_bindings.SPEECH_OVERRIDES
-        resolutions.append((entry, explicit))
-        assert explicit is not None
-        return _runtime.Resolved(
-            devices=("cpu",),
-            implementations=(explicit.base,),
-            location=env.Location.FUDAN,
-        )
+    def resolve_devices(devices: object) -> tuple[str, ...]:
+        device_calls.append(devices)
+        return ("cuda:6", "cuda:7")
 
     def binding(
         resource: WMT19TranslationSpeech,
@@ -182,43 +98,69 @@ def test_translation_speech_bound_provider_is_explicit_runtime_entry(
         provider_factory: object | None = None,
         selection: bool = False,
     ) -> _Binding:
-        assert not selection
         assert access is MaterializedViewAccess.WRITE
+        assert not selection
+        value = _Binding(resource.output_dir, [])
+        bindings.append((provider, provider_factory, value))
+        return value
+
+    monkeypatch.setattr(translation_speech_module, "resolve_devices", resolve_devices)
+    monkeypatch.setattr(WMT19TranslationSpeech, "_binding", binding)
+
+    status = speech.produce(device="auto", max_new_samples=3)
+
+    assert status.sealed
+    assert device_calls == ["auto"]
+    selected, provider_factory, binding_spy = bindings[0]
+    assert translation_speech_module._provider_contract(
+        cast(translation_speech_module.SpeechProviderFactory, selected)
+    ) == translation_speech_module._provider_contract(descriptor)
+    assert provider_factory is selected
+    assert binding_spy.calls[0][2]["device"] == ("cuda:6", "cuda:7")
+
+
+def test_translation_speech_bound_provider_is_used_directly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bound = _BoundQwenFactory()
+    speech = _translation_speech(tmp_path, "qwen").bind(bound)
+    selected: list[object] = []
+
+    def binding(
+        resource: WMT19TranslationSpeech,
+        access: MaterializedViewAccess,
+        *,
+        provider: object,
+        provider_factory: object | None = None,
+        selection: bool = False,
+    ) -> _Binding:
+        assert access is MaterializedViewAccess.WRITE
+        assert not selection
         assert provider_factory is provider
         selected.append(provider)
         return _Binding(resource.output_dir, [])
 
-    monkeypatch.setattr(translation_speech_module._runtime, "resolve", resolve)
+    monkeypatch.setattr(translation_speech_module, "resolve_devices", lambda _value: ("cpu",))
     monkeypatch.setattr(WMT19TranslationSpeech, "_binding", binding)
 
     speech.produce(device="auto", max_new_samples=1)
 
-    assert len(resolutions) == 1
-    entry, explicit = resolutions[0]
-    assert entry.key == "wmt19.translation_speech.qwen"
-    assert explicit is not None
-    assert explicit.key == entry.key
-    assert explicit.capability == entry.capability
-    assert explicit.base is bound
     assert selected == [bound]
 
 
 @pytest.mark.parametrize("provider", _TRANSLATION_PROVIDERS)
-def test_translation_speech_read_paths_do_not_resolve_runtime(
+def test_translation_speech_read_paths_do_not_resolve_devices(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
 ) -> None:
     speech = _translation_speech(tmp_path, provider)
     speech.output_dir.mkdir(parents=True)
-    assert speech.output_dir.exists()
     catalog = speech.source.resource.output_dir / "sources.json"
     catalog.parent.mkdir(parents=True, exist_ok=True)
     catalog.write_text("{}", encoding="utf-8")
     calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
-
-    def fail(*_args: object, **_kwargs: object) -> object:
-        raise AssertionError("read paths must not resolve a runtime implementation")
 
     def binding(
         resource: WMT19TranslationSpeech,
@@ -234,7 +176,11 @@ def test_translation_speech_read_paths_do_not_resolve_runtime(
         assert selection is (len(calls) == 0)
         return _Binding(resource.output_dir, calls)
 
-    monkeypatch.setattr(translation_speech_module._runtime, "resolve", fail)
+    monkeypatch.setattr(
+        translation_speech_module,
+        "resolve_devices",
+        lambda _value: pytest.fail("read path resolved devices"),
+    )
     monkeypatch.setattr(WMT19TranslationSpeech, "_binding", binding)
     monkeypatch.setattr(
         WMT19TranslationSpeech,
@@ -248,40 +194,21 @@ def test_translation_speech_read_paths_do_not_resolve_runtime(
     )
     monkeypatch.setattr(WMT19TranslationSpeech, "_input_factory", lambda _resource: object())
 
-    fixed = speech.load()
-    live = speech.open_live(timeout=1.0, poll_interval=0.01)
-    status = speech.status()
-
-    assert len(fixed) == 0
-    assert len(live) == 0
-    assert status.completed_samples == 0
+    assert len(speech.load()) == 0
+    assert len(speech.open_live(timeout=1.0, poll_interval=0.01)) == 0
+    assert speech.status().completed_samples == 0
     assert [name for name, _args, _options in calls] == ["open", "open_live", "status"]
 
 
 @pytest.mark.parametrize("provider", _SYNTHESIS_PROVIDERS)
-def test_synthesis_produce_resolves_shared_entry_once(
+def test_synthesis_produce_uses_pinned_provider_and_frozen_devices(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
 ) -> None:
     synthesis = WMT19(split="train[:1]").synthesize(provider, root=tmp_path / "speech")
-    synthesis._output_dir().mkdir(parents=True)
     descriptor = synthesis._provider_factory()
-    resolutions: list[tuple[_runtime.Entry[Any], object, object]] = []
-    bindings: list[tuple[object | None, MaterializedViewAccess, _Binding]] = []
-
-    def resolve(
-        entry: _runtime.Entry[Any],
-        devices: object,
-        *,
-        overrides: object = None,
-    ) -> _runtime.Resolved[Any]:
-        resolutions.append((entry, devices, overrides))
-        return _runtime.Resolved(
-            devices=("cuda:4",),
-            implementations=(entry.base,),
-            location=env.Location.FUDAN,
-        )
+    bindings: list[tuple[object | None, _Binding]] = []
 
     def binding(
         resource: SpeechSynthesis,
@@ -289,43 +216,31 @@ def test_synthesis_produce_resolves_shared_entry_once(
         *,
         provider_factory: object | None = None,
     ) -> _Binding:
+        assert access is MaterializedViewAccess.WRITE
         value = _Binding(resource._output_dir(), [])
-        bindings.append((provider_factory, access, value))
+        bindings.append((provider_factory, value))
         return value
 
-    monkeypatch.setattr(synthesis_module._runtime, "resolve", resolve)
+    monkeypatch.setattr(synthesis_module, "resolve_devices", lambda _value: ("cuda:4",))
     monkeypatch.setattr(SpeechSynthesis, "_binding", binding)
 
-    status = synthesis.produce(device="auto", max_new_samples=2)
-
-    assert status.sealed
-    assert len(resolutions) == 1
-    entry, devices, overrides = resolutions[0]
-    assert entry.key == f"wmt19.translation_speech.{provider}"
-    assert devices == "auto"
-    assert overrides is _runtime_bindings.SPEECH_OVERRIDES
-    assert len(bindings) == 1
-    selected, access, binding_spy = bindings[0]
+    assert synthesis.produce(device="auto", max_new_samples=2).sealed
+    selected, binding_spy = bindings[0]
     assert selected is not None
     selected = cast(synthesis_module.SpeechProviderFactory, selected)
     assert selected.provider_id == descriptor.provider_id
     assert selected.output is descriptor.output
-    assert access is MaterializedViewAccess.WRITE
-    assert binding_spy.calls[0][0] == "produce"
     assert binding_spy.calls[0][2]["device"] == ("cuda:4",)
 
 
 @pytest.mark.parametrize("provider", _SYNTHESIS_PROVIDERS)
-def test_synthesis_read_paths_do_not_resolve_runtime(
+def test_synthesis_read_paths_do_not_resolve_devices(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
 ) -> None:
     synthesis = WMT19(split="train[:1]").synthesize(provider, root=tmp_path / "speech")
     calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
-
-    def fail(*_args: object, **_kwargs: object) -> object:
-        raise AssertionError("read paths must not resolve a runtime implementation")
 
     def binding(
         resource: SpeechSynthesis,
@@ -337,20 +252,17 @@ def test_synthesis_read_paths_do_not_resolve_runtime(
         assert provider_factory is None
         return _Binding(resource._output_dir(), calls)
 
-    monkeypatch.setattr(synthesis_module._runtime, "resolve", fail)
+    monkeypatch.setattr(
+        synthesis_module,
+        "resolve_devices",
+        lambda _value: pytest.fail("read path resolved devices"),
+    )
     monkeypatch.setattr(SpeechSynthesis, "_binding", binding)
     monkeypatch.setattr(SpeechSynthesis, "_selection_factory", lambda _resource: None)
-    monkeypatch.setattr(
-        SpeechSynthesis,
-        "_complete_factory",
-        lambda _resource: lambda: _EmptyDataset(),
-    )
+    monkeypatch.setattr(SpeechSynthesis, "_complete_factory", lambda _resource: _EmptyDataset)
 
-    fixed = synthesis.load()
-    status = synthesis.status()
-
-    assert len(fixed) == 0
-    assert status.sealed
+    assert len(synthesis.load()) == 0
+    assert synthesis.status().sealed
     assert [name for name, _args, _options in calls] == ["status"]
 
 
@@ -362,11 +274,7 @@ def _translation_speech(tmp_path: Path, provider: str) -> WMT19TranslationSpeech
         filter=None,
     ).language(Lang.EN)
     if provider == "qwen":
-        return language.synthesize(
-            provider,
-            root=tmp_path / "speech",
-            qwen_lineage="cycle_v1",
-        )
+        return language.synthesize(provider, root=tmp_path / "speech", qwen_lineage="cycle_v1")
     if provider == "spark":
         return language.synthesize(
             provider,

@@ -10,6 +10,7 @@ src/zhuyin/
   env.py                         # 机器 profile、workspace root 和临时环境上下文
   assets.py                      # 显式装配的原子 materialized-resource catalog
   _audio_tokenizer_bindings.py   # workspace 验收过的 shared tokenizer binding allowlist
+  _model_factories.py            # workspace pinned model artifact 到 concrete factory 的薄装配
   _locations/
     fudan.py                     # 复旦机器默认 homes 和 marker
     hz.py                        # 杭州 no-implement 占位；启用时单独补 profile 和测试
