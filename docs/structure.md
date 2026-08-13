@@ -56,6 +56,10 @@ scripts/
   anydataset_store/
     audio_duration.py            # anydataset store audio duration metadata 迁移
     bicodec_global.py            # 已发布 BiCodec store 的 global stream 迁移
+environments/
+  environments.toml              # 可机读的 runtime profile、状态、约束和冲突清单
+  _common/                        # 显式 Python 安装、统一 pip-check/profile 验证和 manifest
+  profiles/<id>/                  # 每个不兼容依赖闭包的安装入口与说明
 jobs/
   env.sh                         # 共享 runtime 环境解析：LOCATION、Python、cache、resource 默认值
   location.sh                    # 按 marker 自动推断 location，优先级 us > hz > fudan
@@ -72,6 +76,10 @@ docs/
   fdu-remote.md                  # 复旦远程 job、存储和 GPU 调参 runbook
   structure.md                   # workspace 总体边界和迁移顺序
 ```
+
+`environments/` 管理依赖闭包，`jobs/` 只激活已经安装的闭包。profile ID 表达运行时能力，
+`LOCATION` 只表达物理环境；两者不能互相替代。完整 profile 列表和安装契约见
+[`../environments/README.md`](../environments/README.md)。
 
 同一个公开导入路径只能有一种物理实现。`zhuyin.env` 使用单文件 `env.py`，不同时保留
 `env.py` 和 `env/` 包。公开模块最多到第二级，不在 `zhuyin` 或 `zhuyin.datasets`

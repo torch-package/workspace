@@ -4,6 +4,11 @@
 [`../../docs/fdu-remote.md`](../../docs/fdu-remote.md)，已安装环境、机器验证和具体排障记录见
 [`fdu-remote.md`](fdu-remote.md)。
 
+依赖版本、冲突闭包和安装/验证入口的唯一事实来源是
+[`../environments/environments.toml`](../environments/environments.toml)；profile 总览和使用方式见
+[`../environments/README.md`](../environments/README.md)。本文的 runtime family 只描述安装与激活位置，
+不再决定包版本。
+
 ## Scope
 
 - `jobs/env.sh` 是 workspace 唯一共享环境入口，负责激活 Python 环境、解析 `LOCATION`、设置 cache 默认值和分派 location profile。
@@ -28,11 +33,12 @@ Fudan 的可复用环境直接放在共享 `/mnt` 的 `envs/` 下；路径本身
     conda/
 ```
 
-共享环境默认只按 Python 和 CUDA runtime 分类，Python 在前、CUDA 在后：
+共享环境目录按 Python 和 CUDA runtime 分类，Python 在前、CUDA 在后；具体内容必须关联一个
+environment profile ID：
 
 - `py*`：Python minor 版本，例如 `py312`。
 - `cu*`：用户态 CUDA runtime ABI，例如 `cu129`；不是服务器 driver 版本。
-- Torch、TensorFlow、Transformers 和业务包版本属于环境内容，记录在 inventory 中，不进入默认目录名。
+- Torch、TensorFlow、Transformers 和业务包版本属于 profile 内容，由环境 registry 记录，不进入默认目录名。
 - GPU 型号和 `sm*` 只记录兼容性验证结果，不作为环境分类维度。
 - 只有依赖确实冲突时才增加用途后缀，例如 `py312-cu129-moss-tts`。
 
@@ -77,9 +83,13 @@ jobs/wmt19_tts/dynamic/moss_longcat_probe.sh --split 'train[:4]'
 
 ## Maintenance
 
-- 缺少普通依赖，且安装不需要升级或降级 Python、CUDA、PyTorch 等核心依赖时，直接安装到当前共享 prefix。
-- 安装后记录命令和最终版本，并在另一台兼容服务器验证；共享 `/mnt` prefix 不需要逐台安装。
-- 如果安装会改变核心依赖或破坏已有依赖，新建带用途后缀的隔离环境，例如 `py312-cu129-moss-tts`。
+- 新建或维护环境时，先从 `environments.toml` 选择 profile，再调用对应
+  `environments/profiles/<id>/install.sh /absolute/path/to/python`。`LOCATION` 只决定 prefix 所在位置，
+  不能改变 profile 中的依赖版本。
+- 安装器完成后必须通过 `pip check` 和 profile verifier，并保留 prefix 根下的
+  `.workspace-environment.json`；安装后在另一台兼容服务器验证真实 import/GPU 路径。
+- 缺少普通依赖也不能原地改变 profile 核心闭包；先更新 registry、installer、verifier 和说明，再重跑安装。
+- 如果依赖冲突，新建独立 profile 和带用途后缀的 runtime family；不能在 job wrapper 中临时安装或覆盖。
 - job wrapper 不自动 `pip install`，也不静默降级依赖。
 - 临时验证可以 fork debug 环境；稳定后再登记为可复用 family。
 - 删除旧环境前确认没有活跃 job 或文档引用。

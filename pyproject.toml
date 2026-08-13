@@ -7,7 +7,14 @@ name = "zhuyin-workspace"
 version = "0.1.0"
 description = "Reusable local workspace loading entrances."
 requires-python = ">=3.12"
-dependencies = ["anydataset[huggingface]", "av>=14", "torch>=2.0", "torchaudio>=2.0", "torchcodec"]
+dependencies = [
+    "anydataset",
+    "av>=14",
+    "datasets>=2",
+    "huggingface-hub>=0.20",
+    "torch>=2.0",
+    "torchaudio>=2.0",
+]
 
 [project.optional-dependencies]
 test = ["pytest>=8.0"]

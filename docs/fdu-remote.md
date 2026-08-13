@@ -81,7 +81,9 @@ DDP/NCCL 正式任务放到 144。需要利用 144 多张卡时，优先提交�
 
 ## Shared Runtime Inventory
 
-共享环境的命名、激活和维护契约见 [`dev-env.md`](dev-env.md)。canonical family 直接发布在
+共享环境的命名、激活和维护契约见 [`dev-env.md`](dev-env.md)，依赖版本与安装入口见
+[`../environments/environments.toml`](../environments/environments.toml)。本节只记录 Fudan 已安装
+实例及真机验证，不作为版本来源。canonical family 直接发布在
 `/mnt/pami202/zhuyin/dynamic/envs/`，名称使用 `py<version>-cu<version>[-用途]`，不再包含
 `fudan`、框架版本或 GPU capability。
 
@@ -91,14 +93,14 @@ DDP/NCCL 正式任务放到 144。需要利用 144 多张卡时，优先提交�
 
 当前主环境：
 
-| Family | Prefix | Runtime | Verified hosts |
+| Family | Profile ID | Prefix | Verified hosts |
 | --- | --- | --- | --- |
-| `py39-cu121` | `/mnt/pami202/zhuyin/dynamic/envs/py39-cu121/conda` | Python 3.9, Torch `2.4.0+cu121`, Stable Codec, flash-attn | `121` A100、`122` RTX 2080 Ti、`144` RTX 4090 |
-| `py312-cu124` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda` | Python 3.12, Torch `2.5.1+cu124`, Transformers 4.51.3, BiCodec, flash-attn | `121` A100、`144` RTX 4090、`145` RTX 4090 D |
-| `py312-cu128-cosyvoice-vllm` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu128-cosyvoice-vllm/conda` | Python 3.12, Torch `2.8.0+cu128`, Transformers 4.57.1, vLLM 0.11.0, ONNX Runtime GPU 1.20.2, CosyVoice2/3 | `145` RTX 4090 D real provider smoke and concurrency sweep |
-| `py312-cu130-vllm-omni` | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu130-vllm-omni/conda` | Python 3.12, Torch `2.11.0+cu130`, Transformers 5.15.0, vLLM/vLLM-Omni 0.26.0 | `121` A100 MOSS stage probe、`144` RTX 4090 Qwen3-TTS sweep |
-| `py312-cu129` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129/venv` | Python 3.12, Torch `2.9.0+cu129`, TensorFlow 2.20, Transformers 4.57.3, Bicleaner AI 3.6 | `125` RTX 3090、`144` RTX 4090 |
-| `py312-cu129-moss-tts` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda` | Python 3.12, Torch `2.9.0+cu129`, isolated Transformers 5.0.0 MOSS-TTS runtime | `121` A100、`144` RTX 4090 import smoke |
+| `py39-cu121` | `stable_codec` (legacy) | `/mnt/pami202/zhuyin/dynamic/envs/py39-cu121/conda` | `121` A100、`122` RTX 2080 Ti、`144` RTX 4090 |
+| `py312-cu124` | historical `bicodec` instance | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda` | `121` A100、`144` RTX 4090、`145` RTX 4090 D |
+| `py312-cu128-cosyvoice-vllm` | `cosyvoice_vllm` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu128-cosyvoice-vllm/conda` | `145` RTX 4090 D real provider smoke and concurrency sweep |
+| `py312-cu130-vllm-omni` | `vllm_omni`; `moss_vllm_omni` remains probe | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu130-vllm-omni/conda` | `121` A100 MOSS stage probe、`144` RTX 4090 Qwen3-TTS sweep |
+| `py312-cu129` | `qwen_torch`, `longcat`, `speech_quality` historical combined instance | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129/venv` | `125` RTX 3090、`144` RTX 4090 |
+| `py312-cu129-moss-tts` | `moss_torch` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda` | `121` A100、`144` RTX 4090 import smoke |
 
 额外的明确隔离入口包括 `py39-cu121-stable-train` 和
 `py312-cu124-bicodec-glm4-debug`。

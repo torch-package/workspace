@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+  echo "usage: $0 PROFILE /absolute/path/to/python [--allow-probe]" >&2
+  exit 2
+fi
+
+profile_id="$1"
+target_python="$2"
+allow_probe="${3:-}"
+common_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+environments_dir="$(cd -- "$common_dir/.." && pwd)"
+workspace_root="$(cd -- "$environments_dir/.." && pwd)"
+repos_root="$(cd -- "$workspace_root/.." && pwd)"
+registry="$common_dir/registry.py"
+
+if [[ "$profile_id" == "stable_codec" ]]; then
+  echo "profile stable_codec is a legacy sidecar and intentionally has no supported installer" >&2
+  exit 2
+fi
+
+if [[ "$target_python" != /* || ! -x "$target_python" ]]; then
+  echo "target Python must be an executable absolute path: $target_python" >&2
+  exit 2
+fi
+
+status="$($target_python "$registry" "$profile_id" status)"
+kind="$($target_python "$registry" "$profile_id" kind)"
+python_spec="$($target_python "$registry" "$profile_id" python)"
+torch_index="$($target_python "$registry" "$profile_id" torch_index)"
+pytorch_requirements_json="$($target_python "$registry" "$profile_id" pytorch_requirements)"
+runtime_requirements_json="$($target_python "$registry" "$profile_id" runtime_requirements)"
+package_requirements_json="$($target_python "$registry" "$profile_id" package_requirements)"
+requirements_json="$($target_python "$registry" "$profile_id" requirements)"
+if [[ "$status" == "legacy" ]]; then
+  echo "profile $profile_id is legacy and intentionally has no supported installer" >&2
+  exit 2
+fi
+if [[ "$status" == "probe" && "$allow_probe" != "--allow-probe" ]]; then
+  echo "profile $profile_id is probe-only; pass --allow-probe to install its unresolved closure" >&2
+  exit 2
+fi
+
+"$target_python" - "$python_spec" <<'PY'
+import re
+import sys
+
+current = sys.version_info[:3]
+comparisons = {
+    "==": lambda left, right: left == right,
+    ">=": lambda left, right: left >= right,
+    "<=": lambda left, right: left <= right,
+    ">": lambda left, right: left > right,
+    "<": lambda left, right: left < right,
+}
+for clause in sys.argv[1].split(","):
+    match = re.fullmatch(r"(==|>=|<=|>|<)(\d+(?:\.\d+){1,2})", clause)
+    if match is None:
+        raise SystemExit(f"unsupported Python version clause: {clause!r}")
+    expected = tuple(int(part) for part in match.group(2).split("."))
+    observed = current[: len(expected)]
+    if not comparisons[match.group(1)](observed, expected):
+        version = ".".join(str(part) for part in current)
+        raise SystemExit(f"target Python {version} does not satisfy {sys.argv[1]}")
+PY
+
+requirements_file="$(mktemp)"
+constraints_file="$(mktemp)"
+trap 'rm -f "$requirements_file" "$constraints_file"' EXIT
+"$target_python" - "$package_requirements_json" <<'PY' >"$constraints_file"
+import json
+import sys
+
+requirements = json.loads(sys.argv[1])
+sys.stdout.write("".join(f"{requirement}\n" for requirement in requirements))
+PY
+if [[ ! -s "$constraints_file" ]]; then
+  echo "profile $profile_id does not define any runtime package constraints" >&2
+  exit 2
+fi
+
+# Do not inherit constraints from the shell that launched this installer.
+unset PIP_CONSTRAINT
+"$target_python" -m pip install --upgrade "pip>=24" "setuptools>=69" wheel packaging
+
+"$target_python" - "$pytorch_requirements_json" <<'PY' >"$requirements_file"
+import json
+import sys
+
+requirements = json.loads(sys.argv[1])
+sys.stdout.write("".join(f"{requirement}\n" for requirement in requirements))
+PY
+if [[ -s "$requirements_file" ]]; then
+  "$target_python" -m pip install \
+    --index-url "${WORKSPACE_TORCH_INDEX_URL:-$torch_index}" \
+    -c "$constraints_file" \
+    -r "$requirements_file"
+fi
+
+"$target_python" - "$runtime_requirements_json" <<'PY' >"$requirements_file"
+import json
+import sys
+
+requirements = json.loads(sys.argv[1])
+sys.stdout.write("".join(f"{requirement}\n" for requirement in requirements))
+PY
+if [[ -s "$requirements_file" ]]; then
+  "$target_python" -m pip install -c "$constraints_file" -r "$requirements_file"
+fi
+export PIP_CONSTRAINT="$constraints_file"
+
+profile_installer="$environments_dir/$($target_python "$registry" "$profile_id" installer)"
+WORKSPACE_PROFILE_ID="$profile_id" \
+WORKSPACE_PROFILE_PYTHON="$target_python" \
+WORKSPACE_PROFILE_REPOS_ROOT="$repos_root" \
+  "$profile_installer"
+
+requirements="$($target_python - "$requirements_json" <<'PY'
+import json
+import sys
+
+print("\n".join(json.loads(sys.argv[1])))
+PY
+)"
+if [[ -n "$requirements" ]]; then
+  printf '%s\n' "$requirements" >"$requirements_file"
+  "$target_python" -m pip install -r "$requirements_file"
+fi
+
+if [[ "$kind" == "workspace" ]]; then
+  anydataset_project="$repos_root/third_party/anydataset"
+  if [[ ! -f "$anydataset_project/pyproject.toml" ]]; then
+    echo "required workspace project is missing: $anydataset_project" >&2
+    exit 2
+  fi
+  "$target_python" -m pip install -e "$anydataset_project"
+fi
+
+extras_json="$($target_python "$registry" "$profile_id" anytrain_extras)"
+extras="$($target_python - "$extras_json" <<'PY'
+import json
+import sys
+
+print(",".join(json.loads(sys.argv[1])))
+PY
+)"
+anytrain_project="$repos_root/third_party/anytrain"
+if [[ ! -f "$anytrain_project/pyproject.toml" ]]; then
+  echo "required AnyTrain project is missing: $anytrain_project" >&2
+  exit 2
+fi
+if [[ -n "$extras" ]]; then
+  "$target_python" -m pip install -e "$anytrain_project[$extras]"
+else
+  "$target_python" -m pip install -e "$anytrain_project"
+fi
+
+if [[ "$kind" == "workspace" ]]; then
+  "$target_python" -m pip install -e "$workspace_root"
+fi
+
+consumer="${WORKSPACE_PROFILE_CONSUMER:-}"
+if [[ -n "$consumer" ]]; then
+  if [[ ! -f "$consumer/pyproject.toml" ]]; then
+    echo "WORKSPACE_PROFILE_CONSUMER must point to a Python project: $consumer" >&2
+    exit 2
+  fi
+  "$target_python" -m pip install -e "$consumer"
+fi
+
+"$target_python" -m pip check
+manifest="$($target_python - <<'PY'
+import sys
+from pathlib import Path
+
+print(Path(sys.prefix) / ".workspace-environment.json")
+PY
+)"
+"$target_python" "$environments_dir/_common/verify.py" \
+  "$profile_id" --output "${WORKSPACE_PROFILE_MANIFEST:-$manifest}"

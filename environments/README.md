@@ -1,0 +1,85 @@
+# Reproducible Environments
+
+`environments.toml` is the dependency source of truth. It lists each isolated
+dependency closure, its support status, consumer scope, Python/CUDA/Torch/
+TorchAudio/TorchCodec/Transformers constraints, additional distribution
+requirements, AnyTrain extras, pinned external sources, conflicts, installer
+and verifier. `LOCATION` never changes these versions; it only selects where an
+environment is installed and activated.
+
+`incompatible` records symmetric, explicitly forbidden profile pairs. It is not
+an invitation to merge unlisted profiles: each profile remains an isolated
+dependency closure unless a combined profile is separately registered and verified.
+
+## Profiles
+
+| ID | Status | Scope | Runtime | Boundary |
+| --- | --- | --- | --- | --- |
+| `bicodec` | production | training | workspace | BiCodec views; separate from GLM-4 |
+| `longcat` | production | producer | workspace | LongCat codec view production |
+| `glm4` | production | producer | sidecar | pinned Transformers 4.44.1 source producer |
+| `qwen_torch` | production | producer | workspace | Qwen3-TTS PyTorch, Transformers 4.57.3 |
+| `moss_torch` | production | producer | workspace | MOSS-TTS PyTorch, Transformers 5.0.0 |
+| `cosyvoice_vllm` | production | producer | workspace | CosyVoice embedded vLLM 0.11 |
+| `vllm_omni` | production | producer | workspace | Qwen3-TTS through vLLM-Omni 0.26 |
+| `moss_vllm_omni` | probe | producer | workspace | blocked on 1600/1606 codec weights |
+| `speech_quality` | production | sidecar | sidecar | pinned Whisper and UTMOS evaluation |
+| `stable_codec` | legacy | sidecar | sidecar | Python 3.9 historical closure only |
+
+`workspace` runtimes install the local projects in dependency order:
+AnyDataset, AnyTrain with the selected extras, Workspace, and the optional
+consumer. Sidecars install AnyTrain plus the selected extra but not packages
+whose Python or dependency constraints conflict with the sidecar.
+
+## Install
+
+Create an empty environment with the Python minor listed by the profile, then
+pass its Python executable explicitly:
+
+```bash
+environments/profiles/qwen_torch/install.sh /absolute/env/bin/python
+```
+
+For a full training consumer, set its project root before installation:
+
+```bash
+WORKSPACE_PROFILE_CONSUMER=/path/to/speech-to-speech \
+  environments/profiles/bicodec/install.sh /absolute/env/bin/python
+```
+
+The common layer reads complete Torch/TorchAudio/TorchCodec/Transformers
+requirements and the CUDA wheel index from the registry, upgrades build tooling,
+installs Torch/TorchAudio from that CUDA index and TorchCodec/Transformers from
+the normal package index, then exports the full registry package set as
+`PIP_CONSTRAINT`.
+That constraint remains active for profile-specific dependencies, AnyTrain extras,
+Workspace and an optional consumer, so a conflicting dependency fails during
+resolution instead of mutating the environment before verification. It then installs
+the local project chain. It finishes with `pip check`, the profile verifier and
+`<sys.prefix>/.workspace-environment.json`. It is fail-fast and can be rerun on
+the same prefix. It never uses `--no-deps`.
+
+Workspace installs base `anydataset`, `datasets` without its `audio` extra, and
+`huggingface-hub`. Audio decoding remains on Workspace/AnyDataset's explicit AV
+and TorchAudio paths; the Hugging Face dependency must not introduce TorchCodec
+or replace a profile's Torch family.
+
+The CUDA wheels default to the matching official PyTorch index. Set
+`WORKSPACE_TORCH_INDEX_URL` only to an equivalent mirror carrying the same
+build tags. Profiles requiring a source checkout also require:
+
+- `GLM4_VOICE_SOURCE_ROOT`, pinned at
+  `eb00ce9142e8d98b0ed7c57cd47e0d6d5dce9a1a`;
+- `COSYVOICE_SOURCE_ROOT`, recursively pinned at
+  `074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc`, with Matcha-TTS pinned at
+  `dd9105b34bf2be2230f4aa1e4769fb586a3c824e`.
+
+The verifier checks those Git revisions as well as distribution versions,
+Torch's CUDA runtime, AnyTrain's public TTS contract and `pip check`.
+
+Probe profiles require `--allow-probe`. This authorizes installation for
+diagnosis; it does not change their support status. Legacy profiles always
+fail the common installer and retain only their historical README/runbook.
+
+Installation never belongs in `jobs/`: job wrappers activate a profile that
+was already installed and verified.

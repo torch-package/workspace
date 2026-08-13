@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Verify one installed environment against its registry profile."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.metadata
+import json
+import platform
+import re
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
+
+try:
+    from .registry import load_profiles
+except ImportError:
+    from registry import load_profiles  # pyright: ignore[reportMissingImports]
+
+PACKAGE_FIELDS = {
+    "torch": "torch",
+    "torchaudio": "torchaudio",
+    "torchcodec": "torchcodec",
+    "transformers": "transformers",
+}
+ANYTRAIN_CONTRACTS = {
+    "qwen_torch": "qwen_torch",
+    "moss_torch": "moss_torch",
+    "cosyvoice_vllm": "cosyvoice_vllm",
+    "vllm_omni": "vllm_omni",
+    "moss_vllm_omni": "vllm_omni",
+}
+
+
+def _version(distribution: str) -> str:
+    try:
+        return importlib.metadata.version(distribution)
+    except importlib.metadata.PackageNotFoundError as exc:
+        raise RuntimeError(f"required distribution is not installed: {distribution}") from exc
+
+
+def _check(distribution: str, specifier: str) -> str:
+    installed = _version(distribution)
+    if specifier and Version(installed) not in SpecifierSet(specifier):
+        raise RuntimeError(f"{distribution} {installed} does not satisfy {specifier}")
+    return installed
+
+
+def _check_requirement(requirement: Requirement) -> str:
+    installed = _check(requirement.name, str(requirement.specifier))
+    if requirement.url is None:
+        return installed
+    match = re.search(r"@([0-9a-f]{40})$", requirement.url)
+    if match is None:
+        raise RuntimeError(
+            f"direct requirement for {requirement.name} must end in a 40-character Git revision"
+        )
+    metadata = importlib.metadata.distribution(requirement.name).read_text("direct_url.json")
+    if metadata is None:
+        raise RuntimeError(
+            f"{requirement.name} must be installed from {requirement.url}, but direct_url.json is missing"
+        )
+    payload = json.loads(metadata)
+    vcs = payload.get("vcs_info")
+    observed = vcs.get("commit_id") if isinstance(vcs, dict) else None
+    expected = match.group(1)
+    if observed != expected:
+        raise RuntimeError(
+            f"{requirement.name} source revision {observed!r} does not match {expected!r}"
+        )
+    return installed
+
+
+def verify(profile_id: str) -> dict[str, Any]:
+    profile = load_profiles().get(profile_id)
+    if profile is None:
+        raise ValueError(f"unknown environment profile: {profile_id}")
+
+    versions: dict[str, str] = {}
+    versions["python"] = platform.python_version()
+    if Version(versions["python"]) not in SpecifierSet(profile["python"]):
+        raise RuntimeError(f"Python {versions['python']} does not satisfy {profile['python']}")
+    for field, distribution in PACKAGE_FIELDS.items():
+        specifier = profile[field]
+        if specifier:
+            versions[distribution] = _check(distribution, specifier)
+    for raw_requirement in profile["requirements"]:
+        requirement = Requirement(raw_requirement)
+        versions[requirement.name] = _check_requirement(requirement)
+    contract_id = ANYTRAIN_CONTRACTS.get(profile_id)
+    if contract_id is not None:
+        from anytrain.tts.environments import environment_contract
+
+        environment_contract(contract_id).validate()
+
+    import torch
+
+    cuda = torch.version.cuda
+    if cuda is None or Version(cuda) not in SpecifierSet(profile["cuda"]):
+        raise RuntimeError(f"Torch CUDA {cuda!r} does not satisfy {profile['cuda']}")
+    versions["cuda"] = cuda
+
+    sources = [_verify_source_tree(profile_id, source) for source in profile["source_trees"]]
+
+    subprocess.run([sys.executable, "-m", "pip", "check"], check=True)
+    report: dict[str, Any] = {
+        "schema": 1,
+        "profile": profile_id,
+        "status": profile["status"],
+        "kind": profile["kind"],
+        "verified_at": datetime.now(UTC).isoformat(),
+        "python": str(Path(sys.executable).resolve()),
+        "versions": versions,
+    }
+    if sources:
+        report["sources"] = sources
+    return report
+
+
+def _verify_source_tree(profile_id: str, source: dict[str, Any]) -> dict[str, Any]:
+    import os
+
+    variable = source["environment"]
+    raw_root = os.environ.get(variable)
+    if raw_root is None:
+        raise RuntimeError(f"{profile_id} verification requires {variable}")
+    root = Path(raw_root).resolve()
+    _verify_marker(root, source["marker"], label=variable)
+    revision = _git_revision(root, label=variable)
+    expected = source["revision"]
+    if revision != expected:
+        raise RuntimeError(
+            f"{profile_id} source revision {revision!r} does not match {expected!r}"
+        )
+
+    submodules: list[dict[str, str]] = []
+    for submodule in source["submodules"]:
+        path = root / submodule["path"]
+        label = f"{variable}/{submodule['path']}"
+        _verify_marker(path, submodule["marker"], label=label)
+        gitlink = _gitlink_revision(root, submodule["path"], label=label)
+        expected = submodule["revision"]
+        if gitlink != expected:
+            raise RuntimeError(
+                f"{profile_id} source submodule {submodule['path']!r} gitlink "
+                f"{gitlink!r} does not match {expected!r}"
+            )
+        observed = _git_revision(path, label=label)
+        if observed != expected:
+            raise RuntimeError(
+                f"{profile_id} source submodule {submodule['path']!r} revision "
+                f"{observed!r} does not match {expected!r}"
+            )
+        submodules.append(
+            {
+                "path": submodule["path"],
+                "gitlink_revision": gitlink,
+                "revision": observed,
+            }
+        )
+    return {
+        "environment": variable,
+        "root": str(root),
+        "revision": revision,
+        "submodules": submodules,
+    }
+
+
+def _verify_marker(root: Path, marker: str, *, label: str) -> None:
+    if not (root / marker).exists():
+        raise RuntimeError(f"{label} is not a valid source tree: {root}")
+
+
+def _git_revision(root: Path, *, label: str) -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            text=True,
+        ).strip()
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"{label} is not a readable Git checkout: {root}") from exc
+
+
+def _gitlink_revision(root: Path, path: str, *, label: str) -> str:
+    try:
+        output = subprocess.check_output(
+            ["git", "-C", str(root), "ls-tree", "HEAD", "--", path],
+            text=True,
+        ).strip()
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"{label} gitlink is not readable from {root}") from exc
+    fields = output.split(None, 3)
+    if len(fields) != 4 or fields[0] != "160000" or fields[1] != "commit":
+        raise RuntimeError(f"{label} is not recorded as a Git submodule in {root}")
+    return fields[2]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("profile")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    report = verify(args.profile)
+    output = args.output or Path(sys.prefix) / ".workspace-environment.json"
+    output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    print(output)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
