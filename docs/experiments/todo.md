@@ -36,10 +36,10 @@
 - preferred_hosts: 144,145
 - estimated_hours: 0.5
 - monitor: per-branch AnyDataset filter progress, generated summary JSON, and `nvidia-smi`
-- ready_gate: local Ruff, BasedPyright, shell syntax, and focused tests pass; the formal cycle-speaker v1 prefixes contain 3,290 zh-en and 2,162 en-zh model-v2-selected pairs; result 013 validates true SpeechQuality/Whisper batching through batch 16 on RTX 4090 D; AnyTrain `0517640` and AnyDataset `905a553` are published; publish the compatible Workspace revision before launch
+- ready_gate: local Ruff, BasedPyright, shell syntax, and the full 594-test suite pass; the formal cycle-speaker v1 prefixes contain 3,290 zh-en and 2,162 en-zh model-v2-selected pairs; result 013 validates true SpeechQuality/Whisper batching through batch 16 on RTX 4090 D; AnyTrain `0517640`, AnyDataset `905a553`, and Workspace `99efd44` are published
 - output_root: `$DYNAMIC_HOME/debug/wmt19-translation-speech-audit-v1`
 - observed: Result 013 recommends batch 16, one reader worker and one writer on a 24 GB card. On the matched 32-pair/726-audio-second range, batch 8 reached 1.814 pair/s and batch 16 reached 2.450 pair/s; batch 32 OOMed. Batch 16 reserved 16.26 GB Torch memory. Active GPU telemetry averaged 55.7% SM for the batch-8/16 run. No FlashAttention2 was used.
-- task: Publish the validated workspace revision, then audit the first 1,000 model-v2-selected pairs in each formal v1 branch on a 24 GB card and summarize labels, flags, WER/chrF/BLEU, UTMOS, and duration distributions.
+- task: Audit the first 1,000 model-v2-selected pairs in each formal v1 branch on a 24 GB card and summarize labels, flags, WER/chrF/BLEU, UTMOS, and duration distributions.
 
 ## P0: Common Voice LongCat first committed prefix
 
