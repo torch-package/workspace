@@ -17,18 +17,18 @@ import hashlib
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from io import BytesIO
 from os import PathLike
 from pathlib import Path
-from types import TracebackType
 from typing import Any, Literal, Protocol, cast
 
 from anydataset import Lang
 from anydataset.dataset import (
+    AudioWaveformView,
     CostBatching,
     DatasetUniverse,
     IndexIdentity,
     MapStyleABC,
+    NamespacedConcatDataset,
     SampleIdentity,
 )
 from anydataset.dataset.speaker import SpeakerAssignment, SpeakerIdDataset
@@ -46,10 +46,8 @@ from anydataset.types import (
     AudioMeta,
     AudioReq,
     AudioView,
-    FileBytes,
     Modality,
     Role,
-    Sample,
     Schema,
     TextMeta,
     TextReq,
@@ -297,7 +295,12 @@ class WMT19TranslationSpeech:
             provider=provider,
             selection=True,
         ).open()
-        return _WaveformDataset(dataset, self._roles())
+        return AudioWaveformView(
+            dataset,
+            self._roles(),
+            sample_rate=DEFAULT_SAMPLE_RATE,
+            trim_to_duration=True,
+        )
 
     def open_live(
         self,
@@ -315,7 +318,12 @@ class WMT19TranslationSpeech:
             timeout=timeout,
             poll_interval=poll_interval,
         )
-        return _WaveformDataset(dataset, self._roles())
+        return AudioWaveformView(
+            dataset,
+            self._roles(),
+            sample_rate=DEFAULT_SAMPLE_RATE,
+            trim_to_duration=True,
+        )
 
     def status(self) -> MaterializationStatus:
         """Inspect committed speech coverage without loading a TTS backend."""
@@ -811,7 +819,7 @@ class WMT19TranslationSpeechCollection:
                     max_concurrency=self.max_concurrency,
                 )
                 datasets.append((speech.source.branch_id, speech.load()))
-            return _DirectionalDataset(tuple(datasets))
+            return NamespacedConcatDataset(tuple(datasets))
         except BaseException:
             for _branch_id, dataset in datasets:
                 _close(dataset)
@@ -891,71 +899,6 @@ MATERIALIZED_ASSETS = (
 )
 
 
-class _DirectionalDataset(MapStyleABC):
-    """Concatenate fixed direction prefixes without hiding their identities."""
-
-    def __init__(self, datasets: tuple[tuple[str, MapStyleABC], ...]) -> None:
-        if not datasets:
-            raise ValueError("directional speech dataset requires at least one branch.")
-        self._datasets = datasets
-        self._lengths = tuple(len(dataset) for _branch_id, dataset in datasets)
-        self._closed = False
-
-    def __len__(self) -> int:
-        self._ensure_open()
-        return sum(self._lengths)
-
-    def __getitem__(self, index: int) -> Sample:
-        _branch_id, dataset, local_index = self._locate(index)
-        return dataset[local_index]
-
-    def cost_row(self, index: int) -> Any:
-        _branch_id, dataset, local_index = self._locate(index)
-        method = getattr(dataset, "cost_row", None)
-        return method(local_index) if callable(method) else dataset[local_index]
-
-    def sample_id(self, index: int) -> str:
-        branch_id, dataset, local_index = self._locate(index)
-        identity = cast(SampleIdentity, dataset)
-        value = identity.sample_id(local_index)
-        if not isinstance(value, str) or not value:
-            raise ValueError("translation speech sample_id() must be a non-empty string.")
-        return f"{branch_id}:{value}"
-
-    @property
-    def sealed(self) -> bool:
-        self._ensure_open()
-        return all(bool(getattr(dataset, "sealed", True)) for _, dataset in self._datasets)
-
-    def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        for _branch_id, dataset in self._datasets:
-            _close(dataset)
-
-    def _locate(self, index: int) -> tuple[str, MapStyleABC, int]:
-        self._ensure_open()
-        count = sum(self._lengths)
-        if index < 0:
-            index += count
-        if index < 0 or index >= count:
-            raise IndexError(index)
-        for (branch_id, dataset), length in zip(
-            self._datasets,
-            self._lengths,
-            strict=True,
-        ):
-            if index < length:
-                return branch_id, dataset, index
-            index -= length
-        raise AssertionError("directional speech index resolution failed.")
-
-    def _ensure_open(self) -> None:
-        if self._closed:
-            raise RuntimeError("translation speech dataset is closed.")
-
-
 @dataclass(frozen=True)
 class _SpeechInputFactory:
     source: WMT19TranslationLanguage
@@ -1017,90 +960,6 @@ class _TranslationSelectionFactory:
 
     def __call__(self) -> Any:
         return self.source._branch().selection_factory()
-
-
-class _WaveformDataset(MapStyleABC):
-    """Decode physical audio files while preserving store lineage and growth."""
-
-    def __init__(self, dataset: MapStyleABC, roles: Sequence[Role]) -> None:
-        self._dataset = dataset
-        self._roles = tuple(roles)
-        self._closed = False
-
-    def __len__(self) -> int:
-        self._ensure_open()
-        return len(self._dataset)
-
-    def __getitem__(self, index: int) -> Sample:
-        self._ensure_open()
-        return _decode_sample(self._dataset[index], self._roles)
-
-    def __getitems__(self, indexes: Sequence[int]) -> list[Sample]:
-        self._ensure_open()
-        getitems = getattr(self._dataset, "__getitems__", None)
-        if callable(getitems):
-            values = getitems(indexes)
-            if not isinstance(values, Sequence):
-                raise TypeError("speech input batch must return a sequence.")
-            samples = list(cast(Sequence[Sample], values))
-        else:
-            samples = [self._dataset[index] for index in indexes]
-        if len(samples) != len(indexes):
-            raise ValueError("speech input batch returned the wrong sample count.")
-        return [_decode_sample(sample, self._roles) for sample in samples]
-
-    def sample_id(self, index: int) -> str:
-        self._ensure_open()
-        identity = cast(SampleIdentity, self._dataset)
-        value = identity.sample_id(index)
-        if not isinstance(value, str) or not value:
-            raise ValueError("speech sample_id() must return a non-empty string.")
-        return value
-
-    def global_index(self, index: int) -> int:
-        self._ensure_open()
-        method = getattr(self._dataset, "global_index", None)
-        if not callable(method):
-            return index
-        value = method(index)
-        if type(value) is not int:
-            raise TypeError("speech global_index() must return an integer.")
-        return value
-
-    def cost_row(self, index: int) -> Any:
-        self._ensure_open()
-        method = getattr(self._dataset, "cost_row", None)
-        return method(index) if callable(method) else self._dataset[index]
-
-    @property
-    def sealed(self) -> bool:
-        self._ensure_open()
-        value = getattr(self._dataset, "sealed", True)
-        if type(value) is not bool:
-            raise TypeError("speech dataset sealed must be a boolean.")
-        return value
-
-    def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        _close(self._dataset)
-
-    def __enter__(self) -> _WaveformDataset:
-        self._ensure_open()
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        self.close()
-
-    def _ensure_open(self) -> None:
-        if self._closed:
-            raise RuntimeError("translation speech dataset is closed.")
 
 
 def _provider_contract(
@@ -1190,67 +1049,6 @@ def _speech_audio_durations(sample: Any) -> tuple[float, ...]:
     if not durations:
         raise ValueError("translation speech sample contains no audio duration metadata.")
     return tuple(durations)
-
-
-def _decode_sample(sample: Sample, roles: Sequence[Role]) -> Sample:
-    result = dict(sample)
-    for role in roles:
-        ref = (role, Modality.AUDIO)
-        item = result.get(ref)
-        if not isinstance(item, AudioItem):
-            raise TypeError(f"translation speech sample is missing audio at {ref!r}.")
-        if AudioView.WAVEFORM in item.views:
-            continue
-        payload = item.views.get(AudioView.FILE)
-        if payload is None:
-            raise ValueError(f"translation speech audio at {ref!r} has no file view.")
-        torchaudio = _torchaudio()
-        waveform, sample_rate = torchaudio.load(
-            _audio_source(payload),
-            channels_first=True,
-        )
-        sample_rate = int(sample_rate)
-        if sample_rate != DEFAULT_SAMPLE_RATE:
-            waveform = torchaudio.functional.resample(
-                waveform,
-                sample_rate,
-                DEFAULT_SAMPLE_RATE,
-            )
-            sample_rate = DEFAULT_SAMPLE_RATE
-        duration = item.meta.get(AudioMeta.DURATION)
-        if isinstance(duration, bool) or not isinstance(duration, (int, float)) or duration < 0:
-            raise ValueError(f"translation speech audio at {ref!r} has invalid duration metadata.")
-        expected_samples = round(float(duration) * sample_rate)
-        if waveform.shape[-1] < expected_samples:
-            raise ValueError(
-                f"translation speech audio at {ref!r} is shorter than its duration metadata."
-            )
-        waveform = waveform[..., :expected_samples]
-        result[ref] = AudioItem(
-            views={AudioView.WAVEFORM: (waveform, sample_rate)},
-            meta=item.meta,
-        )
-    return result
-
-
-def _audio_source(value: object) -> BytesIO | str:
-    if isinstance(value, FileBytes):
-        return BytesIO(value.data)
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        return BytesIO(bytes(value))
-    if isinstance(value, (str, PathLike)):
-        return str(Path(value).expanduser())
-    raise TypeError("translation speech file view must be bytes or a path.")
-
-
-def _torchaudio() -> Any:
-    try:
-        import torchaudio
-    except ImportError as exc:
-        raise ImportError(
-            "Reading Qwen translation speech requires torchaudio with Opus support."
-        ) from exc
-    return torchaudio
 
 
 def _speaker_options(

@@ -38,7 +38,3 @@
 - **P1 / Boundary:** `WMT19TranslationSpeech` 仍用同一个 dataclass 的互斥可选字段表达 Qwen、MOSS、
   Spark 和 CosyVoice 配置，并与 `SpeechSynthesis` 重复 materialization/tokenization 装配。下一步应先
   固定 provider binding 接口，再合并共享资源装配；不得改变已发布 store identity 或公开派生链。
-- **P2 / Shared primitive:** `_DirectionalDataset` 为跨方向组合追加 branch identity namespace，
-  `_WaveformDataset` 为 FILE store 提供解码/重采样视图。两者不能无损替换为现有 AnyDataset
-  `SegmentedDataset`/`AudioItem.waveform()`；应先在 AnyDataset 设计 identity-namespaced composition 和
-  lazy FILE-to-waveform view，再删除 workspace wrapper。

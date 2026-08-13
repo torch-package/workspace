@@ -2,11 +2,37 @@ from __future__ import annotations
 
 import pytest
 import torch
+from anydataset.dataset import AudioWaveformView, MapStyleABC
 from anydataset.provider import WaveformToFileProvider
-from anydataset.types import AudioItem, AudioMeta, AudioView, FileBytes, Modality, Role
+from anydataset.types import (
+    AudioItem,
+    AudioMeta,
+    AudioView,
+    FileBytes,
+    Modality,
+    Role,
+    Sample,
+)
 
 from zhuyin.datasets.wmt19 import _qwen_translation_speech as provider_module
-from zhuyin.datasets.wmt19 import translation_speech as loader_module
+
+
+class _SingleSample(MapStyleABC):
+    def __init__(self, sample: Sample) -> None:
+        self.sample = sample
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, index: int) -> Sample:
+        if index not in {0, -1}:
+            raise IndexError(index)
+        return self.sample
+
+    def sample_id(self, index: int) -> str:
+        if index not in {0, -1}:
+            raise IndexError(index)
+        return "sample-0"
 
 
 def test_qwen_translation_speech_encodes_real_opus() -> None:
@@ -44,9 +70,13 @@ def test_translation_speech_loader_returns_qwen_sample_rate() -> None:
         ),
         provider_module.DEFAULT_OPUS_ENCODER,
     )(None)
-    sample = {(Role.SOURCE, Modality.AUDIO): encoded}
-
-    decoded = loader_module._decode_sample(sample, (Role.SOURCE,))
+    source = _SingleSample({(Role.SOURCE, Modality.AUDIO): encoded})
+    decoded = AudioWaveformView(
+        source,
+        (Role.SOURCE,),
+        sample_rate=sample_rate,
+        trim_to_duration=True,
+    )[0]
 
     audio = decoded[Role.SOURCE, Modality.AUDIO]
     assert isinstance(audio, AudioItem)
