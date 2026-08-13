@@ -1,37 +1,64 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import NoReturn, cast
+from typing import Protocol, cast
 
 import pytest
-from anydataset.dataset import MapStyleABC, SampleIdentity
-from anydataset.filter import DecisionStatus, FilterFactory
+from anydataset.dataset import MapStyleABC
+from anydataset.filter import DecisionStatus
 from anydataset.store import MaterializationStatus
 from anydataset.types import Sample
 
 from scripts.wmt19 import translation_speech_audit as script
-from zhuyin.datasets.wmt19 import translations
+from scripts.wmt19.translation_speech import (
+    TranslationSpeechConfig,
+)
 
 # pyright: reportPrivateUsage=false
 
 
-def test_parse_args_accepts_resource_default_cycle_v1_root() -> None:
+class _SpeechResource(Protocol):
+    provider: str
+
+
+def _resource_value(
+    _resource: TranslationSpeechConfig,
+    _speech: _SpeechResource,
+) -> dict[str, object]:
+    return {"provider": "qwen"}
+
+
+def _resource_id(
+    _resource: TranslationSpeechConfig,
+    _speech: _SpeechResource,
+) -> str:
+    return "qwen-quality-identity"
+
+
+def test_parse_args_uses_provider_neutral_resource_defaults() -> None:
     defaults = script.parse_args(["status"])
     args = script.parse_args(
         [
             "status",
-            "--root",
+            "--speech-root",
             "/data/speech",
             "--branch",
             "zh-en",
+            "--provider",
+            "qwen",
+            "--qwen-lineage",
+            "cycle_v1",
             "--samples",
             "32",
         ]
     )
 
-    assert defaults.root is None
-    assert args.root == Path("/data/speech")
+    assert defaults.provider == "cosyvoice3"
+    assert defaults.speech_root is None
+    assert args.speech_root == Path("/data/speech")
     assert args.branch == "zh-en"
+    assert args.provider == "qwen"
+    assert args.qwen_lineage == "cycle_v1"
     assert args.samples == 32
 
 
@@ -41,6 +68,7 @@ def test_status_uses_typed_config_without_execution_options() -> None:
 
     assert isinstance(config, script.StatusConfig)
     assert config.resource.branches == ("zh-en",)
+    assert config.resource.resources[0].provider == "cosyvoice3"
     assert not hasattr(args, "device")
     assert not hasattr(args, "batch_size")
     assert not hasattr(args, "num_workers")
@@ -48,7 +76,7 @@ def test_status_uses_typed_config_without_execution_options() -> None:
 
 
 def test_parse_args_uses_profiled_filter_defaults() -> None:
-    args = script.parse_args(["audit", "--root", "/data/speech"])
+    args = script.parse_args(["audit", "--speech-root", "/data/speech"])
     config = script.config_from_args(args)
 
     assert isinstance(config, script.AuditConfig)
@@ -57,17 +85,27 @@ def test_parse_args_uses_profiled_filter_defaults() -> None:
     assert args.prefetch_factor is None
 
 
-def test_cycle_v1_reader_matches_published_zh_en_input_identity(tmp_path: Path) -> None:
-    source = translations(
-        root=tmp_path / "translation",
-        filter=None,
-    ).direction(source="zh", target="en")
-    speech = source.synthesize(
-        "qwen",
-        root=tmp_path / "speech",
-        qwen_lineage="cycle_v1",
+def test_explicit_qwen_audit_matches_published_zh_en_input_identity(tmp_path: Path) -> None:
+    config = script.config_from_args(
+        script.parse_args(
+            [
+                "status",
+                "--branch",
+                "zh-en",
+                "--provider",
+                "qwen",
+                "--qwen-lineage",
+                "cycle_v1",
+                "--translation-root",
+                str(tmp_path / "translation"),
+                "--speech-root",
+                str(tmp_path / "speech"),
+            ]
+        )
     )
 
+    assert isinstance(config, script.StatusConfig)
+    speech = config.resource.factories()["zh-en"].speech()
     assert speech.dataset_id.endswith(":zh-en")
     assert speech.input_id == (
         "wmt19-translation-speech-v1:"
@@ -75,62 +113,13 @@ def test_cycle_v1_reader_matches_published_zh_en_input_identity(tmp_path: Path) 
     )
 
 
-def test_speech_filter_rule_has_pinned_identity() -> None:
-    first = script.speech_filter_rule()
-    second = script.speech_filter_rule()
-
-    assert first == second
-    assert first.name == script.SPEECH_FILTER_NAME
-    assert first.rule_id == script.SPEECH_FILTER_RULE_ID
-    assert first.version == script.SPEECH_FILTER_VERSION
-    assert first.content_id is not None
-
-
-def test_translation_decisions_bind_generated_translation_branch(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    source = translations(
-        root=tmp_path / "translation",
-        filter=None,
-    ).direction(source="zh", target="en")
-    captured: dict[str, object] = {}
-    expected = object()
-
-    class _Stage:
-        def bind(self, **kwargs: object) -> object:
-            captured.update(kwargs)
-            return expected
-
-    monkeypatch.setattr(script, "_translation_stage", lambda: _Stage())
-    monkeypatch.setattr(
-        script.WMT19TranslationDirection,
-        "input_id",
-        property(lambda _self: "translation"),
-    )
-
-    result = script._translation_decisions(source)
-
-    assert result is expected
-    factory = captured["dataset_factory"]
-    assert isinstance(factory, script._TranslationBranchFactory)
-    assert factory.source is source
-    assert captured["input_id"] == "translation"
-    assert captured["max_new_samples"] == script.TRANSLATION_DECISION_SAMPLES
-
-
 def test_status_reports_four_layers_without_constructing_evaluator(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     factory = script.SpeechDatasetFactory(
-        branch="zh-en",
-        translation_root=None,
-        translation_staging_dir=None,
-        speech_root=None,
-        split="train",
+        TranslationSpeechConfig(branch="zh-en", provider="qwen"),
         samples=3,
     )
-    selected = _Dataset(4)
     source = _StatusSource()
     speech = _StatusSpeech()
 
@@ -140,28 +129,12 @@ def test_status_reports_four_layers_without_constructing_evaluator(
     def speech_factory(_factory: script.SpeechDatasetFactory) -> _StatusSpeech:
         return speech
 
-    def selected_factory(_factory: script.SpeechDatasetFactory) -> _Dataset:
-        return selected
-
-    def translation_decisions(_source: object) -> _StatusDecisions:
-        return _StatusDecisions(5, 4, {"accept": 4})
-
     def audit_decisions(_factory: script.SpeechDatasetFactory) -> _StatusDecisions:
-        return _StatusDecisions(3, 2, {"accept": 1, "reject": 1})
-
-    def evaluator(_factory: script.SpeechQualityFactory) -> NoReturn:
-        pytest.fail("status constructed the speech evaluator")
-
-    def resolve_status(*_args: object, **_kwargs: object) -> NoReturn:
-        pytest.fail("status resolved devices")
+        return _StatusDecisions(4, 2, {"accept": 1, "reject": 1})
 
     monkeypatch.setattr(script.SpeechDatasetFactory, "source", source_factory)
     monkeypatch.setattr(script.SpeechDatasetFactory, "speech", speech_factory)
-    monkeypatch.setattr(script.SpeechDatasetFactory, "open_selected", selected_factory)
-    monkeypatch.setattr(script, "_translation_decisions", translation_decisions)
     monkeypatch.setattr(script, "_audit_decisions", audit_decisions)
-    monkeypatch.setattr(script.SpeechQualityFactory, "__call__", evaluator)
-    monkeypatch.setattr(script, "resolve_devices", resolve_status)
 
     report = script._status({"zh-en": factory})["zh-en"]
 
@@ -171,9 +144,15 @@ def test_status_reports_four_layers_without_constructing_evaluator(
         "sealed": True,
     }
     assert report["speech"] == {
-        "expected_samples": 5,
-        "completed_samples": 4,
-        "sealed": False,
+        "output_dir": "/speech",
+        "provider": "qwen",
+        "qwen_lineage": "cycle_v1",
+        "speaker_ids": ["vivian", "ryan"],
+        "status": {
+            "expected_samples": 5,
+            "completed_samples": 4,
+            "sealed": False,
+        },
     }
     selection = cast(dict[str, object], report["selection"])
     audit = cast(dict[str, object], report["audit"])
@@ -183,10 +162,9 @@ def test_status_reports_four_layers_without_constructing_evaluator(
     assert audit["completed_samples"] == 2
     assert audit["expected_samples"] == 3
     assert audit["complete"] is False
-    assert selected.closed is True
 
 
-def test_audit_resolves_evaluator_once_and_shares_frozen_runtime(
+def test_audit_resolves_devices_once_for_all_branches(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -195,16 +173,15 @@ def test_audit_resolves_evaluator_once_and_shares_frozen_runtime(
         "en-zh": _AuditFactory("en-zh"),
     }
     decisions = {branch: _AuditDecisions() for branch in factories}
-    selected_factory = script.SpeechQualityFactory()
     device_calls: list[object] = []
-    bind_calls: list[tuple[str, object]] = []
+    bind_calls: list[str] = []
 
     def resolve_devices(devices: object) -> tuple[str, ...]:
         device_calls.append(devices)
         return ("cuda:4",)
 
-    def bind(factory: _AuditFactory, *, quality_factory: object) -> _AuditDecisions:
-        bind_calls.append((factory.branch, quality_factory))
+    def bind(factory: _AuditFactory) -> _AuditDecisions:
+        bind_calls.append(factory.branch)
         return decisions[factory.branch]
 
     def configured_factories(
@@ -224,22 +201,28 @@ def test_audit_resolves_evaluator_once_and_shares_frozen_runtime(
         configured_factories,
     )
     monkeypatch.setattr(script, "resolve_devices", resolve_devices)
-    monkeypatch.setattr(script, "SpeechQualityFactory", lambda: selected_factory)
     monkeypatch.setattr(script, "_audit_decisions", bind)
     monkeypatch.setattr(script, "_summary", summary)
     monkeypatch.setattr(script, "write_json", write_json)
+    monkeypatch.setattr(
+        script,
+        "resource_value",
+        _resource_value,
+    )
+    monkeypatch.setattr(
+        script,
+        "resource_id",
+        _resource_id,
+    )
 
     config = script.AuditConfig(
-        script.AuditResourceConfig(branches=("zh-en", "en-zh"), samples=1),
+        _audit_resource("zh-en", "en-zh", samples=1),
         script.AuditOptions(device="auto", reports_dir=tmp_path),
     )
     script.audit(config)
 
     assert device_calls == ["auto"]
-    assert bind_calls == [
-        ("zh-en", selected_factory),
-        ("en-zh", selected_factory),
-    ]
+    assert bind_calls == ["zh-en", "en-zh"]
     assert all(
         item.produce_calls == [("cuda:4",)]
         for item in decisions.values()
@@ -249,12 +232,14 @@ def test_audit_resolves_evaluator_once_and_shares_frozen_runtime(
 def test_audit_input_identity_excludes_the_execution_budget(tmp_path: Path) -> None:
     def factory(branch: str, samples: int) -> script.SpeechDatasetFactory:
         return script.SpeechDatasetFactory(
-            branch=branch,
-            translation_root=tmp_path / "translation",
-            translation_staging_dir=None,
-            speech_root=tmp_path / "speech",
-            split="train",
-            samples=samples,
+            TranslationSpeechConfig(
+                branch=branch,
+                provider="qwen",
+                translation_root=tmp_path / "translation",
+                speech_root=tmp_path / "speech",
+                qwen_lineage="cycle_v1",
+            ),
+            samples,
         )
 
     zh_en = factory("zh-en", 1_000)
@@ -265,35 +250,20 @@ def test_audit_input_identity_excludes_the_execution_budget(tmp_path: Path) -> N
     assert zh_en.input_id == shorter.input_id
 
 
-def test_audit_dataset_factory_keeps_the_complete_selected_universe(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    dataset = _Dataset(5)
-    factory = script.SpeechDatasetFactory(
+def test_audit_resource_id_ignores_speech_root() -> None:
+    speech = _StatusSpeech()
+    first = TranslationSpeechConfig(
         branch="zh-en",
-        translation_root=None,
-        translation_staging_dir=None,
-        speech_root=None,
-        split="train",
-        samples=2,
+        provider="qwen",
+        speech_root=Path("/speech-a"),
+    )
+    second = TranslationSpeechConfig(
+        branch="zh-en",
+        provider="qwen",
+        speech_root=Path("/speech-b"),
     )
 
-    def open_selected(_factory: script.SpeechDatasetFactory) -> _Dataset:
-        return dataset
-
-    monkeypatch.setattr(script.SpeechDatasetFactory, "open_selected", open_selected)
-
-    selected = factory()
-    assert isinstance(selected, SampleIdentity)
-    try:
-        assert len(selected) == 5
-        assert [selected.sample_id(index) for index in range(len(selected))] == [
-            f"sample-{index}" for index in range(5)
-        ]
-    finally:
-        script._close(selected)
-
-    assert dataset.closed is True
+    assert script.resource_id(first, speech) == script.resource_id(second, speech)
 
 
 def test_audit_samples_target_a_prefix_without_waiting_for_full_catalog(
@@ -309,12 +279,7 @@ def test_audit_samples_target_a_prefix_without_waiting_for_full_catalog(
     ) -> dict[str, _AuditFactory]:
         return {"zh-en": factory}
 
-    def bind(
-        _factory: _AuditFactory,
-        *,
-        quality_factory: object,
-    ) -> _BudgetDecisions:
-        assert isinstance(quality_factory, script.SpeechQualityFactory)
+    def bind(_factory: _AuditFactory) -> _BudgetDecisions:
         return decisions
 
     def summary(_decisions: object, *, max_samples: int | None = None) -> dict[str, object]:
@@ -332,10 +297,20 @@ def test_audit_samples_target_a_prefix_without_waiting_for_full_catalog(
 
     monkeypatch.setattr(script, "resolve_devices", resolve_devices)
     monkeypatch.setattr(script, "write_json", write_json)
+    monkeypatch.setattr(
+        script,
+        "resource_value",
+        _resource_value,
+    )
+    monkeypatch.setattr(
+        script,
+        "resource_id",
+        _resource_id,
+    )
 
     report = script.audit(
         script.AuditConfig(
-            script.AuditResourceConfig(branches=("zh-en",), samples=2),
+            _audit_resource("zh-en", samples=2),
             script.AuditOptions(device="auto", reports_dir=tmp_path),
         )
     )
@@ -358,12 +333,7 @@ def test_audit_prefix_target_allows_fixed_window_overproduction(
     ) -> dict[str, _AuditFactory]:
         return {"zh-en": factory}
 
-    def bind(
-        _factory: _AuditFactory,
-        *,
-        quality_factory: object,
-    ) -> _BudgetDecisions:
-        assert isinstance(quality_factory, script.SpeechQualityFactory)
+    def bind(_factory: _AuditFactory) -> _BudgetDecisions:
         return decisions
 
     def summary(_decisions: object, *, max_samples: int | None = None) -> dict[str, object]:
@@ -381,10 +351,20 @@ def test_audit_prefix_target_allows_fixed_window_overproduction(
     monkeypatch.setattr(script, "_summary", summary)
     monkeypatch.setattr(script, "resolve_devices", resolve_devices)
     monkeypatch.setattr(script, "write_json", write_json)
+    monkeypatch.setattr(
+        script,
+        "resource_value",
+        _resource_value,
+    )
+    monkeypatch.setattr(
+        script,
+        "resource_id",
+        _resource_id,
+    )
 
     report = script.audit(
         script.AuditConfig(
-            script.AuditResourceConfig(branches=("zh-en",), samples=2),
+            _audit_resource("zh-en", samples=2),
             script.AuditOptions(device="auto", reports_dir=tmp_path),
         )
     )
@@ -395,52 +375,26 @@ def test_audit_prefix_target_allows_fixed_window_overproduction(
     assert branch["completed_samples"] == 1_000
 
 
-def test_audit_quality_decisions_bind_the_complete_selected_factory(
+def test_audit_delegates_to_the_resource_quality_decisions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     factory = script.SpeechDatasetFactory(
-        branch="zh-en",
-        translation_root=None,
-        translation_staging_dir=None,
-        speech_root=None,
-        split="train",
-        samples=2,
+        TranslationSpeechConfig(branch="zh-en", provider="qwen"),
+        2,
     )
-    selected = _Dataset(5)
-    captured: dict[str, object] = {}
     expected = object()
 
-    class _Rule:
-        def bind(self, **kwargs: object) -> object:
-            captured.update(kwargs)
+    class _Speech:
+        @staticmethod
+        def quality_decisions() -> object:
             return expected
 
-    def input_id(_self: script.SpeechDatasetFactory) -> str:
-        return "quality-input"
+    def speech(_self: script.SpeechDatasetFactory) -> _Speech:
+        return _Speech()
 
-    def open_selected(_self: script.SpeechDatasetFactory) -> _Dataset:
-        return selected
+    monkeypatch.setattr(script.SpeechDatasetFactory, "speech", speech)
 
-    def quality_rule(_factory: FilterFactory | None) -> _Rule:
-        return _Rule()
-
-    monkeypatch.setattr(script.SpeechDatasetFactory, "input_id", property(input_id))
-    monkeypatch.setattr(script.SpeechDatasetFactory, "open_selected", open_selected)
-    monkeypatch.setattr(script, "speech_quality_rule", quality_rule)
-
-    result = script._audit_decisions(
-        factory,
-        quality_factory=cast(FilterFactory, script.SpeechQualityFactory()),
-    )
-
-    assert result is expected
-    dataset_factory = captured["dataset_factory"]
-    assert callable(dataset_factory)
-    assert dataset_factory() is selected
-    assert captured["input_id"] == factory.input_id
-    assert captured["max_new_samples"] == script.SPEECH_DECISION_SAMPLES
-    assert captured["labels"] == script.SPEECH_FILTER_LABELS
-    assert captured["metrics"] is script.SPEECH_FILTER_METRICS
+    assert script._audit_decisions(factory) is expected
 
 
 def test_numeric_summary_rejects_non_finite_metrics() -> None:
@@ -486,7 +440,11 @@ class _StatusSource:
 
 
 class _StatusSpeech:
+    provider = "qwen"
+    output_dir = Path("/speech")
+    resolved_qwen_lineage = "cycle_v1"
     input_id = "speech-input"
+    quality_input_id = "quality-input"
 
     def status(self) -> MaterializationStatus:
         return MaterializationStatus(Path("/speech"), 5, 4, False)
@@ -505,6 +463,17 @@ class _AuditFactory:
         self.branch = branch
         self.samples = samples
         self.input_id = f"audit-{branch}"
+        self.resource = TranslationSpeechConfig(
+            branch=branch,
+            provider="qwen",
+            qwen_lineage="cycle_v1",
+        )
+
+    def speech(self) -> _StatusSpeech:
+        return _StatusSpeech()
+
+    def source(self) -> _StatusSource:
+        return _StatusSource()
 
     def __call__(self) -> _Dataset:
         return _Dataset(1)
@@ -548,30 +517,15 @@ class _BudgetDecisions:
         return _Dataset(self.completed)
 
 
-def test_audit_decision_injects_factory_without_changing_rule_identity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    factory = script.SpeechDatasetFactory(
-        branch="zh-en",
-        translation_root=None,
-        translation_staging_dir=None,
-        speech_root=None,
-        split="train",
-        samples=1,
+def _audit_resource(*branches: str, samples: int) -> script.AuditResourceConfig:
+    return script.AuditResourceConfig(
+        tuple(
+            TranslationSpeechConfig(
+                branch=branch,
+                provider="qwen",
+                qwen_lineage="cycle_v1",
+            )
+            for branch in branches
+        ),
+        samples,
     )
-    selected = script.SpeechQualityFactory()
-
-    def input_id(_factory: script.SpeechDatasetFactory) -> str:
-        return "audit-input"
-
-    monkeypatch.setattr(
-        script.SpeechDatasetFactory,
-        "input_id",
-        property(input_id),
-    )
-
-    decisions = script._audit_decisions(factory, quality_factory=selected)
-    baseline = script.speech_filter_rule()
-
-    assert decisions.rule.factory is selected
-    assert decisions.rule == baseline

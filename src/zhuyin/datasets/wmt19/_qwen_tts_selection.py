@@ -4,22 +4,25 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
 from anydataset.store import inspect_store
+from anydataset.store.manifest.schema import SampleManifestEntry
+from anydataset.types import AudioMeta, AudioView, Modality
 
-from zhuyin.datasets.wmt19._qwen_speaker_grid import _LoadedQwenSpeakerGrid
+from zhuyin.datasets.wmt19._qwen_speaker_grid import LoadedQwenSpeakerGrid
 from zhuyin.datasets.wmt19._qwen_tts_resource import (
     SPEAKER_GRID_MANIFEST_NAME,
     load_speaker_grid_manifest,
     speaker_grid_manifest_path,
 )
 
-SCHEMA_VERSION = 1
-SOURCE_INDICES_FILE = "source_indices.json"
+SCHEMA_VERSION = 2
+SOURCES_FILE = "sources.json"
 AUDIT_FILE = "audit.json"
 MANIFEST_FILE = "manifest.json"
 READY_FILE = ".ready"
@@ -31,10 +34,11 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
 class StoreIdentity(TypedDict):
-    snapshot: str
+    universe_id: str
     dataset_id: str
     sample_count: int
     provenance: dict[str, str]
+    audio_views: list[str]
 
 
 class GridIdentity(TypedDict):
@@ -43,6 +47,13 @@ class GridIdentity(TypedDict):
     source_count: int
     text_count: int
     speaker_count: int
+    source_lineage_sha256: str
+    duration_sha256: str
+
+
+class SourceIdentity(TypedDict):
+    source_index: int
+    sample_ids: list[str]
 
 
 class PayloadIdentity(TypedDict):
@@ -81,11 +92,11 @@ def selection_dir(root: Path, revision: str, split: str) -> Path:
 
 def identity(
     root: Path,
-    grid: _LoadedQwenSpeakerGrid,
+    grid: LoadedQwenSpeakerGrid,
     *,
     split: str,
-) -> tuple[StoreIdentity, GridIdentity]:
-    """Fingerprint the physical store and its logical speaker-grid manifest."""
+) -> tuple[StoreIdentity, GridIdentity, tuple[SourceIdentity, ...]]:
+    """Describe the opened logical universe and its speaker-grid lineage."""
 
     root = Path(root)
     store = inspect_store(root)
@@ -104,12 +115,24 @@ def identity(
         )
     manifest_path = speaker_grid_manifest_path(root)
     manifest_digest = file_sha256(manifest_path)
+    universe_id = grid.cells.universe_id()
+    if universe_id is None:
+        raise ValueError(
+            "Qwen TTS speaker-grid store does not expose a logical universe identity."
+        )
+    sources = source_identities(grid)
+    durations = duration_identity(grid)
     return (
         {
-            "snapshot": snapshot(root),
+            "universe_id": universe_id,
             "dataset_id": store.dataset_id,
             "sample_count": store.sample_count,
             "provenance": dict(store.provenance),
+            "audio_views": sorted(
+                view.value
+                for _role, modality, view in store.views
+                if modality is Modality.AUDIO
+            ),
         },
         {
             "manifest_path": SPEAKER_GRID_MANIFEST_NAME,
@@ -117,23 +140,26 @@ def identity(
             "source_count": len(grid.source_indices),
             "text_count": len(grid.text_roles),
             "speaker_count": len(grid.speaker_ids),
+            "source_lineage_sha256": hashlib.sha256(json_payload(sources)).hexdigest(),
+            "duration_sha256": hashlib.sha256(json_payload(durations)).hexdigest(),
         },
+        sources,
     )
 
 
 def apply(
-    grid: _LoadedQwenSpeakerGrid,
+    grid: LoadedQwenSpeakerGrid,
     *,
     root: Path,
     revision: str,
     split: str,
-) -> _LoadedQwenSpeakerGrid:
+) -> LoadedQwenSpeakerGrid:
     """Apply one source selection while retaining complete text/speaker blocks."""
 
-    manifest, source_indices, _audit = read(root, revision=revision, split=split)
-    actual_store, actual_grid = identity(root, grid, split=split)
-    _require_identity(manifest, actual_store, actual_grid)
-    return grid.subset(source_indices)
+    manifest, selected_sources, _audit = read(root, revision=revision, split=split)
+    actual_store, actual_grid, actual_sources = identity(root, grid, split=split)
+    validate_target(manifest, actual_store, actual_grid)
+    return grid.subset(rebase_sources(selected_sources, actual_sources))
 
 
 def read(
@@ -141,7 +167,7 @@ def read(
     *,
     revision: str,
     split: str,
-) -> tuple[SelectionManifest, tuple[int, ...], dict[str, Any]]:
+) -> tuple[SelectionManifest, tuple[SourceIdentity, ...], dict[str, Any]]:
     """Read and strictly validate a published grid source selection."""
 
     directory = selection_dir(root, revision, split)
@@ -162,9 +188,9 @@ def read(
     selected = manifest["selection"]
     selected_payload = (directory / selected["path"]).read_bytes()
     if hashlib.sha256(selected_payload).hexdigest() != selected["sha256"]:
-        raise ValueError("Qwen TTS grid selection source indices checksum mismatch.")
-    source_indices = validate_source_indices(json.loads(selected_payload))
-    if len(source_indices) != selected["count"]:
+        raise ValueError("Qwen TTS grid selection sources checksum mismatch.")
+    sources = validate_sources(json.loads(selected_payload))
+    if len(sources) != selected["count"]:
         raise ValueError("Qwen TTS grid selection source count does not match its manifest.")
 
     audit_manifest = manifest["audit"]
@@ -174,7 +200,7 @@ def read(
     audit = json.loads(audit_payload)
     if not isinstance(audit, Mapping):
         raise TypeError("Qwen TTS grid selection audit must be a JSON object.")
-    return manifest, source_indices, cast(dict[str, Any], dict(audit))
+    return manifest, sources, cast(dict[str, Any], dict(audit))
 
 
 def validate_manifest(value: object) -> SelectionManifest:
@@ -194,8 +220,16 @@ def validate_manifest(value: object) -> SelectionManifest:
         "Qwen TTS grid selection manifest",
     )
     version = data["schema_version"]
+    if type(version) is int and version == 1:
+        raise ValueError(
+            "Qwen TTS grid selection schema_version 1 cannot be loaded or overwritten; "
+            "publish schema_version 2 under a new revision."
+        )
     if type(version) is not int or version != SCHEMA_VERSION:
-        raise ValueError("Qwen TTS grid selection schema_version mismatch.")
+        raise ValueError(
+            f"unsupported Qwen TTS grid selection schema_version {version!r}; "
+            f"expected {SCHEMA_VERSION}."
+        )
     if string(data["dataset"], "selection dataset") != "qwen_tts_speaker_grid":
         raise ValueError("Qwen TTS grid selection dataset mismatch.")
     revision = segment("revision", data["revision"])
@@ -203,15 +237,17 @@ def validate_manifest(value: object) -> SelectionManifest:
 
     store_data = mapping(
         data["store"],
-        {"snapshot", "dataset_id", "sample_count", "provenance"},
+        {"universe_id", "dataset_id", "sample_count", "provenance", "audio_views"},
         "selection store",
     )
     store: StoreIdentity = {
-        "snapshot": digest(store_data["snapshot"], "selection store snapshot"),
+        "universe_id": string(store_data["universe_id"], "selection store universe_id"),
         "dataset_id": string(store_data["dataset_id"], "selection store dataset_id"),
         "sample_count": count(store_data["sample_count"], "selection store sample_count"),
         "provenance": provenance(store_data["provenance"]),
+        "audio_views": audio_views(store_data["audio_views"]),
     }
+    validate_waveform_store(store)
     grid_data = mapping(
         data["grid"],
         {
@@ -220,6 +256,8 @@ def validate_manifest(value: object) -> SelectionManifest:
             "source_count",
             "text_count",
             "speaker_count",
+            "source_lineage_sha256",
+            "duration_sha256",
         },
         "selection grid",
     )
@@ -234,6 +272,12 @@ def validate_manifest(value: object) -> SelectionManifest:
         "source_count": count(grid_data["source_count"], "grid source count"),
         "text_count": positive_count(grid_data["text_count"], "grid text count"),
         "speaker_count": positive_count(grid_data["speaker_count"], "grid speaker count"),
+        "source_lineage_sha256": digest(
+            grid_data["source_lineage_sha256"], "grid source lineage sha256"
+        ),
+        "duration_sha256": digest(
+            grid_data["duration_sha256"], "grid duration sha256"
+        ),
     }
     if store["sample_count"] != (
         grid["source_count"] * grid["text_count"] * grid["speaker_count"]
@@ -243,7 +287,7 @@ def validate_manifest(value: object) -> SelectionManifest:
     policy = data["policy"]
     if not isinstance(policy, Mapping):
         raise TypeError("Qwen TTS grid selection policy must be a mapping.")
-    selected = payload_identity(data["selection"], SOURCE_INDICES_FILE, with_count=True)
+    selected = payload_identity(data["selection"], SOURCES_FILE, with_count=True)
     if selected["count"] > grid["source_count"]:
         raise ValueError("Qwen TTS grid selection count exceeds grid source count.")
     audit = payload_identity(data["audit"], AUDIT_FILE, with_count=False)
@@ -260,7 +304,67 @@ def validate_manifest(value: object) -> SelectionManifest:
     }
 
 
+def source_identities(grid: LoadedQwenSpeakerGrid) -> tuple[SourceIdentity, ...]:
+    """Return ordered source rectangles using AnyDataset sample lineage."""
+
+    cells_per_source = len(grid.text_roles) * len(grid.speaker_ids)
+    output: list[SourceIdentity] = []
+    seen: set[str] = set()
+    for position, source_index in enumerate(grid.source_indices):
+        start = position * cells_per_source
+        sample_ids = [
+            grid.cells.sample_id(start + offset) for offset in range(cells_per_source)
+        ]
+        duplicates = seen.intersection(sample_ids)
+        if duplicates:
+            raise ValueError(
+                f"Qwen TTS grid sample id {min(duplicates)!r} belongs to multiple sources."
+            )
+        if len(set(sample_ids)) != len(sample_ids):
+            raise ValueError(
+                f"Qwen TTS grid source {source_index} contains duplicate sample ids."
+            )
+        seen.update(sample_ids)
+        output.append({"source_index": source_index, "sample_ids": sample_ids})
+    return tuple(output)
+
+
+def duration_identity(grid: LoadedQwenSpeakerGrid) -> tuple[tuple[str, float], ...]:
+    """Return ordered sample lineage and canonical duration metadata."""
+
+    return tuple(
+        (grid.cells.sample_id(index), duration_seconds(grid, index))
+        for index in range(len(grid.cells))
+    )
+
+
+def duration_seconds(grid: LoadedQwenSpeakerGrid, index: int) -> float:
+    """Read and validate one grid cell duration without loading its payload."""
+
+    value = grid.cells.cost_row(index)
+    if not isinstance(value, SampleManifestEntry):
+        raise TypeError(
+            f"Qwen TTS grid cost_row({index}) must return SampleManifestEntry."
+        )
+    entry = value.item(grid.audio_ref)
+    if entry is None:
+        raise ValueError(f"Qwen TTS grid cell {index} is missing audio metadata.")
+    raw = entry[1].get(AudioMeta.DURATION.value)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise TypeError(
+            f"Qwen TTS grid cell {index} AudioMeta.DURATION must be numeric."
+        )
+    duration = float(raw)
+    if not math.isfinite(duration) or duration < 0.0:
+        raise ValueError(
+            f"Qwen TTS grid cell {index} AudioMeta.DURATION must be finite and non-negative."
+        )
+    return duration
+
+
 def validate_source_indices(value: object) -> tuple[int, ...]:
+    """Validate source positions supplied by the WMT19 selection workflow."""
+
     if not isinstance(value, list):
         raise TypeError("Qwen TTS grid source indices must be a JSON array.")
     output: list[int] = []
@@ -277,24 +381,55 @@ def validate_source_indices(value: object) -> tuple[int, ...]:
     return tuple(output)
 
 
-def snapshot(root: Path) -> str:
-    """Fingerprint the immutable anydataset manifests defining a store snapshot."""
+def validate_sources(value: object) -> tuple[SourceIdentity, ...]:
+    if not isinstance(value, list):
+        raise TypeError("Qwen TTS grid sources must be a JSON array.")
+    output: list[SourceIdentity] = []
+    source_indices: set[int] = set()
+    sample_ids: set[str] = set()
+    for position, raw in enumerate(value):
+        data = mapping(raw, {"source_index", "sample_ids"}, f"source {position}")
+        source_index = count(data["source_index"], f"source {position} index")
+        if source_index in source_indices:
+            raise ValueError("Qwen TTS grid sources must not contain duplicate indices.")
+        raw_sample_ids = data["sample_ids"]
+        if not isinstance(raw_sample_ids, list) or not raw_sample_ids:
+            raise TypeError(f"source {position} sample_ids must be a non-empty JSON array.")
+        resolved = [
+            string(sample_id, f"source {position} sample id")
+            for sample_id in raw_sample_ids
+        ]
+        if len(set(resolved)) != len(resolved):
+            raise ValueError(f"source {position} sample_ids must be unique.")
+        duplicates = sample_ids.intersection(resolved)
+        if duplicates:
+            raise ValueError(
+                f"sample id {min(duplicates)!r} belongs to multiple selected sources."
+            )
+        source_indices.add(source_index)
+        sample_ids.update(resolved)
+        output.append({"source_index": source_index, "sample_ids": resolved})
+    return tuple(output)
 
-    root = Path(root)
-    inspect_store(root)
-    paths = [root / "dataset.json", root / "samples.parquet"]
-    paths.extend(sorted(root.glob("*/*/*/manifest.parquet")))
-    digest_value = hashlib.sha256()
-    for path in paths:
-        if not path.is_file():
-            raise FileNotFoundError(path)
-        digest_value.update(path.relative_to(root).as_posix().encode("utf-8"))
-        digest_value.update(b"\0")
-        with path.open("rb") as handle:
-            while chunk := handle.read(1024 * 1024):
-                digest_value.update(chunk)
-        digest_value.update(b"\0")
-    return digest_value.hexdigest()
+
+def rebase_sources(
+    selected: tuple[SourceIdentity, ...],
+    available: tuple[SourceIdentity, ...],
+) -> tuple[int, ...]:
+    """Project source membership onto the current opened grid by sample lineage."""
+
+    positions = {tuple(source["sample_ids"]): source["source_index"] for source in available}
+    output: list[int] = []
+    for source in selected:
+        sample_ids = tuple(source["sample_ids"])
+        try:
+            source_index = positions[sample_ids]
+        except KeyError as error:
+            raise ValueError(
+                f"Qwen TTS grid is missing selected source lineage {sample_ids[0]!r}."
+            ) from error
+        output.append(source_index)
+    return tuple(output)
 
 
 def file_sha256(path: Path) -> str:
@@ -306,9 +441,16 @@ def file_sha256(path: Path) -> str:
 
 
 def json_payload(value: object) -> bytes:
-    return (json.dumps(value, ensure_ascii=True, separators=(",", ":")) + "\n").encode(
-        "utf-8"
-    )
+    return (
+        json.dumps(
+            value,
+            allow_nan=False,
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + "\n"
+    ).encode("utf-8")
 
 
 def segment(name: str, value: object) -> str:
@@ -318,25 +460,65 @@ def segment(name: str, value: object) -> str:
     return text
 
 
-def _require_identity(
+def validate_waveform_store(store: StoreIdentity) -> None:
+    """Require the canonical waveform/file view that owns grid selections."""
+
+    if store["audio_views"] not in ([AudioView.FILE.value], [AudioView.WAVEFORM.value]):
+        raise ValueError(
+            "Qwen TTS grid selections can only be published from a canonical "
+            "waveform/file store."
+        )
+
+
+def validate_target(
     manifest: SelectionManifest,
     store: StoreIdentity,
     grid: GridIdentity,
 ) -> None:
-    expected_store = manifest["store"]
-    for field in ("dataset_id", "sample_count", "provenance"):
-        if store[field] != expected_store[field]:
-            raise ValueError(f"Qwen TTS grid selection store {field} mismatch.")
-    if store["snapshot"] != expected_store["snapshot"]:
-        raise ValueError("Qwen TTS grid selection does not match the store snapshot.")
+    """Require the canonical source universe or one direct tokenizer child."""
+
+    source_universe = manifest["store"]["universe_id"]
+    if store["universe_id"] != source_universe:
+        if not is_direct_child(manifest, store):
+            raise ValueError(
+                "Qwen TTS grid selection target is neither its canonical waveform "
+                "universe nor a direct tokenizer child."
+            )
+    elif store["audio_views"] != manifest["store"]["audio_views"]:
+        raise ValueError(
+            "Qwen TTS grid selection exact universe exposes a different audio view."
+        )
+    if store["sample_count"] != manifest["store"]["sample_count"]:
+        raise ValueError("Qwen TTS grid selection store sample_count mismatch.")
     expected_grid = manifest["grid"]
     if grid["manifest_sha256"] != expected_grid["manifest_sha256"]:
         raise ValueError(
             "Qwen TTS grid selection does not match speaker_grid_manifest.jsonl."
         )
-    for field in ("source_count", "text_count", "speaker_count"):
+    for field in (
+        "source_count",
+        "text_count",
+        "speaker_count",
+        "source_lineage_sha256",
+        "duration_sha256",
+    ):
         if grid[field] != expected_grid[field]:
             raise ValueError(f"Qwen TTS grid selection {field} mismatch.")
+
+
+def is_direct_child(manifest: SelectionManifest, store: StoreIdentity) -> bool:
+    tokenizer_views = {
+        AudioView.BICODEC.value,
+        AudioView.GLM4.value,
+        AudioView.LONGCAT.value,
+    }
+    return (
+        store["universe_id"] != manifest["store"]["universe_id"]
+        and store["provenance"].get("input_id")
+        == manifest["store"]["universe_id"]
+        and len(store["audio_views"]) == 1
+        and store["audio_views"][0] in tokenizer_views
+    )
 
 
 def payload_identity(
@@ -409,21 +591,42 @@ def provenance(value: object) -> dict[str, str]:
     return output
 
 
+def audio_views(value: object) -> list[str]:
+    if not isinstance(value, list) or not value:
+        raise TypeError("selection store audio_views must be a non-empty JSON array.")
+    output = [string(item, "selection store audio view") for item in value]
+    if output != sorted(set(output)):
+        raise ValueError("selection store audio_views must be sorted and unique.")
+    known = {view.value for view in AudioView}
+    unknown = set(output) - known
+    if unknown:
+        raise ValueError(f"unknown selection store audio view {min(unknown)!r}.")
+    return output
+
+
 __all__ = [
     "AUDIT_FILE",
     "MANIFEST_FILE",
     "READY_FILE",
     "SCHEMA_VERSION",
-    "SOURCE_INDICES_FILE",
+    "SOURCES_FILE",
+    "SourceIdentity",
     "SelectionManifest",
     "apply",
+    "duration_identity",
+    "duration_seconds",
     "file_sha256",
     "identity",
+    "is_direct_child",
     "json_payload",
     "read",
     "segment",
     "selection_dir",
-    "snapshot",
+    "rebase_sources",
+    "source_identities",
     "validate_manifest",
     "validate_source_indices",
+    "validate_sources",
+    "validate_target",
+    "validate_waveform_store",
 ]

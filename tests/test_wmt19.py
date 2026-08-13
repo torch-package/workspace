@@ -10,7 +10,6 @@ from anydataset.quality.translation import TranslationQuality
 from anydataset.types import Modality, Role, TextItem, TextView
 
 from zhuyin.datasets.wmt19 import wmt19 as module
-from zhuyin.datasets.wmt19._filter_policy import Execution, policy
 
 
 class _AnyDataset:
@@ -96,19 +95,19 @@ def test_raw_facade_forwards_source_options_without_filtering(
             module.Filter.DEFAULT,
             ("lightweight",),
             (False,),
-            (Execution.LIGHTWEIGHT,),
+            (module.Execution.LIGHTWEIGHT,),
         ),
         (
             module.Filter.MODEL_V1,
             ("lightweight", "model_v1"),
             (False, True),
-            (Execution.LIGHTWEIGHT, Execution.MODEL),
+            (module.Execution.LIGHTWEIGHT, module.Execution.MODEL),
         ),
         (
             module.Filter.MODEL_V2,
             ("model_v2",),
             (True,),
-            (Execution.MODEL,),
+            (module.Execution.MODEL,),
         ),
     ],
 )
@@ -116,9 +115,9 @@ def test_policy_registry_has_exact_ordered_stages(
     revision: module.Filter,
     keys: tuple[str, ...],
     metrics: tuple[bool, ...],
-    execution: tuple[Execution, ...],
+    execution: tuple[module.Execution, ...],
 ) -> None:
-    resolved = policy(revision)
+    resolved = module.policy(revision)
 
     assert tuple(stage.key for stage in resolved.stages) == keys
     assert tuple(stage.labels for stage in resolved.stages) == tuple(
@@ -132,9 +131,9 @@ def test_policy_registry_has_exact_ordered_stages(
 
 
 def test_published_rule_identities_remain_unchanged() -> None:
-    default = policy(module.Filter.DEFAULT).stages[0].rule
-    model_v1 = policy(module.Filter.MODEL_V1).stages[1].rule
-    model_v2 = policy(module.Filter.MODEL_V2).stages[0].rule
+    default = module.policy(module.Filter.DEFAULT).stages[0].rule
+    model_v1 = module.policy(module.Filter.MODEL_V1).stages[1].rule
+    model_v2 = module.policy(module.Filter.MODEL_V2).stages[0].rule
 
     assert (default.name, default.rule_id, default.version, default.content_id) == (
         "translation_quality_rules_v2",
@@ -157,7 +156,7 @@ def test_published_rule_identities_remain_unchanged() -> None:
 
 
 def test_default_policy_keeps_published_translation_quality_profile() -> None:
-    predicate = policy(module.Filter.DEFAULT).stages[0].rule.factory()
+    predicate = module.policy(module.Filter.DEFAULT).stages[0].rule.factory()
 
     assert isinstance(predicate, TranslationQuality)
     assert predicate.profile.source_lang == Lang.ZH

@@ -71,7 +71,7 @@ class QwenSpeakerGrid:
             raise TypeError("Qwen TTS grid filter revision must be a non-empty str or None.")
         return replace(self, filter_revision=revision)
 
-    def load(self) -> _LoadedQwenSpeakerGrid:
+    def load(self) -> LoadedQwenSpeakerGrid:
         """Open the selected waveform or tokenizer speaker grid."""
 
         root = _root_for_tokenizer(self.root, self.tokenizer)
@@ -135,7 +135,7 @@ def _grid(
     source_lang: Lang,
     target_lang: Lang,
     audio_view: AudioView,
-) -> _LoadedQwenSpeakerGrid:
+) -> LoadedQwenSpeakerGrid:
     store_root = Path(root).expanduser()
     speaker_ids, row_specs = load_speaker_grid_manifest(store_root)
     dataset: MapStyleABC = AnyDataset.from_store(store_root, split=split)
@@ -153,7 +153,7 @@ def _grid(
             target_lang=target_lang,
             audio_view=audio_view,
         )
-        return _LoadedQwenSpeakerGrid(
+        return LoadedQwenSpeakerGrid(
             cells,
             speaker_ids=speaker_ids,
             row_specs=row_specs,
@@ -165,7 +165,7 @@ def _grid(
         raise
 
 
-class _LoadedQwenSpeakerGrid:
+class LoadedQwenSpeakerGrid:
     """WMT19 source groups over one text-major flat Qwen speaker store."""
 
     def __init__(
@@ -272,7 +272,7 @@ class _LoadedQwenSpeakerGrid:
             ) from exc
         return self[position]
 
-    def subset(self, source_indices: Sequence[int]) -> _LoadedQwenSpeakerGrid:
+    def subset(self, source_indices: Sequence[int]) -> LoadedQwenSpeakerGrid:
         """Return complete source rectangles in the current manifest order."""
 
         self._ensure_open()
@@ -311,7 +311,7 @@ class _LoadedQwenSpeakerGrid:
             for row_index in row_indices
             for speaker_index in range(speaker_count)
         )
-        return _LoadedQwenSpeakerGrid(
+        return LoadedQwenSpeakerGrid(
             self._owner,
             speaker_ids=self.speaker_ids,
             row_specs=tuple(self.row_specs[index] for index in row_indices),
@@ -337,7 +337,7 @@ class _LoadedQwenSpeakerGrid:
         self._closed = True
         self._cells.close()
 
-    def __enter__(self) -> _LoadedQwenSpeakerGrid:
+    def __enter__(self) -> LoadedQwenSpeakerGrid:
         self._ensure_open()
         return self
 
@@ -351,7 +351,7 @@ class _LoadedQwenSpeakerGrid:
 
 @dataclass(frozen=True)
 class _SpeakerGridSelection:
-    grid: _LoadedQwenSpeakerGrid
+    grid: LoadedQwenSpeakerGrid
     source_index: int
     text: int | Role | None
     speaker: str | None
@@ -451,6 +451,17 @@ class _SpeakerGridCells(MapStyleABC):
         value = str(position) if not callable(method) else method(position)
         if not isinstance(value, str) or not value:
             raise ValueError("speaker-grid store sample_id() must return a non-empty string.")
+        return value
+
+    def universe_id(self) -> str | None:
+        method = getattr(self.dataset, "universe_id", None)
+        if not callable(method):
+            return None
+        value = method()
+        if value is not None and (not isinstance(value, str) or not value):
+            raise ValueError(
+                "speaker-grid store universe_id() must return a non-empty string or None."
+            )
         return value
 
     @property
@@ -667,6 +678,7 @@ def _close(value: object) -> None:
 
 
 __all__ = [
+    "LoadedQwenSpeakerGrid",
     "QwenSpeakerGrid",
     "SpeakerGridTokenizer",
     "qwen_speaker_grid",

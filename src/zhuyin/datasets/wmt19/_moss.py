@@ -54,11 +54,11 @@ _PAIRED_ADAPTER_ID = "anydataset-paired-moss-reference-v1"
 
 
 class _MossProvider(Protocol):
-    reference_role: Role | None
-
-    def call_batch(
+    def synthesize_batch(
         self,
         batch: SchemaBatch,
+        *,
+        reference_role: Role | None,
     ) -> Sequence[Any] | Mapping[tuple[Role, Modality], Sequence[Any]]: ...
 
 
@@ -319,12 +319,10 @@ class _MossSourceReferenceBackend:
         else:
             samples = tuple({text_ref: TextItem(views={TextView.TEXT: text})} for text in texts)
         batch = collate_fn(schema)(samples)
-        previous_role = self.provider.reference_role
-        self.provider.reference_role = reference_role
-        try:
-            outputs = self.provider.call_batch(batch)
-        finally:
-            self.provider.reference_role = previous_role
+        outputs = self.provider.synthesize_batch(
+            batch,
+            reference_role=reference_role,
+        )
         return _batch_audio(outputs, text_ref)
 
 
@@ -338,8 +336,8 @@ class PairedMossProvider(SourceReferenceTTSProvider):
         source_role: Role = Role.SOURCE,
         target_role: Role = Role.TARGET,
     ) -> None:
-        if not callable(getattr(provider, "call_batch", None)):
-            raise TypeError("Paired MOSS provider must define call_batch().")
+        if not callable(getattr(provider, "synthesize_batch", None)):
+            raise TypeError("Paired MOSS provider must define synthesize_batch().")
         _positive_float("reference_seconds", reference_seconds)
         self.provider = provider
         self.reference_seconds = reference_seconds

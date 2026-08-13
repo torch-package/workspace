@@ -92,23 +92,34 @@ class Artifact:
     def load(
         self,
         *,
+        codec_bpe: type[CodecBPE] | None = None,
         root: str | PathLike[str] | None = None,
         source: Mapping[str, object] | None = None,
         trainer: CodecBPETrainerSpec | None = None,
     ) -> CodecBPE:
         """Validate provenance before lazily loading the AnyTrain tokenizer."""
 
-        from anytrain.audio.bpe import CodecBPE
+        if codec_bpe is None:
+            from anytrain.audio.bpe import CodecBPE
 
-        from ._audio_bpe import load
-
-        return load(
-            self,
-            codec_bpe=CodecBPE,
-            root=root,
+            codec_bpe = CodecBPE
+        artifact_dir = self.path(root=root)
+        manifest = self.validate_manifest(
+            artifact_dir,
             source=source,
             trainer=trainer,
         )
+        bpe = codec_bpe.from_pretrained(artifact_dir)
+        if tuple(bpe.codebook_sizes) != self.codebook_sizes:
+            raise ValueError("audio BPE state codebook sizes do not match the artifact.")
+        actual_vocab_size = manifest["artifact"]["actual_vocab_size"]
+        if isinstance(actual_vocab_size, bool) or not isinstance(actual_vocab_size, int):
+            raise TypeError("manifest actual_vocab_size must be an integer.")
+        if actual_vocab_size < 1:
+            raise ValueError("manifest actual_vocab_size must be at least 1.")
+        if bpe.vocab_size != actual_vocab_size:
+            raise ValueError("audio BPE state vocabulary does not match the manifest.")
+        return bpe
 
     def validate_manifest(
         self,

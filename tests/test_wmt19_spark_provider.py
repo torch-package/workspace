@@ -30,12 +30,16 @@ class _Provider:
     prompt_text: str | None = None
     calls: list[tuple[str, str, AudioView]] = field(default_factory=list)
 
-    def __call__(self, views: Mapping[Any, Any]) -> AudioItem:
+    def synthesize(
+        self,
+        views: Mapping[Any, Any],
+        *,
+        prompt_text: str,
+    ) -> AudioItem:
         text = views[TextView.TEXT]
         assert isinstance(text, str)
-        assert isinstance(self.prompt_text, str)
         reference_view = AudioView.FILE if AudioView.FILE in views else AudioView.WAVEFORM
-        self.calls.append((text, self.prompt_text, reference_view))
+        self.calls.append((text, prompt_text, reference_view))
         waveform = torch.tensor([[float(len(text))]])
         return AudioItem(
             views={AudioView.WAVEFORM: (waveform, 24_000)},
@@ -64,6 +68,7 @@ def test_paired_spark_bootstraps_source_then_uses_source_as_target_ref() -> None
         ("source", "reference transcript", AudioView.FILE),
         ("target", "source", AudioView.WAVEFORM),
     ]
+    assert underlying.prompt_text is None
     assert set(output) == {
         (Role.SOURCE, Modality.AUDIO),
         (Role.TARGET, Modality.AUDIO),
@@ -159,10 +164,15 @@ def test_spark_provider_factory_passes_pinned_revision_to_backend(
 
     class FakeSparkTTSProvider:
         def __init__(self, model: str, **kwargs: Any) -> None:
-            self.prompt_text = kwargs["prompt_text"]
             calls.append((model, kwargs))
 
-        def __call__(self, _views: Mapping[Any, Any]) -> AudioItem:
+        def synthesize(
+            self,
+            _views: Mapping[Any, Any],
+            *,
+            prompt_text: str,
+        ) -> AudioItem:
+            del prompt_text
             raise AssertionError("factory test must not synthesize")
 
     monkeypatch.setattr(provider_module, "SparkTTSProvider", FakeSparkTTSProvider)
@@ -188,7 +198,7 @@ def test_spark_provider_factory_passes_pinned_revision_to_backend(
     assert kwargs["device"] == "cuda:2"
     assert kwargs["local_files_only"] is True
     assert kwargs["revision"] is None
-    assert kwargs["prompt_text"] == "reference"
+    assert "prompt_text" not in kwargs
 
 
 def test_spark_provider_factory_defaults_pin_logical_model() -> None:

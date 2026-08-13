@@ -20,6 +20,7 @@ from anydataset.dataset import CostBatching, MapStyleABC
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import MaterializationStatus
 from anydataset.translation import TranslationBranch, TranslationSource
+from anydataset.types import Role
 
 from zhuyin.assets import MaterializedAssetDeclaration
 from zhuyin.datasets._tokenization import staging_dir as materialization_staging_dir
@@ -28,8 +29,6 @@ from zhuyin.models import QWEN_TRANSLATION
 
 from . import wmt19
 from ._cosyvoice import DEFAULT_PROMPT_ID
-from ._direction import DIRECTIONS, Direction
-from ._direction import pair as translation_pair
 from ._qwen_tts_resource import qwen_tts_datasets_home, translation_speech_resource
 
 if TYPE_CHECKING:
@@ -53,6 +52,46 @@ RESOURCE_DIR = Path("wmt19") / "machine_translation" / "qwen3-0.6b"
 
 Cost = Sequence[int] | Callable[[Any], int] | None
 WorkMetric = Callable[[Any], int | float]
+
+
+@dataclass(frozen=True)
+class Direction:
+    """One persisted translation branch and its canonical role mapping."""
+
+    branch_id: str
+    source_language: Lang
+    target_language: Lang
+    source_role: Role
+    target_role: Role
+
+
+DIRECTIONS = (
+    Direction("zh-en", Lang.ZH, Lang.EN, Role.SOURCE, Role.TARGET),
+    Direction("en-zh", Lang.EN, Lang.ZH, Role.TARGET, Role.SOURCE),
+)
+
+
+def direction_for_branch(value: str) -> Direction:
+    """Return the direction persisted under ``value``."""
+
+    for direction in DIRECTIONS:
+        if direction.branch_id == value:
+            return direction
+    raise ValueError(f"unsupported WMT19 translation branch: {value!r}.")
+
+
+def translation_pair(source: Lang | str, target: Lang | str) -> Direction:
+    """Return the direction for one declared source/target language pair."""
+
+    source_language = Lang(source)
+    target_language = Lang(target)
+    for direction in DIRECTIONS:
+        if (
+            direction.source_language is source_language
+            and direction.target_language is target_language
+        ):
+            return direction
+    raise ValueError("WMT19 machine translation directions must be zh->en or en->zh.")
 
 
 def qwen_spec() -> QwenTranslationSpec:
@@ -384,9 +423,13 @@ __all__ = [
     "DEFAULT_MAX_NEW_TOKENS",
     "DEFAULT_MODEL",
     "DEFAULT_MODEL_REVISION",
+    "DIRECTIONS",
+    "Direction",
     "WMT19TranslationDirection",
     "WMT19Translations",
+    "direction_for_branch",
     "translation",
+    "translation_pair",
     "translations",
     "qwen_spec",
 ]

@@ -18,12 +18,6 @@ from anydataset.types import Modality, Role, Sample, TextItem, TextView
 
 from scripts._telemetry import gpu_monitor
 from zhuyin.datasets.wmt19 import wmt19
-from zhuyin.datasets.wmt19._filter_policy import (
-    Execution,
-    Policy,
-    Stage,
-    policy,
-)
 from zhuyin.env import dynamic_home
 
 
@@ -64,7 +58,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     config = config_from_args(parse_args(argv))
     config.reports_dir.mkdir(parents=True, exist_ok=True)
     resource = wmt19.WMT19(split=config.split)
-    resolved = policy(config.filter)
+    resolved = wmt19.policy(config.filter)
 
     with gpu_monitor(
         config.reports_dir,
@@ -98,7 +92,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
 
-def produce(resolved: Policy, resource: wmt19.WMT19, config: Config) -> Production:
+def produce(resolved: wmt19.Policy, resource: wmt19.WMT19, config: Config) -> Production:
     """Complete every policy stage, then open the committed intersection."""
 
     dataset_factory = resource._dataset_factory()
@@ -142,7 +136,7 @@ def produce(resolved: Policy, resource: wmt19.WMT19, config: Config) -> Producti
 
 
 def complete_stage(
-    stage: Stage,
+    stage: wmt19.Stage,
     decisions: DecisionView,
     config: Config,
     *,
@@ -163,13 +157,13 @@ def complete_stage(
 
 
 def produce_window(
-    stage: Stage,
+    stage: wmt19.Stage,
     decisions: DecisionView,
     config: Config,
     *,
     devices: tuple[str, ...],
 ) -> DecisionStatus:
-    if stage.execution is Execution.LIGHTWEIGHT:
+    if stage.execution is wmt19.Execution.LIGHTWEIGHT:
         batch_size = 1024
         num_workers = 0
         prefetch_factor = None
@@ -189,9 +183,9 @@ def produce_window(
     )
 
 
-def _stage_runtime(stage: Stage, config: Config) -> StageRuntime:
+def _stage_runtime(stage: wmt19.Stage, config: Config) -> StageRuntime:
     requested: str | tuple[str, ...]
-    if stage.execution is Execution.LIGHTWEIGHT:
+    if stage.execution is wmt19.Execution.LIGHTWEIGHT:
         requested = tuple("cpu" for _index in range(config.light_processes))
     else:
         requested = config.devices

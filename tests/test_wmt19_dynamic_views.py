@@ -40,6 +40,7 @@ def test_legacy_wmt19_speech_modules_are_removed() -> None:
     assert importlib.util.find_spec("scripts.streaming_s2st") is None
     assert set(wmt19_package.__all__) == {
         "WMT19",
+        "LoadedQwenSpeakerGrid",
         "QwenSpeakerGrid",
         "SpeakerGridTokenizer",
         "WMT19TranslationSpeech",

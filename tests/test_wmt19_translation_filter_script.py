@@ -11,7 +11,6 @@ from anydataset.filter import DecisionStatus
 from anydataset.store import MaterializationStatus
 
 from scripts.wmt19 import translation_filter as script
-from zhuyin.datasets.wmt19._filter_policy import Execution
 from zhuyin.datasets.wmt19.translation import WMT19TranslationDirection
 
 # pyright: reportPrivateUsage=false
@@ -58,15 +57,15 @@ def test_decisions_use_the_complete_policy_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rule = FilterRule("test", lambda: lambda _sample: "accept")
-    stage = script.Stage(
+    stage = script.wmt19.Stage(
         key="model_v2",
         rule=rule,
         labels=("accept",),
         metrics=True,
-        execution=Execution.MODEL,
+        execution=script.wmt19.Execution.MODEL,
     )
     monkeypatch.setattr(
-        script,
+        script.wmt19,
         "policy",
         lambda _name: SimpleNamespace(stages=(stage,)),
     )
@@ -86,7 +85,7 @@ def test_live_workflow_rejects_unversioned_multi_stage_policy(
 ) -> None:
     stage = SimpleNamespace(rule=object(), labels=("accept",), metrics=True)
     monkeypatch.setattr(
-        script,
+        script.wmt19,
         "policy",
         lambda _name: SimpleNamespace(stages=(stage, stage)),
     )

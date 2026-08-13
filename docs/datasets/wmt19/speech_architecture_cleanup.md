@@ -775,6 +775,8 @@ synthesize_target_batch(texts, *, source_texts, source_audio)
 - `_BRANCHES`、target-only selector 再次复制 translation direction contract。branch id、source/target language 和
   canonical SOURCE/TARGET role 全部从 `translation.py` 已确认的 private direction table 取得；两个 branch
   继续使用独立 universe/decision identity，但共享同一个 model-v2 policy identity。
+- speech-quality decision identity 还必须包含实际 waveform provider 的 `provider_id` 和 output view；
+  同一 translation lineage 下不同 TTS backend 或编码 contract 不得复用 decision cache。
 - 当前单个 parser 让 status/read 接受 batch、writer、device、once 等无意义参数。改为 typed subcommands：
   produce 只持有 branch、device、filter execution 和 polling options；status 只持有 branch/resource path；
   read 只持有 branch、sample count、timeout 和 polling options。`device="auto"` 保持有效，错误文案同步列出
@@ -1136,14 +1138,13 @@ synthesize_target_batch(texts, *, source_texts, source_audio)
 - 当前通过 `cost_row()` 只读取 duration metadata、不加载 waveform/tokenizer payload 的扫描是
   必要能力。AnyDataset 尚无等价的 grouped metadata-only filter，不能机械替换成逐 cell
   `FilterRule`。
-- selection 当前绑定了错误的 identity 层：`snapshot()` 猜测并哈希 `dataset.json`、
-  `samples.parquet` 和 `*/*/*/manifest.parquet`。这既泄漏 AnyDataset 物理布局，也让一次 filtered
-  load 重读全部 Parquet；同一个逻辑 universe 仅因 Parquet 重写就会失效。
-- selection 应绑定 source-level logical universe、WMT lineage 和 speaker-grid manifest identity，
-  不绑定 store 的序列化字节。waveform 和 tokenizer 是一一派生 view 时，同一份 source membership
-  应在验证 lineage 与 grid axes 后复用，而不是分别发布同义 artifact。
-- 当前 manifest 只有 `source_index`。跨 sibling view 稳定 rebase 应使用 source `sample_id` 或等价
-  lineage key；`source_index` 只适合在已经验证的单一 manifest 内完成 source 到 flat cell 的投影。
+- selection schema v2 已删除猜测 AnyDataset 物理布局的 `snapshot()`，改为绑定 canonical waveform
+  `universe_id()`、有序 cell `sample_id`、duration metadata 摘要和 speaker-grid manifest identity。
+- artifact 只从 canonical waveform 发布；tokenizer 必须以 provenance 明确指向该 waveform universe，
+  并在 lineage、duration 与 grid axes 全部一致后通过原子 copy attach 复用同一 membership。旧 schema v1
+  revision 不原地覆盖，需用新 revision 重发。
+- `source_index` 只在已验证的单一 manifest 内完成 source 到 flat cell 的投影；跨 view rebase 使用完整
+  source rectangle 的 cell `sample_id` lineage。
 - `apply()` 不应继续加深对旧 `IndexSelection(dataset, indices)` 和公开 `SpeakerAudioGrid`
   中间对象的依赖。AnyDataset 目标边界是 `IndexSelection` 表达真正的 `Selection`、
   `SelectionView` 表达被选 dataset，并逐步吸收公开 grid wrapper。

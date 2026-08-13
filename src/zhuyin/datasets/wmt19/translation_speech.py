@@ -32,7 +32,7 @@ from anydataset.dataset import (
     SampleIdentity,
 )
 from anydataset.dataset.speaker import SpeakerAssignment, SpeakerIdDataset
-from anydataset.filter import DecisionView, FilterFactory
+from anydataset.filter import DecisionView
 from anydataset.runtime import resolve_devices
 from anydataset.store import (
     MaterializationStatus,
@@ -63,7 +63,6 @@ from zhuyin.env import datasets_home, dynamic_home
 
 from . import _qwen_translation_speech
 from ._cosyvoice import DEFAULT_PROMPT_ID
-from ._direction import pair as translation_pair
 from ._filter_policy import Stage, policy
 from ._qwen_translation_speech import DEFAULT_SAMPLE_RATE
 from ._qwen_tts_resource import (
@@ -101,6 +100,7 @@ from .translation import (
     WMT19TranslationDirection,
     WMT19Translations,
     translation,
+    translation_pair,
     translations,
 )
 from .wmt19 import Filter
@@ -151,7 +151,7 @@ class WMT19TranslationSpeech:
             raise TypeError("translation speech quality_filter must be a boolean.")
         self._provider_binding()
         if self._bound_provider is not None:
-            _provider_contract(self._bound_provider)
+            self._validate_bound_provider(self._bound_provider)
 
     @property
     def output_dir(self) -> Path:
@@ -174,9 +174,9 @@ class WMT19TranslationSpeech:
         return self._qwen_resource().lineage
 
     def bind(self, provider_factory: SpeechProviderFactory) -> WMT19TranslationSpeech:
-        """Return the same logical branch with an explicit provider factory."""
+        """Bind an independently constructed canonical provider descriptor."""
 
-        _provider_contract(provider_factory)
+        self._validate_bound_provider(provider_factory)
         return replace(self, _bound_provider=provider_factory)
 
     def tokenize(
@@ -344,23 +344,11 @@ class WMT19TranslationSpeech:
     ) -> MaterializationStatus:
         """Run one bounded backend-specific speech producer step."""
 
-        descriptor = self._provider(
+        provider = self._provider(
             cache_dir=cache_dir,
             local_files_only=local_files_only,
         )
         devices = resolve_devices(device)
-        provider = (
-            self._bound_provider
-            if self._bound_provider is not None
-            else self._provider(
-                cache_dir=cache_dir,
-                local_files_only=local_files_only,
-            )
-        )
-        if _provider_contract(provider) != _provider_contract(descriptor):
-            raise ValueError(
-                f"provider {self.provider!r} changed the published speech contract."
-            )
         options = ViewMaterializationOptions(
             batch_size=self._batch_size(batch_size),
             fragment_samples=fragment_samples,
@@ -410,11 +398,39 @@ class WMT19TranslationSpeech:
                 raise ValueError(
                     "cache options cannot override an explicitly bound speech provider."
                 )
+            self._validate_bound_provider(self._bound_provider)
             return self._bound_provider
+        return self._canonical_provider(
+            cache_dir=cache_dir,
+            local_files_only=local_files_only,
+        )
+
+    def _canonical_provider(
+        self,
+        *,
+        cache_dir: str | PathLike[str] | None = None,
+        local_files_only: bool = True,
+    ) -> SpeechProviderFactory:
         return self._provider_binding().factory(
             cache_dir=cache_dir,
             local_files_only=local_files_only,
         )
+
+    def _validate_bound_provider(self, provider_factory: SpeechProviderFactory) -> None:
+        expected = self._canonical_provider()
+        actual_contract = _provider_contract(provider_factory)
+        expected_contract = _provider_contract(expected)
+        if (
+            type(provider_factory) is not type(expected)
+            or actual_contract != expected_contract
+            or getattr(provider_factory, "speaker_ids", None)
+            != getattr(expected, "speaker_ids", None)
+        ):
+            raise ValueError(
+                f"provider {self.provider!r} factory does not match canonical "
+                f"provider contract {expected_contract!r} and descriptor "
+                f"{type(expected).__name__}."
+            )
 
     def _binding(
         self,
@@ -482,12 +498,16 @@ class WMT19TranslationSpeech:
 
     def quality_decisions(
         self,
-        *,
-        factory: FilterFactory | None = None,
     ) -> DecisionView:
         """Bind the published speech-quality decisions for this waveform branch."""
 
-        return _speech_quality_decisions(self, factory=factory)
+        return _speech_quality_decisions(self)
+
+    @property
+    def quality_input_id(self) -> str:
+        """Return the published speech-quality decision universe identity."""
+
+        return _speech_quality_input_id(self)
 
     def _roles(self) -> tuple[Role, Role]:
         branch = self.source._branch()
@@ -861,14 +881,26 @@ def _translation_filter_stage() -> Stage:
 
 def _speech_quality_decisions(
     source: WMT19TranslationSpeech,
-    *,
-    factory: FilterFactory | None = None,
 ) -> DecisionView:
     complete = source._without_filter()
+    return speech_quality_rule().bind(
+        dataset_factory=_TranslationSpeechQualityInputFactory(complete),
+        labels=SPEECH_FILTER_LABELS,
+        input_id=_speech_quality_input_id(complete),
+        metrics=SPEECH_FILTER_METRICS,
+        max_new_samples=SPEECH_DECISION_SAMPLES,
+    )
+
+
+def _speech_quality_input_id(source: WMT19TranslationSpeech) -> str:
+    complete = source._without_filter()
     stage = _translation_filter_stage()
-    input_id = speech_quality_input_id(
+    output, provider_id = _provider_contract(complete._canonical_provider())
+    return speech_quality_input_id(
         branch=complete.source.branch_id,
         speech_input_id=complete.input_id,
+        speech_provider_id=provider_id,
+        speech_output=output,
         translation_filter={
             "content_id": stage.rule.content_id,
             "labels": stage.labels,
@@ -877,17 +909,10 @@ def _speech_quality_decisions(
             "version": stage.rule.version,
         },
     )
-    return speech_quality_rule(factory).bind(
-        dataset_factory=_TranslationSpeechQualityInputFactory(complete),
-        labels=SPEECH_FILTER_LABELS,
-        input_id=input_id,
-        metrics=SPEECH_FILTER_METRICS,
-        max_new_samples=SPEECH_DECISION_SAMPLES,
-    )
 
 
 def _token_input_id(source: WMT19TranslationSpeech) -> str:
-    output, provider_id = _provider_contract(source._provider())
+    output, provider_id = _provider_contract(source._canonical_provider())
     payload = {
         "schema": _TOKEN_INPUT_SCHEMA,
         "speech": {

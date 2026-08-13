@@ -16,9 +16,14 @@ from typing import Any, cast
 from anydataset.store.manifest.schema import SampleManifestEntry
 from anydataset.types import AudioMeta
 
-from zhuyin.datasets.wmt19 import SpeakerGridTokenizer, qwen_speaker_grid
-from zhuyin.datasets.wmt19 import _qwen_tts_selection as artifact
-from zhuyin.datasets.wmt19._qwen_speaker_grid import _LoadedQwenSpeakerGrid
+from zhuyin.datasets.wmt19 import (
+    LoadedQwenSpeakerGrid,
+    SpeakerGridTokenizer,
+    qwen_speaker_grid,
+)
+from zhuyin.datasets.wmt19 import (
+    _qwen_tts_selection as artifact,
+)
 from zhuyin.datasets.wmt19._qwen_tts_resource import speaker_grid_root
 
 
@@ -68,7 +73,7 @@ class DurationSelection:
 
 
 def select_sources_by_max_duration(
-    grid: _LoadedQwenSpeakerGrid,
+    grid: LoadedQwenSpeakerGrid,
     *,
     max_duration_seconds: float,
 ) -> DurationSelection:
@@ -130,7 +135,7 @@ def select_sources_by_max_duration(
 
 def publish(
     root: Path,
-    grid: _LoadedQwenSpeakerGrid,
+    grid: LoadedQwenSpeakerGrid,
     *,
     revision: str,
     split: str,
@@ -143,11 +148,14 @@ def publish(
     root = Path(root)
     revision = artifact.segment("revision", revision)
     split = artifact.segment("split", split)
-    selected = artifact.validate_source_indices(list(source_indices))
-    _require_manifest_order(selected, grid.source_indices)
+    selected_indices = artifact.validate_source_indices(list(source_indices))
+    _require_manifest_order(selected_indices, grid.source_indices)
+    store_identity, grid_identity, sources = artifact.identity(root, grid, split=split)
+    artifact.validate_waveform_store(store_identity)
+    by_index = {source["source_index"]: source for source in sources}
+    selected = tuple(by_index[source_index] for source_index in selected_indices)
     source_payload = artifact.json_payload(selected)
     audit_payload = artifact.json_payload(dict(audit))
-    store_identity, grid_identity = artifact.identity(root, grid, split=split)
     manifest = artifact.validate_manifest(
         {
             "schema_version": artifact.SCHEMA_VERSION,
@@ -158,7 +166,7 @@ def publish(
             "grid": grid_identity,
             "policy": dict(policy),
             "selection": {
-                "path": artifact.SOURCE_INDICES_FILE,
+                "path": artifact.SOURCES_FILE,
                 "count": len(selected),
                 "sha256": hashlib.sha256(source_payload).hexdigest(),
             },
@@ -176,7 +184,7 @@ def publish(
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix=f".{split}-", dir=output.parent))
     try:
-        (temporary / artifact.SOURCE_INDICES_FILE).write_bytes(source_payload)
+        (temporary / artifact.SOURCES_FILE).write_bytes(source_payload)
         (temporary / artifact.AUDIT_FILE).write_bytes(audit_payload)
         (temporary / artifact.MANIFEST_FILE).write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -195,9 +203,65 @@ def publish(
     return output
 
 
+def attach(
+    source_root: Path,
+    target_root: Path,
+    target_grid: LoadedQwenSpeakerGrid,
+    *,
+    revision: str,
+    split: str,
+) -> Path:
+    """Atomically copy one canonical selection to a direct tokenizer child."""
+
+    source_root = Path(source_root)
+    target_root = Path(target_root)
+    manifest, sources, audit = artifact.read(
+        source_root,
+        revision=revision,
+        split=split,
+    )
+    target_store, target_identity, _target_sources = artifact.identity(
+        target_root,
+        target_grid,
+        split=split,
+    )
+    artifact.validate_target(manifest, target_store, target_identity)
+    if not artifact.is_direct_child(manifest, target_store):
+        raise ValueError(
+            "Qwen TTS grid selection attachment target must be a direct tokenizer child."
+        )
+    output = artifact.selection_dir(target_root, revision, split)
+    if output.exists():
+        _verify_attached(output, manifest, sources, audit)
+        return output
+
+    source = artifact.selection_dir(source_root, revision, split)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(prefix=f".{split}-", dir=output.parent))
+    try:
+        for name in (
+            artifact.SOURCES_FILE,
+            artifact.AUDIT_FILE,
+            artifact.MANIFEST_FILE,
+            artifact.READY_FILE,
+        ):
+            shutil.copyfile(source / name, temporary / name)
+        _verify_attached(temporary, manifest, sources, audit)
+        temporary.rename(output)
+    except Exception:
+        if output.exists():
+            _verify_attached(output, manifest, sources, audit)
+            return output
+        raise
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary)
+    return output
+
+
 def publish_max_duration_selection(
     root: Path,
-    grid: _LoadedQwenSpeakerGrid,
+    grid: LoadedQwenSpeakerGrid,
     *,
     revision: str,
     split: str,
@@ -223,27 +287,46 @@ def publish_max_duration_selection(
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
-    tokenizer = None if args.tokenizer is None else SpeakerGridTokenizer(args.tokenizer)
-    root = speaker_grid_root(
-        args.root,
-        tokenizer=None if tokenizer is None else tokenizer.value,
-    )
-    grid = qwen_speaker_grid(
-        root=root,
-        tokenizer=tokenizer,
-        split=args.split,
-    ).filter(None).load()
-    output, selection = publish_max_duration_selection(
-        root,
-        grid,
-        revision=args.revision,
-        split=args.split,
-        max_duration_seconds=args.max_duration_seconds,
-    )
+    root = speaker_grid_root(args.root)
+    with qwen_speaker_grid(root=root, split=args.split).filter(None).load() as grid:
+        output, selection = publish_max_duration_selection(
+            root,
+            grid,
+            revision=args.revision,
+            split=args.split,
+            max_duration_seconds=args.max_duration_seconds,
+        )
+    attached: list[str] = []
+    for name, target in args.attach_to:
+        try:
+            tokenizer = SpeakerGridTokenizer(name)
+        except ValueError as error:
+            expected = ", ".join(value.value for value in SpeakerGridTokenizer)
+            raise ValueError(
+                f"unsupported Qwen TTS tokenizer attachment {name!r}; expected: {expected}."
+            ) from error
+        target_root = speaker_grid_root(target, tokenizer=name)
+        with qwen_speaker_grid(
+            root=target_root,
+            tokenizer=tokenizer,
+            split=args.split,
+        ).load() as target_grid:
+            attached.append(
+                str(
+                    attach(
+                        root,
+                        target_root,
+                        target_grid,
+                        revision=args.revision,
+                        split=args.split,
+                    )
+                )
+            )
     print(
         json.dumps(
             {
                 "artifact": str(output),
+                "attached": attached,
                 "policy": selection.policy(),
                 **selection.audit(),
             },
@@ -258,8 +341,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=None)
     parser.add_argument(
-        "--tokenizer",
-        choices=tuple(tokenizer.value for tokenizer in SpeakerGridTokenizer),
+        "--attach-to",
+        action="append",
+        default=[],
+        nargs=2,
+        metavar=("TOKENIZER", "ROOT"),
+        type=str,
+        help="atomically attach the canonical artifact to one direct tokenizer child",
     )
     parser.add_argument("--split", default="train")
     parser.add_argument("--revision", required=True)
@@ -325,7 +413,7 @@ def _require_manifest_order(
 def _verify_existing(
     root: Path,
     expected: artifact.SelectionManifest,
-    source_indices: tuple[int, ...],
+    sources: tuple[artifact.SourceIdentity, ...],
     audit: dict[str, Any],
 ) -> None:
     actual, actual_indices, actual_audit = artifact.read(
@@ -333,10 +421,43 @@ def _verify_existing(
         revision=expected["revision"],
         split=expected["split"],
     )
-    if actual != expected or actual_indices != source_indices or actual_audit != audit:
+    if actual != expected or actual_indices != sources or actual_audit != audit:
         output = artifact.selection_dir(root, expected["revision"], expected["split"])
         raise FileExistsError(
             f"Qwen TTS grid selection revision already exists with different content: {output}"
+        )
+
+
+def _verify_attached(
+    directory: Path,
+    expected: artifact.SelectionManifest,
+    sources: tuple[artifact.SourceIdentity, ...],
+    audit: dict[str, Any],
+) -> None:
+    ready = directory / artifact.READY_FILE
+    if not ready.is_file():
+        raise FileExistsError(
+            f"Qwen TTS grid selection attachment exists but is not published: {directory}"
+        )
+    actual = artifact.validate_manifest(
+        json.loads((directory / artifact.MANIFEST_FILE).read_text(encoding="utf-8"))
+    )
+    selected_payload = (directory / artifact.SOURCES_FILE).read_bytes()
+    selected = artifact.validate_sources(json.loads(selected_payload))
+    audit_payload = (directory / artifact.AUDIT_FILE).read_bytes()
+    actual_audit = json.loads(audit_payload)
+    valid = (
+        actual == expected
+        and selected == sources
+        and actual_audit == audit
+        and hashlib.sha256(selected_payload).hexdigest()
+        == expected["selection"]["sha256"]
+        and hashlib.sha256(audit_payload).hexdigest() == expected["audit"]["sha256"]
+    )
+    if not valid:
+        raise FileExistsError(
+            f"Qwen TTS grid selection attachment already exists with different content: "
+            f"{directory}"
         )
 
 

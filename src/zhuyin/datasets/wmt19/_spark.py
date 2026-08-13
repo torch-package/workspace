@@ -38,9 +38,12 @@ _PAIRED_ADAPTER_ID = "anydataset-paired-spark-reference-v2"
 
 
 class _SparkProvider(Protocol):
-    prompt_text: str | None
-
-    def __call__(self, views: Mapping[Any, Any]) -> AudioItem: ...
+    def synthesize(
+        self,
+        views: Mapping[Any, Any],
+        *,
+        prompt_text: str,
+    ) -> AudioItem: ...
 
 
 @dataclass(frozen=True)
@@ -139,7 +142,6 @@ class SparkProviderFactory:
         provider = SparkTTSProvider(
             self._model_source(),
             options=options,
-            prompt_text=self.reference_text,
             **load_options,
         )
         return PairedSparkProvider(
@@ -210,17 +212,13 @@ class _SparkSourceReferenceBackend:
         reference: Mapping[Any, Any],
         prompt_text: str,
     ) -> AudioItem:
-        previous = self.provider.prompt_text
-        self.provider.prompt_text = prompt_text
-        try:
-            output = self.provider(
-                {
-                    TextView.TEXT: text,
-                    **reference,
-                }
-            )
-        finally:
-            self.provider.prompt_text = previous
+        output = self.provider.synthesize(
+            {
+                TextView.TEXT: text,
+                **reference,
+            },
+            prompt_text=prompt_text,
+        )
         if not isinstance(output, AudioItem):
             raise TypeError("Spark provider must return an AudioItem.")
         if AudioView.WAVEFORM not in output.views:
@@ -239,8 +237,8 @@ class PairedSparkProvider(SourceReferenceTTSProvider):
         source_role: Role = Role.SOURCE,
         target_role: Role = Role.TARGET,
     ) -> None:
-        if not callable(provider):
-            raise TypeError("Paired Spark provider must be callable.")
+        if not callable(getattr(provider, "synthesize", None)):
+            raise TypeError("Paired Spark provider must define synthesize().")
         _non_empty("reference_audio", reference_audio)
         _non_empty("reference_text", reference_text)
         self.provider = provider

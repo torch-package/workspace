@@ -27,7 +27,6 @@ from zhuyin.datasets.wmt19._qwen_tts_resource import (
     speaker_grid_root,
 )
 from zhuyin.env import context
-from zhuyin.tokenizers import _audio_bpe
 from zhuyin.tokenizers.audio_bpe import Artifact
 
 if TYPE_CHECKING:
@@ -135,8 +134,7 @@ def run(config: BPEConfig) -> dict[str, object]:
         if config.command == "evaluate":
             if config.report is None:
                 raise ValueError("evaluate requires a report path.")
-            bpe = _audio_bpe.load(
-                artifact,
+            bpe = artifact.load(
                 codec_bpe=codec_bpe,
                 root=config.bpe_root,
                 source=source,
@@ -269,8 +267,7 @@ def _train(
     codec_bpe: type[CodecBPE],
 ) -> dict[str, object]:
     if artifact_dir.exists():
-        bpe = _audio_bpe.load(
-            artifact,
+        bpe = artifact.load(
             codec_bpe=codec_bpe,
             root=artifact_root,
             source=source,

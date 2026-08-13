@@ -74,6 +74,7 @@ class StoreDatasetFactory:
     root: Path
     split: str
     manifest_digest: str
+    universe_id: str
 
     def __call__(self) -> Any:
         observed = _manifest_contract(self.root, split=self.split)
@@ -81,6 +82,10 @@ class StoreDatasetFactory:
             raise ValueError("Qwen tokenizer source manifest changed before materialization.")
         grid = qwen_speaker_grid(root=self.root, split=self.split).load()
         try:
+            if grid.cells.universe_id() != self.universe_id:
+                raise ValueError(
+                    "Qwen tokenizer source universe changed before materialization."
+                )
             return grid.cells
         except BaseException:
             grid.close()
@@ -326,9 +331,10 @@ def _binding(
             config.input_root,
             config.split,
             str(source["manifest_digest"]),
+            str(source["universe_id"]),
         ),
         provider_factory=provider_factory,
-        input_id=_input_id(config),
+        input_id=str(source["universe_id"]),
         provider_id=descriptor.provider_id,
         output=descriptor.output,
         keep_schema=flat_text_schema(),
@@ -355,10 +361,6 @@ def _schema(output: AudioView) -> dict[tuple[Role, Modality], AudioReq | TextReq
     }
 
 
-def _input_id(config: TokenizerConfig) -> str:
-    return f"qwen-tts-grid-{config.input_root.name}-{config.split}"
-
-
 def _manifest_contract(root: Path, *, split: str) -> dict[str, object]:
     if not (root / ".ready").is_file():
         raise ValueError(f"Qwen tokenizer source store is not sealed: {root}.")
@@ -375,10 +377,18 @@ def _manifest_contract(root: Path, *, split: str) -> dict[str, object]:
     sample_count = len(speaker_ids) * len(rows)
     if store.sample_count != sample_count:
         raise ValueError("Qwen tokenizer source manifest cell count does not match store.")
+    with qwen_speaker_grid(root=root, split=split).load() as grid:
+        universe_id = grid.cells.universe_id()
+    if universe_id is None:
+        raise ValueError(
+            "Qwen tokenizer source store has no logical universe identity; "
+            "rematerialize it before tokenization."
+        )
     return {
         "schema_version": RECOVERY_SCHEMA_VERSION,
         "split": split,
         "manifest_digest": f"sha256:{hashlib.sha256(payload).hexdigest()}",
+        "universe_id": universe_id,
         "sample_count": sample_count,
         "speaker_count": len(speaker_ids),
         "row_count": len(rows),

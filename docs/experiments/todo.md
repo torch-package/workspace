@@ -29,7 +29,7 @@
 - priority: P1
 - rationale: The two formal launch-time-default Qwen speech branches now expose more than 1,000 committed pairs, so ASR and MOS distributions can gate downstream filtering before codec consumption expands.
 - state: probe
-- entry: `jobs/wmt19/translation/speech/audit.sh audit --branch both --samples 1000`
+- entry: `jobs/wmt19/translation/speech/audit.sh audit --branch both --provider qwen --qwen-lineage cycle_v1 --samples 1000`
 - num_gpus: 1
 - gpu: 1x4090-24GB
 - min_vram_gb_per_gpu: 17

@@ -27,9 +27,7 @@ from scripts.wmt19.translation import (
 from scripts.wmt19.translation_filter import parse_args as parse_filter_args
 from zhuyin.datasets.wmt19 import translation as resource_module
 from zhuyin.datasets.wmt19 import translations
-from zhuyin.datasets.wmt19._direction import Direction
-from zhuyin.datasets.wmt19._direction import branch as translation_direction
-from zhuyin.datasets.wmt19.translation import qwen_spec
+from zhuyin.datasets.wmt19.translation import Direction, direction_for_branch, qwen_spec
 from zhuyin.models import QWEN_TRANSLATION
 
 
@@ -209,7 +207,7 @@ def test_direction_decisions_follow_committed_translation_fragments(
 def test_prompt_cost_reads_lightweight_wmt19_row() -> None:
     estimator = qwen_spec().token_estimator()
     estimator._tokenizer = _Tokenizer()
-    cost = QwenPromptCost(translation_direction("en-zh"), estimator)
+    cost = QwenPromptCost(direction_for_branch("en-zh"), estimator)
 
     value = cost({"translation": {"zh": "unused", "en": "source sentence"}})
 
@@ -219,7 +217,7 @@ def test_prompt_cost_reads_lightweight_wmt19_row() -> None:
 def test_output_metric_counts_decoded_target_token_proxy() -> None:
     estimator = qwen_spec().token_estimator()
     estimator._tokenizer = _Tokenizer()
-    metric = QwenDecodedTargetTokens(translation_direction("zh-en"), estimator)
+    metric = QwenDecodedTargetTokens(direction_for_branch("zh-en"), estimator)
 
     value = metric({(Role.TARGET, Modality.TEXT): _item("translated text", Lang.EN)})
 

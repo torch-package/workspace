@@ -20,7 +20,7 @@ def test_binding_preserves_legacy_identity_and_complete_output_schema(
 
     binding = script._binding(config, source=source)
 
-    assert binding.input_id == "qwen-tts-grid-waveform-train"
+    assert binding.input_id == "qwen-grid-universe"
     assert binding.dataset_id == "bicodec"
     assert binding.provider_id == audio_tokenizer_binding("bicodec").provider_id
     assert binding.output is AudioView.BICODEC
@@ -158,7 +158,7 @@ def test_store_factory_returns_lifecycle_aware_cells(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cells = object()
+    cells = SimpleNamespace(universe_id=lambda: "qwen-grid-universe")
     grid = SimpleNamespace(cells=cells, close=lambda: pytest.fail("must stay open"))
     monkeypatch.setattr(script, "_manifest_contract", lambda *_args, **_kwargs: _source())
     monkeypatch.setattr(
@@ -170,6 +170,7 @@ def test_store_factory_returns_lifecycle_aware_cells(
         tmp_path,
         "train",
         "sha256:source",
+        "qwen-grid-universe",
     )
 
     assert factory() is cells
@@ -254,6 +255,7 @@ def _source() -> dict[str, object]:
         "schema_version": 1,
         "split": "train",
         "manifest_digest": "sha256:source",
+        "universe_id": "qwen-grid-universe",
         "sample_count": 8,
         "speaker_count": 2,
         "row_count": 4,

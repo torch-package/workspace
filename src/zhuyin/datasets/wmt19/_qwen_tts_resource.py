@@ -244,19 +244,6 @@ def speaker_grid_summary_manifest_path(root: str | PathLike[str]) -> Path:
     return Path(root).expanduser() / SPEAKER_GRID_SUMMARY_MANIFEST_NAME
 
 
-def copy_speaker_grid_manifest(input_root: Path, output_root: Path) -> None:
-    """Copy the speaker-grid manifest and validate the destination contract."""
-
-    source = speaker_grid_manifest_path(input_root)
-    target = speaker_grid_manifest_path(output_root)
-    payload = source.read_bytes()
-    if target.exists() and target.read_bytes() != payload:
-        raise ValueError(f"tokenizer grid manifest differs from source grid manifest: {target}.")
-    if not target.exists():
-        target.write_bytes(payload)
-    load_speaker_grid_manifest(output_root)
-
-
 def load_speaker_grid_manifest(
     root: Path,
 ) -> tuple[tuple[str, ...], tuple[SpeakerGridRow, ...]]:
@@ -454,7 +441,6 @@ __all__ = [
     "SpeakerGridResource",
     "SpeakerGridRow",
     "TranslationSpeechResource",
-    "copy_speaker_grid_manifest",
     "load_speaker_grid_manifest",
     "published_speaker_grid_variant",
     "speaker_grid_datasets_root",

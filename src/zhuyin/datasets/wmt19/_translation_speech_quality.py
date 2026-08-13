@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from anydataset import FilterRule
-from anydataset.filter import FilterFactory
+from anydataset.types import AudioView
 
 if TYPE_CHECKING:
     from anydataset.quality.speech import SpeechQuality
@@ -42,41 +42,9 @@ _PROFILE_PAYLOAD: dict[str, float | None] = {
     "min_peak_amplitude": 0.05,
     "min_utmos": 2.8,
 }
-_EVALUATOR_PAYLOAD: dict[str, object] = {
-    "protocol": "anytrain-speech-evaluator-v1",
-    "utmos": {
-        "model_name": "utmos22_strong",
-        "protocol": "anytrain-torchhub-utmos-v1",
-        "repository": "tarepan/SpeechMOS",
-        "revision": "ed25eacbfa42b99156c36ebec67a733b5dbb9b79",
-        "weights": "utmos22_strong_step7459_v1.pt",
-        "weights_sha256": (
-            "38aa51ab79e2a4e09a1449758a4b37e9cbb2e8235a49662a732d33a9ba1e9bff"
-        ),
-    },
-    "whisper": {
-        "artifact_sha256": (
-            "e5b1a55b89c1367dacf97e3e19bfd829a01529dbfdeefa8caeb59b3f1b81dadb"
-        ),
-        "backend": {
-            "package": "openai-whisper",
-            "version": "20250625",
-        },
-        "bleu_smoothing": True,
-        "decode_options": {},
-        "decoder_protocol": "anytrain-openai-whisper-decoder-v1",
-        "metric_protocol": "anytrain-speech-text-metrics-v1",
-        "model_name": "large-v3",
-        "normalization": {
-            "chinese": "simplified",
-            "collapse_whitespace": True,
-            "lowercase": False,
-            "remove_punctuation": True,
-            "strip": True,
-        },
-    },
-}
-_EVALUATOR_ID = "speech-evaluator-v1:" + _digest(_EVALUATOR_PAYLOAD)
+_EVALUATOR_ID = (
+    "speech-evaluator-v1:a77c9eb42cf03226917f58772fb6687d3bb32d817a0f385527632aa3ff1fff58"
+)
 _CONTENT_ID = _digest(
     {
         "evaluator_identity": _EVALUATOR_ID,
@@ -105,7 +73,7 @@ class SpeechQualityFactory:
             )
         config = SpeechEvaluatorConfig()
         profile = SpeechQualityProfile()
-        if config.semantic_id() != _EVALUATOR_ID or config.semantic_payload() != _EVALUATOR_PAYLOAD:
+        if config.semantic_id() != _EVALUATOR_ID:
             raise RuntimeError("AnyTrain speech evaluator no longer matches the published rule.")
         if _profile_payload(profile) != _PROFILE_PAYLOAD:
             raise RuntimeError("AnyDataset speech thresholds no longer match the published rule.")
@@ -122,12 +90,12 @@ class SpeechQualityFactory:
         return SpeechQuality(profile=profile, evaluator=evaluator)
 
 
-def speech_quality_rule(factory: FilterFactory | None = None) -> FilterRule:
-    """Return the immutable rule shared by audit and tokenizer selection."""
+def speech_quality_rule() -> FilterRule:
+    """Return the immutable published rule shared by production consumers."""
 
     return FilterRule(
         SPEECH_FILTER_NAME,
-        SpeechQualityFactory() if factory is None else factory,
+        SpeechQualityFactory(),
         rule_id=SPEECH_FILTER_RULE_ID,
         version=SPEECH_FILTER_VERSION,
         content_id=_CONTENT_ID,
@@ -150,7 +118,12 @@ def rule_payload() -> dict[str, object]:
 def evaluator_payload() -> dict[str, object]:
     """Return the pinned evaluator semantics used in audit reports."""
 
-    return _copy_mapping(_EVALUATOR_PAYLOAD)
+    from anytrain.evaluator.speech import SpeechEvaluatorConfig
+
+    config = SpeechEvaluatorConfig()
+    if config.semantic_id() != _EVALUATOR_ID:
+        raise RuntimeError("AnyTrain speech evaluator no longer matches the published rule.")
+    return _copy_mapping(config.semantic_payload())
 
 
 def evaluator_identity() -> str:
@@ -169,16 +142,26 @@ def decision_input_id(
     *,
     branch: str,
     speech_input_id: str,
+    speech_provider_id: str,
+    speech_output: AudioView,
     translation_filter: Mapping[str, object],
 ) -> str:
     """Build the stable full-waveform decision identity for one branch."""
 
+    if not isinstance(speech_provider_id, str) or not speech_provider_id:
+        raise ValueError("speech_provider_id must be a non-empty string.")
+    if not isinstance(speech_output, AudioView):
+        raise TypeError("speech_output must be an AudioView.")
     payload = {
         "branch": branch,
-        "speech_input_id": speech_input_id,
+        "speech": {
+            "input_id": speech_input_id,
+            "output": speech_output.value,
+            "provider_id": speech_provider_id,
+        },
         "translation_filter": dict(translation_filter),
     }
-    return "wmt19-translation-speech-quality-v1:" + _digest(payload)
+    return "wmt19-translation-speech-quality-v2:" + _digest(payload)
 
 
 def _profile_payload(profile: object) -> dict[str, float | None]:

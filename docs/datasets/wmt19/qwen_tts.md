@@ -107,10 +107,14 @@ source sample × 2 个 text row（role metadata 为 source/target）× 2 个 spe
 Qwen prepare 直接读取原生 WMT19 text source。
 
 Qwen grid loader 读取已经物化好的 generated grid，不复用 WMT19 source filter。
-`qwen_speaker_grid(...).filter(None)` 是 no-op；非空 revision 读取该物理 waveform 或
-tokenizer store 自己的 immutable source-level selection artifact。artifact 同时绑定 anydataset
-store snapshot 和 `speaker_grid_manifest.jsonl` checksum，选择后仍保留每个 source 的完整
-`text × speaker` 矩形。revision 缺失、store 被改写或 grid manifest 漂移都会明确失败。
+`qwen_speaker_grid(...).filter(None)` 是 no-op；非空 revision 读取 canonical waveform store
+发布的 immutable source-level selection artifact。artifact 记录固定打开视图的 AnyDataset
+`universe_id()`、每个 source rectangle 的稳定 cell `sample_id()` lineage、有序
+`(sample_id, AudioMeta.DURATION)` 摘要，以及 `speaker_grid_manifest.jsonl` checksum；不读取或
+哈希 AnyDataset 的物理 Parquet 布局。选择后仍保留每个 source 的完整 `text × speaker` 矩形。
+tokenizer 只能作为 `provenance.input_id` 指向该 waveform universe 的直接子视图接收 artifact，
+并按 sample lineage 投影；revision 缺失、duration 或 lineage 不完整、parent identity 错误、grid
+manifest 漂移都会明确失败。
 需要控制哪些 WMT19 source 进入 Qwen 生成时，仍使用 prepare 入口的
 `--source-filter` / `--raw-source`；这和生成后的 grid quality revision 是两套独立契约。
 
@@ -127,8 +131,10 @@ python -m scripts.wmt19.qwen_tts.speaker_grid_selection \
   --max-duration-seconds "$MAX_DURATION_SECONDS"
 ```
 
-tokenizer store 是独立物理 snapshot，需要对对应 tokenizer root 单独发布 revision，例如增加
-`--tokenizer bicodec --root /data/qwen-grid-bicodec`。训练侧再通过
+selection artifact 只允许从 canonical waveform store 发布；使用 `--attach-to TOKENIZER ROOT`
+可在完整校验 parent、duration、lineage 和 grid manifest 后，将 artifact 以临时目录加原子 rename
+复制到 tokenizer store，不创建依赖源路径的 symlink。例如追加
+`--attach-to bicodec /data/qwen-grid-bicodec`。训练侧再通过
 `qwen_speaker_grid(...).filter("max_duration_v1").load()` 使用；不要把训练的 token/frame
 cost budget（例如 4800）当作 duration 秒阈值。
 

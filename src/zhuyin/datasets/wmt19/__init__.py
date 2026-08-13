@@ -8,6 +8,7 @@ from .wmt19 import WMT19
 
 if TYPE_CHECKING:
     from ._qwen_speaker_grid import (
+        LoadedQwenSpeakerGrid,
         QwenSpeakerGrid,
         SpeakerGridTokenizer,
         qwen_speaker_grid,
@@ -21,14 +22,21 @@ if TYPE_CHECKING:
 
 
 def __getattr__(name: str) -> object:
-    if name in {"QwenSpeakerGrid", "SpeakerGridTokenizer", "qwen_speaker_grid"}:
+    if name in {
+        "LoadedQwenSpeakerGrid",
+        "QwenSpeakerGrid",
+        "SpeakerGridTokenizer",
+        "qwen_speaker_grid",
+    }:
         from ._qwen_speaker_grid import (
+            LoadedQwenSpeakerGrid,
             QwenSpeakerGrid,
             SpeakerGridTokenizer,
             qwen_speaker_grid,
         )
 
         value = {
+            "LoadedQwenSpeakerGrid": LoadedQwenSpeakerGrid,
             "QwenSpeakerGrid": QwenSpeakerGrid,
             "SpeakerGridTokenizer": SpeakerGridTokenizer,
             "qwen_speaker_grid": qwen_speaker_grid,
@@ -68,6 +76,7 @@ def __getattr__(name: str) -> object:
 
 __all__ = [
     "WMT19",
+    "LoadedQwenSpeakerGrid",
     "QwenSpeakerGrid",
     "SpeakerGridTokenizer",
     "WMT19TranslationSpeech",

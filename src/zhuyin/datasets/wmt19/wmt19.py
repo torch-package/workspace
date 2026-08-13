@@ -25,7 +25,10 @@ from ._filter_policy import (
     DEFAULT_DECISION_SAMPLES,
     DEFAULT_FILTER_LABEL,
     DEFAULT_FILTER_RULE,
+    Execution,
     Filter,
+    Policy,
+    Stage,
     policy,
 )
 from ._quality import MODEL_FILTER_RULE, MODEL_V2_FILTER_RULE
@@ -373,12 +376,16 @@ __all__ = [
     "DEFAULT_SOURCE_LANG",
     "DEFAULT_SPLIT",
     "DEFAULT_TARGET_LANG",
+    "Execution",
     "Filter",
     "MODEL_FILTER_RULE",
     "MODEL_V2_FILTER_RULE",
+    "Policy",
+    "Stage",
     "WMT19",
     "decisions",
     "filter_rule",
     "load",
+    "policy",
     "raw",
 ]

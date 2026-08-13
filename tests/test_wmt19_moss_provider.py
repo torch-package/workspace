@@ -43,20 +43,22 @@ def test_paired_moss_provider_generates_two_waveforms_with_source_reference() ->
             self.reference_role: Role | None = Role.TARGET
             self.calls: list[tuple[str, Role | None, int | None]] = []
 
-        def __call__(self, _views: dict[Any, Any]) -> AudioItem:
-            raise AssertionError("paired synthesis must use the backend batch API")
-
-        def call_batch(self, batch: Any) -> list[AudioItem]:
-            role = Role.SOURCE if self.reference_role is None else Role.TARGET
+        def synthesize_batch(
+            self,
+            batch: Any,
+            *,
+            reference_role: Role | None,
+        ) -> list[AudioItem]:
+            role = Role.SOURCE if reference_role is None else Role.TARGET
             item = cast(TextItem, batch.sample[role, Modality.TEXT])
             texts = cast(list[str], item.views[TextView.TEXT])
             text = texts[0]
             reference_samples = None
-            if self.reference_role is not None:
+            if reference_role is not None:
                 audio = cast(AudioItem, batch.sample[Role.SOURCE, Modality.AUDIO])
                 waveforms, _sample_rates = audio.views[AudioView.WAVEFORM]
                 reference_samples = int(waveforms.shape[-1])
-            self.calls.append((text, self.reference_role, reference_samples))
+            self.calls.append((text, reference_role, reference_samples))
             waveform = (
                 torch.arange(20).reshape(1, 20) if text == "source" else torch.full((1, 4), 9)
             )
@@ -100,22 +102,24 @@ def test_paired_moss_batch_keeps_references_pair_local() -> None:
             self.reference_role: Role | None = None
             self.calls: list[tuple[list[str], Role | None, list[int] | None]] = []
 
-        def __call__(self, _views: dict[Any, Any]) -> AudioItem:
-            raise AssertionError("paired batch must use the backend batch API")
-
-        def call_batch(self, batch: Any) -> list[AudioItem]:
-            role = Role.SOURCE if self.reference_role is None else Role.TARGET
+        def synthesize_batch(
+            self,
+            batch: Any,
+            *,
+            reference_role: Role | None,
+        ) -> list[AudioItem]:
+            role = Role.SOURCE if reference_role is None else Role.TARGET
             item = cast(TextItem, batch.sample[role, Modality.TEXT])
             texts = cast(list[str], item.views[TextView.TEXT])
             references: list[int] | None = None
-            if self.reference_role is None:
+            if reference_role is None:
                 markers = [int(text.removeprefix("source-")) for text in texts]
             else:
                 audio = cast(AudioItem, batch.sample[Role.SOURCE, Modality.AUDIO])
                 waveforms, _sample_rates = audio.views[AudioView.WAVEFORM]
                 markers = [int(value) for value in waveforms[:, 0, 0].tolist()]
                 references = markers
-            self.calls.append((texts, self.reference_role, references))
+            self.calls.append((texts, reference_role, references))
             return [
                 AudioItem(
                     views={
@@ -161,21 +165,23 @@ def test_paired_moss_provider_uses_translation_branch_roles() -> None:
             self.reference_role: Role | None = None
             self.calls: list[tuple[str, Role | None, int | None]] = []
 
-        def __call__(self, _views: dict[Any, Any]) -> AudioItem:
-            raise AssertionError("paired synthesis must use the backend batch API")
-
-        def call_batch(self, batch: Any) -> list[AudioItem]:
-            role = Role.TARGET if self.reference_role is None else Role.SOURCE
+        def synthesize_batch(
+            self,
+            batch: Any,
+            *,
+            reference_role: Role | None,
+        ) -> list[AudioItem]:
+            role = Role.TARGET if reference_role is None else Role.SOURCE
             item = cast(TextItem, batch.sample[role, Modality.TEXT])
             texts = cast(list[str], item.views[TextView.TEXT])
             text = texts[0]
             marker = None
-            if self.reference_role is not None:
-                audio = cast(AudioItem, batch.sample[self.reference_role, Modality.AUDIO])
+            if reference_role is not None:
+                audio = cast(AudioItem, batch.sample[reference_role, Modality.AUDIO])
                 waveforms, _sample_rates = audio.views[AudioView.WAVEFORM]
                 marker = int(waveforms[0, 0, 0].item())
-            self.calls.append((text, self.reference_role, marker))
-            value = 7 if self.reference_role is None else 9
+            self.calls.append((text, reference_role, marker))
+            value = 7 if reference_role is None else 9
             waveform = torch.full((1, 4), value)
             return [
                 AudioItem(
@@ -290,10 +296,13 @@ def test_moss_provider_factory_loads_backend_only_when_called(
             self.reference_role = kwargs["reference_role"]
             calls.append((model, kwargs))
 
-        def __call__(self, _views: dict[Any, Any]) -> AudioItem:
-            raise AssertionError("factory test must not synthesize")
-
-        def call_batch(self, _batch: Any) -> list[AudioItem]:
+        def synthesize_batch(
+            self,
+            _batch: Any,
+            *,
+            reference_role: Role | None,
+        ) -> list[AudioItem]:
+            del reference_role
             raise AssertionError("factory test must not synthesize")
 
     monkeypatch.setattr(
@@ -353,10 +362,13 @@ def test_moss_provider_factory_resolves_remote_artifacts_to_pinned_snapshots(
             self.reference_role = kwargs["reference_role"]
             calls.append(kwargs)
 
-        def __call__(self, _views: dict[Any, Any]) -> AudioItem:
-            raise AssertionError("factory test must not synthesize")
-
-        def call_batch(self, _batch: Any) -> list[AudioItem]:
+        def synthesize_batch(
+            self,
+            _batch: Any,
+            *,
+            reference_role: Role | None,
+        ) -> list[AudioItem]:
+            del reference_role
             raise AssertionError("factory test must not synthesize")
 
     monkeypatch.setattr(provider_module, "MossTTSProvider", FakeMossTTSProvider)

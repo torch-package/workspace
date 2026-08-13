@@ -24,7 +24,6 @@ from zhuyin._model_factories import (
     qwen_translation_factory,
 )
 from zhuyin.datasets.wmt19 import translations
-from zhuyin.datasets.wmt19._direction import DIRECTIONS, Direction
 from zhuyin.datasets.wmt19.translation import (
     DEFAULT_BATCH_SIZE,
     DEFAULT_FRAGMENT_SAMPLES,
@@ -32,6 +31,8 @@ from zhuyin.datasets.wmt19.translation import (
     DEFAULT_MAX_NEW_TOKENS,
     DEFAULT_MODEL,
     DEFAULT_MODEL_REVISION,
+    DIRECTIONS,
+    Direction,
 )
 
 

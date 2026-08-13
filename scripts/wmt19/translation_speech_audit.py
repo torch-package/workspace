@@ -1,10 +1,9 @@
 """Audit model-v2-selected WMT19 translation speech with ASR and MOS metrics.
 
-The workflow reads the explicit cycle-speaker v1 Qwen speech lineage that was
-materialized by the former default translation-speech entrance. It does not
-add fallback behavior to the current random-speaker v2 public loader. The
-selected input first applies the WMT19 model-v2 translation decisions, then a
-pinned Whisper/UTMOS speech rule evaluates both waveform roles.
+The workflow reconstructs the same provider-specific waveform resource used by
+speech production and tokenizer jobs. The selected input first applies the
+WMT19 model-v2 translation decisions, then the published Whisper/UTMOS speech
+rule evaluates both waveform roles.
 """
 
 from __future__ import annotations
@@ -13,45 +12,33 @@ import argparse
 import json
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import islice
 from math import ceil, isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 
-from anydataset import FilterRule
-from anydataset.dataset import DatasetUniverse, MapStyleABC
-from anydataset.filter import DecisionRecord, DecisionStatus, DecisionView, FilterFactory
+from anydataset.filter import DecisionRecord, DecisionStatus, DecisionView
 from anydataset.runtime import resolve_devices
 
 from scripts._argparse import non_negative_int, optional_positive_int, positive_int
 from scripts._io import write_json
 from scripts._materialization import status_value
-from zhuyin.datasets.wmt19 import translations, wmt19
-from zhuyin.datasets.wmt19._direction import DIRECTIONS
-from zhuyin.datasets.wmt19._direction import branch as direction
-from zhuyin.datasets.wmt19._filter_policy import Stage, policy
+from scripts.wmt19.translation_speech import (
+    TranslationSpeechConfig,
+    add_translation_speech_arguments,
+    resource_id,
+    resource_value,
+    translation_speech_config,
+)
 from zhuyin.datasets.wmt19._translation_speech_quality import (
     SPEECH_DECISION_SAMPLES,
-    SPEECH_FILTER_LABELS,
-    SPEECH_FILTER_METRICS,
-    SPEECH_FILTER_NAME,
-    SPEECH_FILTER_RULE_ID,
-    SPEECH_FILTER_VERSION,
-    SpeechQualityFactory,
     evaluator_identity,
     evaluator_payload,
     profile_payload,
     rule_payload,
-    speech_quality_rule,
 )
-from zhuyin.datasets.wmt19._translation_speech_quality import (
-    decision_input_id as speech_quality_input_id,
-)
-from zhuyin.datasets.wmt19.translation import (
-    DEFAULT_FRAGMENT_SAMPLES as TRANSLATION_DECISION_SAMPLES,
-)
-from zhuyin.datasets.wmt19.translation import WMT19TranslationDirection
+from zhuyin.datasets.wmt19.translation import DIRECTIONS, WMT19TranslationDirection
 from zhuyin.env import context, dynamic_home
 
 if TYPE_CHECKING:
@@ -68,34 +55,28 @@ _BRANCHES = tuple(item.branch_id for item in DIRECTIONS)
 
 @dataclass(frozen=True)
 class AuditResourceConfig:
-    """Logical cycle-v1 audit input shared by status and execution."""
+    """Provider-specific audit inputs shared by status and execution."""
 
-    branches: tuple[str, ...]
-    translation_root: Path | None = None
-    translation_staging_dir: Path | None = None
-    speech_root: Path | None = None
-    split: str = wmt19.DEFAULT_SPLIT
+    resources: tuple[TranslationSpeechConfig, ...]
     samples: int = DEFAULT_SAMPLES
 
     def __post_init__(self) -> None:
-        if not self.branches or any(branch not in _BRANCHES for branch in self.branches):
+        branches = self.branches
+        if not branches or any(branch not in _BRANCHES for branch in branches):
             raise ValueError("audit branches must contain supported WMT19 branch ids.")
-        if len(set(self.branches)) != len(self.branches):
+        if len(set(branches)) != len(branches):
             raise ValueError("audit branches must be unique.")
         if self.samples <= 0:
             raise ValueError("audit samples must be positive.")
 
+    @property
+    def branches(self) -> tuple[str, ...]:
+        return tuple(resource.branch for resource in self.resources)
+
     def factories(self) -> dict[str, SpeechDatasetFactory]:
         return {
-            branch: SpeechDatasetFactory(
-                branch=branch,
-                translation_root=self.translation_root,
-                translation_staging_dir=self.translation_staging_dir,
-                speech_root=self.speech_root,
-                split=self.split,
-                samples=self.samples,
-            )
-            for branch in self.branches
+            resource.branch: SpeechDatasetFactory(resource, self.samples)
+            for resource in self.resources
         }
 
 
@@ -195,21 +176,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def _resource_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--branch", choices=(*_BRANCHES, "both"), default="both")
-    parser.add_argument("--translation-root", type=Path)
-    parser.add_argument("--translation-staging-dir", type=Path)
-    parser.add_argument("--root", type=Path)
-    parser.add_argument("--split", default=wmt19.DEFAULT_SPLIT)
+    add_translation_speech_arguments(
+        parser,
+        branch_choices=(*_BRANCHES, "both"),
+        branch_required=False,
+        branch_default="both",
+    )
     parser.add_argument("--samples", type=positive_int, default=DEFAULT_SAMPLES)
 
 
 def config_from_args(args: argparse.Namespace) -> Config:
+    template = translation_speech_config(args)
     resource = AuditResourceConfig(
-        branches=_selected_branches(args.branch),
-        translation_root=args.translation_root,
-        translation_staging_dir=args.translation_staging_dir,
-        speech_root=args.root,
-        split=args.split,
+        resources=tuple(
+            replace(template, branch=branch) for branch in _selected_branches(args.branch)
+        ),
         samples=args.samples,
     )
     if args.command == "status":
@@ -232,116 +213,38 @@ def config_from_args(args: argparse.Namespace) -> Config:
 
 @dataclass(frozen=True)
 class SpeechDatasetFactory:
-    """Bind the complete waveform universe and expose a bounded audit budget."""
+    """Bind one provider-specific waveform universe and audit budget."""
 
-    branch: str
-    translation_root: Path | None
-    translation_staging_dir: Path | None
-    speech_root: Path | None
-    split: str
+    resource: TranslationSpeechConfig
     samples: int
 
     def __post_init__(self) -> None:
-        if self.branch not in _BRANCHES:
-            raise ValueError(f"unsupported translation speech branch: {self.branch!r}")
+        if self.resource.branch not in _BRANCHES:
+            raise ValueError(
+                f"unsupported translation speech branch: {self.resource.branch!r}"
+            )
         if self.samples <= 0:
             raise ValueError("speech audit samples must be positive")
 
-    def __call__(self) -> MapStyleABC:
-        """Open the complete model-v2-selected waveform universe.
-
-        ``samples`` is a decision-prefix target, not a dataset-boundary
-        restriction. Keeping the factory identity and universe independent of
-        that target lets stable production windows append to the same cache and
-        permits downstream readers to apply the quality selection without
-        changing the physical waveform input.
-        """
-
-        return self.open_selected()
-
-    def open_selected(self) -> MapStyleABC:
-        """Open the complete model-v2-selected speech prefix visible now."""
-
-        source = self.source()
-        decisions = _translation_decisions(source).open()
-        speech = source.synthesize(
-            "qwen",
-            root=self.speech_root,
-            qwen_lineage="cycle_v1",
-        ).load()
-        try:
-            selected = decisions.project(DatasetUniverse(speech))
-            decisions = None
-            speech = None
-            return selected
-        finally:
-            _close(decisions)
-            _close(speech)
+    @property
+    def branch(self) -> str:
+        return self.resource.branch
 
     def source(self) -> WMT19TranslationDirection:
         """Return the public unfiltered translation branch."""
 
-        selected = direction(self.branch)
-        return translations(
-            root=self.translation_root,
-            staging_dir=self.translation_staging_dir,
-            split=self.split,
-            filter=None,
-        ).direction(
-            source=selected.source_language,
-            target=selected.target_language,
-        )
+        source, _speech = self.resource.resources()
+        return source
 
     def speech(self) -> WMT19TranslationSpeech:
-        """Return the public cycle-v1 waveform resource without opening it."""
+        """Return the configured waveform resource without opening it."""
 
-        return self.source().synthesize(
-            "qwen",
-            root=self.speech_root,
-            qwen_lineage="cycle_v1",
-        )
+        _source, speech = self.resource.resources()
+        return speech
 
     @property
     def input_id(self) -> str:
-        speech = self.speech()
-        stage = _translation_stage()
-        return speech_quality_input_id(
-            branch=self.branch,
-            speech_input_id=speech.input_id,
-            translation_filter={
-                "content_id": stage.rule.content_id,
-                "labels": stage.labels,
-                "metrics": stage.metrics,
-                "rule_id": stage.rule.rule_id,
-                "version": stage.rule.version,
-            },
-        )
-
-
-@dataclass(frozen=True)
-class _TranslationBranchFactory:
-    source: WMT19TranslationDirection
-
-    def __call__(self) -> MapStyleABC:
-        return self.source.load()
-
-
-def _translation_stage() -> Stage:
-    resolved = policy(wmt19.Filter.MODEL_V2)
-    if len(resolved.stages) != 1:
-        raise RuntimeError(
-            "translation speech audit requires a single-stage model-v2 policy until "
-            "a shared multi-stage watermark contract is available."
-        )
-    return resolved.stages[0]
-
-
-def _translation_decisions(source: WMT19TranslationDirection) -> DecisionView:
-    return _translation_stage().bind(
-        dataset_factory=_TranslationBranchFactory(source),
-        input_id=source.input_id,
-        max_new_samples=TRANSLATION_DECISION_SAMPLES,
-    )
+        return self.speech().quality_input_id
 
 
 def status(config: StatusConfig) -> dict[str, object]:
@@ -359,27 +262,23 @@ def _status(
         speech = factory.speech()
         translation = source.status()
         speech_status = speech.status()
-        translation_decisions = _translation_decisions(source).status()
-        selected = factory.open_selected()
-        try:
-            available = len(selected)
-            audit_status = _audit_decisions(factory).status()
-            report[branch] = {
-                "translation": status_value(translation),
-                "speech": status_value(speech_status),
-                "selection": {
-                    "available_samples": available,
-                    "requested_samples": factory.samples,
-                    "ready": available >= factory.samples,
-                    "translation_decisions": _decision_status(translation_decisions),
-                },
-                "audit": {
-                    **_budget_status(audit_status, factory.samples),
-                    "input_id": factory.input_id,
-                },
-            }
-        finally:
-            _close(selected)
+        audit_status = _audit_decisions(factory).status()
+        report[branch] = {
+            "translation": status_value(translation),
+            "speech": {
+                **resource_value(factory.resource, speech),
+                "status": status_value(speech_status),
+            },
+            "selection": {
+                "available_samples": audit_status.total_samples,
+                "requested_samples": factory.samples,
+                "ready": audit_status.total_samples >= factory.samples,
+            },
+            "audit": {
+                **_budget_status(audit_status, factory.samples),
+                "input_id": factory.input_id,
+            },
+        }
     return report
 
 
@@ -388,11 +287,13 @@ def audit(config: AuditConfig) -> dict[str, object]:
     options = config.options
     root = options.reports_dir or dynamic_home() / "debug" / "wmt19-translation-speech-audit-v1"
     devices = resolve_devices(options.device)
-    quality_factory = SpeechQualityFactory()
     report: dict[str, object] = {}
     for branch, factory in factories.items():
+        speech = factory.speech()
+        speech_resource = resource_value(factory.resource, speech)
+        report_root = root / resource_id(factory.resource, speech)
         requested_samples = getattr(factory, "samples", SPEECH_DECISION_SAMPLES)
-        decisions = _audit_decisions(factory, quality_factory=quality_factory)
+        decisions = _audit_decisions(factory)
         before = decisions.status()
         if before.total_samples < requested_samples:
             raise RuntimeError(
@@ -421,12 +322,13 @@ def audit(config: AuditConfig) -> dict[str, object]:
                     "completed_samples": before.completed_samples,
                     "input_id": factory.input_id,
                     "requested_samples": requested_samples,
+                    "speech": speech_resource,
                     "evaluator_identity": evaluator_identity(),
                     "evaluator": evaluator_payload(),
                 }
             )
             report[branch] = summary
-            branch_path = root / f"{branch}.json"
+            branch_path = report_root / f"{branch}.json"
             write_json(branch_path, summary)
         finally:
             _close(result)
@@ -437,38 +339,30 @@ def audit(config: AuditConfig) -> dict[str, object]:
         "profile": profile_payload(),
         "rule": rule_payload(),
     }
-    path = root / "summary.json"
+    resource_ids = sorted(
+        resource_id(factory.resource, factory.speech()) for factory in factories.values()
+    )
+    summary_dir = root / (
+        resource_ids[0]
+        if len(resource_ids) == 1
+        else "resources-" + _resource_set_id(resource_ids)
+    )
+    path = summary_dir / "summary.json"
     write_json(path, output)
     return {**output, "summary_path": str(path)}
 
 
+def _resource_set_id(values: Sequence[str]) -> str:
+    import hashlib
+
+    payload = json.dumps(list(values), separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
 def _audit_decisions(
     factory: SpeechDatasetFactory,
-    *,
-    quality_factory: FilterFactory | None = None,
 ) -> DecisionView:
-    return speech_quality_rule(quality_factory).bind(
-        dataset_factory=factory.open_selected,
-        labels=SPEECH_FILTER_LABELS,
-        input_id=factory.input_id,
-        metrics=SPEECH_FILTER_METRICS,
-        max_new_samples=SPEECH_DECISION_SAMPLES,
-    )
-
-
-def speech_filter_rule(factory: FilterFactory | None = None) -> FilterRule:
-    """Compatibility alias for the shared published speech-quality rule."""
-
-    return speech_quality_rule(factory)
-
-
-def _decision_status(status: DecisionStatus) -> dict[str, object]:
-    return {
-        "completed_samples": status.completed_samples,
-        "expected_samples": status.total_samples,
-        "complete": status.completed_samples == status.total_samples,
-        "counts": dict(status.counts),
-    }
+    return factory.speech().quality_decisions()
 
 
 def _budget_status(status: DecisionStatus, requested: int) -> dict[str, object]:
@@ -585,13 +479,3 @@ def _valid_device(value: str) -> bool:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
-__all__ = [
-    "SPEECH_FILTER_NAME",
-    "SPEECH_FILTER_RULE_ID",
-    "SPEECH_FILTER_VERSION",
-    "SpeechDatasetFactory",
-    "SpeechQualityFactory",
-    "speech_filter_rule",
-]

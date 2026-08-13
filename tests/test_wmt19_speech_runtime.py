@@ -12,6 +12,7 @@ from anydataset.types import AudioView, Role, Sample
 
 from zhuyin.datasets.wmt19 import synthesis as synthesis_module
 from zhuyin.datasets.wmt19 import translation_speech as translation_speech_module
+from zhuyin.datasets.wmt19._qwen_translation_speech import QwenSpeechProviderFactory
 from zhuyin.datasets.wmt19.synthesis import SpeechSynthesis
 from zhuyin.datasets.wmt19.translation import translations
 from zhuyin.datasets.wmt19.translation_speech import WMT19TranslationSpeech
@@ -55,15 +56,6 @@ class _Binding:
 
     def _status(self) -> MaterializationStatus:
         return MaterializationStatus(self.output_dir, 0, 0, True)
-
-
-@dataclass(frozen=True)
-class _BoundQwenFactory:
-    provider_id: str = "bound-qwen-speech-v1"
-    output: ClassVar[AudioView] = AudioView.FILE
-
-    def __call__(self, _device: str) -> object:
-        return object()
 
 
 @dataclass(frozen=True)
@@ -123,7 +115,10 @@ def test_translation_speech_bound_provider_is_used_directly(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    bound = _BoundQwenFactory()
+    bound = QwenSpeechProviderFactory(
+        ("vivian", "ryan"),
+        cache_dir=tmp_path / "cache",
+    )
     speech = _translation_speech(tmp_path, "qwen").bind(bound)
     selected: list[object] = []
 

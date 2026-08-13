@@ -11,7 +11,7 @@ from anydataset.filter import DecisionRecord, DecisionStatus, DecisionView, Filt
 from anydataset.types import Lang, Modality, Role, Sample, TextItem, TextMeta, TextView
 
 from scripts.wmt19 import filter as script
-from zhuyin.datasets.wmt19._filter_policy import Policy, policy
+from zhuyin.datasets.wmt19 import wmt19
 
 
 def test_config_preserves_auto_and_explicit_device_contract(tmp_path: Path) -> None:
@@ -108,7 +108,7 @@ def test_producer_uses_complete_policy_and_one_pinned_source_contract(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    resolved = policy(script.wmt19.Filter.MODEL_V1)
+    resolved = wmt19.policy(script.wmt19.Filter.MODEL_V1)
     resource = script.wmt19.WMT19(split="train[:4]")
     config = _config(tmp_path)
     lightweight = _Decisions(total=4, windows=(4,))
@@ -125,7 +125,7 @@ def test_producer_uses_complete_policy_and_one_pinned_source_contract(
             return devices
         raise TypeError("test resolver requires string or tuple devices")
 
-    def decisions(_policy: Policy, **kwargs: object) -> tuple[DecisionView, ...]:
+    def decisions(_policy: wmt19.Policy, **kwargs: object) -> tuple[DecisionView, ...]:
         bound["decisions"] = kwargs
         return cast(tuple[DecisionView, ...], (lightweight, model))
 
@@ -133,7 +133,7 @@ def test_producer_uses_complete_policy_and_one_pinned_source_contract(
         bound["pipeline"] = kwargs
         return selected
 
-    monkeypatch.setattr(Policy, "decisions", decisions)
+    monkeypatch.setattr(wmt19.Policy, "decisions", decisions)
     monkeypatch.setattr(FilterPipeline, "open", open_pipeline)
     monkeypatch.setattr(script, "resolve_devices", resolve_devices)
 
@@ -177,7 +177,7 @@ def test_producer_uses_complete_policy_and_one_pinned_source_contract(
 def test_stage_production_fails_when_an_incomplete_window_makes_no_progress(
     tmp_path: Path,
 ) -> None:
-    stage = policy(script.wmt19.Filter.MODEL_V2).stages[0]
+    stage = wmt19.policy(script.wmt19.Filter.MODEL_V2).stages[0]
     decisions = _Decisions(total=4, windows=(0,))
 
     with pytest.raises(RuntimeError, match="made no progress"):
@@ -194,7 +194,7 @@ def test_stage_runtime_freezes_auto_before_decision_production(
     tmp_path: Path,
 ) -> None:
     calls: list[object] = []
-    stage = policy(script.wmt19.Filter.MODEL_V2).stages[0]
+    stage = wmt19.policy(script.wmt19.Filter.MODEL_V2).stages[0]
     config = _config(tmp_path)
     config = script.Config(**{**config.__dict__, "devices": "auto"})
 

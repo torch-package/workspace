@@ -11,7 +11,7 @@ from anydataset.quality import text as text_quality
 from anydataset.types import Lang, Modality, Role, TextItem, TextMeta, TextView
 
 from zhuyin.datasets.wmt19 import _quality as module
-from zhuyin.datasets.wmt19._filter_policy import Filter, policy
+from zhuyin.datasets.wmt19 import wmt19
 from zhuyin.models import Artifact, ArtifactState
 
 
@@ -324,8 +324,8 @@ def test_model_v2_accepts_and_rejects_outside_threshold_margins() -> None:
 
 
 def test_published_model_rule_identities_and_policy_bindings_are_stable() -> None:
-    model_v1 = policy(Filter.MODEL_V1).stages[1]
-    model_v2 = policy(Filter.MODEL_V2).stages[0]
+    model_v1 = wmt19.policy(wmt19.Filter.MODEL_V1).stages[1]
+    model_v2 = wmt19.policy(wmt19.Filter.MODEL_V2).stages[0]
 
     assert (
         model_v1.rule.name,

@@ -18,12 +18,12 @@ from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextVie
 
 from scripts._argparse import non_negative_int, optional_positive_int, positive_float, positive_int
 from zhuyin.datasets.wmt19 import translations, wmt19
-from zhuyin.datasets.wmt19._direction import DIRECTIONS, Direction
-from zhuyin.datasets.wmt19._direction import branch as direction
-from zhuyin.datasets.wmt19._filter_policy import Stage, policy
 from zhuyin.datasets.wmt19.translation import (
     DEFAULT_FRAGMENT_SAMPLES,
+    DIRECTIONS,
+    Direction,
     WMT19TranslationDirection,
+    direction_for_branch,
 )
 
 
@@ -223,8 +223,8 @@ def _read(
             _close(reader)
 
 
-def _stage() -> Stage:
-    resolved = policy(wmt19.Filter.MODEL_V2)
+def _stage() -> wmt19.Stage:
+    resolved = wmt19.policy(wmt19.Filter.MODEL_V2)
     if len(resolved.stages) != 1:
         raise RuntimeError(
             "live translation filtering requires a single-stage policy until "
@@ -236,7 +236,7 @@ def _stage() -> Stage:
 def _decisions(
     direction: WMT19TranslationDirection,
     *,
-    stage: Stage | None = None,
+    stage: wmt19.Stage | None = None,
     factory: FilterFactory | None = None,
 ) -> DecisionView:
     selected = _stage() if stage is None else stage
@@ -274,7 +274,7 @@ def _text_summary(sample: Sample, role: Role) -> dict[str, object]:
 
 
 def _selected_directions(value: str) -> tuple[Direction, ...]:
-    return DIRECTIONS if value == "both" else (direction(value),)
+    return DIRECTIONS if value == "both" else (direction_for_branch(value),)
 
 
 def _branch_ids() -> tuple[str, ...]:

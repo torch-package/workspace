@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -22,8 +23,7 @@ from scripts._io import write_json
 from scripts._materialization import FollowOptions, follow, status_value
 from zhuyin.datasets.wmt19 import translations
 from zhuyin.datasets.wmt19._cosyvoice import DEFAULT_PROMPT_ID
-from zhuyin.datasets.wmt19._direction import DIRECTIONS, Direction
-from zhuyin.datasets.wmt19._direction import branch as direction_for_branch
+from zhuyin.datasets.wmt19.translation import DIRECTIONS, Direction, direction_for_branch
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_FRAGMENT_SAMPLES,
     DEFAULT_PROVIDER,
@@ -70,6 +70,14 @@ class TranslationSpeechConfig:
     reference_id: str = DEFAULT_PROMPT_ID
     load_vllm: bool = False
     max_concurrency: int = 1
+
+    def __post_init__(self) -> None:
+        _distinct_roots(
+            "translation",
+            self.translation_root,
+            self.translation_staging_dir,
+        )
+        _distinct_roots("speech", self.speech_root, self.speech_staging_dir)
 
     def direction(self) -> Direction:
         """Resolve the branch through the canonical WMT19 direction table."""
@@ -164,6 +172,9 @@ class SpeechReportResource(Protocol):
 
     @property
     def resolved_qwen_lineage(self) -> str | None: ...
+
+    @property
+    def quality_input_id(self) -> str: ...
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -344,10 +355,20 @@ def config_from_args(args: argparse.Namespace) -> SpeechConfig:
     )
 
 
-def add_translation_speech_arguments(parser: argparse.ArgumentParser) -> None:
+def add_translation_speech_arguments(
+    parser: argparse.ArgumentParser,
+    *,
+    branch_choices: Sequence[str] | None = None,
+    branch_required: bool = True,
+    branch_default: str | None = None,
+) -> None:
     """Add only logical resource and frozen provider-identity arguments."""
 
-    parser.add_argument("--branch", choices=_branch_ids(), required=True)
+    choices = _branch_ids() if branch_choices is None else tuple(branch_choices)
+    if branch_required:
+        parser.add_argument("--branch", choices=choices, required=True)
+    else:
+        parser.add_argument("--branch", choices=choices, default=branch_default)
     parser.add_argument("--provider", choices=SPEECH_PROVIDERS, default=DEFAULT_PROVIDER)
     parser.add_argument("--translation-root", type=Path)
     parser.add_argument("--translation-staging-dir", type=Path)
@@ -436,6 +457,34 @@ def resource_value(
         value["reference_id"] = config.reference_id
         value["reference_text"] = config.reference_text
     return value
+
+
+def resource_id(
+    config: TranslationSpeechConfig,
+    speech: SpeechReportResource,
+) -> str:
+    """Return the semantic identity for one provider-specific speech resource."""
+
+    payload = {
+        "branch": config.branch,
+        "provider": speech.provider,
+        "quality_input_id": speech.quality_input_id,
+    }
+    encoded = json.dumps(
+        payload,
+        allow_nan=False,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"{config.provider}-{hashlib.sha256(encoded).hexdigest()[:16]}"
+
+
+def _distinct_roots(name: str, root: Path | None, staging: Path | None) -> None:
+    if root is None or staging is None:
+        return
+    if root.expanduser().resolve() == staging.expanduser().resolve():
+        raise ValueError(f"{name}_root and {name}_staging_dir must be distinct.")
 
 
 def _status_report(

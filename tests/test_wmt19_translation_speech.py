@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import wave
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -21,6 +23,7 @@ from anydataset.types import (
     AudioItem,
     AudioMeta,
     AudioView,
+    FileBytes,
     Modality,
     Role,
     Sample,
@@ -35,10 +38,19 @@ from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
 from zhuyin.datasets.wmt19._cosyvoice import CosyVoiceProviderFactory
 from zhuyin.datasets.wmt19._moss import MossProviderFactory
 from zhuyin.datasets.wmt19._qwen_translation_speech import (
+    DEFAULT_PROVIDER_ID as QWEN_PROVIDER_ID,
+)
+from zhuyin.datasets.wmt19._qwen_translation_speech import (
     QwenSpeechPromptCost,
+    QwenSpeechProviderFactory,
     _QwenPromptEstimator,
 )
 from zhuyin.datasets.wmt19._spark import SparkProviderFactory
+from zhuyin.datasets.wmt19._translation_speech_quality import (
+    SpeechQualityFactory,
+    evaluator_identity,
+    evaluator_payload,
+)
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_SPEAKER_SEED,
     QWEN_PROMPT_MODEL,
@@ -87,8 +99,8 @@ class _TranslationBackend:
 
 @dataclass(frozen=True)
 class _SpeechProviderFactory:
-    output = AudioView.WAVEFORM
-    provider_id = "test-qwen-speech-v1"
+    output: AudioView = AudioView.FILE
+    provider_id: str = QWEN_PROVIDER_ID
 
     def __call__(self, _device: str) -> _SpeechProvider:
         return _SpeechProvider()
@@ -96,16 +108,15 @@ class _SpeechProviderFactory:
 
 @dataclass(frozen=True)
 class _SpeechProvider:
-    output = AudioView.WAVEFORM
+    output = AudioView.FILE
 
     def __call__(self, views: Mapping[Any, Any]) -> AudioItem:
         text = views[TextView.TEXT]
         speaker = views[TextView.SPEAKERS]
         assert isinstance(text, str)
         assert isinstance(speaker, str)
-        waveform = torch.tensor([[float(len(text))]], dtype=torch.float32)
         return AudioItem(
-            views={AudioView.WAVEFORM: (waveform, 24_000)},
+            views={AudioView.FILE: _wav_file()},
             meta={
                 AudioMeta.DURATION: 1 / 24_000,
                 AudioMeta.SPEAKER_ID: speaker,
@@ -207,7 +218,11 @@ def test_translation_speech_grows_by_committed_branch_segments(
             speaker_ids=("Vivian", "Ryan"),
             qwen_lineage=qwen_lineage,
         )
-        .bind(_SpeechProviderFactory())
+    )
+    monkeypatch.setattr(
+        WMT19TranslationSpeech,
+        "_canonical_provider",
+        lambda _self, **_options: _SpeechProviderFactory(),
     )
     expected_speakers = tuple(
         speaker_for_index(
@@ -261,6 +276,72 @@ def test_translation_speech_grows_by_committed_branch_segments(
         _assert_pair(fixed[1], speaker=expected_speakers[1])
     finally:
         _close(fixed)
+
+
+@pytest.mark.parametrize(
+    ("output", "provider_id"),
+    (
+        (AudioView.WAVEFORM, QWEN_PROVIDER_ID),
+        (AudioView.FILE, "test-qwen-speech-v1"),
+        (AudioView.FILE, QWEN_PROVIDER_ID),
+    ),
+)
+def test_translation_speech_rejects_bound_qwen_factory_with_wrong_contract(
+    tmp_path,
+    output: AudioView,
+    provider_id: str,
+) -> None:
+    @dataclass(frozen=True)
+    class _WrongFactory:
+        output: AudioView
+        provider_id: str
+
+        def __call__(self, _device: str) -> object:
+            return object()
+
+    speech = (
+        translations(
+            root=tmp_path / "translation",
+            staging_dir=tmp_path / "translation-staging",
+            split="train[:2]",
+            filter=None,
+        )
+        .direction(source=Lang.ZH, target=Lang.EN)
+        .synthesize("qwen", root=tmp_path / "speech")
+    )
+
+    with pytest.raises(ValueError, match="canonical provider contract"):
+        speech.bind(_WrongFactory(output, provider_id))
+
+
+def test_translation_speech_revalidates_bound_provider_before_use(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    speech = (
+        translations(
+            root=tmp_path / "translation",
+            split="train[:2]",
+            filter=None,
+        )
+        .direction(source=Lang.ZH, target=Lang.EN)
+        .synthesize("qwen", root=tmp_path / "speech")
+    )
+    canonical = speech._canonical_provider()
+    assert isinstance(canonical, QwenSpeechProviderFactory)
+    bound = replace(canonical, cache_dir=tmp_path / "cache")
+    speech = speech.bind(bound)
+
+    assert speech._provider() is bound
+
+    changed = replace(canonical, provider_id="changed-provider")
+    monkeypatch.setattr(
+        WMT19TranslationSpeech,
+        "_canonical_provider",
+        lambda _self, **_options: changed,
+    )
+    with pytest.raises(ValueError, match="canonical provider contract"):
+        speech._provider()
 
 
 def test_translation_directions_have_independent_speech_roots(
@@ -391,6 +472,89 @@ def test_quality_tokenizer_selection_factory_reads_the_shared_quality_decisions(
 
     assert selection_factory is not None
     assert selection_factory() is expected
+
+
+def test_published_speech_quality_decisions_own_rule_and_input_identity(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    speech = (
+        translations(
+            root=tmp_path / "translation",
+            split="train[:2]",
+            filter=None,
+        )
+        .direction(source=Lang.ZH, target=Lang.EN)
+        .synthesize("qwen", root=tmp_path / "speech", qwen_lineage="cycle_v1")
+    )
+
+    class _Stage:
+        labels = ("accept",)
+        metrics = True
+        rule = type(
+            "Rule",
+            (),
+            {
+                "content_id": "translation-content",
+                "rule_id": "translation-rule",
+                "version": "2",
+            },
+        )()
+
+    monkeypatch.setattr(translation_speech_module, "_translation_filter_stage", _Stage)
+
+    decisions = speech.quality_decisions()
+
+    assert decisions.input_id == speech.quality_input_id
+    assert decisions.input_id is not None
+    assert decisions.rule == translation_speech_module.speech_quality_rule()
+    assert decisions.rule.factory == SpeechQualityFactory()
+    assert decisions.labels == ("accept",)
+    assert decisions.metrics is True
+    assert decisions.max_new_samples == translation_speech_module.SPEECH_DECISION_SAMPLES
+
+
+def test_speech_quality_input_identity_includes_provider_contract(tmp_path) -> None:
+    source = translations(
+        root=tmp_path / "translation",
+        split="train[:2]",
+        filter=None,
+    ).direction(source=Lang.ZH, target=Lang.EN)
+    first = source.synthesize(
+        "moss",
+        root=tmp_path / "speech-a",
+        reference_seconds=3.0,
+    )
+    relocated = source.synthesize(
+        "moss",
+        root=tmp_path / "speech-b",
+        reference_seconds=3.0,
+    )
+    changed = source.synthesize(
+        "moss",
+        root=tmp_path / "speech-a",
+        reference_seconds=4.0,
+    )
+
+    assert first.quality_input_id == relocated.quality_input_id
+    assert first.quality_input_id != changed.quality_input_id
+
+
+def test_published_speech_quality_rule_does_not_accept_factory_override() -> None:
+    class _Factory:
+        pass
+
+    with pytest.raises(TypeError):
+        cast(Any, translation_speech_module.speech_quality_rule)(_Factory())
+
+
+def test_published_speech_quality_reports_anytrain_semantics() -> None:
+    from anytrain.evaluator.speech import SpeechEvaluatorConfig
+
+    config = SpeechEvaluatorConfig()
+
+    assert evaluator_identity() == config.semantic_id()
+    assert evaluator_payload() == config.semantic_payload()
 
 
 def test_translation_speech_tokenizer_root_is_exact_and_path_isolated(
@@ -982,8 +1146,8 @@ def test_translation_speech_produce_forwards_cost_options(tmp_path, monkeypatch)
         _self: WMT19TranslationSpeech,
         access: MaterializedViewAccess,
         *,
-        provider: _SpeechProviderFactory,
-        provider_factory: _SpeechProviderFactory | None = None,
+        provider: object,
+        provider_factory: object | None = None,
         selection: bool = False,
     ) -> _Binding:
         assert not selection
@@ -993,6 +1157,11 @@ def test_translation_speech_produce_forwards_cost_options(tmp_path, monkeypatch)
         return _Binding()
 
     monkeypatch.setattr(WMT19TranslationSpeech, "_binding", binding)
+    monkeypatch.setattr(
+        WMT19TranslationSpeech,
+        "_canonical_provider",
+        lambda _self, **_options: _SpeechProviderFactory(),
+    )
     speech = (
         translations(
             root=tmp_path / "translation",
@@ -1002,7 +1171,6 @@ def test_translation_speech_produce_forwards_cost_options(tmp_path, monkeypatch)
         )
         .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen", root=tmp_path / "speech")
-        .bind(_SpeechProviderFactory())
     )
     costs = (13, 21)
     cost_batching = CostBatching(
@@ -1059,8 +1227,8 @@ def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
         _self: WMT19TranslationSpeech,
         _access: MaterializedViewAccess,
         *,
-        provider: _SpeechProviderFactory,
-        provider_factory: _SpeechProviderFactory | None = None,
+        provider: object,
+        provider_factory: object | None = None,
         selection: bool = False,
     ) -> _Binding:
         assert not selection
@@ -1069,6 +1237,11 @@ def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
         return _Binding()
 
     monkeypatch.setattr(WMT19TranslationSpeech, "_binding", binding)
+    monkeypatch.setattr(
+        WMT19TranslationSpeech,
+        "_canonical_provider",
+        lambda _self, **_options: _SpeechProviderFactory(),
+    )
     speech = (
         translations(
             root=tmp_path / "translation",
@@ -1078,7 +1251,6 @@ def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
         )
         .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen", root=tmp_path / "speech")
-        .bind(_SpeechProviderFactory())
     )
 
     speech.produce(
@@ -1102,7 +1274,6 @@ def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
         )
         .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("moss", root=tmp_path / "speech")
-        .bind(_SpeechProviderFactory())
     )
     moss.produce(
         device="cpu",
@@ -1130,7 +1301,6 @@ def test_translation_speech_status_does_not_open_source(tmp_path, monkeypatch) -
         )
         .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen", root=tmp_path / "speech")
-        .bind(_SpeechProviderFactory())
     )
 
     status = speech.status()
@@ -1293,3 +1463,13 @@ def _audio(marker: int) -> AudioItem:
         views={AudioView.WAVEFORM: (waveform, 4)},
         meta={AudioMeta.DURATION: 1.0},
     )
+
+
+def _wav_file() -> FileBytes:
+    stream = BytesIO()
+    with wave.open(stream, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(24_000)
+        writer.writeframes(b"\x00\x00")
+    return FileBytes(stream.getvalue(), ".wav")
