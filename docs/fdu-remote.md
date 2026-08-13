@@ -263,8 +263,13 @@ Qwen3-TTS 和 MOSS-TTS 共用 `py312-cu130-vllm-omni` family。直接调用完�
 
 生产起点固定并发 4；并发 8 只增加 10.3% request throughput，却多用 1,292 MiB。
 PyTorch batch-4 对照仅为 0.3332 sample/s 和 1.433x realtime，因此 vLLM-Omni c4
-request throughput 快 12.75x。不要使用常见的 `gpu_memory_utilization=0.85`：Code2Wav
-stage 初始化会 OOM，失败点峰值为 24,047 MiB。
+在当前两套 pinned production runtime 下观察到 12.75x request throughput。两边各测 8 个
+请求并生成近似的 34.40/34.64 秒音频，因此不是短输出造成的假加速；但 PyTorch 与 Omni
+分别使用 Torch 2.9/CUDA 12.9 和 Torch 2.11/CUDA 13.0、不同物理 RTX 4090，且只有两个
+steady batch，采样默认值、生成 token 数和音质尚未完全对齐。该数字用于当前部署容量规划，
+不能全部归因于 vLLM-Omni 引擎本身；严格引擎结论需要同卡同 runtime 的质量 gate 重测。
+不要使用常见的 `gpu_memory_utilization=0.85`：Code2Wav stage 初始化会 OOM，失败点峰值为
+24,047 MiB。
 
 ### MOSS-TTS v1.5
 

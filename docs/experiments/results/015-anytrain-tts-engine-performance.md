@@ -14,7 +14,8 @@ starting points are:
 - Qwen3-TTS CustomVoice on RTX 4090: vLLM-Omni 0.26,
   `gpu_memory_utilization=0.45` and concurrency 4. It reached `4.2493 sample/s`,
   `18.399x` audio realtime and 17,953 MiB peak memory. This is `12.75x` the
-  matched PyTorch batch-4 request throughput.
+  observed PyTorch batch-4 request throughput across the two production
+  runtime stacks; it is not an isolated vLLM-only speedup measurement.
 - MOSS-TTS v1.5 does not fit the vLLM-Omni 0.26 default deploy config on a
   24 GB RTX 4090 or 40 GB A100. On A100, stage 0 reserved 33.69 GiB and stage 1
   reached 5.77 GiB before a further 20 MiB allocation OOMed. The package's
@@ -64,6 +65,17 @@ because a stage needs the matching `ninja` executable.
 | vLLM-Omni | 2 | 72.529 | 0.902 | 2.4882 | 10.649x | 17,259 |
 | vLLM-Omni | 4 | 76.487 | 0.857 | 4.2493 | 18.399x | 17,953 |
 | vLLM-Omni | 8 | 67.448 | 0.860 | 4.6875 | 24.797x | 19,245 |
+
+The large c4/PyTorch ratio is supported by comparable completed work rather
+than truncated output: both measured eight requests, producing 34.64 and 34.40
+audio seconds respectively, while taking 1.883 and 24.013 seconds. The
+result is nevertheless an end-to-end deployment comparison, not a controlled
+engine-only A/B. PyTorch used Torch 2.9, Transformers 4.57.3 and CUDA 12.9;
+vLLM-Omni used Torch 2.11, Transformers 5.15 and CUDA 13.0 on another RTX 4090.
+Only two steady batches were measured, and sampling defaults, generated token
+counts and audio quality were not fully matched. Treat `12.75x` as the observed
+gain for these pinned stacks; a same-card, same-runtime, quality-gated repeat is
+required before attributing the full ratio to vLLM-Omni itself.
 
 Concurrency 4 is the production sweet spot. Concurrency 8 adds only 10.3%
 request throughput while consuming another 1,292 MiB, so it is useful only
