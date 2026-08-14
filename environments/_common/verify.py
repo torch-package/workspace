@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import importlib.metadata
 import json
 import platform
@@ -90,6 +91,16 @@ def verify(profile_id: str) -> dict[str, Any]:
         specifier = profile[field]
         if specifier:
             versions[distribution] = _check(distribution, specifier)
+    for requirement in profile["conda_requirements"]:
+        name, expected = requirement.split("==", maxsplit=1)
+        observed = _conda_version(Path(sys.prefix), name)
+        if observed != expected:
+            raise RuntimeError(
+                f"Conda package {name} {observed} does not satisfy =={expected}"
+            )
+        versions[name] = observed
+    if profile["torchcodec"]:
+        importlib.import_module("torchcodec")
     for raw_requirement in profile["requirements"]:
         requirement = Requirement(raw_requirement)
         versions[requirement.name] = _check_requirement(requirement)
@@ -121,6 +132,21 @@ def verify(profile_id: str) -> dict[str, Any]:
     if sources:
         report["sources"] = sources
     return report
+
+
+def _conda_version(prefix: Path, name: str) -> str:
+    metadata_root = prefix / "conda-meta"
+    matches: list[str] = []
+    for path in metadata_root.glob(f"{name}-*.json"):
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if payload.get("name") == name and isinstance(payload.get("version"), str):
+            matches.append(payload["version"])
+    if len(matches) != 1:
+        raise RuntimeError(
+            f"required Conda package {name!r} has {len(matches)} installed records "
+            f"under {metadata_root}"
+        )
+    return matches[0]
 
 
 def _verify_source_tree(profile_id: str, source: dict[str, Any]) -> dict[str, Any]:

@@ -3,9 +3,9 @@
 `environments.toml` is the dependency source of truth. It lists each isolated
 dependency closure, its support status, consumer scope, Python/CUDA/Torch/
 TorchAudio/TorchCodec/Transformers constraints, additional distribution
-requirements, AnyTrain extras, pinned external sources, conflicts, installer
-and verifier. `LOCATION` never changes these versions; it only selects where an
-environment is installed and activated.
+requirements, exact native Conda requirements, AnyTrain extras, pinned external
+sources, conflicts, installer and verifier. `LOCATION` never changes these
+versions; it only selects where an environment is installed and activated.
 
 `incompatible` records symmetric, explicitly forbidden profile pairs. It is not
 an invitation to merge unlisted profiles: each profile remains an isolated
@@ -52,6 +52,14 @@ For a full training consumer, set its project root before installation:
 WORKSPACE_PROFILE_CONSUMER=/path/to/speech-to-speech \
   environments/profiles/bicodec/install.sh /absolute/env/bin/python
 ```
+
+When a profile declares `conda_requirements`, the target Python must belong to a
+Conda-managed prefix containing `conda-meta`. Before running pip, the common
+installer installs those exact native package versions into that prefix. It uses
+`WORKSPACE_CONDA_EXE` when set, otherwise `CONDA_EXE`, then `conda` from `PATH`.
+Every profile that installs `torchcodec>=0.8,<0.9` also installs
+`ffmpeg==6.1.1` this way so the TorchCodec runtime has its required native
+libraries.
 
 The common layer reads complete Torch/TorchAudio/TorchCodec/Transformers
 requirements and the CUDA wheel index from the registry, upgrades build tooling,

@@ -13,6 +13,7 @@ torchaudio = "==2.5.1+cu124"
 torchcodec = ""
 transformers = "==4.51.3"
 torch_index = "https://download.pytorch.org/whl/cu124"
+conda_requirements = []
 anytrain_extras = ["bicodec"]
 requirements = ["spark-tts @ git+https://github.com/rookiejune/Spark-TTS.git@44ddcbf8b382ce5a55a7d500f5e9266c05516bb0"]
 external_sources = ["spark-tts@44ddcbf8b382ce5a55a7d500f5e9266c05516bb0"]
@@ -31,9 +32,10 @@ python = ">=3.12,<3.13"
 cuda = "==12.9"
 torch = "==2.9.0+cu129"
 torchaudio = "==2.9.0+cu129"
-torchcodec = ""
+torchcodec = ">=0.8,<0.9"
 transformers = ""
 torch_index = "https://download.pytorch.org/whl/cu129"
+conda_requirements = ["ffmpeg==6.1.1"]
 anytrain_extras = ["longcat"]
 requirements = ["longcat-audio-codec @ git+https://github.com/rookiejune/LongCat-Audio-Codec.git@f338c4fb346bbd040c942ccbe3928bd9a1cb81a0"]
 external_sources = ["longcat-audio-codec@f338c4fb346bbd040c942ccbe3928bd9a1cb81a0"]
@@ -55,6 +57,7 @@ torchaudio = "==2.5.1+cu124"
 torchcodec = ""
 transformers = "==4.44.1"
 torch_index = "https://download.pytorch.org/whl/cu124"
+conda_requirements = []
 anytrain_extras = []
 requirements = []
 external_sources = ["glm-4-voice@eb00ce9142e8d98b0ed7c57cd47e0d6d5dce9a1a"]
@@ -81,6 +84,7 @@ torchaudio = "==2.9.0+cu129"
 torchcodec = ""
 transformers = "==4.57.3"
 torch_index = "https://download.pytorch.org/whl/cu129"
+conda_requirements = []
 anytrain_extras = ["translation"]
 requirements = []
 external_sources = ["qwen3-0.6b@c1899de289a04d12100db370d81485cdf75e47ca"]
@@ -102,6 +106,7 @@ torchaudio = "==2.9.0+cu129"
 torchcodec = ""
 transformers = "==4.57.3"
 torch_index = "https://download.pytorch.org/whl/cu129"
+conda_requirements = []
 anytrain_extras = []
 requirements = ["bicleaner-ai==3.6", "tensorflow==2.20.0", "tf-keras==2.20.1"]
 external_sources = ["bicleaner-ai==3.6", "wmt19-bicleaner-en-zh@7bed823cb30402e331d3d653b3898bbc1b38a386"]
@@ -123,6 +128,7 @@ torchaudio = "==2.9.0+cu129"
 torchcodec = ""
 transformers = "==4.57.3"
 torch_index = "https://download.pytorch.org/whl/cu129"
+conda_requirements = []
 anytrain_extras = ["qwen-tts"]
 requirements = ["qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@022e286b98fbec7e1e916cb940cdf532cd9f488e"]
 external_sources = ["qwen-tts==0.1.1", "qwen3-tts@022e286b98fbec7e1e916cb940cdf532cd9f488e"]
@@ -144,6 +150,7 @@ torchaudio = "==2.9.0+cu129"
 torchcodec = ">=0.8,<0.9"
 transformers = "==5.0.0"
 torch_index = "https://download.pytorch.org/whl/cu129"
+conda_requirements = ["ffmpeg==6.1.1"]
 anytrain_extras = ["moss-tts"]
 requirements = []
 external_sources = []
@@ -165,6 +172,7 @@ torchaudio = "==2.8.0+cu128"
 torchcodec = ""
 transformers = "==4.57.1"
 torch_index = "https://download.pytorch.org/whl/cu128"
+conda_requirements = []
 anytrain_extras = ["cosyvoice-vllm"]
 requirements = ["vllm==0.11.0", "onnxruntime-gpu==1.20.2"]
 external_sources = ["cosyvoice@074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc", "vllm==0.11.0", "onnxruntime-gpu==1.20.2"]
@@ -195,6 +203,7 @@ torchaudio = "==2.11.0+cu130"
 torchcodec = ""
 transformers = "==5.15.0"
 torch_index = "https://download.pytorch.org/whl/cu130"
+conda_requirements = []
 anytrain_extras = ["tts-vllm-omni"]
 requirements = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
 external_sources = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
@@ -216,6 +225,7 @@ torchaudio = "==2.11.0+cu130"
 torchcodec = ""
 transformers = "==5.15.0"
 torch_index = "https://download.pytorch.org/whl/cu130"
+conda_requirements = []
 anytrain_extras = ["tts-vllm-omni"]
 requirements = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
 external_sources = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
@@ -238,6 +248,7 @@ torchaudio = "==2.9.0+cu129"
 torchcodec = ">=0.8,<0.9"
 transformers = ""
 torch_index = "https://download.pytorch.org/whl/cu129"
+conda_requirements = ["ffmpeg==6.1.1"]
 anytrain_extras = ["speech"]
 requirements = ["openai-whisper==20250625"]
 external_sources = ["openai-whisper==20250625", "tarepan-speechmos@ed25eacbfa42b99156c36ebec67a733b5dbb9b79"]
@@ -259,6 +270,7 @@ torchaudio = "==2.4.0+cu121"
 torchcodec = ""
 transformers = ""
 torch_index = "https://download.pytorch.org/whl/cu121"
+conda_requirements = []
 anytrain_extras = []
 requirements = ["stable-codec==0.1.2"]
 external_sources = ["stable-codec==0.1.2", "stable-audio-tools==0.0.17", "pypesq==1.2.4"]

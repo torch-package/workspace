@@ -88,6 +88,7 @@ def test_environment_registry_has_required_profiles_and_contract_fields() -> Non
             assert isinstance(profile[field], str)
         for field in (
             "anytrain_extras",
+            "conda_requirements",
             "requirements",
             "external_sources",
             "incompatible",
@@ -188,6 +189,14 @@ def test_workflow_profiles_use_workspace_runtimes() -> None:
     assert profiles["glm4"]["kind"] == "workspace"
     assert profiles["speech_quality"]["kind"] == "workspace"
     assert profiles["speech_quality"]["torchcodec"] == ">=0.8,<0.9"
+
+
+def test_torchcodec_profiles_pin_ffmpeg() -> None:
+    profiles = {profile["id"]: profile for profile in _registry()["profiles"]}
+
+    for profile_id in ("longcat", "moss_torch", "speech_quality"):
+        assert profiles[profile_id]["torchcodec"] == ">=0.8,<0.9"
+        assert profiles[profile_id]["conda_requirements"] == ["ffmpeg==6.1.1"]
 
 
 def test_nonproduction_profiles_expose_their_blocker() -> None:
@@ -323,6 +332,11 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
     unexpected: set[str],
 ) -> None:
     log = tmp_path / "pip.jsonl"
+    prefix = tmp_path / "prefix"
+    (prefix / "conda-meta").mkdir(parents=True)
+    conda = tmp_path / "conda"
+    conda.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    conda.chmod(0o755)
     target = tmp_path / "python"
     target.write_text(
         f"#!{sys.executable}\n"
@@ -332,6 +346,9 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
         "from pathlib import Path\n"
         "import sys\n"
         "args = sys.argv[1:]\n"
+        "if args == ['-c', 'import sys; print(sys.prefix)']:\n"
+        "    print(os.environ['FAKE_TARGET_PREFIX'])\n"
+        "    raise SystemExit(0)\n"
         "if args[:2] == ['-m', 'pip']:\n"
         "    requirements = []\n"
         "    for index, argument in enumerate(args[:-1]):\n"
@@ -356,6 +373,8 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
         **os.environ,
         "FAKE_PIP_LOG": str(log),
         "FAKE_REAL_PYTHON": sys.executable,
+        "FAKE_TARGET_PREFIX": str(prefix),
+        "WORKSPACE_CONDA_EXE": str(conda),
     }
 
     subprocess.run(
@@ -463,6 +482,48 @@ def test_cosyvoice_verifier_checks_parent_gitlink_and_submodule_head(
     observed_head = "1" * 40
     with pytest.raises(RuntimeError, match="submodule.*revision"):
         verify._verify_source_tree("cosyvoice_vllm", source)
+
+
+def test_conda_version_reads_the_single_matching_record(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    verify = cast(Any, _verify_module(monkeypatch))
+    metadata_root = tmp_path / "conda-meta"
+    metadata_root.mkdir()
+    (metadata_root / "ffmpeg-6.1.1-h123.json").write_text(
+        json.dumps({"name": "ffmpeg", "version": "6.1.1"}),
+        encoding="utf-8",
+    )
+
+    assert verify._conda_version(tmp_path, "ffmpeg") == "6.1.1"
+
+
+def test_conda_version_rejects_a_missing_record(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    verify = cast(Any, _verify_module(monkeypatch))
+
+    with pytest.raises(RuntimeError, match="ffmpeg.*0 installed records"):
+        verify._conda_version(tmp_path, "ffmpeg")
+
+
+def test_conda_version_rejects_duplicate_records(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    verify = cast(Any, _verify_module(monkeypatch))
+    metadata_root = tmp_path / "conda-meta"
+    metadata_root.mkdir()
+    for build in ("h123", "h456"):
+        (metadata_root / f"ffmpeg-6.1.1-{build}.json").write_text(
+            json.dumps({"name": "ffmpeg", "version": "6.1.1"}),
+            encoding="utf-8",
+        )
+
+    with pytest.raises(RuntimeError, match="ffmpeg.*2 installed records"):
+        verify._conda_version(tmp_path, "ffmpeg")
 
 
 def test_common_installer_requires_explicit_absolute_python() -> None:
