@@ -20,7 +20,7 @@ Common environment:
 | `WORKSPACE_ROOT` | The `workspace/` project root. |
 | `REPOS_ROOT` | Parent directory containing `workspace/`, `third_party`, and experiment repos. |
 | `LOCATION` | Resolved machine profile; when unset, `jobs/location.sh` follows the registry priority `us > hz > fudan`; US and Fudan have concrete markers/profile defaults. |
-| `WORKSPACE_CONDA_ENV` | Conda environment activated by `jobs/env.sh`; local runs default to `py312`, US uses the shared `/share5_video/users/yin.zhu/envs/py312` runtime, while Fudan requires a shared `/mnt/.../envs/<family>/conda` prefix. |
+| `WORKSPACE_CONDA_ENV` | Conda environment activated by `jobs/env.sh`; local runs default to `py312`, US defaults to the shared `/share5_video/users/yin.zhu/envs/py312` prefix, while Fudan requires a shared `/mnt/.../envs/<family>/conda` prefix. |
 | `WORKSPACE_PROFILE_ID` | Optional for generic interactive work; profile-bound wrappers set their required value. A caller-supplied value must match, and the active Python prefix must carry that verified profile manifest. |
 | `STATIC_HOME` | Resolved stable asset root. |
 | `DYNAMIC_HOME` | Resolved training/debug output root. |

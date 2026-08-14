@@ -18,17 +18,20 @@ workspace_us_configure_runtime() {
   WORKSPACE_SHARED_RUNTIME=1
   export LOCATION="${LOCATION:-us}"
 
-  # US task nodes use a shared venv-style runtime rather than a conda name.
-  # Callers can override this with WORKSPACE_PYTHON or WORKSPACE_US_RUNTIME_ROOT.
-  if [[ -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
-    export WORKSPACE_SKIP_CONDA_ACTIVATE=1
-  fi
   local runtime_root="${WORKSPACE_US_RUNTIME_ROOT:-${DYNAMIC_HOME:-/share5_video/users/yin.zhu}/envs/py312}"
-  WORKSPACE_RUNTIME_PYTHON="${WORKSPACE_PYTHON:-$runtime_root/bin/python}"
+  export WORKSPACE_CONDA_ENV="${WORKSPACE_CONDA_ENV:-$runtime_root}"
+  WORKSPACE_RUNTIME_PYTHON="${WORKSPACE_PYTHON:-$WORKSPACE_CONDA_ENV/bin/python}"
   if [[ ! -x "$WORKSPACE_RUNTIME_PYTHON" ]]; then
     echo "US runtime Python is not executable: $WORKSPACE_RUNTIME_PYTHON" >&2
     echo "Set WORKSPACE_PYTHON or WORKSPACE_US_RUNTIME_ROOT before sourcing jobs/env.sh." >&2
     return 2
+  fi
+
+  # Some US task nodes expose the shared prefix but not the conda client.
+  # Keep those jobs usable through the absolute interpreter path.
+  if [[ -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]] &&
+    [[ -z "${CONDA_EXE:-}" ]] && ! command -v conda >/dev/null 2>&1; then
+    export WORKSPACE_SKIP_CONDA_ACTIVATE=1
   fi
 }
 
@@ -59,9 +62,9 @@ workspace_us_export_runtime_home() {
   if [[ -n "${WORKSPACE_ENV_HOME:-}" ]]; then
     return
   fi
-  if [[ "$WORKSPACE_PYTHON" == */bin/python* ]]; then
+  if [[ -n "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" && "$WORKSPACE_PYTHON" == */bin/python* ]]; then
     export WORKSPACE_ENV_HOME="${WORKSPACE_PYTHON%/bin/python*}"
   else
-    export WORKSPACE_ENV_HOME="${DYNAMIC_HOME}/envs/py312"
+    export WORKSPACE_ENV_HOME="${WORKSPACE_CONDA_ENV}"
   fi
 }
