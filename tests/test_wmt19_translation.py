@@ -414,7 +414,10 @@ def test_translation_direction_exposes_pair_and_stable_branch_identity(tmp_path)
     assert direction.source_language is Lang.ZH
     assert direction.target_language is Lang.EN
     assert direction.branch_id == "zh-en"
-    assert direction.input_id == direction._branch().request_factory.input_id
+    assert direction.input_id == (
+        "translation-request-v3:"
+        f"{resource_module._source_id('train[:2]')}:source>target:en"
+    )
 
 
 def test_translation_direction_rejects_unsupported_pair(tmp_path) -> None:
