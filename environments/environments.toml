@@ -235,7 +235,7 @@ python = ">=3.12,<3.13"
 cuda = "==12.9"
 torch = "==2.9.0+cu129"
 torchaudio = "==2.9.0+cu129"
-torchcodec = ""
+torchcodec = ">=0.8,<0.9"
 transformers = ""
 torch_index = "https://download.pytorch.org/whl/cu129"
 anytrain_extras = ["speech"]

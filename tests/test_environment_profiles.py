@@ -187,6 +187,7 @@ def test_workflow_profiles_use_workspace_runtimes() -> None:
     ]
     assert profiles["glm4"]["kind"] == "workspace"
     assert profiles["speech_quality"]["kind"] == "workspace"
+    assert profiles["speech_quality"]["torchcodec"] == ">=0.8,<0.9"
 
 
 def test_nonproduction_profiles_expose_their_blocker() -> None:
@@ -303,6 +304,16 @@ def test_registry_empty_package_group_stays_empty() -> None:
             },
             {"torchcodec>=0.8,<0.9"},
         ),
+        (
+            "speech_quality",
+            {
+                "torch==2.9.0+cu129",
+                "torchaudio==2.9.0+cu129",
+                "torchcodec>=0.8,<0.9",
+                "openai-whisper==20250625",
+            },
+            set(),
+        ),
     ),
 )
 def test_common_installer_passes_complete_registry_requirements_to_pip(
@@ -380,9 +391,12 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
     runtime_calls = [
         call
         for call in calls
-        if "transformers==5.0.0" in cast(list[str], call["requirements"])
+        if any(
+            requirement in cast(list[str], call["requirements"])
+            for requirement in ("transformers==5.0.0", "torchcodec>=0.8,<0.9")
+        )
     ]
-    if profile_id == "moss_torch":
+    if profile_id in {"moss_torch", "speech_quality"}:
         assert len(runtime_calls) == 1
         assert "--index-url" not in cast(list[str], runtime_calls[0]["args"])
         assert "-c" in cast(list[str], runtime_calls[0]["args"])
