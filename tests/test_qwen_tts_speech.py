@@ -62,8 +62,13 @@ def test_qwen_tts_speaker_grid_loader_returns_source_text_speaker_grid(
         ),
     )
 
-    def fake_from_store(path: str | Path, split: str | None = None) -> _ParsedCells:
-        calls.append((Path(path), split))
+    def fake_from_store(
+        path: str | Path,
+        split: str | None = None,
+        *,
+        views: tuple[tuple[Role, Modality, object], ...] | None = None,
+    ) -> _ParsedCells:
+        calls.append((Path(path), split, views))
         return _parsed_cells(flat)
 
     monkeypatch.setattr(implementation.AnyDataset, "from_store", fake_from_store)
@@ -89,7 +94,14 @@ def test_qwen_tts_speaker_grid_loader_returns_source_text_speaker_grid(
         Role.TARGET,
     )
     assert len(grid.cells) == len(flat)
-    assert calls == [(tmp_path, "dev")]
+    assert calls == [
+        (tmp_path, "dev", None),
+        (
+            tmp_path,
+            "dev",
+            ((Role.DEFAULT, Modality.TEXT, TextView.TEXT),),
+        ),
+    ]
 
 
 def test_qwen_tts_speaker_grid_exposes_row_metadata_and_speaker_axis(
@@ -231,6 +243,52 @@ def test_qwen_tts_speaker_grid_preserves_wmt_rows(
     target_text = cast(TextItem, grid.cells[2][(Role.DEFAULT, Modality.TEXT)])
     assert source_text.meta[TextMeta.LANG] is Lang.ZH
     assert target_text.meta[TextMeta.LANG] is Lang.EN
+
+
+def test_qwen_tts_speaker_grid_metadata_cell_uses_text_store_and_subset_indices(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = (
+        (10, Role.SOURCE, "Vivian"),
+        (20, Role.SOURCE, "Vivian"),
+    )
+    payload_reads: list[int] = []
+    metadata_reads: list[int] = []
+    payload_owner = _ParsedCells([{}, {}], accesses=payload_reads)
+    metadata_owner = _ParsedCells(
+        [
+            _text_metadata_sample("first", source_index=10, role=Role.SOURCE),
+            _text_metadata_sample("second", source_index=20, role=Role.SOURCE),
+        ],
+        accesses=metadata_reads,
+    )
+    _write_speaker_grid_manifest(tmp_path, entries)
+
+    def fake_from_store(
+        _root: str | Path,
+        split: str | None = None,
+        *,
+        views: tuple[tuple[Role, Modality, object], ...] | None = None,
+    ) -> _ParsedCells:
+        assert split == "train"
+        if views is None:
+            return payload_owner
+        assert views == ((Role.DEFAULT, Modality.TEXT, TextView.TEXT),)
+        return metadata_owner
+
+    monkeypatch.setattr(implementation.AnyDataset, "from_store", fake_from_store)
+
+    grid = loader.qwen_speaker_grid(root=tmp_path).load().subset((20,))
+    cell = grid.metadata_cell(0)
+    text = cast(TextItem, cell[Role.DEFAULT, Modality.TEXT])
+
+    assert text.text() == "second"
+    assert TextView.SPEAKERS not in text.views
+    assert (Role.DEFAULT, Modality.AUDIO) not in cell
+    assert payload_reads == []
+    assert metadata_reads == [1]
+    grid.close()
 
 
 def test_qwen_tts_speaker_grid_decodes_file_audio(
@@ -490,10 +548,13 @@ def test_qwen_tts_speaker_grid_rejects_manifest_sample_id_drift(
         cells,
         sample_ids=("source-a:source:Vivian", "wrong-cell-id"),
     )
+    metadata_owner = _ParsedCells(cells)
     monkeypatch.setattr(
         implementation.AnyDataset,
         "from_store",
-        lambda _root, split=None: owner,
+        lambda _root, split=None, *, views=None: (
+            owner if views is None else metadata_owner
+        ),
     )
 
     grid = loader.qwen_speaker_grid(root=tmp_path).load()
@@ -516,10 +577,13 @@ def test_qwen_tts_speaker_grid_context_closes_store_once(
             )
         ]
     )
+    metadata_owner = _ParsedCells(owner.cells)
     monkeypatch.setattr(
         implementation.AnyDataset,
         "from_store",
-        lambda _root, split=None: owner,
+        lambda _root, split=None, *, views=None: (
+            owner if views is None else metadata_owner
+        ),
     )
 
     with loader.qwen_speaker_grid(root=tmp_path).load() as grid:
@@ -528,6 +592,7 @@ def test_qwen_tts_speaker_grid_context_closes_store_once(
 
     grid.close()
     assert owner.close_calls == 1
+    assert metadata_owner.close_calls == 1
     with pytest.raises(RuntimeError, match="closed"):
         grid.cells[0]
 
@@ -552,16 +617,20 @@ def test_qwen_tts_speaker_grid_closes_store_when_construction_fails(
             )
         ]
     )
+    metadata_owner = _ParsedCells(owner.cells)
     monkeypatch.setattr(
         implementation.AnyDataset,
         "from_store",
-        lambda _root, split=None: owner,
+        lambda _root, split=None, *, views=None: (
+            owner if views is None else metadata_owner
+        ),
     )
 
     with pytest.raises(ValueError, match="describes 2 cells but store has 1"):
         loader.qwen_speaker_grid(root=tmp_path).load()
 
     assert owner.close_calls == 1
+    assert metadata_owner.close_calls == 1
 
 
 def _flat_speaker_grid_sample(
@@ -588,15 +657,34 @@ def _flat_speaker_grid_sample(
     }
 
 
+def _text_metadata_sample(
+    text: str,
+    *,
+    source_index: int,
+    role: Role,
+) -> dict[tuple[Role, Modality], TextItem]:
+    return {
+        (Role.DEFAULT, Modality.TEXT): TextItem(
+            views={TextView.TEXT: text},
+            meta={
+                TextMeta.SOURCE_INDEX: source_index,
+                TextMeta.LANG: _role_lang(role),
+            },
+        )
+    }
+
+
 class _ParsedCells(MapStyleABC):
     def __init__(
         self,
         cells: list[Any],
         *,
         sample_ids: tuple[str, ...] | None = None,
+        accesses: list[int] | None = None,
     ) -> None:
         self.cells = cells
         self.sample_ids = sample_ids
+        self.accesses = accesses
         self.closed = False
         self.close_calls = 0
 
@@ -604,6 +692,8 @@ class _ParsedCells(MapStyleABC):
         return len(self.cells)
 
     def __getitem__(self, index: int) -> Any:
+        if self.accesses is not None:
+            self.accesses.append(index)
         return self.cells[index]
 
     def sample_id(self, index: int) -> str:
@@ -617,7 +707,12 @@ class _ParsedCells(MapStyleABC):
 
 
 def _from_store(cells: list[Any]):
-    def dataset(_root: str | Path, split: str | None = None) -> _ParsedCells:
+    def dataset(
+        _root: str | Path,
+        split: str | None = None,
+        *,
+        views: tuple[tuple[Role, Modality, object], ...] | None = None,
+    ) -> _ParsedCells:
         return _ParsedCells(cells)
 
     return dataset

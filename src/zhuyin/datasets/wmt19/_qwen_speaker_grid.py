@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum, auto
 from os import PathLike
@@ -138,13 +138,21 @@ def _grid(
 ) -> LoadedQwenSpeakerGrid:
     store_root = Path(root).expanduser()
     speaker_ids, row_specs = load_speaker_grid_manifest(store_root)
-    dataset: MapStyleABC = AnyDataset.from_store(store_root, split=split)
-    if audio_view is AudioView.WAVEFORM:
-        dataset = AudioWaveformView(dataset, (audio_ref[0],))
+    dataset: MapStyleABC | None = None
+    metadata_dataset: MapStyleABC | None = None
     cells: _SpeakerGridCells | None = None
     try:
+        dataset = AnyDataset.from_store(store_root, split=split)
+        metadata_dataset = AnyDataset.from_store(
+            store_root,
+            split=split,
+            views=((text_ref[0], text_ref[1], TextView.TEXT),),
+        )
+        if audio_view is AudioView.WAVEFORM:
+            dataset = AudioWaveformView(dataset, (audio_ref[0],))
         cells = _SpeakerGridCells(
             dataset,
+            metadata_dataset=metadata_dataset,
             speaker_ids=speaker_ids,
             row_specs=row_specs,
             text_ref=text_ref,
@@ -161,7 +169,12 @@ def _grid(
             audio_ref=audio_ref,
         )
     except BaseException:
-        _close(cells if cells is not None else dataset)
+        if cells is not None:
+            _close(cells)
+        else:
+            _close(dataset)
+            if metadata_dataset is not dataset:
+                _close(metadata_dataset)
         raise
 
 
@@ -272,6 +285,16 @@ class LoadedQwenSpeakerGrid:
             ) from exc
         return self[position]
 
+    def metadata_cell(self, index: int) -> Sample:
+        """Read one local flat cell without loading its audio payload."""
+
+        self._ensure_open()
+        position = _position(index, len(self.cells))
+        method = getattr(self._owner, "metadata_cell", None)
+        if not callable(method):
+            raise TypeError("Qwen speaker-grid owner does not expose metadata_cell().")
+        return cast(Callable[[int], Sample], method)(self.cells.indices[position])
+
     def subset(self, source_indices: Sequence[int]) -> LoadedQwenSpeakerGrid:
         """Return complete source rectangles in the current manifest order."""
 
@@ -376,12 +399,13 @@ class _SpeakerGridSelection:
 
 
 class _SpeakerGridCells(MapStyleABC):
-    """Validate WMT19 manifest semantics while retaining one store owner."""
+    """Validate WMT19 manifest semantics while owning payload and metadata stores."""
 
     def __init__(
         self,
         dataset: Any,
         *,
+        metadata_dataset: Any,
         speaker_ids: tuple[str, ...],
         row_specs: tuple[SpeakerGridRow, ...],
         text_ref: TextRef,
@@ -391,6 +415,7 @@ class _SpeakerGridCells(MapStyleABC):
         audio_view: AudioView,
     ) -> None:
         self.dataset = dataset
+        self.metadata_dataset = metadata_dataset
         self.speaker_ids = speaker_ids
         self.row_specs = row_specs
         self.text_ref = text_ref
@@ -404,6 +429,11 @@ class _SpeakerGridCells(MapStyleABC):
             raise ValueError(
                 f"speaker-grid manifest describes {expected} cells but store has "
                 f"{len(dataset)} samples."
+            )
+        if len(metadata_dataset) != expected:
+            raise ValueError(
+                f"speaker-grid manifest describes {expected} cells but metadata store has "
+                f"{len(metadata_dataset)} samples."
             )
 
     def __len__(self) -> int:
@@ -436,6 +466,24 @@ class _SpeakerGridCells(MapStyleABC):
         position = _position(index, len(self))
         method = getattr(self.dataset, "cost_row", None)
         return self.dataset[position] if not callable(method) else method(position)
+
+    def metadata_cell(self, index: int) -> Sample:
+        self._ensure_open()
+        position = _position(index, len(self))
+        row = self.metadata_dataset[position]
+        if not isinstance(row, Mapping):
+            raise TypeError("Qwen TTS speaker metadata cell must be a sample mapping.")
+        sample = cast(Sample, row)
+        row_spec = self.row_specs[position // len(self.speaker_ids)]
+        text = _require_text_metadata(
+            sample,
+            text_ref=self.text_ref,
+            row=row_spec,
+            source_lang=self.source_lang,
+            target_lang=self.target_lang,
+        )
+        text.text()
+        return sample
 
     def global_index(self, index: int) -> int:
         position = _position(index, len(self))
@@ -477,6 +525,8 @@ class _SpeakerGridCells(MapStyleABC):
             return
         self._closed = True
         _close(self.dataset)
+        if self.metadata_dataset is not self.dataset:
+            _close(self.metadata_dataset)
 
     def _parse(self, index: int, row: object) -> Sample:
         if not isinstance(row, Mapping):
@@ -557,6 +607,42 @@ def _require_cell_metadata(
     source_lang: Lang,
     target_lang: Lang,
 ) -> None:
+    text = _require_text_metadata(
+        sample,
+        text_ref=text_ref,
+        row=row,
+        source_lang=source_lang,
+        target_lang=target_lang,
+    )
+    actual_speaker = text.views.get(TextView.SPEAKERS)
+    if not isinstance(actual_speaker, str):
+        raise TypeError("Qwen TTS speaker cell TextView.SPEAKERS must be a string.")
+    if actual_speaker != speaker_id:
+        raise ValueError(
+            f"Qwen TTS speaker cell speaker {actual_speaker!r} does not match "
+            f"manifest speaker {speaker_id!r}."
+        )
+    audio = sample.get(audio_ref)
+    if isinstance(audio, AudioItem):
+        audio_speaker = audio.meta.get(AudioMeta.SPEAKER_ID)
+        if audio_speaker is not None:
+            if not isinstance(audio_speaker, str):
+                raise TypeError("Qwen TTS AudioMeta.SPEAKER_ID must be a string.")
+            if audio_speaker != speaker_id:
+                raise ValueError(
+                    f"Qwen TTS audio speaker {audio_speaker!r} does not match "
+                    f"manifest speaker {speaker_id!r}."
+                )
+
+
+def _require_text_metadata(
+    sample: Sample,
+    *,
+    text_ref: TextRef,
+    row: SpeakerGridRow,
+    source_lang: Lang,
+    target_lang: Lang,
+) -> TextItem:
     text = sample.get(text_ref)
     if not isinstance(text, TextItem):
         raise TypeError(f"Qwen TTS speaker cell must contain text at {text_ref!r}.")
@@ -567,14 +653,6 @@ def _require_cell_metadata(
         raise ValueError(
             f"Qwen TTS speaker cell source index {source_index} does not match "
             f"manifest source index {row.source_index}."
-        )
-    actual_speaker = text.views.get(TextView.SPEAKERS)
-    if not isinstance(actual_speaker, str):
-        raise TypeError("Qwen TTS speaker cell TextView.SPEAKERS must be a string.")
-    if actual_speaker != speaker_id:
-        raise ValueError(
-            f"Qwen TTS speaker cell speaker {actual_speaker!r} does not match "
-            f"manifest speaker {speaker_id!r}."
         )
     language = text.meta.get(TextMeta.LANG)
     if language is None:
@@ -598,17 +676,7 @@ def _require_cell_metadata(
         raise ValueError(
             f"Qwen TTS speaker cell language {language.value!r} is not one of: {expected}."
         )
-    audio = sample.get(audio_ref)
-    if isinstance(audio, AudioItem):
-        audio_speaker = audio.meta.get(AudioMeta.SPEAKER_ID)
-        if audio_speaker is not None:
-            if not isinstance(audio_speaker, str):
-                raise TypeError("Qwen TTS AudioMeta.SPEAKER_ID must be a string.")
-            if audio_speaker != speaker_id:
-                raise ValueError(
-                    f"Qwen TTS audio speaker {audio_speaker!r} does not match "
-                    f"manifest speaker {speaker_id!r}."
-                )
+    return text
 
 
 def _row_language(
