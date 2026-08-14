@@ -9,8 +9,9 @@ supply concrete launch defaults. `jobs/` contains location-neutral shell
 launchers grouped by logical resource, processing stage, and launch variant.
 Location profiles define path prefixes, `jobs/env.sh` resolves the actual
 runtime environment, and each wrapper runs one shared Python entry point.
-Fudan's shared-runtime validation and physical defaults live in the private
-`jobs/_locations/fudan.sh` profile; callers do not source that file directly.
+US and Fudan shared-runtime validation and physical defaults live in their
+private `jobs/_locations/<location>.sh` profiles; callers do not source those
+files directly.
 
 Common environment:
 
@@ -18,8 +19,8 @@ Common environment:
 | --- | --- |
 | `WORKSPACE_ROOT` | The `workspace/` project root. |
 | `REPOS_ROOT` | Parent directory containing `workspace/`, `third_party`, and experiment repos. |
-| `LOCATION` | Resolved machine profile; when unset, `jobs/location.sh` follows the registry priority `us > hz > fudan`; currently only Fudan has concrete markers/profile defaults. |
-| `WORKSPACE_CONDA_ENV` | Conda environment activated by `jobs/env.sh`; local runs default to `py312`, while Fudan requires a shared `/mnt/.../envs/<family>/conda` prefix. |
+| `LOCATION` | Resolved machine profile; when unset, `jobs/location.sh` follows the registry priority `us > hz > fudan`; US and Fudan have concrete markers/profile defaults. |
+| `WORKSPACE_CONDA_ENV` | Conda environment activated by `jobs/env.sh`; local runs default to `py312`, US uses the shared `/share5_video/users/yin.zhu/envs/py312` runtime, while Fudan requires a shared `/mnt/.../envs/<family>/conda` prefix. |
 | `WORKSPACE_PROFILE_ID` | Optional for generic interactive work; profile-bound wrappers set their required value. A caller-supplied value must match, and the active Python prefix must carry that verified profile manifest. |
 | `STATIC_HOME` | Resolved stable asset root. |
 | `DYNAMIC_HOME` | Resolved training/debug output root. |
@@ -47,8 +48,8 @@ Root `jobs/env.sh` is the only shared workspace environment entry. It resolves
 and exports `LOCATION` through the shell-only `jobs/location.sh` before choosing
 or activating the selected conda environment, then delegates runtime validation,
 checkout fallback, mirrors, and
-workspace-owned dataset defaults to the private location profile; currently only
-`LOCATION=fudan` has one. It does not choose visible GPUs or
+workspace-owned dataset defaults to the private location profile; `LOCATION=us`
+and `LOCATION=fudan` each have one. It does not choose visible GPUs or
 define downstream-project helpers. Each downstream project composes this entry
 through its own `jobs/env.sh` and owns those launch defaults.
 Callers set overrides before the first source. Re-sourcing an initialized
