@@ -34,6 +34,7 @@ def _jobs_environment(**overrides: str) -> dict[str, str]:
         "WORKSPACE_ACTIVE_PROFILE_ID",
         "WORKSPACE_PROFILE_LOG",
         "WORKSPACE_SKIP_CONDA_ACTIVATE",
+        "FUDAN_WORKSPACE_ENV_ROOT",
         "CONDA_DEFAULT_ENV",
         "HF_ENDPOINT",
         "QWEN_TTS_DATASETS_HOME",
@@ -485,13 +486,18 @@ def test_jobs_env_delegates_fudan_details_to_location_profile() -> None:
     assert 'export TORCH_HOME="${TORCH_HOME:-${WORKSPACE_ENV_HOME}/torch}"' in source
     for detail in (
         "/mnt/pami202/zhuyin/dynamic/envs",
-        "/mnt/pami201/zhuyin/datasets",
         "https://hf-mirror.com",
-        "Fudan jobs require",
-        "WMT19_QWEN_SPEECH_LINEAGE",
+        "Fudan jobs without WORKSPACE_PROFILE_ID require",
     ):
         assert detail not in source
         assert detail in profile
+    for project_default in (
+        "QWEN_TTS_DATASETS_HOME",
+        "QWEN_TTS_SPEAKER_GRID",
+        "WMT19_QWEN_SPEECH_LINEAGE",
+    ):
+        assert project_default not in source
+        assert project_default not in profile
 
 
 def test_jobs_env_resolves_location_before_conda_activation() -> None:
@@ -504,6 +510,118 @@ def test_jobs_env_resolves_location_before_conda_activation() -> None:
     )
     assert "workspace_location_detect" in location
     assert "WORKSPACE_PYTHON" not in location
+
+
+def test_jobs_env_resolves_fudan_profile_runtime_before_conda_activation(
+    tmp_path: Path,
+) -> None:
+    root = Path(__file__).parents[1]
+    env_root = tmp_path / "envs"
+    prefix = env_root / "py312-cu129-qwen-translation" / "conda"
+    (prefix / "conda-meta").mkdir(parents=True)
+    python = prefix / "bin" / "python"
+    python.parent.mkdir()
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ \"$1\" == */environments/_common/activate.py ]]; then exit 0; fi\n"
+        f'exec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    index = env_root / "by-profile"
+    index.mkdir()
+    (index / "qwen_translation").symlink_to(prefix, target_is_directory=True)
+    conda = tmp_path / "conda"
+    conda.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ \"$*\" == \"shell.bash hook\" ]]; then\n"
+        "  printf '%s\\n' 'conda() { if [[ \"$1\" == activate ]]; then export CONDA_DEFAULT_ENV=\"$2\"; fi; }'\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    conda.chmod(0o755)
+
+    result = _run_jobs_env(
+        _jobs_environment(
+            LOCATION="fudan",
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_PROFILE_ID="qwen_translation",
+            FUDAN_WORKSPACE_ENV_ROOT=str(env_root),
+            CONDA_EXE=str(conda),
+        )
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        str(prefix),
+        str(prefix.parent),
+        str(python),
+    ]
+
+
+def test_jobs_env_fails_before_conda_when_fudan_profile_index_is_missing(
+    tmp_path: Path,
+) -> None:
+    root = Path(__file__).parents[1]
+    result = _run_failing_jobs_env(
+        _jobs_environment(
+            LOCATION="fudan",
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_PROFILE_ID="qwen_translation",
+            FUDAN_WORKSPACE_ENV_ROOT=str(tmp_path / "envs"),
+        )
+    )
+
+    assert result.returncode == 2
+    assert "runtime index entry must be a symlink" in result.stderr
+    assert result.stdout.strip() == "initialized=unset"
+
+
+def test_jobs_env_resolves_fudan_profile_venv_before_conda_activation(
+    tmp_path: Path,
+) -> None:
+    root = Path(__file__).parents[1]
+    env_root = tmp_path / "envs"
+    prefix = env_root / "py312-cu129-speech-quality" / "venv"
+    prefix.mkdir(parents=True)
+    (prefix / "pyvenv.cfg").write_text("home = /shared/python\n", encoding="utf-8")
+    python = prefix / "bin" / "python"
+    python.parent.mkdir()
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ \"$1\" == */environments/_common/activate.py ]]; then exit 0; fi\n"
+        f'exec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    index = env_root / "by-profile"
+    index.mkdir()
+    (index / "speech_quality").symlink_to(prefix, target_is_directory=True)
+
+    result = _run_jobs_env(
+        _jobs_environment(
+            LOCATION="fudan",
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_PROFILE_ID="speech_quality",
+            FUDAN_WORKSPACE_ENV_ROOT=str(env_root),
+        ),
+        output=(
+            'printf "%s\\n" "$WORKSPACE_SKIP_CONDA_ACTIVATE" '
+            '"$WORKSPACE_ENV_HOME" "$WORKSPACE_PYTHON"'
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["1", str(prefix.parent), str(python)]
 
 
 def test_jobs_env_validates_explicit_profile_with_the_active_python() -> None:
@@ -558,7 +676,7 @@ def test_jobs_env_keeps_local_runtime_for_implicit_fudan_fallback() -> None:
     ]
 
 
-def test_jobs_env_exports_fudan_resource_defaults_from_profile() -> None:
+def test_jobs_env_exports_fudan_mirror_default_from_profile() -> None:
     root = Path(__file__).parents[1]
     result = _run_jobs_env(
         _jobs_environment(
@@ -569,105 +687,11 @@ def test_jobs_env_exports_fudan_resource_defaults_from_profile() -> None:
             WORKSPACE_SKIP_CONDA_ACTIVATE="1",
             WORKSPACE_PYTHON=sys.executable,
         ),
-        output=(
-            'printf "%s\\n" "$QWEN_TTS_DATASETS_HOME" '
-            '"$WMT19_QWEN_SPEECH_LINEAGE" "$HF_ENDPOINT"'
-        ),
+        output='printf "%s\\n" "$HF_ENDPOINT"',
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [
-        "/mnt/pami201/zhuyin/datasets",
-        "cycle_v1",
-        "https://hf-mirror.com",
-    ]
-
-
-def test_jobs_env_derives_the_published_speaker_grid_variant() -> None:
-    root = Path(__file__).parents[1]
-    result = _run_jobs_env(
-        _jobs_environment(
-            LOCATION="us",
-            STATIC_HOME="/private/tmp/workspace-static",
-            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
-            WORKSPACE_ROOT=str(root),
-            REPOS_ROOT=str(root.parent),
-            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
-            WORKSPACE_PYTHON=sys.executable,
-        ),
-        output='printf "%s\\n" "$QWEN_TTS_SPEAKER_GRID_VARIANT"',
-    )
-
-    assert result.returncode == 0, result.stderr
-    from zhuyin.datasets.wmt19._qwen_tts_resource import published_speaker_grid_variant
-
-    assert result.stdout.strip() == published_speaker_grid_variant()
-
-
-def test_jobs_env_includes_speakers_in_the_grid_variant() -> None:
-    from zhuyin.datasets.wmt19._qwen_tts_resource import published_speaker_grid_variant
-
-    root = Path(__file__).parents[1]
-    result = _run_jobs_env(
-        _jobs_environment(
-            LOCATION="us",
-            STATIC_HOME="/private/tmp/workspace-static",
-            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
-            WORKSPACE_ROOT=str(root),
-            REPOS_ROOT=str(root.parent),
-            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
-            WORKSPACE_PYTHON=sys.executable,
-            QWEN_TTS_SPEAKER_A="alice",
-            QWEN_TTS_SPEAKER_B="ryan",
-        ),
-        output='printf "%s\\n" "$QWEN_TTS_SPEAKER_GRID_VARIANT"',
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == published_speaker_grid_variant(
-        speaker_ids=("alice", "ryan")
-    )
-
-
-@pytest.mark.parametrize("name", ["QWEN_TTS_OFFSET", "QWEN_TTS_LIMIT"])
-def test_jobs_env_rejects_removed_speaker_grid_bound_aliases(name: str) -> None:
-    root = Path(__file__).parents[1]
-    result = _run_failing_jobs_env(
-        _jobs_environment(
-            LOCATION="us",
-            STATIC_HOME="/private/tmp/workspace-static",
-            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
-            WORKSPACE_ROOT=str(root),
-            REPOS_ROOT=str(root.parent),
-            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
-            WORKSPACE_PYTHON=sys.executable,
-            **{name: "1"},
-        )
-    )
-
-    assert result.returncode == 2
-    assert "QWEN_TTS_OFFSET and QWEN_TTS_LIMIT are unsupported" in result.stderr
-    assert result.stdout.strip() == "initialized=unset"
-
-
-def test_jobs_env_variant_failure_does_not_mark_environment_initialized() -> None:
-    root = Path(__file__).parents[1]
-    result = _run_failing_jobs_env(
-        _jobs_environment(
-            LOCATION="us",
-            STATIC_HOME="/private/tmp/workspace-static",
-            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
-            WORKSPACE_ROOT=str(root),
-            REPOS_ROOT=str(root.parent),
-            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
-            WORKSPACE_PYTHON=sys.executable,
-            QWEN_TTS_SPEAKER_GRID_OFFSET="invalid",
-        )
-    )
-
-    assert result.returncode != 0
-    assert "failed to derive QWEN_TTS_SPEAKER_GRID_VARIANT" in result.stderr
-    assert result.stdout.strip() == "initialized=unset"
+    assert result.stdout.strip() == "https://hf-mirror.com"
 
 
 def test_jobs_env_fails_fast_when_profile_manifest_is_missing(tmp_path: Path) -> None:
@@ -785,35 +809,6 @@ def test_jobs_env_binds_profile_after_unprofiled_initialization(tmp_path: Path) 
     assert log.read_text(encoding="utf-8").splitlines() == ["qwen_translation"]
 
 
-def test_jobs_env_rejects_empty_derived_speaker_grid_variant(tmp_path: Path) -> None:
-    root = Path(__file__).parents[1]
-    python = tmp_path / "python"
-    python.write_text(
-        "#!/usr/bin/env bash\n"
-        "if [[ $# -gt 1 ]]; then\n"
-        "  exit 0\n"
-        "fi\n"
-        f'exec "{sys.executable}" "$@"\n',
-        encoding="utf-8",
-    )
-    python.chmod(0o755)
-    result = _run_failing_jobs_env(
-        _jobs_environment(
-            LOCATION="us",
-            STATIC_HOME="/private/tmp/workspace-static",
-            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
-            WORKSPACE_ROOT=str(root),
-            REPOS_ROOT=str(root.parent),
-            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
-            WORKSPACE_PYTHON=str(python),
-        )
-    )
-
-    assert result.returncode == 2
-    assert "derived QWEN_TTS_SPEAKER_GRID_VARIANT is empty" in result.stderr
-    assert result.stdout.strip() == "initialized=unset"
-
-
 def test_jobs_env_preserves_implicit_location_across_repeated_source() -> None:
     root = Path(__file__).parents[1]
     result = _run_jobs_env(
@@ -837,7 +832,7 @@ def test_jobs_env_preserves_implicit_location_across_repeated_source() -> None:
     ]
 
 
-def test_jobs_env_requires_explicit_shared_fudan_runtime() -> None:
+def test_jobs_env_requires_explicit_shared_fudan_runtime_without_profile() -> None:
     root = Path(__file__).parents[1]
     result = _run_jobs_env(
         _jobs_environment(
@@ -850,7 +845,7 @@ def test_jobs_env_requires_explicit_shared_fudan_runtime() -> None:
     )
 
     assert result.returncode == 2
-    assert "Fudan jobs require WORKSPACE_CONDA_ENV=/mnt/.../envs/<family>/conda" in result.stderr
+    assert "Fudan jobs without WORKSPACE_PROFILE_ID require WORKSPACE_CONDA_ENV" in result.stderr
 
 
 def test_jobs_env_requires_shared_runtime_for_implicit_mnt_home() -> None:
@@ -865,7 +860,7 @@ def test_jobs_env_requires_shared_runtime_for_implicit_mnt_home() -> None:
     )
 
     assert result.returncode == 2
-    assert "Fudan jobs require WORKSPACE_CONDA_ENV=/mnt/.../envs/<family>/conda" in result.stderr
+    assert "Fudan jobs without WORKSPACE_PROFILE_ID require WORKSPACE_CONDA_ENV" in result.stderr
 
 
 def test_jobs_env_rejects_host_local_python_for_shared_conda_runtime() -> None:

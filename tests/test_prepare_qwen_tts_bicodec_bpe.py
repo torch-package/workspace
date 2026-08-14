@@ -23,7 +23,10 @@ from anytrain.audio.bpe import CodecBPETrainerSpec
 
 from scripts.wmt19.qwen_tts import bpe as script
 from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
-from zhuyin.datasets.wmt19._qwen_tts_resource import speaker_grid_manifest_path
+from zhuyin.datasets.wmt19._qwen_tts_resource import (
+    published_speaker_grid_variant,
+    speaker_grid_manifest_path,
+)
 
 
 class FakeDataset(Sequence[Sample]):
@@ -195,6 +198,7 @@ def test_cli_uses_commands_and_cell_limit_name() -> None:
     config = script.config_from_args(args)
 
     assert config.command == "train"
+    assert config.variant == published_speaker_grid_variant()
     assert not hasattr(args, "devices")
     assert config.cell_limit == 7
     assert config.artifact().sample_limit == 7

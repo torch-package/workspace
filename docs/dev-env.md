@@ -12,7 +12,7 @@
 ## Scope
 
 - `jobs/env.sh` 是 workspace 唯一共享环境入口，先用纯 shell 解析 `LOCATION`，再选择并激活 Python 环境，最后设置 cache 默认值和分派 location profile。
-- `jobs/_locations/fudan.sh` 私有持有 Fudan 的共享 runtime 校验、checkout 回落、镜像和 location-wide 资源默认值；调用方不直接 source profile。
+- `jobs/_locations/fudan.sh` 私有持有 Fudan 的 profile-to-runtime 索引、共享 runtime 校验、checkout 回落和镜像；调用方不直接 source profile。
 - `src/zhuyin/env.py` 只做纯路径解析和临时环境上下文，不修改全局 `os.environ`。
 - `scripts/`、loader 和普通 job wrapper 不感知服务器名，也不复制环境激活或 cache 派生逻辑。
 - 下游项目可以 source `workspace/jobs/env.sh`，但 GPU 选择、训练 launcher 和项目专属路径仍由下游持有。
@@ -23,6 +23,8 @@ Fudan 的可复用环境直接放在共享 `/mnt` 的 `envs/` 下；路径本身
 
 ```text
 /mnt/<shared-root>/envs/
+  by-profile/
+    qwen_translation -> ../py312-cu129-qwen-translation/conda
   py39-cu121/
     conda/
   py312-cu124/
@@ -52,21 +54,30 @@ environment profile ID：
 因此 location profile 可以决定应使用本地环境还是共享 `/mnt` prefix；Python 激活后才解析
 `STATIC_HOME`、`DYNAMIC_HOME` 和依赖 Python 模块的资源默认值。
 
-`jobs/env.sh` 在本地未指定环境时默认使用 `py312`。Fudan 没有隐式默认 family：Conda job 必须传入共享 `/mnt` 的完整 prefix：
+`jobs/env.sh` 在本地未指定环境时默认使用 `py312`。Fudan 没有跨 profile 的隐式默认
+family。profile-bound wrapper 会先设置 `WORKSPACE_PROFILE_ID`，随后由 Fudan location profile
+通过 `/mnt/pami202/zhuyin/dynamic/envs/by-profile/<id>` 解析精确 runtime prefix：
 
-```bash
-LOCATION=fudan \
-WORKSPACE_CONDA_ENV=/mnt/<shared-root>/envs/py312-cu124/conda \
-WORKSPACE_ENV_HOME=/mnt/<shared-root>/envs/py312-cu124 \
-jobs/wmt19_tts/dynamic/moss_longcat_probe.sh --split 'train[:4]'
+```text
+LOCATION / WORKSPACE_PROFILE_ID
+  -> location-owned by-profile symlink
+  -> exact .../conda or .../venv prefix
+  -> Conda activation when applicable
+  -> manifest validation with the active Python
 ```
+
+每个 `by-profile/<id>` 必须是 symlink，且直接指向带 `bin/python` 的 Conda 或 venv prefix，
+不能指向 family 根目录。缺失、断链、同时像 Conda 和 venv，或没有可执行 Python 都在 Conda
+激活前 fail-fast。索引只表达部署位置；依赖闭包仍以 registry 和 prefix manifest 为准。
 
 - `LOCATION` 描述 location profile，不描述某台服务器。
 - 所有 override 必须在首次 source `jobs/env.sh` 前设置；同一 shell 后续重复 source 是 no-op，不用于重新配置已经建立的 runtime。
 - 显式 `LOCATION=fudan` 表示提交到 Fudan 共享 runtime，必须满足上述共享 prefix 契约；显式设置的本地 `STATIC_HOME` 或 `DYNAMIC_HOME` 不会把它降级成本地 runtime。
 - 未显式设置 `LOCATION` 时，`DYNAMIC_HOME` 位于 `/mnt` 或检测到共享环境目录才启用 Fudan 共享 runtime。没有这些物理证据时使用本地 `py312`，即使逻辑 location 最终回退为当前唯一已实现的 `fudan` profile。
-- `WORKSPACE_CONDA_ENV` 是 conda 环境名称或 prefix；Fudan 任务必须使用共享 `/mnt` 完整 prefix。
-- 组合式 venv 设置 `WORKSPACE_SKIP_CONDA_ACTIVATE=1` 和共享 `/mnt` 下的 `WORKSPACE_PYTHON`。
+- profile-bound Fudan job 默认不需要传 `WORKSPACE_CONDA_ENV` 或 `WORKSPACE_PYTHON`。维护、迁移和
+  尚未发布索引的环境仍可显式选择 runtime；Conda 使用共享 `/mnt` 完整 prefix，组合式 venv
+  同时设置 `WORKSPACE_SKIP_CONDA_ACTIVATE=1` 和共享 `/mnt` 下的 `WORKSPACE_PYTHON`。
+- 没有 `WORKSPACE_PROFILE_ID` 的 Fudan 通用交互式任务无法查索引，仍必须显式选择 runtime。
 - `WORKSPACE_ENV_HOME` 是 runtime family 的 cache home；未显式设置时从共享 Conda/venv runtime 路径推导，本地短名环境则使用 `$DYNAMIC_HOME/envs/$WORKSPACE_CONDA_ENV`。
 - `WORKSPACE_PROFILE_ID` 对通用交互式使用可选，但 profile-bound workflow job 必须设置。Python
   激活后，`jobs/env.sh` 会将 `<sys.prefix>/.workspace-environment.json` 与 registry 比对；profile、
@@ -79,8 +90,6 @@ jobs/wmt19_tts/dynamic/moss_longcat_probe.sh --split 'train[:4]'
 - `$ANYTRAIN_HOME/workspace-model-runtime` 只保存依赖运行时生成的派生模型配置。目前 LongCat
   的 YAML 和 checkpoint symlink 放在这里；原始 `$MODELS_HOME` artifact 不得被 loader 改写。
 - `ANYDATASET_HOME` 默认指向 `$STATIC_HOME/anydataset`，用于复用稳定的 prepare、filter 和 cache 产物。
-- `WMT19_QWEN_SPEECH_LINEAGE` 统一选择 Qwen translation-speech lineage；代码的 canonical
-  默认值和 Fudan profile 均为 `cycle_v1`，恢复旧 store 时可在 source 前覆写为 `random_v2`。
 - `zhuyin.env.filter_cache_roots()` 是观察工具读取 filter generation 的 source-owned 根列表；
   `ANYDATASET_HOME` 仍是唯一规范写入根，列表中的后续路径不参与普通 AnyDataset 加载或发布。
 - job wrapper 不设置 `CUDA_VISIBLE_DEVICES`。已有值视为调度器或当前 shell 给出的可见范围；
@@ -94,6 +103,8 @@ jobs/wmt19_tts/dynamic/moss_longcat_probe.sh --split 'train[:4]'
 - 新建或维护环境时，先从 `environments.toml` 选择 profile，再调用对应
   `environments/profiles/<id>/install.sh /absolute/path/to/python`。`LOCATION` 只决定 prefix 所在位置，
   不能改变 profile 中的依赖版本。
+- verifier 成功并完成跨机器验证后，location maintainer 才把 `by-profile/<id>` 发布或原子切换到
+  该精确 prefix。不能把索引指向缺少匹配 manifest 的历史 combined runtime。
 - WMT19 workflow 使用 `qwen_translation` 生成翻译、`translation_quality` 生成 model-v2 decision、
   `speech_quality` 执行 fixed-prefix speech audit，使用 `longcat`/`bicodec`/`glm4` 生成 tokenizer view；
   speech producer 使用 provider profile `cosyvoice_vllm` 或 `qwen_torch`。完整阶段矩阵和当前

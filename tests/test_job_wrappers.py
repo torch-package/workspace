@@ -8,6 +8,12 @@ import pytest
 
 ROOT = Path(__file__).parents[1]
 WAVEFORM_JOB = ROOT / "jobs/wmt19/qwen_tts/speaker_grid/waveform.sh"
+SPEAKER_GRID_SMOKE_JOB = ROOT / "jobs/qwen_tts/speaker_grid/smoke.sh"
+SPEAKER_GRID_BPE_JOB = ROOT / "jobs/wmt19/qwen_tts/speaker_grid/bpe.sh"
+SPEAKER_GRID_BICODEC_JOB = ROOT / "jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh"
+SPEAKER_GRID_GLM4_JOB = ROOT / "jobs/wmt19/qwen_tts/speaker_grid/glm4.sh"
+SPEAKER_GRID_LONGCAT_JOB = ROOT / "jobs/wmt19/qwen_tts/speaker_grid/longcat.sh"
+COMMON_VOICE_LONGCAT_JOB = ROOT / "jobs/common_voice/tokenizer/longcat.sh"
 SPEECH_JOB = ROOT / "jobs/wmt19/qwen_tts/translation_speech.sh"
 TOKENIZER_JOB = ROOT / "jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh"
 QWEN_TRANSLATION_JOB = ROOT / "jobs/wmt19/translation/qwen3.sh"
@@ -33,8 +39,6 @@ def _environment(tmp_path: Path) -> tuple[dict[str, str], Path]:
     environment.update(
         {
             "JOB_ARGUMENTS_CAPTURE": str(capture),
-            "QWEN_TTS_SPEAKER_GRID_LIMIT": "10000",
-            "QWEN_TTS_SPEAKER_GRID_OFFSET": "0",
             "WORKSPACE_ENV_INITIALIZED": "1",
             "WORKSPACE_PYTHON": str(python),
             "WORKSPACE_ROOT": str(ROOT),
@@ -101,6 +105,50 @@ def test_waveform_job_forwards_execution_options(tmp_path: Path) -> None:
     ]
 
 
+def test_waveform_job_owns_speaker_grid_defaults(tmp_path: Path) -> None:
+    environment, capture = _environment(tmp_path)
+    result = subprocess.run(
+        ["bash", str(WAVEFORM_JOB)],
+        cwd=ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    arguments = capture.read_text(encoding="utf-8").splitlines()
+    assert arguments[arguments.index("--offset") + 1] == "0"
+    assert arguments[arguments.index("--limit") + 1] == "10000"
+    speakers = [
+        arguments[index + 1]
+        for index, argument in enumerate(arguments)
+        if argument == "--speaker-id"
+    ]
+    assert speakers == ["vivian", "ryan"]
+
+
+@pytest.mark.parametrize("name", ["QWEN_TTS_OFFSET", "QWEN_TTS_LIMIT"])
+def test_waveform_job_rejects_removed_bound_aliases(
+    name: str,
+    tmp_path: Path,
+) -> None:
+    environment, _capture = _environment(tmp_path)
+    environment[name] = "1"
+
+    result = subprocess.run(
+        ["bash", str(WAVEFORM_JOB)],
+        cwd=ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert "QWEN_TTS_OFFSET and QWEN_TTS_LIMIT are unsupported" in result.stderr
+
+
 @pytest.mark.parametrize(
     ("job", "prefix"),
     [
@@ -157,6 +205,13 @@ def test_qwen_translation_speech_jobs_forward_execution_options(
 @pytest.mark.parametrize(
     ("job", "arguments", "profile"),
     [
+        (SPEAKER_GRID_SMOKE_JOB, [], "qwen_torch"),
+        (WAVEFORM_JOB, [], "qwen_torch"),
+        (SPEAKER_GRID_BPE_JOB, [], "bicodec"),
+        (SPEAKER_GRID_BICODEC_JOB, [], "bicodec"),
+        (SPEAKER_GRID_GLM4_JOB, [], "glm4"),
+        (SPEAKER_GRID_LONGCAT_JOB, [], "longcat"),
+        (COMMON_VOICE_LONGCAT_JOB, [], "longcat"),
         (QWEN_TRANSLATION_JOB, ["zh-en"], "qwen_translation"),
         (TRANSLATION_FILTER_JOB, ["status"], "translation_quality"),
         (SPEECH_AUDIT_JOB, ["status"], "speech_quality"),

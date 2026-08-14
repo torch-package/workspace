@@ -126,13 +126,30 @@ def test_produce_rejects_cpu_device() -> None:
             ]
         )
 
+    with pytest.raises(SystemExit):
+        script.parse_args(
+            [
+                "produce",
+                "--branch",
+                "zh-en",
+                "--provider",
+                "qwen",
+                "--tokenizer",
+                "longcat",
+                "--devices",
+                "auto",
+                "cuda:1",
+            ]
+        )
+
 
 def test_produce_reports_provider_lineage_and_tokenizer_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     speech_status = MaterializationStatus(Path("speech"), 3, 3, True)
-    token_before = MaterializationStatus(Path("tokens"), 3, 0, False)
-    token_after = MaterializationStatus(Path("tokens"), 3, 3, True)
+    selected_speech_status = MaterializationStatus(Path("speech"), 2, 2, True)
+    token_before = MaterializationStatus(Path("tokens"), 2, 0, False)
+    token_after = MaterializationStatus(Path("tokens"), 2, 2, True)
     quality_status = DecisionStatus(3, 3, {"accept": 2, "reject": 1})
     produce_options: list[dict[str, object]] = []
 
@@ -158,6 +175,10 @@ def test_produce_reports_provider_lineage_and_tokenizer_identity(
         @staticmethod
         def status() -> MaterializationStatus:
             return speech_status
+
+        @staticmethod
+        def selection_status() -> MaterializationStatus:
+            return selected_speech_status
 
         def quality(self) -> FakeSpeech:
             return self
@@ -190,7 +211,7 @@ def test_produce_reports_provider_lineage_and_tokenizer_identity(
     report = script.produce(config)
 
     assert produce_options[0]["device"] == ("cuda:0", "cuda:1")
-    assert produce_options[0]["max_new_samples"] == 3
+    assert produce_options[0]["max_new_samples"] == 2
     speech_value = cast(dict[str, object], report["speech"])
     tokenizer_value = cast(dict[str, object], report["tokenizer"])
     quality_value = cast(dict[str, object], report["quality_gate"])
@@ -198,17 +219,18 @@ def test_produce_reports_provider_lineage_and_tokenizer_identity(
     assert quality_value["completed_samples"] == 3
     assert quality_value["counts"] == {"accept": 2, "reject": 1}
     recent_events = cast(list[dict[str, Any]], report["recent_events"])
-    assert recent_events[0]["upstream"]["completed_samples"] == 3
+    assert recent_events[0]["upstream"]["completed_samples"] == 2
     assert tokenizer_value["name"] == "longcat"
     assert str(tokenizer_value["provider_id"]).startswith("audio-tokenizer-v1:")
     assert tokenizer_value["output_view"] == "longcat"
 
 
-def test_status_reports_quality_gate_without_reducing_physical_token_coverage(
+def test_status_reports_quality_selected_physical_token_coverage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     speech_status = MaterializationStatus(Path("speech"), 3, 3, True)
-    token_status = MaterializationStatus(Path("tokens"), 3, 3, True)
+    selected_speech_status = MaterializationStatus(Path("speech"), 2, 2, True)
+    token_status = MaterializationStatus(Path("tokens"), 2, 2, True)
     quality_status = DecisionStatus(3, 3, {"accept": 2, "reject": 1})
 
     class FakeView:
@@ -224,6 +246,10 @@ def test_status_reports_quality_gate_without_reducing_physical_token_coverage(
         @staticmethod
         def status() -> MaterializationStatus:
             return speech_status
+
+        @staticmethod
+        def selection_status() -> MaterializationStatus:
+            return selected_speech_status
 
         def quality(self) -> FakeSpeech:
             return self
@@ -250,5 +276,5 @@ def test_status_reports_quality_gate_without_reducing_physical_token_coverage(
     token_value = cast(dict[str, object], report["tokenizer_status"])
     quality_value = cast(dict[str, object], report["quality_gate"])
     assert speech_value["completed_samples"] == 3
-    assert token_value["completed_samples"] == 3
+    assert token_value["completed_samples"] == 2
     assert quality_value["counts"] == {"accept": 2, "reject": 1}

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -180,6 +180,7 @@ def test_workflow_profiles_use_workspace_runtimes() -> None:
 
     assert profiles["qwen_translation"]["kind"] == "workspace"
     assert profiles["qwen_translation"]["anytrain_extras"] == ["translation"]
+    assert profiles["qwen_translation"]["requirements"] == ["accelerate==1.12.0"]
     assert profiles["translation_quality"]["kind"] == "workspace"
     assert profiles["translation_quality"]["requirements"] == [
         "bicleaner-ai==3.6",
@@ -298,6 +299,7 @@ def test_registry_empty_package_group_stays_empty() -> None:
                 "torch==2.9.0+cu129",
                 "torchaudio==2.9.0+cu129",
                 "transformers==4.57.3",
+                "accelerate==1.12.0",
             },
             {"torchcodec>=0.8,<0.9"},
         ),
@@ -482,6 +484,31 @@ def test_cosyvoice_verifier_checks_parent_gitlink_and_submodule_head(
     observed_head = "1" * 40
     with pytest.raises(RuntimeError, match="submodule.*revision"):
         verify._verify_source_tree("cosyvoice_vllm", source)
+
+
+def test_qwen_translation_verifier_checks_pinned_accelerate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    verify = cast(Any, _verify_module(monkeypatch))
+    checked: list[str] = []
+
+    monkeypatch.setattr(verify, "_check", lambda name, _specifier: f"checked-{name}")
+    monkeypatch.setattr(
+        verify,
+        "_check_requirement",
+        lambda requirement: checked.append(str(requirement)) or "1.12.0",
+    )
+    monkeypatch.setattr(verify.subprocess, "run", lambda *_args, **_kwargs: None)
+    monkeypatch.setitem(
+        sys.modules,
+        "torch",
+        SimpleNamespace(version=SimpleNamespace(cuda="12.9")),
+    )
+
+    report = verify.verify("qwen_translation")
+
+    assert checked == ["accelerate==1.12.0"]
+    assert report["versions"]["accelerate"] == "1.12.0"
 
 
 def test_conda_version_reads_the_single_matching_record(

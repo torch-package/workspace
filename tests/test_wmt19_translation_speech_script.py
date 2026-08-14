@@ -97,6 +97,35 @@ def test_produce_defaults_to_auto_and_shared_follow_policy(tmp_path: Path) -> No
     assert config.options.cache_dir == tmp_path / "cache"
 
 
+@pytest.mark.parametrize(
+    ("device_args", "expected"),
+    [
+        ([], "auto"),
+        (["--device", "cuda:2"], "cuda:2"),
+        (["--devices", "cuda:0", "cuda:1"], ("cuda:0", "cuda:1")),
+    ],
+)
+def test_produce_supports_auto_single_and_multi_device(
+    device_args: list[str],
+    expected: str | tuple[str, ...],
+) -> None:
+    config = script.config_from_args(
+        script.parse_args(
+            [
+                "produce",
+                "--branch",
+                "zh-en",
+                "--provider",
+                "qwen",
+                *device_args,
+            ]
+        )
+    )
+
+    assert isinstance(config, script.SpeechProduceConfig)
+    assert config.options.device == expected
+
+
 def test_non_qwen_cost_budget_is_rejected() -> None:
     args = script.parse_args(
         [
@@ -124,6 +153,34 @@ def test_production_rejects_cpu_but_status_does_not_parse_device() -> None:
                 "--provider",
                 "qwen",
                 "--device",
+                "cpu",
+            ]
+        )
+
+    with pytest.raises(SystemExit):
+        script.parse_args(
+            [
+                "produce",
+                "--branch",
+                "zh-en",
+                "--provider",
+                "qwen",
+                "--devices",
+                "auto",
+                "cuda:1",
+            ]
+        )
+
+    with pytest.raises(SystemExit):
+        script.parse_args(
+            [
+                "produce",
+                "--branch",
+                "zh-en",
+                "--provider",
+                "qwen",
+                "--devices",
+                "cuda:0",
                 "cpu",
             ]
         )
@@ -191,6 +248,7 @@ def test_status_never_loads_prompt_estimator(monkeypatch: pytest.MonkeyPatch) ->
 def test_produce_uses_resource_cost_factory_and_resolved_lineage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    translation_status = MaterializationStatus(Path("translation"), 3, 3, True)
     upstream = MaterializationStatus(Path("translation"), 2, 2, True)
     before = MaterializationStatus(Path("speech"), 2, 0, False)
     after = MaterializationStatus(Path("speech"), 2, 2, True)
@@ -211,6 +269,9 @@ def test_produce_uses_resource_cost_factory_and_resolved_lineage(
         def status(self) -> MaterializationStatus:
             return self.current
 
+        def production_input_status(self) -> MaterializationStatus:
+            return upstream
+
         def prompt_costs(self, **kwargs: object) -> Cost:
             prompt_options.append(kwargs)
             return Cost()
@@ -225,7 +286,7 @@ def test_produce_uses_resource_cost_factory_and_resolved_lineage(
     monkeypatch.setattr(
         script.TranslationSpeechConfig,
         "resources",
-        lambda _self: (SimpleNamespace(status=lambda: upstream), speech),
+        lambda _self: (SimpleNamespace(status=lambda: translation_status), speech),
     )
     config = script.SpeechProduceConfig(
         resource,
@@ -240,6 +301,8 @@ def test_produce_uses_resource_cost_factory_and_resolved_lineage(
     assert prompt_options == [{"cache_dir": None, "local_files_only": True}]
     assert cast(Any, produce_options[0]["costs"]).identity == "qwen-cost-v1:test"
     assert produce_options[0]["max_new_samples"] == 2
+    recent = cast(list[dict[str, Any]], report["recent_events"])
+    assert recent[0]["upstream"]["completed_samples"] == 2
     speech_value = cast(dict[str, object], report["speech"])
     assert speech_value["qwen_lineage"] == "cycle_v1"
     assert report["cost_estimator_id"] == "qwen-cost-v1:test"

@@ -32,7 +32,7 @@ from anydataset.dataset import (
     SampleIdentity,
 )
 from anydataset.dataset.speaker import SpeakerAssignment, SpeakerIdDataset
-from anydataset.filter import DecisionView
+from anydataset.filter import DecisionStatus, DecisionView
 from anydataset.runtime import resolve_devices
 from anydataset.store import (
     MaterializationStatus,
@@ -82,6 +82,9 @@ from ._translation_speech_quality import (
     SPEECH_DECISION_SAMPLES,
     SPEECH_FILTER_LABELS,
     SPEECH_FILTER_METRICS,
+    SPEECH_FILTER_NAME,
+    SPEECH_FILTER_RULE_ID,
+    SPEECH_FILTER_VERSION,
     speech_quality_rule,
 )
 from ._translation_speech_quality import (
@@ -114,6 +117,7 @@ DEFAULT_QWEN_COST_BATCHING = CostBatching(oldest_pending_policy="include")
 DEFAULT_PROVIDER = "cosyvoice3"
 QWEN_LINEAGES = QWEN_TRANSLATION_SPEECH_LINEAGES
 _TOKEN_INPUT_SCHEMA = "workspace-wmt19-translation-speech-token-input-v1"
+_QUALITY_TOKEN_INPUT_SCHEMA = "workspace-wmt19-translation-speech-token-input-v2"
 QWEN_PROMPT_MODEL = _qwen_translation_speech.DEFAULT_MODEL
 QWEN_PROMPT_MODEL_REVISION = _qwen_translation_speech.DEFAULT_MODEL_REVISION
 
@@ -191,13 +195,9 @@ class WMT19TranslationSpeech:
         return TokenizedView(self, tokenizer, canonical)
 
     def quality(self) -> WMT19TranslationSpeech:
-        """Return the published model-v2 plus speech-quality selection."""
+        """Return the published speech-quality selection over this speech store."""
 
-        source = replace(
-            self.source,
-            resource=self.source.resource.filter(Filter.MODEL_V2),
-        )
-        return replace(self, source=source, quality_filter=True)
+        return replace(self, quality_filter=True)
 
     def prompt_costs(
         self,
@@ -286,6 +286,36 @@ class WMT19TranslationSpeech:
             provider=self._provider(),
         ).status()
 
+    def production_input_status(self) -> MaterializationStatus:
+        """Inspect the exact translation selection available to this producer."""
+
+        source = self.source.status()
+        if not self._provider_binding().selected_input:
+            return source
+        if source.completed_samples == 0:
+            return _empty_selection_status(source)
+        decisions = _translation_filter_decisions(self.source)
+        return _selected_materialization_status(
+            source,
+            decisions.status(),
+            decisions.labels,
+        )
+
+    def selection_status(self) -> MaterializationStatus:
+        """Inspect the fixed selection exposed to a downstream tokenizer."""
+
+        source = self.status()
+        if not self.quality_filter:
+            return source
+        if source.completed_samples == 0:
+            return _empty_selection_status(source)
+        decisions = self.quality_decisions()
+        return _selected_materialization_status(
+            source,
+            decisions.status(),
+            decisions.labels,
+        )
+
     def _tokenization_binding(
         self,
         tokenizer: str,
@@ -300,13 +330,17 @@ class WMT19TranslationSpeech:
             / "materialize"
             / self._resource_dir()
             / _path_component(self.source.resource.split)
-            / "tokenizer"
-            / descriptor.preset
-            / "branches"
-            / self.source.branch_id
         )
+        if self.quality_filter:
+            staging_base /= Path("quality") / SPEECH_FILTER_NAME
+        staging_base /= Path("tokenizer") / descriptor.preset / "branches" / self.source.branch_id
         complete = self._without_filter()
         roles = self._roles()
+        dataset_factory: Callable[[], MapStyleABC]
+        if self.quality_filter:
+            dataset_factory = _LiveTranslationSpeechQualitySelectionFactory(complete)
+        else:
+            dataset_factory = _TranslationSpeechFactory(complete)
         return MaterializedViewBinding(
             output_dir=output_dir,
             access=MaterializedViewAccess.READ,
@@ -315,10 +349,10 @@ class WMT19TranslationSpeech:
                 custom_root=(output_dir if root is not None or self.root is not None else None),
             ),
             split=self.source.resource.split,
-            dataset_id=f"{self._dataset_id()}:{self.source.branch_id}",
-            dataset_factory=_TranslationSpeechFactory(complete),
+            dataset_id=self._token_dataset_id(),
+            dataset_factory=dataset_factory,
             selection_factory=self._token_selection_factory(),
-            input_id=_token_input_id(complete),
+            input_id=_token_input_id(self),
             provider_id=descriptor.provider_id,
             output=descriptor.output,
             keep_schema=_text_schema(roles),
@@ -472,6 +506,8 @@ class WMT19TranslationSpeech:
     def _input_factory(self) -> Callable[[], MapStyleABC]:
         binding = self._provider_binding()
         if not binding.is_qwen:
+            if binding.selected_input:
+                return _SelectedTranslationFactory(self.source)
             return _TranslationInputFactory(self.source)
         return _SpeechInputFactory(
             source=self.source,
@@ -479,21 +515,24 @@ class WMT19TranslationSpeech:
             speaker_ids=binding.resolved_speaker_ids,
             speaker_seed=binding.resolved_speaker_seed,
             speaker_mode=binding.qwen_resource.speaker_mode,
+            selected_input=binding.selected_input,
         )
 
     def _selection_factory(self) -> Callable[[], Any] | None:
         if self.quality_filter:
             return _TranslationSpeechQualitySelectionFactory(self)
+        if self._provider_binding().selected_input:
+            return None
         if self.source.resource.filter_revision is None:
             return None
         return _TranslationSelectionFactory(self.source)
 
     def _token_selection_factory(self) -> Callable[[], MapStyleABC] | None:
+        if self.quality_filter or self._provider_binding().selected_input:
+            return None
         revision = self.source.resource.filter_revision
         if revision is None:
             return None
-        if self.quality_filter:
-            return _TranslationSpeechQualitySelectionFactory(self)
         return _TranslationSpeechFactory(self)
 
     def quality_decisions(
@@ -514,18 +553,16 @@ class WMT19TranslationSpeech:
         return branch.source_role, branch.target_role
 
     def _input_id(self) -> str:
-        branch = self.source._branch()
         binding = self._provider_binding()
         payload = {
             "schema": binding.input_schema,
-            "translation": {
-                "dataset_id": TRANSLATION_DATASET_ID,
-                "provider_id": TRANSLATION_PROVIDER_ID,
-                "qualified_branch": branch.qualified_id,
-                "request_id": branch.request_factory.input_id,
-            },
+            "translation": _translation_identity(self.source),
             **binding.input_identity(),
         }
+        if binding.selected_input:
+            payload["translation"]["selection_id"] = _translation_selection_id(
+                self.source
+            )
         encoded = json.dumps(
             payload,
             ensure_ascii=True,
@@ -564,7 +601,15 @@ class WMT19TranslationSpeech:
         base = self._default_root() if self.root is None else Path(self.root).expanduser()
         if self.provider != _QWEN_PROVIDER and self.root is not None:
             base /= self.provider
+        if self.quality_filter:
+            base /= Path("quality") / SPEECH_FILTER_NAME
         return base / "tokenizer" / tokenizer / "branches" / self.source.branch_id
+
+    def _token_dataset_id(self) -> str:
+        value = f"{self._dataset_id()}:{self.source.branch_id}"
+        if not self.quality_filter:
+            return value
+        return f"{value}:quality:{SPEECH_FILTER_RULE_ID}:{SPEECH_FILTER_VERSION}"
 
     def _without_filter(self) -> WMT19TranslationSpeech:
         if self.source.resource.filter_revision is None and not self.quality_filter:
@@ -776,9 +821,15 @@ class _SpeechInputFactory:
     speaker_ids: tuple[str, ...]
     speaker_seed: int | None
     speaker_mode: Literal["cycle", "random"]
+    selected_input: bool
 
     def __call__(self) -> DatasetUniverse:
-        dataset = self.source.open_live()
+        factory: Callable[[], MapStyleABC]
+        if self.selected_input:
+            factory = _SelectedTranslationFactory(self.source)
+        else:
+            factory = _TranslationInputFactory(self.source)
+        dataset = factory()
         try:
             if not isinstance(dataset, SampleIdentity):
                 raise TypeError("translation speech input must provide stable sample_id().")
@@ -817,6 +868,14 @@ class _TranslationInputFactory:
 
 
 @dataclass(frozen=True)
+class _SelectedTranslationFactory:
+    source: WMT19TranslationDirection
+
+    def __call__(self) -> MapStyleABC:
+        return _translation_filter_decisions(self.source, live=True).open_live()
+
+
+@dataclass(frozen=True)
 class _TranslationSpeechFactory:
     source: WMT19TranslationSpeech
 
@@ -838,20 +897,15 @@ class _TranslationSpeechQualityInputFactory:
 
     def __call__(self) -> MapStyleABC:
         complete = self.source._without_filter()
-        speech = _TranslationSpeechFactory(complete)()
-        translation = _translation_filter_stage().bind(
-            dataset_factory=_TranslationBranchFactory(complete.source),
-            input_id=None,
-            max_new_samples=TRANSLATION_DECISION_SAMPLES,
-        ).open()
-        try:
-            selected = translation.project(DatasetUniverse(speech))
-            translation = None
-            speech = None
-            return selected
-        finally:
-            _close(translation)
-            _close(speech)
+        return _TranslationSpeechFactory(complete)()
+
+
+@dataclass(frozen=True)
+class _LiveTranslationSpeechQualityInputFactory:
+    source: WMT19TranslationSpeech
+
+    def __call__(self) -> MapStyleABC:
+        return self.source._without_filter().open_live()
 
 
 @dataclass(frozen=True)
@@ -863,6 +917,14 @@ class _TranslationSpeechQualitySelectionFactory:
 
 
 @dataclass(frozen=True)
+class _LiveTranslationSpeechQualitySelectionFactory:
+    source: WMT19TranslationSpeech
+
+    def __call__(self) -> MapStyleABC:
+        return _speech_quality_decisions(self.source, live=True).open_live()
+
+
+@dataclass(frozen=True)
 class _TranslationBranchFactory:
     source: WMT19TranslationDirection
 
@@ -870,21 +932,88 @@ class _TranslationBranchFactory:
         return self.source.load()
 
 
+@dataclass(frozen=True)
+class _LiveTranslationBranchFactory:
+    source: WMT19TranslationDirection
+
+    def __call__(self) -> MapStyleABC:
+        return self.source.open_live()
+
+
 def _translation_filter_stage() -> Stage:
     resolved = policy(Filter.MODEL_V2)
     if len(resolved.stages) != 1:
         raise RuntimeError(
-            "translation speech quality requires one model-v2 translation stage."
+            "translation speech requires one model-v2 translation stage."
         )
     return resolved.stages[0]
 
 
+def _translation_filter_decisions(
+    source: WMT19TranslationDirection,
+    *,
+    live: bool = False,
+) -> DecisionView:
+    complete = _unfiltered_translation(source)
+    factory = (
+        _LiveTranslationBranchFactory(complete)
+        if live
+        else _TranslationBranchFactory(complete)
+    )
+    return _translation_filter_stage().bind(
+        dataset_factory=factory,
+        input_id=None,
+        max_new_samples=TRANSLATION_DECISION_SAMPLES,
+    )
+
+
+def _unfiltered_translation(
+    source: WMT19TranslationDirection,
+) -> WMT19TranslationDirection:
+    if source.resource.filter_revision is None:
+        return source
+    return replace(source, resource=source.resource.filter(None))
+
+
+def _translation_identity(source: WMT19TranslationDirection) -> dict[str, object]:
+    branch = _unfiltered_translation(source)._branch()
+    return {
+        "dataset_id": TRANSLATION_DATASET_ID,
+        "provider_id": TRANSLATION_PROVIDER_ID,
+        "qualified_branch": branch.qualified_id,
+        "request_id": branch.request_factory.input_id,
+    }
+
+
+def _translation_input_id(source: WMT19TranslationDirection) -> str:
+    payload = {
+        "schema": "workspace-wmt19-generated-translation-branch-v1",
+        **_translation_identity(source),
+    }
+    return "wmt19-generated-translation-branch-v1:" + _digest(payload)
+
+
+def _translation_selection_id(source: WMT19TranslationDirection) -> str:
+    stage = _translation_filter_stage()
+    return stage.rule.selection_id(
+        input_id=_translation_input_id(source),
+        labels=stage.labels,
+    )
+
+
 def _speech_quality_decisions(
     source: WMT19TranslationSpeech,
+    *,
+    live: bool = False,
 ) -> DecisionView:
     complete = source._without_filter()
+    factory = (
+        _LiveTranslationSpeechQualityInputFactory(complete)
+        if live
+        else _TranslationSpeechQualityInputFactory(complete)
+    )
     return speech_quality_rule().bind(
-        dataset_factory=_TranslationSpeechQualityInputFactory(complete),
+        dataset_factory=factory,
         labels=SPEECH_FILTER_LABELS,
         input_id=_speech_quality_input_id(complete),
         metrics=SPEECH_FILTER_METRICS,
@@ -894,42 +1023,47 @@ def _speech_quality_decisions(
 
 def _speech_quality_input_id(source: WMT19TranslationSpeech) -> str:
     complete = source._without_filter()
-    stage = _translation_filter_stage()
     output, provider_id = _provider_contract(complete._canonical_provider())
     return speech_quality_input_id(
         branch=complete.source.branch_id,
         speech_input_id=complete.input_id,
         speech_provider_id=provider_id,
         speech_output=output,
-        translation_filter={
-            "content_id": stage.rule.content_id,
-            "labels": stage.labels,
-            "metrics": stage.metrics,
-            "rule_id": stage.rule.rule_id,
-            "version": stage.rule.version,
-        },
     )
 
 
 def _token_input_id(source: WMT19TranslationSpeech) -> str:
-    output, provider_id = _provider_contract(source._canonical_provider())
+    complete = source._without_filter()
+    output, provider_id = _provider_contract(complete._canonical_provider())
+    schema = _QUALITY_TOKEN_INPUT_SCHEMA if source.quality_filter else _TOKEN_INPUT_SCHEMA
     payload = {
-        "schema": _TOKEN_INPUT_SCHEMA,
+        "schema": schema,
         "speech": {
-            "dataset_id": f"{source._dataset_id()}:{source.source.branch_id}",
-            "input_id": source._input_id(),
+            "dataset_id": f"{complete._dataset_id()}:{complete.source.branch_id}",
+            "input_id": complete._input_id(),
             "provider_id": provider_id,
             "output": output.value,
         },
         "reader": "decoded-waveform-v1",
     }
+    prefix = "wmt19-translation-speech-token-input-v1"
+    if source.quality_filter:
+        payload["speech"]["selection_id"] = speech_quality_rule().selection_id(
+            input_id=_speech_quality_input_id(complete),
+            labels=SPEECH_FILTER_LABELS,
+        )
+        prefix = "wmt19-translation-speech-token-input-v2"
+    return f"{prefix}:{_digest(payload)}"
+
+
+def _digest(payload: object) -> str:
     encoded = json.dumps(
         payload,
         ensure_ascii=True,
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    return f"wmt19-translation-speech-token-input-v1:{hashlib.sha256(encoded).hexdigest()}"
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _text_schema(roles: Iterable[Role]) -> Schema:
@@ -958,6 +1092,36 @@ def _speech_schema(
         **_text_schema(values),
         **{(role, Modality.AUDIO): requirement for role in values},
     }
+
+
+def _empty_selection_status(source: MaterializationStatus) -> MaterializationStatus:
+    return MaterializationStatus(
+        output_dir=source.output_dir,
+        expected_samples=0 if source.sealed else None,
+        completed_samples=0,
+        sealed=source.sealed,
+    )
+
+
+def _selected_materialization_status(
+    source: MaterializationStatus,
+    decisions: DecisionStatus,
+    labels: Sequence[str],
+) -> MaterializationStatus:
+    selected = sum(decisions.counts.get(label, 0) for label in labels)
+    if selected > decisions.completed_samples:
+        raise RuntimeError("selected decision count exceeds published decision coverage.")
+    if source.sealed and decisions.total_samples != source.completed_samples:
+        raise RuntimeError(
+            "sealed selection decision universe does not match source coverage."
+        )
+    sealed = source.sealed and decisions.completed_samples == decisions.total_samples
+    return MaterializationStatus(
+        output_dir=source.output_dir,
+        expected_samples=selected if sealed else None,
+        completed_samples=selected,
+        sealed=sealed,
+    )
 
 
 def _speech_audio_seconds(sample: Any) -> float:

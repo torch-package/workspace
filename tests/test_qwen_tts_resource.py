@@ -8,11 +8,13 @@ from anydataset.types import AudioView, Role
 
 from zhuyin.datasets.wmt19 import _qwen_tts_resource as resource
 from zhuyin.datasets.wmt19._qwen_tts_resource import (
+    DEFAULT_QWEN_TRANSLATION_SPEECH_LINEAGE,
     SPEAKER_GRID_DEFAULT_VARIANT,
     published_speaker_grid_variant,
     speaker_grid_resource,
     speaker_grid_root,
     speaker_grid_variant,
+    translation_speech_resource,
 )
 
 
@@ -54,6 +56,21 @@ def test_speaker_grid_resources_bind_each_physical_audio_view() -> None:
         "glm4": AudioView.GLM4,
         "longcat": AudioView.LONGCAT,
     }
+
+
+def test_translation_speech_publishes_selected_default_without_remapping_legacy() -> None:
+    cycle_v1 = translation_speech_resource("cycle_v1")
+    random_v2 = translation_speech_resource("random_v2")
+    cycle_v2 = translation_speech_resource("cycle_v2")
+
+    assert DEFAULT_QWEN_TRANSLATION_SPEECH_LINEAGE == "cycle_v2"
+    assert translation_speech_resource() == cycle_v2
+    assert cycle_v2.selected_input is True
+    assert cycle_v2.dataset_id == "wmt19-qwen-translation-speech-v3"
+    assert cycle_v1.selected_input is False
+    assert cycle_v1.dataset_id == "wmt19-qwen-translation-speech-v1"
+    assert random_v2.selected_input is False
+    assert random_v2.dataset_id == "wmt19-qwen-translation-speech-v2"
 
 
 def test_manifest_parser_accepts_legacy_and_source_sample_ids(tmp_path: Path) -> None:

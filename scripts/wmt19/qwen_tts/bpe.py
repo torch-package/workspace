@@ -21,8 +21,8 @@ from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
 from zhuyin._model_factories import audio_bpe
 from zhuyin.datasets.wmt19 import SpeakerGridTokenizer, qwen_speaker_grid
 from zhuyin.datasets.wmt19._qwen_tts_resource import (
-    SPEAKER_GRID_DEFAULT_VARIANT,
     load_speaker_grid_manifest,
+    published_speaker_grid_variant,
     speaker_grid_manifest_path,
     speaker_grid_root,
 )
@@ -421,7 +421,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def _common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--root", type=Path)
     parser.add_argument("--split", default="train")
-    parser.add_argument("--variant", default=SPEAKER_GRID_DEFAULT_VARIANT)
+    parser.add_argument("--variant", default=published_speaker_grid_variant())
     parser.add_argument("--bpe-root", type=Path)
     parser.add_argument("--vocab-size", type=_positive_int, default=100_000)
     parser.add_argument("--min-frequency", type=_non_negative_int, default=0)

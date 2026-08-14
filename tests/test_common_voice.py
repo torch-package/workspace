@@ -9,7 +9,16 @@ from anydataset import AnyDataset
 from anydataset.types import AudioItem, AudioMeta, Modality, Role
 
 from zhuyin._locations import fudan
+from zhuyin.datasets._speech_quality import (
+    SPEECH_FILTER_LABELS,
+    SPEECH_FILTER_METRICS,
+    profile_payload,
+    speech_quality_rule,
+)
 from zhuyin.datasets.common_voice import CommonVoice, dataset_root
+from zhuyin.datasets.wmt19._translation_speech_quality import (
+    speech_quality_rule as wmt_speech_quality_rule,
+)
 from zhuyin.env import context
 
 
@@ -160,3 +169,16 @@ def test_common_voice_does_not_configure_derived_environment(
 
     assert "ANYDATASET_HOME" not in os.environ
     assert "HF_HOME" not in os.environ
+
+
+def test_common_voice_quality_reuses_unbounded_shared_speech_rule() -> None:
+    source = CommonVoice().quality()
+
+    assert len(source.filters.stages) == 1
+    stage = source.filters.stages[0]
+    assert stage.rule == speech_quality_rule()
+    assert stage.rule == wmt_speech_quality_rule()
+    assert stage.labels == SPEECH_FILTER_LABELS
+    assert stage.metrics is SPEECH_FILTER_METRICS
+    assert profile_payload()["max_duration_seconds"] is None
+    assert profile_payload()["max_seconds_per_text_unit"] is None

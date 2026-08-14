@@ -57,6 +57,7 @@ DEFAULT_SPEAKERS = ("vivian", "ryan")
 DEFAULT_FRAGMENT_SAMPLES = 16
 DATASET_ID = "qwen-speaker-grid-smoke-v1"
 INPUT_SCHEMA = "workspace-qwen-speaker-grid-smoke-input-v1"
+DeviceRequest = str | tuple[str, ...]
 PROVIDER_ID = qwen_speech_provider_id(
     prefix="qwen-speaker-grid-smoke-opus-v1",
     adapter="workspace-qwen-speaker-grid-smoke-v1",
@@ -84,7 +85,7 @@ class SpeakerGridConfig:
     write_workers: int = 2
     write_prefetch: int | None = 4
     fragment_samples: int = DEFAULT_FRAGMENT_SAMPLES
-    devices: str = "auto"
+    devices: DeviceRequest = "auto"
 
 
 @dataclass(frozen=True)
@@ -405,8 +406,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=_positive_int,
         default=DEFAULT_FRAGMENT_SAMPLES,
     )
-    parser.add_argument("--devices", default="auto")
+    device_group = parser.add_mutually_exclusive_group()
+    device_group.add_argument("--device")
+    device_group.add_argument("--devices", nargs="+")
     args = parser.parse_args(argv)
+    if args.devices is not None and "auto" in args.devices:
+        parser.error("--devices requires explicit devices")
     if args.output_dir is None or args.export_dir is None:
         root = args.root
         if root is None:
@@ -449,7 +454,11 @@ def config_from_args(args: argparse.Namespace) -> SpeakerGridConfig:
         write_workers=args.write_workers,
         write_prefetch=args.write_prefetch,
         fragment_samples=args.fragment_samples,
-        devices=_non_empty_str(args.devices),
+        devices=(
+            tuple(_non_empty_str(device) for device in args.devices)
+            if args.devices is not None
+            else _non_empty_str(args.device or "auto")
+        ),
     )
 
 

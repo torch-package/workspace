@@ -18,7 +18,7 @@ dependency closure unless a combined profile is separately registered and verifi
 | `bicodec` | production | training | workspace | BiCodec views; separate from GLM-4 |
 | `longcat` | production | producer | workspace | LongCat codec view production |
 | `glm4` | production | producer | workspace | GLM-4 tokenizer producer; pinned Transformers 4.44.1 source |
-| `qwen_translation` | production | producer | workspace | Qwen3 WMT19 translation generation |
+| `qwen_translation` | production | producer | workspace | Qwen3 WMT19 translation generation; Accelerate 1.12.0 |
 | `translation_quality` | production | producer | workspace | WMT19 model-v2 decisions with Bicleaner |
 | `qwen_torch` | production | producer | workspace | Qwen3-TTS PyTorch, Transformers 4.57.3 |
 | `moss_torch` | production | producer | workspace | MOSS-TTS PyTorch, Transformers 5.0.0 |
@@ -78,6 +78,12 @@ validator with the active Python. The manifest must identify exactly that profil
 carry its registered `status` and `kind`, and record the same resolved Python
 executable. A missing or mismatched manifest is an error, not an invitation to
 install or patch dependencies from a job wrapper.
+
+At Fudan, a profile-bound wrapper resolves the active prefix before Conda activation
+through the location-owned `envs/by-profile/<id>` symlink. The symlink targets the
+exact Conda or venv prefix, not its family directory. Publishing this deployment
+index is a separate maintenance step after installation and verification; it does
+not alter registry dependencies.
 
 Workspace installs base `anydataset`, `datasets` without its `audio` extra, and
 `huggingface-hub`. Audio decoding remains on Workspace/AnyDataset's explicit AV

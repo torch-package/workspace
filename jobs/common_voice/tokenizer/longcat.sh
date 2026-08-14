@@ -2,6 +2,8 @@
 set -euo pipefail
 
 JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "${JOB_DIR%/jobs/*}/jobs/_args.sh"
+jobs_require_profile "jobs/common_voice/tokenizer/longcat.sh" "longcat"
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 cd "$WORKSPACE_ROOT"

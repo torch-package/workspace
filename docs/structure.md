@@ -173,14 +173,15 @@ from zhuyin.datasets.common_voice import CommonVoice
 
 source = CommonVoice(root=None, language="en", split="train")
 dataset = source.load()
-tokens = source.filter(audio_rule).tokenize("longcat").filter(token_rule)
+source.quality_decisions().produce(device="cuda:0")
+tokens = source.quality().tokenize("longcat").filter(token_rule)
 ```
 
 `CommonVoice.language` 和 `split` 共同选择单个逻辑资源，默认 token store 按
 `<tokenizer>/<language>/<split>` 分仓。`CommonVoice.root` 只选择 raw source；
-`.tokenize(..., root=...)` 的 `root` 是精确的 canonical token store。过滤始终扫描当前阶段的
-完整 universe，只在最终返回边界应用 selection；tokenizer
-物化不因上游或下游过滤而裁剪。完整契约见
+`.tokenize(..., root=...)` 的 `root` 是精确的 canonical token store。decision 始终扫描当前阶段的
+完整 source universe；上游 speech selection 是 tokenizer 的实际物理输入，并以 selection identity
+隔离 store。token view 自身的下游过滤仍只在读取边界投影。完整契约见
 [`docs/datasets/common_voice.md`](datasets/common_voice.md)。
 
 CoVoST 2 和 LibriTTS 是相互独立的在线验证入口，分别观察 S2TT 与 TTS；当前 S2ST 主训练
@@ -258,6 +259,8 @@ from zhuyin.datasets.wmt19.translation_speech import translation_speech
 zh_en = translations().direction(source=Lang.ZH, target=Lang.EN).synthesize()
 zh_en.produce()
 fixed_branch = zh_en.load()
+quality_tokens = zh_en.quality().tokenize("longcat")
+quality_tokens.produce()
 
 # Atomic read entrances used by source-owned asset registration.
 translation(split="train", source="zh", target="en").load()
@@ -267,7 +270,10 @@ translation_speech(split="train", source="zh", target="en").load()
 training_data = translation_speech_dataset().load()
 ```
 
-每个方向拥有独立的 committed waveform prefix、producer lock 和恢复状态。训练 factory 合并
+新 translation-speech 资源把 model-v2 translation `accept` selection 作为 TTS 的物理输入；
+speech quality 不再隐式添加翻译规则，quality tokenizer 也只物化 speech-quality accept rows。
+两级 selection identity 分别进入下游 input ID，并使用新的 versioned store，旧 Qwen lineage
+只能显式选择。每个方向拥有独立的 committed waveform prefix、producer lock 和恢复状态。训练 factory 合并
 两个 fixed prefix，保留方向前缀的 sample identity；codec token 不在 workspace 物化，而由训练
 进程在目标设备上从 waveform 在线编码。完整契约见
 [`docs/datasets/wmt19.md`](datasets/wmt19.md)。

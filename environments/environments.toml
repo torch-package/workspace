@@ -86,8 +86,8 @@ transformers = "==4.57.3"
 torch_index = "https://download.pytorch.org/whl/cu129"
 conda_requirements = []
 anytrain_extras = ["translation"]
-requirements = []
-external_sources = ["qwen3-0.6b@c1899de289a04d12100db370d81485cdf75e47ca"]
+requirements = ["accelerate==1.12.0"]
+external_sources = ["accelerate==1.12.0", "qwen3-0.6b@c1899de289a04d12100db370d81485cdf75e47ca"]
 incompatible = ["bicodec", "glm4", "moss_torch", "cosyvoice_vllm", "vllm_omni", "moss_vllm_omni", "stable_codec"]
 source_trees = []
 installer = "profiles/qwen_translation/install.sh"
