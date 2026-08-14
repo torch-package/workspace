@@ -104,17 +104,22 @@ def test_resource_reads_fixed_flat_and_direction_views(tmp_path, monkeypatch) ->
         "resolve_devices",
         lambda *_args, **_kwargs: pytest.fail("loading published translations resolved devices"),
     )
-    zh_en = resource.direction(source=Lang.ZH, target=Lang.EN).load()
-    try:
-        assert len(zh_en) == 2
-        assert _text(zh_en[0], Role.TARGET) == "en:zh-0"
-    finally:
-        _close(zh_en)
-    both = resource.load()
-    try:
-        assert len(both) == 4
-    finally:
-        _close(both)
+    with monkeypatch.context() as context:
+        context.setattr(
+            "anydataset._translation.catalog.CatalogStore._lock",
+            lambda _self: pytest.fail("translation reads must not acquire a catalog lock"),
+        )
+        zh_en = resource.direction(source=Lang.ZH, target=Lang.EN).load()
+        try:
+            assert len(zh_en) == 2
+            assert _text(zh_en[0], Role.TARGET) == "en:zh-0"
+        finally:
+            _close(zh_en)
+        both = resource.load()
+        try:
+            assert len(both) == 4
+        finally:
+            _close(both)
 
 
 def test_direction_decisions_follow_committed_translation_fragments(

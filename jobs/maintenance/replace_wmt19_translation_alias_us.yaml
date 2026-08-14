@@ -1,0 +1,43 @@
+JobName: wmt19-alias-fix
+Description: Replace the empty canonical WMT19 Qwen3 translation store with an alias to the fast-fresh2 store
+Team: Video
+Project: video-a100
+ModelName: wmt19-translation-alias-maintenance
+GPUClaimNumber: 1
+InstanceTypes:
+  - A100-8GPU-2x200GNIC
+MLFramework: Pytorch
+ImageRepo: mlplatform/mltrain
+ImageTag: pytorch-12u
+Preemption: true
+JobBackoffLimit: 0
+MaxWaitingTime: 999999
+Tensorboard: false
+CodeNFS: datastore.eng-zoom.local
+CodeNFSPath: /users/yin.zhu/repos
+CodeLocalMount: /repos
+ModelNFS: datastore.eng-zoom.local
+ModelNFSPath: /users/yin.zhu
+ModelLocalMount: /model
+LaunchScriptInNFSPath: workspace/jobs/maintenance/replace_wmt19_translation_alias.sh
+LaunchScriptPara: /repos/workspace/jobs/maintenance/replace_wmt19_translation_alias.sh
+WorkingDir: /repos/workspace
+TrainingData:
+  - NFS: 10.20.46.231
+    NFSPath: video/
+    LocalMount: /zoomai/video
+    Name: td0-zoomai-fast
+    Label: zoomai_fast
+    Writeable: true
+IncludedNode: []
+ExcludedNode: []
+EnableHostnetwork: false
+HostLocalMount: false
+HostLocalMountPath: ""
+CodeGitRepo: ""
+CodeGitBranch: ""
+CodeInGitPath: ""
+CodeInMountPath: ""
+LaunchScriptInGitPath: ""
+PyVersion: null
+save_template: false

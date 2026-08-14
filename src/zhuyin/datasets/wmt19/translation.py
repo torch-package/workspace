@@ -189,9 +189,10 @@ class WMT19Translations:
             raise ValueError(
                 "unexpected WMT19 translation execution branches: " + ", ".join(unexpected)
             )
+        read_only = provider_factory is None and not values and not metrics
         collection = machine_translation(
             output_dir=self.output_dir,
-            staging_dir=self.materialization_staging_dir,
+            staging_dir=(None if read_only else self.materialization_staging_dir),
             provider_factory=provider_factory,
             provider_id=DEFAULT_PROVIDER_ID,
             dataset_id=DEFAULT_DATASET_ID,
@@ -200,12 +201,18 @@ class WMT19Translations:
             fragment_samples=fragment_samples,
             num_workers=num_workers,
             write_workers=write_workers,
+            read_access_lease=not read_only,
         )
-        source = collection.add_source(_source_id(self.split), _WMT19Factory(self.split))
+        source = (
+            collection.attach_source(_source_id(self.split), _WMT19Factory(self.split))
+            if read_only
+            else collection.add_source(_source_id(self.split), _WMT19Factory(self.split))
+        )
         selection = _selection_factory(self.split, self.filter_revision)
         for direction in DIRECTIONS:
             costs_for_branch = values.get(direction.branch_id)
-            source.lang(
+            configure_branch = source.attach_lang if read_only else source.lang
+            configure_branch(
                 direction.target_language,
                 from_role=direction.source_role,
                 into=direction.target_role,
@@ -253,7 +260,12 @@ class WMT19TranslationDirection:
     def input_id(self) -> str:
         """Return the stable translation request identity for this branch."""
 
-        return self._branch().request_factory.input_id
+        return (
+            "translation-request-v3:"
+            f"{_source_id(self.resource.split)}:"
+            f"{self.direction.source_role.value}>"
+            f"{self.direction.target_role.value}:{self.direction.target_language.value}"
+        )
 
     def load(self) -> MapStyleABC:
         """Open the fixed branch with the resource's read-time filter."""
