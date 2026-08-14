@@ -1,9 +1,4 @@
-"""US location placeholder.
-
-This module intentionally does not define a profile yet. When US is enabled,
-add the concrete homes and marker here, register it in ``zhuyin._locations``,
-and add the matching tests in the same change.
-"""
+"""US workspace location defaults and dataset sources."""
 
 from __future__ import annotations
 
@@ -12,18 +7,34 @@ from pathlib import Path
 from ._types import LocationProfile
 
 LOCATION = "us"
+STATIC_HOME = Path("/zoomai/video/yin.zhu")
+DYNAMIC_HOME = Path("/share5_video/users/yin.zhu")
+FILTER_CACHE_ROOTS = (STATIC_HOME / "anydataset" / "cache" / "filters",)
+MARKER = Path("/share5_video")
 
 
 def profile() -> LocationProfile:
-    """Raise until the US profile is implemented."""
+    """Return US workspace roots."""
 
-    raise NotImplementedError("US location profile is not implemented.")
+    return {
+        "static_home": STATIC_HOME,
+        "dynamic_home": DYNAMIC_HOME,
+        "filter_cache_roots": FILTER_CACHE_ROOTS,
+    }
 
 
 def markers() -> tuple[Path, ...]:
-    """Return no auto-detection markers until US is implemented."""
+    """Return filesystem markers for US auto-detection."""
 
-    return ()
+    return (MARKER,)
 
 
-__all__ = ["LOCATION", "markers", "profile"]
+__all__ = [
+    "DYNAMIC_HOME",
+    "FILTER_CACHE_ROOTS",
+    "LOCATION",
+    "MARKER",
+    "STATIC_HOME",
+    "markers",
+    "profile",
+]

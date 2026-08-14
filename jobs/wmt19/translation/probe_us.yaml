@@ -1,0 +1,49 @@
+JobName: wmt19-qwen3-probe-us
+Description: Read-only US probe for the canonical WMT19 Qwen3 translation store
+Team: Video
+Project: video-a100
+ModelName: wmt19-qwen3-probe-us
+GPUClaimNumber: 1
+InstanceTypes:
+  - A100-8GPU-2x200GNIC
+MLFramework: Pytorch
+ImageRepo: mlplatform/mltrain
+ImageTag: pytorch-12u
+Preemption: false
+JobBackoffLimit: 0
+MaxWaitingTime: 30
+Tensorboard: false
+CodeNFS: datastore.eng-zoom.local
+CodeNFSPath: /users/yin.zhu/repos
+CodeLocalMount: /repos
+ModelNFS: datastore.eng-zoom.local
+ModelNFSPath: /users/yin.zhu
+ModelLocalMount: /model
+LaunchScriptInNFSPath: workspace/jobs/wmt19/translation/probe.sh
+LaunchScriptPara: /usr/bin/env LOCATION=us WORKSPACE_SKIP_CONDA_ACTIVATE=1 WORKSPACE_PYTHON=/share5_video/users/yin.zhu/envs/py312/bin/python ANYDATASET_HOME=/share5_video/users/yin.zhu/anydataset /repos/workspace/jobs/wmt19/translation/probe.sh --branch both --samples 2 --fixed --timeout 10 --log-file /share5_video/users/yin.zhu/debug/wmt19-translation-probe-us.log
+WorkingDir: /repos/workspace
+TrainingData:
+  - NFS: datastore.eng-zoom.local
+    NFSPath: /users/yin.zhu
+    LocalMount: /share5_video/users/yin.zhu
+    Name: td0-sersyinzhu-sersyinzhu
+    Label: devdata
+    Writeable: true
+  - NFS: 10.20.46.231
+    NFSPath: video/
+    LocalMount: /zoomai/video
+    Name: td1-zoomai-fast
+    Label: zoomai_video
+    Writeable: false
+IncludedNode: []
+ExcludedNode: []
+EnableHostnetwork: false
+HostLocalMount: false
+HostLocalMountPath: ""
+CodeGitRepo: ""
+CodeGitBranch: ""
+CodeInGitPath: ""
+CodeInMountPath: ""
+LaunchScriptInGitPath: ""
+PyVersion: null
+save_template: false

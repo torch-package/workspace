@@ -78,6 +78,7 @@ jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh
 jobs/wmt19/filter/model_v1.sh
 jobs/wmt19/filter/model_v2.sh
 jobs/wmt19/translation/qwen3.sh
+jobs/wmt19/translation/probe.sh
 jobs/wmt19/translation/filter/model_v2.sh
 jobs/wmt19/translation/speech/produce.sh
 jobs/wmt19/translation/speech/tokenize.sh
