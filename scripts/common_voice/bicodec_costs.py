@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from anydataset.types import AudioItem, AudioView, Modality, Role
 
 from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
-from zhuyin.datasets.common_voice import CommonVoice
+from zhuyin.datasets.common_voice import DEFAULT_LANGUAGE, CommonVoice
 
 if TYPE_CHECKING:
     from anytrain.audio.codec import AudioPlanningEstimator
@@ -367,6 +367,7 @@ def _positive_int(value: object, name: str) -> int:
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--language", default=DEFAULT_LANGUAGE)
     parser.add_argument("--split", default="train")
     parser.add_argument("--tokenizer", choices=SUPPORTED_TOKENIZERS, default="bicodec")
     parser.add_argument("--output", type=Path, required=True)
@@ -377,7 +378,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
-    source = CommonVoice(root=args.root, split=args.split)
+    source = CommonVoice(
+        root=args.root,
+        language=args.language,
+        split=args.split,
+    )
     dataset = source.load()
     try:
         source_id = _source_id(source, dataset, tokenizer=args.tokenizer)

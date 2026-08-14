@@ -55,5 +55,5 @@
 - estimated_hours: 0.5
 - monitor: no active job; lifecycle, length-aware batching, OOM fallback and resume evidence is recorded in `docs/experiments/results/005-common-voice-longcat-throughput-resume.md` and `docs/experiments/results/007-common-voice-longcat-batch-sweep.md`
 - ready_gate: compatible workspace, AnyDataset and AnyTrain feature revisions pass the single-device length-aware batch sweep, OOM fallback and restart probe; publish an integrated revision, then complete the public six-device producer path in a clean remote checkout
-- output_root: `$STATIC_HOME/datasets/common_voice_tokenized/longcat/train`
+- output_root: `$STATIC_HOME/datasets/common_voice_tokenized/longcat/en/train`
 - task: Publish the compatible revisions, run the six-device 10k producer with batch 8 and eight decode workers on 24 GB cards, then repeat cross-host read verification for the new committed prefix.

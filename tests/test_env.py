@@ -494,6 +494,18 @@ def test_jobs_env_delegates_fudan_details_to_location_profile() -> None:
         assert detail in profile
 
 
+def test_jobs_env_resolves_location_before_conda_activation() -> None:
+    jobs = Path(__file__).parents[1] / "jobs"
+    source = (jobs / "env.sh").read_text()
+    location = (jobs / "location.sh").read_text()
+
+    assert source.index('export LOCATION="${LOCATION:-') < source.index(
+        "workspace_conda_activate\n"
+    )
+    assert "workspace_location_detect" in location
+    assert "WORKSPACE_PYTHON" not in location
+
+
 def test_jobs_env_validates_explicit_profile_with_the_active_python() -> None:
     source = (Path(__file__).parents[1] / "jobs" / "env.sh").read_text()
 

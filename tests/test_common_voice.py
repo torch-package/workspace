@@ -50,13 +50,21 @@ def test_common_voice_accepts_args(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert dataset.spec.load_options["subdirs"] == ("en",)
 
 
+def test_common_voice_preserves_root_split_positional_order(tmp_path: Path) -> None:
+    source = CommonVoice(tmp_path, "dev")
+
+    assert source.root == tmp_path
+    assert source.split == "dev"
+    assert source.language == "en"
+
+
 def test_dataset_root_prefers_explicit_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("STATIC_HOME", "/env/static")
 
     assert dataset_root(tmp_path) == tmp_path
 
 
-def test_common_voice_infers_language_from_language_root(
+def test_common_voice_selects_one_language(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -70,11 +78,20 @@ def test_common_voice_infers_language_from_language_root(
 
     monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
 
-    dataset = cast(AnyDataset, CommonVoice(root=corpus).load())
+    dataset = cast(
+        AnyDataset,
+        CommonVoice(root=corpus, language="zh-CN").load(),
+    )
 
     assert dataset.spec.path == str(corpus.parent)
     assert dataset.spec.version == "24.0-2025-12-05"
     assert dataset.spec.load_options["subdirs"] == ("zh-CN",)
+
+
+@pytest.mark.parametrize("language", ["", " en", ".", "..", "nested/en", "nested\\en"])
+def test_common_voice_rejects_invalid_language_path(language: str) -> None:
+    with pytest.raises(ValueError, match="language"):
+        CommonVoice(language=language)
 
 
 def test_dataset_root_uses_static_home(monkeypatch: pytest.MonkeyPatch) -> None:

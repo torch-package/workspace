@@ -6,6 +6,17 @@ source "$WORKSPACE_JOBS_DIR/_locations/fudan.sh"
 
 WORKSPACE_LOCATION_PROFILES=("fudan")
 
+workspace_location_detect() {
+  local profile
+  for profile in "${WORKSPACE_LOCATION_PROFILES[@]}"; do
+    if "workspace_${profile}_detect"; then
+      printf '%s\n' "$profile"
+      return
+    fi
+  done
+  printf '%s\n' "fudan"
+}
+
 workspace_location_profile_select_runtime() {
   local profile
   for profile in "${WORKSPACE_LOCATION_PROFILES[@]}"; do

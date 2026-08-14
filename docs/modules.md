@@ -1,0 +1,124 @@
+# 模块与调用入口
+
+本文回答两个问题：每个公开模块负责什么，以及调用方应从哪里进入。带 `_` 的模块、
+`scripts` helper 和 store 内部目录都不是下游 API。
+
+## 入口选择
+
+| 需求 | 入口 | 返回或效果 |
+| --- | --- | --- |
+| 解析机器位置与共享根 | `zhuyin.env` | `Location` 或 `Path`，默认不改环境 |
+| 获取已发布数据逻辑对象 | `zhuyin.datasets.<resource>` | 惰性 AnyDataset 或不可变资源链 |
+| 检查/发布固定模型 snapshot | `zhuyin.models` | `ArtifactStatus` 或 ready `Path` |
+| 加载已发布 audio BPE | `zhuyin.tokenizers.audio_bpe` | 校验后的 `CodecBPE` |
+| 枚举原子 materialized 资产 | `zhuyin.assets` | 声明和只读 status catalog |
+| 生产、审计或迁移资产 | `python -m scripts...` | 显式写入 workflow |
+| 在目标机器提交固定任务 | `jobs/.../*.sh` | 先组合 `jobs/env.sh`，再调用一个 Python 入口 |
+
+## `zhuyin.env`
+
+`location()`、`static_home()`、`dynamic_home()`、`datasets_home()`、`train_home()` 和
+`filter_cache_roots()` 只解析值。只有 `context()` 会在上下文内临时修改环境。
+
+```python
+from zhuyin.env import datasets_home, train_home
+
+raw_root = datasets_home()
+run_root = train_home("speech-to-speech")
+```
+
+Shell 任务只 source `jobs/env.sh`。它先推断 `LOCATION`，再选择/激活 Conda，最后导出 cache
+和资源默认值；下游项目不要同时 source 两层 env。
+
+## `zhuyin.datasets.common_voice`
+
+`CommonVoice` 以 `language + split` 表达一个逻辑 source；`filter()` 追加 decision selection，
+`tokenize()` 派生对齐 token view。`load()` 只读；只有 `TokenizedView.produce()` 写入。
+
+```python
+from zhuyin.datasets.common_voice import CommonVoice
+
+source = CommonVoice(language="zh-CN", split="train")
+raw = source.load()
+tokens = source.tokenize("longcat").load()
+status = source.tokenize("longcat").status()
+```
+
+默认 token store 为
+`$STATIC_HOME/datasets/common_voice_tokenized/<tokenizer>/<language>/<split>`。多语言物理扫描属于
+`anydataset.presets.CommonVoice(languages=...)`；workspace 的处理资源始终一语言一仓。
+
+生产入口：
+
+```bash
+python -m scripts.common_voice.tokenizer_view status longcat --language en
+python -m scripts.common_voice.tokenizer_view produce longcat \
+  --language en --devices cuda:0 cuda:1
+```
+
+## `zhuyin.datasets.wmt19`
+
+`WMT19` 是原生文本链起点；`with_policy()` / `filter()` 绑定读时 selection；`synthesize()` 和
+后续 `tokenize()` 生成与 source index 对齐的 waveform/token 视图。
+
+```python
+from zhuyin.datasets.wmt19 import WMT19
+
+source = WMT19(split="train")
+raw = source.load()
+accepted = source.with_policy().load()
+speech = source.synthesize("cosyvoice3")
+longcat = speech.tokenize("longcat").load()
+```
+
+`translations()` 管理双向 generated-text 资源；先 `direction(source=..., target=...)`，再
+`synthesize()`、`quality()` 或 `tokenize()`。生产命令矩阵见 [`../WORKFLOW.md`](../WORKFLOW.md)，
+完整资源契约见 [`datasets/wmt19.md`](datasets/wmt19.md)。
+
+## 其他 dataset 模块
+
+`zhuyin.datasets.covost2.CoVoST2` 提供 pinned S2TT 验证集，默认 `zh -> en validation`；
+`zhuyin.datasets.libritts.LibriTTS` 提供 pinned TTS 验证集，默认 `dev-clean`。两者的 `load()`
+都返回惰性 AnyDataset，不生产派生 store。
+
+```python
+from zhuyin.datasets.covost2 import CoVoST2
+from zhuyin.datasets.libritts import LibriTTS
+
+s2tt = CoVoST2().load()
+tts = LibriTTS().load()
+```
+
+## `zhuyin.models`
+
+`Artifact.path()` 和 `status()` 只读；`ensure()` 才可能下载并原子发布。调用方声明 repo 时必须
+固定 40 位 commit revision，不能把裸 Hub cache 当 ready artifact。
+
+```python
+from zhuyin.models import QWEN_TRANSLATION
+
+print(QWEN_TRANSLATION.status())
+path = QWEN_TRANSLATION.ensure(local_files_only=True)
+```
+
+## `zhuyin.tokenizers.audio_bpe`
+
+`Artifact` 描述一个固定 audio-token BPE 契约。`path()` 解析位置，`validate_manifest()` 只验收，
+`load()` 在 manifest、source、trainer 和 state 全部匹配后返回 AnyTrain `CodecBPE`。
+
+## `zhuyin.assets`
+
+`builtin_materialized_asset_catalog()` 用于观察工具枚举可独立检查的原子资产。它只构造资源并调用
+`status()`，不替代数据集 loader，也不负责生产。日常查看使用：
+
+```bash
+python -m scripts.assets.observe --level status
+python -m scripts.assets.observe preview datasets/common_voice \
+  language=en split=train sample_index=0
+```
+
+## `scripts` 与 `jobs`
+
+`scripts` 是唯一真实 workflow：参数解析、状态报告、生产和审计。`jobs` 只固定 runtime profile、
+任务 identity 与常用执行参数，并在末尾保留 `"$@"`。Python 调用方读取逻辑对象时不要 import
+`scripts`；需要写入资产时不要从 `src` loader 隐式触发生产。

@@ -127,10 +127,10 @@ def test_tokenize_builds_native_materializer_contract_lazily(
     assert opened is _OPENED
     materializer = _FakeMaterializer.instances[0]
     assert materializer.output_dir == (
-        static_home / "datasets/common_voice_tokenized/longcat/train"
+        static_home / "datasets/common_voice_tokenized/longcat/en/train"
     )
     assert materializer.kwargs["staging_dir"] == (
-        dynamic_home / "anydataset/materialize/common_voice_tokenized/longcat/train"
+        dynamic_home / "anydataset/materialize/common_voice_tokenized/longcat/en/train"
     )
     assert materializer.kwargs["split"] == "train"
     assert materializer.kwargs["dataset_id"] == "train"
@@ -164,6 +164,7 @@ def test_tokenize_builds_native_materializer_contract_lazily(
     assert materializer.open_kwargs["selection_factory"] is None
     dataset_factory = materializer.open_kwargs["dataset_factory"]
     assert isinstance(dataset_factory, common_voice_module._CommonVoiceFactory)
+    assert dataset_factory.language == "en"
     assert dataset_factory.sample_rate == LONGCAT.spec.sample_rate == 16_000
 
 
@@ -182,7 +183,7 @@ def test_custom_tokenizer_roots_use_isolated_staging_slots(
     first_staging = first.kwargs["staging_dir"]
     second_staging = second.kwargs["staging_dir"]
     expected_parent = (
-        dynamic_home / "anydataset/materialize/common_voice_tokenized/longcat/train"
+        dynamic_home / "anydataset/materialize/common_voice_tokenized/longcat/en/train"
     )
     assert first_staging.parent == expected_parent
     assert second_staging.parent == expected_parent
@@ -205,6 +206,13 @@ def test_common_voice_input_identity_changes_with_snapshot() -> None:
     chinese = _IdentitySource(languages=("zh-CN",))
 
     assert common_voice_module._input_id(english) != common_voice_module._input_id(chinese)
+
+
+def test_common_voice_input_identity_rejects_multiple_languages() -> None:
+    source = _IdentitySource(languages=("en", "zh-CN"))
+
+    with pytest.raises(ValueError, match="exactly one language"):
+        common_voice_module._input_id(source)
 
 
 def test_filter_selection_does_not_change_tokenization_identity(
@@ -375,6 +383,15 @@ def test_tokenizer_view_cli_defaults_to_auto_device() -> None:
     )
 
     assert config.devices == "auto"
+    assert config.language == "en"
+
+
+def test_tokenizer_view_cli_selects_language() -> None:
+    config = workflow.config_from_args(
+        workflow.parse_args(["status", "longcat", "--language", "zh-CN"])
+    )
+
+    assert config.language == "zh-CN"
 
 
 def test_tokenizer_view_cli_status_is_model_lazy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -396,6 +413,7 @@ def test_tokenizer_view_cli_status_is_model_lazy(monkeypatch: pytest.MonkeyPatch
 
     assert summary == {
         "tokenizer": "longcat",
+        "language": "en",
         "split": "train",
         "output_dir": "/tokenized/longcat/train",
         "expected_samples": 10,
@@ -417,7 +435,11 @@ def test_longcat_job_calls_tokenizer_entry_and_preserves_arguments() -> None:
 
 
 def test_legacy_common_voice_entrances_are_not_exported() -> None:
-    assert common_voice_module.__all__ == ["CommonVoice", "dataset_root"]
+    assert common_voice_module.__all__ == [
+        "CommonVoice",
+        "DEFAULT_LANGUAGE",
+        "dataset_root",
+    ]
     assert not hasattr(common_voice_module, "common_voice")
     assert not hasattr(common_voice_module, "Codec")
     assert not hasattr(common_voice_module, "CodecView")

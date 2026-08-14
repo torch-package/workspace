@@ -120,7 +120,13 @@ def _inspect_common_voice(dataset: object) -> dict[str, object]:
 def _describe_common_voice(selection: Selection) -> dict[str, object]:
     with opened(cast(_SpecAsset, _load_common_voice("train"))) as head:
         corpus_root = Path(head.spec.path)
-        languages = tuple(cast(Sequence[str], head.spec.load_options.get("subdirs", ())))
+    languages = tuple(
+        sorted(
+            path.name
+            for path in corpus_root.iterdir()
+            if path.is_dir() and not path.name.startswith(".")
+        )
+    )
     splits = _COMMON_VOICE_SPLITS
     language = selection.get("language")
     if language in languages:
@@ -180,7 +186,10 @@ def _preview_common_voice(selection: Selection) -> dict[str, object]:
 def _load_common_voice_language(corpus_root: Path, *, language: str, split: str) -> _MapAsset:
     from zhuyin.datasets.common_voice import CommonVoice
 
-    return cast(_MapAsset, CommonVoice(root=corpus_root / language, split=split).load())
+    return cast(
+        _MapAsset,
+        CommonVoice(root=corpus_root, language=language, split=split).load(),
+    )
 
 
 def _resolve_wmt19(split: str) -> dict[str, object]:

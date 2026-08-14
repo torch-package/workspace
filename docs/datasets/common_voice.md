@@ -5,6 +5,7 @@
 
 ## Default
 
+- 默认 language：`en`
 - 默认 split：`train`
 - 默认 source 根目录：`$STATIC_HOME/datasets/common_voice`
 
@@ -17,8 +18,9 @@ source 根目录按这个顺序解析：
 `RuntimeWarning`。路径解析是纯函数调用，不修改进程环境。显式传 `root` 时不解析
 workspace 默认路径，也不产生默认路径 warning。
 
-如果 `root` 指向 `cv-corpus-*` 下面的具体语种目录，语种由目录名推断；否则交给
-anydataset 的 Common Voice preset 从根目录结构推断最新语料版本和默认语种。
+`language` 是公开资源 identity 的一部分；每个 `CommonVoice` 对象只选择一个语言。`root`
+可以指向 Common Voice 总根、`cv-corpus-*` 目录或与 `language` 一致的具体语言目录。corpus
+版本仍由 anydataset 从目录结构解析，但 workspace 不再把多个语言合并成一个处理资源。
 
 ## Source API
 
@@ -26,7 +28,7 @@ anydataset 的 Common Voice preset 从根目录结构推断最新语料版本和
 from anydataset import AudioMeta, Modality, Role
 from zhuyin.datasets.common_voice import CommonVoice
 
-dataset = CommonVoice(split="train").load()
+dataset = CommonVoice(language="en", split="train").load()
 sample = next(iter(dataset))
 audio = sample[(Role.DEFAULT, Modality.AUDIO)]
 speaker = audio.meta[AudioMeta.SPEAKER_ID]
@@ -35,7 +37,11 @@ speaker = audio.meta[AudioMeta.SPEAKER_ID]
 临时读取其他物理目录时直接把 source root 绑定到资源对象：
 
 ```python
-dataset = CommonVoice(root="/data/common_voice", split="dev").load()
+dataset = CommonVoice(
+    root="/data/common_voice",
+    language="zh-CN",
+    split="dev",
+).load()
 ```
 
 Common Voice 的 `client_id` 已由 anydataset preset 收进 default audio 的
@@ -54,7 +60,7 @@ Common Voice 的 `client_id` 已由 anydataset preset 收进 default audio 的
 ```python
 from zhuyin.datasets.common_voice import CommonVoice
 
-source = CommonVoice(root="/data/common_voice", split="train")
+source = CommonVoice(root="/data/common_voice", language="en", split="train")
 audio_rule.bind(dataset_factory=source.load).produce(device="cpu")
 tokens = source.filter(audio_rule).tokenize("longcat")
 tokens.produce(max_new_samples=1024, commit_samples=256)
@@ -110,8 +116,8 @@ consumer 和 producer 只通过相同物理 root 下的 committed state 通信�
 默认物理位置分离：
 
 ```text
-canonical: $STATIC_HOME/datasets/common_voice_tokenized/<tokenizer>/<split>
-staging:   $DYNAMIC_HOME/anydataset/materialize/common_voice_tokenized/<tokenizer>/<split>
+canonical: $STATIC_HOME/datasets/common_voice_tokenized/<tokenizer>/<language>/<split>
+staging:   $DYNAMIC_HOME/anydataset/materialize/common_voice_tokenized/<tokenizer>/<language>/<split>
 ```
 
 `CommonVoice(root=...)` 的 `root` 只选择 raw source；`.tokenize("longcat", root=...)` 的
@@ -141,9 +147,11 @@ BiCodec/GLM4 的 length-aware batching cost 通过独立 sidecar 生成，再显
 
 ```bash
 python -m scripts.common_voice.bicodec_costs \
-  --root /data/common_voice --tokenizer bicodec --output /tmp/bicodec-costs.json
+  --root /data/common_voice --language en \
+  --tokenizer bicodec --output /tmp/bicodec-costs.json
 python -m scripts.common_voice.tokenizer_view produce bicodec \
-  --source-root /data/common_voice --costs-file /tmp/bicodec-costs.json \
+  --source-root /data/common_voice --language en \
+  --costs-file /tmp/bicodec-costs.json \
   --max-batch-memory 55000
 ```
 
@@ -157,8 +165,9 @@ sidecar schema 绑定 tokenizer、logical source identity、有序 audio-file ro
 tokenizer workflow 查询覆盖度或显式补齐：
 
 ```bash
-python -m scripts.common_voice.tokenizer_view status longcat
+python -m scripts.common_voice.tokenizer_view status longcat --language en
 python -m scripts.common_voice.tokenizer_view produce longcat \
+  --language en \
   --devices cuda:0 cuda:1 cuda:2 cuda:3 cuda:4 cuda:5
 ```
 
@@ -169,7 +178,7 @@ active producer、损坏或不兼容的 root/state 都直接报错，不会静�
 location-neutral job wrapper：
 
 ```bash
-jobs/common_voice/tokenizer/longcat.sh --devices cuda:0 cuda:1
+jobs/common_voice/tokenizer/longcat.sh --language en --devices cuda:0 cuda:1
 ```
 
 wrapper 只 source `jobs/env.sh` 并调用上述真实 Python 入口；GPU 可见性由调度器或提交命令

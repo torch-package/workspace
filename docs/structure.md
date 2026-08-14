@@ -171,13 +171,15 @@ Common Voice 不公开机器 profile，并通过不可变资源对象表达 sour
 ```python
 from zhuyin.datasets.common_voice import CommonVoice
 
-source = CommonVoice(root=None, split="train")
+source = CommonVoice(root=None, language="en", split="train")
 dataset = source.load()
 tokens = source.filter(audio_rule).tokenize("longcat").filter(token_rule)
 ```
 
-`CommonVoice.root` 只选择 raw source；`.tokenize(..., root=...)` 的 `root` 是精确的 canonical
-token store。过滤始终扫描当前阶段的完整 universe，只在最终返回边界应用 selection；tokenizer
+`CommonVoice.language` 和 `split` 共同选择单个逻辑资源，默认 token store 按
+`<tokenizer>/<language>/<split>` 分仓。`CommonVoice.root` 只选择 raw source；
+`.tokenize(..., root=...)` 的 `root` 是精确的 canonical token store。过滤始终扫描当前阶段的
+完整 universe，只在最终返回边界应用 selection；tokenizer
 物化不因上游或下游过滤而裁剪。完整契约见
 [`docs/datasets/common_voice.md`](datasets/common_voice.md)。
 

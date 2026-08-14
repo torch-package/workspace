@@ -7,8 +7,9 @@ prefix read-only; only ``produce()`` loads the tokenizer and advances durable
 coverage through the shared physical root.
 
 Experiment-specific resources such as speaker vocabularies or run directories
-stay outside this loader. Language, corpus version and TSV layout are inferred
-from the Common Voice directory structure.
+stay outside this loader. Each resource selects one language and one corpus
+split; corpus version and TSV layout are inferred from the Common Voice
+directory structure.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ else:
 
 
 DEFAULT_SPLIT = "train"
+DEFAULT_LANGUAGE = "en"
 DATASET_NAME = "common_voice"
 TOKENIZED_DATASET_NAME = "common_voice_tokenized"
 
@@ -68,9 +70,11 @@ class CommonVoice:
 
     root: str | PathLike[str] | None = None
     split: str = DEFAULT_SPLIT
+    language: str = DEFAULT_LANGUAGE
     filters: FilterPipeline = field(default_factory=FilterPipeline, repr=False)
 
     def __post_init__(self) -> None:
+        _validate_language(self.language)
         _validate_split(self.split, context="Common Voice")
         if not isinstance(self.filters, FilterPipeline):
             raise TypeError("Common Voice filters must be a FilterPipeline.")
@@ -115,7 +119,11 @@ class CommonVoice:
         output_dir = (
             Path(root).expanduser()
             if root is not None
-            else datasets_home() / TOKENIZED_DATASET_NAME / descriptor.preset / self.split
+            else datasets_home()
+            / TOKENIZED_DATASET_NAME
+            / descriptor.preset
+            / self.language
+            / self.split
         )
         staging_base = (
             dynamic_home()
@@ -123,6 +131,7 @@ class CommonVoice:
             / "materialize"
             / TOKENIZED_DATASET_NAME
             / descriptor.preset
+            / self.language
             / self.split
         )
         return MaterializedViewBinding(
@@ -148,6 +157,7 @@ class CommonVoice:
     def _dataset_factory(self, *, sample_rate: int | None = None) -> _CommonVoiceFactory:
         return _CommonVoiceFactory(
             root=self.root,
+            language=self.language,
             split=self.split,
             sample_rate=sample_rate,
         )
@@ -156,12 +166,14 @@ class CommonVoice:
 @dataclass(frozen=True)
 class _CommonVoiceFactory:
     root: str | PathLike[str] | None
+    language: str
     split: str
     sample_rate: int | None = None
 
     def __call__(self) -> AnyDatasetCommonVoice:
         return _load_common_voice(
             root=self.root,
+            language=self.language,
             split=self.split,
             sample_rate=self.sample_rate,
         )
@@ -170,6 +182,7 @@ class _CommonVoiceFactory:
 def _load_common_voice(
     *,
     root: str | PathLike[str] | None = None,
+    language: str = DEFAULT_LANGUAGE,
     split: str = DEFAULT_SPLIT,
     sample_rate: int | None = None,
 ) -> AnyDatasetCommonVoice:
@@ -185,6 +198,7 @@ def _load_common_voice(
         AnyDataset.preset(
             Preset.COMMON_VOICE,
             root=dataset_root(root),
+            languages=(language,),
             split=split,
             **audio_options,
         ),
@@ -210,6 +224,15 @@ def _validate_split(split: str, *, context: str) -> None:
     if split not in _SPLITS:
         valid = ", ".join(sorted(_SPLITS))
         raise ValueError(f"{context} split must be one of: {valid}.")
+
+
+def _validate_language(language: str) -> None:
+    if not isinstance(language, str):
+        raise TypeError("Common Voice language must be a string.")
+    if not language or language.strip() != language:
+        raise ValueError("Common Voice language must be a non-empty trimmed string.")
+    if language in {".", ".."} or "/" in language or "\\" in language:
+        raise ValueError("Common Voice language must be one directory name.")
 
 
 def _keep_schema() -> Schema:
@@ -276,9 +299,9 @@ def _input_id(dataset: object) -> str:
         raise ValueError("Common Voice input identity requires a concrete split.")
 
     languages = spec.load_options.get("subdirs")
-    if not isinstance(languages, tuple) or not languages:
+    if not isinstance(languages, tuple) or len(languages) != 1:
         raise ValueError(
-            "Common Voice input identity requires a non-empty ordered language selection."
+            "Common Voice input identity requires exactly one language."
         )
     if any(not isinstance(language, str) or not language for language in languages):
         raise TypeError("Common Voice input identity languages must be non-empty strings.")
@@ -309,5 +332,6 @@ def _json_digest(payload: object) -> str:
 
 __all__ = [
     "CommonVoice",
+    "DEFAULT_LANGUAGE",
     "dataset_root",
 ]

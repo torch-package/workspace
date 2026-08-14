@@ -11,7 +11,7 @@
 
 ## Scope
 
-- `jobs/env.sh` 是 workspace 唯一共享环境入口，负责激活 Python 环境、解析 `LOCATION`、设置 cache 默认值和分派 location profile。
+- `jobs/env.sh` 是 workspace 唯一共享环境入口，先用纯 shell 解析 `LOCATION`，再选择并激活 Python 环境，最后设置 cache 默认值和分派 location profile。
 - `jobs/_locations/fudan.sh` 私有持有 Fudan 的共享 runtime 校验、checkout 回落、镜像和 location-wide 资源默认值；调用方不直接 source profile。
 - `src/zhuyin/env.py` 只做纯路径解析和临时环境上下文，不修改全局 `os.environ`。
 - `scripts/`、loader 和普通 job wrapper 不感知服务器名，也不复制环境激活或 cache 派生逻辑。
@@ -47,6 +47,10 @@ environment profile ID：
 如果 `/mnt` I/O 成为瓶颈，可以把同一 family 同步到本机 SSD 或 job scratch；本地副本仍保留相同的 family 身份，调用方不能依赖 hostname 或临时物理路径。
 
 ## Activation Contract
+
+`LOCATION` 的 marker 推断和导出发生在 runtime 选择与 Conda 激活之前。该步骤不调用 Python，
+因此 location profile 可以决定应使用本地环境还是共享 `/mnt` prefix；Python 激活后才解析
+`STATIC_HOME`、`DYNAMIC_HOME` 和依赖 Python 模块的资源默认值。
 
 `jobs/env.sh` 在本地未指定环境时默认使用 `py312`。Fudan 没有隐式默认 family：Conda job 必须传入共享 `/mnt` 的完整 prefix：
 

@@ -425,7 +425,7 @@ synthesize_target_batch(texts, *, source_texts, source_audio)
 
 ### `common_voice.py`
 
-- `CommonVoice` 是正确的 workspace 资源入口，应保留 `CommonVoice(root, split).filter(...).tokenize(...)`
+- `CommonVoice` 是正确的 workspace 资源入口，应保留 `CommonVoice(root=..., language=..., split=...).filter(...).tokenize(...)`
   链。它拥有默认物理 root、source resource 参数、Common Voice 逻辑 identity 和派生 token-store
   binding，不拥有 TSV/audio 解析、filter algebra、provider 加载或 materializer 生命周期。
 - 当前 `filter()` 使用单个 `filter_rule`/`filter_labels` 字段并通过 `replace()` 覆盖旧值；连续

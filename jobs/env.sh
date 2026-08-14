@@ -40,6 +40,7 @@ export WORKSPACE_ROOT="${WORKSPACE_ROOT:-$(cd -- "$WORKSPACE_JOBS_DIR/.." && pwd
 export REPOS_ROOT="${REPOS_ROOT:-$(cd -- "$WORKSPACE_ROOT/.." && pwd)}"
 
 source "$WORKSPACE_JOBS_DIR/_locations/profile.sh"
+export LOCATION="${LOCATION:-$("$WORKSPACE_JOBS_DIR/location.sh")}"
 
 WORKSPACE_SHARED_RUNTIME=0
 WORKSPACE_RUNTIME_PYTHON=""
@@ -86,7 +87,6 @@ if [[ -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
 fi
 
 export WORKSPACE_PYTHON="${WORKSPACE_PYTHON:-${WORKSPACE_RUNTIME_PYTHON:-python}}"
-export LOCATION="${LOCATION:-$("$WORKSPACE_JOBS_DIR/location.sh")}"
 
 workspace_export_pythonpath() {
   WORKSPACE_PYTHONPATH="$WORKSPACE_ROOT/src:$REPOS_ROOT/third_party/anydataset/src:$REPOS_ROOT/third_party/anytrain/src"

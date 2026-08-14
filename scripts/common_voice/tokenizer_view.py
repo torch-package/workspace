@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from anydataset.store import MaterializationStatus
 
 from scripts.common_voice.bicodec_costs import load_costs as load_cost_sidecar
-from zhuyin.datasets.common_voice import CommonVoice
+from zhuyin.datasets.common_voice import DEFAULT_LANGUAGE, CommonVoice
 
 if TYPE_CHECKING:
     from zhuyin.datasets._tokenization import TokenizedView
@@ -30,6 +30,7 @@ class TokenizerViewConfig:
     tokenizer: str
     root: Path | None
     source_root: Path | None
+    language: str
     split: str
     devices: str | tuple[str, ...] = "auto"
     max_new_samples: int | None = None
@@ -46,7 +47,11 @@ class TokenizerViewConfig:
     def view(self) -> TokenizedView[CommonVoice]:
         """Return the deferred tokenizer view without loading source or model."""
 
-        return CommonVoice(root=self.source_root, split=self.split).tokenize(
+        return CommonVoice(
+            root=self.source_root,
+            language=self.language,
+            split=self.split,
+        ).tokenize(
             self.tokenizer,
             root=self.root,
         )
@@ -93,12 +98,17 @@ def config_from_args(args: argparse.Namespace) -> TokenizerViewConfig:
 
     devices = getattr(args, "devices", None)
     device = getattr(args, "device", None)
-    source = CommonVoice(root=args.source_root, split=args.split)
+    source = CommonVoice(
+        root=args.source_root,
+        language=args.language,
+        split=args.split,
+    )
     return TokenizerViewConfig(
         command=args.command,
         tokenizer=args.tokenizer,
         root=args.root,
         source_root=args.source_root,
+        language=args.language,
         split=args.split,
         devices=tuple(devices) if devices is not None else (device or "auto"),
         max_new_samples=getattr(args, "max_new_samples", None),
@@ -167,6 +177,7 @@ def _view_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("tokenizer")
     parser.add_argument("--root", type=Path)
     parser.add_argument("--source-root", type=Path)
+    parser.add_argument("--language", default=DEFAULT_LANGUAGE)
     parser.add_argument("--split", default="train")
 
 
@@ -176,6 +187,7 @@ def _summary(
 ) -> dict[str, object]:
     return {
         "tokenizer": config.tokenizer,
+        "language": config.language,
         "split": config.split,
         **materialization.to_dict(),
     }

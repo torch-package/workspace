@@ -2,6 +2,10 @@
 
 # Fudan runtime, checkout and resource defaults for jobs/env.sh.
 
+workspace_fudan_detect() {
+  [[ -d /mnt ]]
+}
+
 workspace_fudan_uses_shared_runtime() {
   if [[ "$workspace_location_explicit" == 1 ]]; then
     [[ "${LOCATION:-}" == "fudan" ]]

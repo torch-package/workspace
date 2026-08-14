@@ -43,9 +43,10 @@ When `LOCATION` is unset, only a `/mnt` dynamic home or the concrete shared
 environment marker selects it; a local fallback to the Fudan logical profile
 continues to use the local `py312` runtime.
 
-Root `jobs/env.sh` is the only shared workspace environment entry. It activates
-the selected conda environment, resolves `LOCATION` through `jobs/location.sh`
-when unset, and delegates runtime validation, checkout fallback, mirrors, and
+Root `jobs/env.sh` is the only shared workspace environment entry. It resolves
+and exports `LOCATION` through the shell-only `jobs/location.sh` before choosing
+or activating the selected conda environment, then delegates runtime validation,
+checkout fallback, mirrors, and
 workspace-owned dataset defaults to the private location profile; currently only
 `LOCATION=fudan` has one. It does not choose visible GPUs or
 define downstream-project helpers. Each downstream project composes this entry
@@ -107,7 +108,7 @@ The Common Voice wrapper materializes the native AnyTrain LongCat token contract
 selected by `CommonVoice(...).tokenize("longcat")`:
 
 ```bash
-jobs/common_voice/tokenizer/longcat.sh --device cuda:0
+jobs/common_voice/tokenizer/longcat.sh --language en --device cuda:0
 ```
 
 It calls `scripts.common_voice.tokenizer_view produce longcat`; use the Python
