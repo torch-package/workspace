@@ -9,9 +9,10 @@ from typing import Any, Literal, cast
 
 import pytest
 import torch
-from anydataset import Lang
+from anydataset import FilterRule, Lang
 from anydataset.dataset import CostBatching, MapStyleABC, SampleIdentity
 from anydataset.dataset.speaker import speaker_for_index
+from anydataset.filter import FilterDecision
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import (
     MaterializedModalityBinding,
@@ -36,6 +37,7 @@ from zhuyin.datasets.wmt19 import translation as translation_module
 from zhuyin.datasets.wmt19 import translation_speech as translation_speech_module
 from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
 from zhuyin.datasets.wmt19._cosyvoice import CosyVoiceProviderFactory
+from zhuyin.datasets.wmt19._filter_policy import Execution, Stage
 from zhuyin.datasets.wmt19._moss import MossProviderFactory
 from zhuyin.datasets.wmt19._qwen_translation_speech import (
     DEFAULT_PROVIDER_ID as QWEN_PROVIDER_ID,
@@ -121,6 +123,49 @@ class _SpeechProvider:
                 AudioMeta.DURATION: 1 / 24_000,
                 AudioMeta.SPEAKER_ID: speaker,
             },
+        )
+
+
+@dataclass(frozen=True)
+class _LongCatTokenizerFactory:
+    def __call__(self, _device: str) -> _LongCatTokenizer:
+        return _LongCatTokenizer()
+
+
+@dataclass(frozen=True)
+class _LongCatTokenizer:
+    output: AudioView = AudioView.LONGCAT
+
+    def __call__(self, views: Mapping[AudioView, Any]) -> dict[str, torch.Tensor]:
+        waveform, _sample_rate = views[AudioView.WAVEFORM]
+        frames = torch.as_tensor(waveform).shape[-1]
+        semantic = torch.ones((frames, 1), dtype=torch.int64)
+        return {"semantic": semantic, "acoustic": semantic.repeat(1, 3)}
+
+
+@dataclass(frozen=True)
+class _SourceTextFilterFactory:
+    accepted: frozenset[str]
+    metrics: bool = False
+
+    def __call__(self) -> _SourceTextFilter:
+        return _SourceTextFilter(self.accepted, metrics=self.metrics)
+
+
+@dataclass(frozen=True)
+class _SourceTextFilter:
+    accepted: frozenset[str]
+    metrics: bool = False
+
+    def __call__(self, sample: Sample) -> bool | FilterDecision:
+        source = sample[Role.SOURCE, Modality.TEXT]
+        assert isinstance(source, TextItem)
+        accepted = source.text() in self.accepted
+        if not self.metrics:
+            return accepted
+        return FilterDecision(
+            label="accept" if accepted else "reject",
+            metrics={"source": source.text()},
         )
 
 
@@ -276,6 +321,138 @@ def test_translation_speech_grows_by_committed_branch_segments(
         _assert_pair(fixed[1], speaker=expected_speakers[1])
     finally:
         _close(fixed)
+
+
+def test_quality_gated_longcat_fixed_load_keeps_complete_segments_and_sample_ids(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    monkeypatch.setattr(translation_module.wmt19, "raw", lambda **_options: _Pairs())
+    resource = translations(
+        root=tmp_path / "translation",
+        staging_dir=tmp_path / "translation-staging",
+        split="train[:2]",
+        filter=None,
+    )
+    source = resource.bind(
+        TranslationProviderFactory(_TranslationBackendFactory()),
+        batch_size=1,
+        fragment_samples=1,
+    )
+    branch = source.branch("zh-en")
+    speech = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize(
+        "qwen",
+        root=tmp_path / "speech",
+        staging_dir=tmp_path / "speech-staging",
+        qwen_lineage="cycle_v1",
+    )
+    model_stage = Stage(
+        key="model_v2",
+        rule=FilterRule(
+            "test-translation-model-v2",
+            _SourceTextFilterFactory(frozenset({"zh-0", "zh-1"})),
+            content_id="test-translation-model-v2",
+        ),
+        labels=("accept",),
+        metrics=False,
+        execution=Execution.MODEL,
+    )
+    speech_rule = FilterRule(
+        "test-speech-quality",
+        _SourceTextFilterFactory(frozenset({"zh-0"}), metrics=True),
+        content_id="test-speech-quality",
+    )
+    monkeypatch.setattr(
+        WMT19TranslationSpeech,
+        "_canonical_provider",
+        lambda _self, **_options: _SpeechProviderFactory(),
+    )
+    monkeypatch.setattr(
+        translation_speech_module,
+        "_translation_filter_stage",
+        lambda: model_stage,
+    )
+    monkeypatch.setattr(
+        translation_speech_module,
+        "speech_quality_rule",
+        lambda: speech_rule,
+    )
+    monkeypatch.setattr(
+        "zhuyin.datasets._tokenization.audio_tokenizer_factory",
+        lambda _tokenizer: _LongCatTokenizerFactory(),
+    )
+    physical = speech.tokenize("longcat")
+
+    branch.produce(device="cpu", max_new_samples=1)
+    first_speech = speech.produce(
+        device="cpu",
+        max_new_samples=1,
+        batch_size=1,
+        fragment_samples=1,
+        write_workers=0,
+    )
+    first_tokens = physical.produce(
+        device="cpu",
+        max_new_samples=1,
+        batch_size=1,
+        commit_samples=1,
+        write_workers=0,
+    )
+    assert first_speech.completed_samples == first_tokens.completed_samples == 1
+    assert not first_tokens.sealed
+
+    branch.produce(device="cpu", max_new_samples=1)
+    second_speech = speech.produce(
+        device="cpu",
+        max_new_samples=1,
+        batch_size=1,
+        fragment_samples=1,
+        write_workers=0,
+    )
+    second_tokens = physical.produce(
+        device="cpu",
+        max_new_samples=1,
+        batch_size=1,
+        commit_samples=1,
+        write_workers=0,
+    )
+    assert second_speech.completed_samples == second_tokens.completed_samples == 2
+    assert second_tokens.sealed
+
+    model_stage.bind(
+        dataset_factory=speech.source.load,
+        input_id=None,
+        max_new_samples=translation_speech_module.TRANSLATION_DECISION_SAMPLES,
+    ).produce(device="cpu", batch_size=1, commit_samples=1, write_workers=0)
+    quality_status = speech.quality_decisions().produce(
+        device="cpu",
+        batch_size=1,
+        commit_samples=1,
+        write_workers=0,
+    )
+    assert quality_status.completed_samples == quality_status.total_samples == 2
+    assert physical.status().completed_samples == 2
+
+    selected = speech.quality().tokenize("longcat").load()
+    try:
+        assert isinstance(selected, SampleIdentity)
+        assert len(selected) == 1
+        assert selected.sample_id(0) == "pair-0"
+        sample = selected[0]
+        for role in (Role.SOURCE, Role.TARGET):
+            item = sample[role, Modality.AUDIO]
+            assert isinstance(item, AudioItem)
+            codes = item.tokenizer_codes(AudioView.LONGCAT, frame_aligned=True)
+            assert isinstance(codes, dict)
+            semantic = codes["semantic"]
+            acoustic = codes["acoustic"]
+            assert semantic.ndim == acoustic.ndim == 2
+            assert semantic.shape == (1, 1)
+            assert acoustic.shape == (1, 3)
+    finally:
+        _close(selected)
 
 
 @pytest.mark.parametrize(

@@ -12,7 +12,7 @@
 - min_vram_gb_per_gpu: 24
 - preferred_hosts: 145
 - estimated_hours: 240
-- monitor: Fudan 145 PIDs 4179007 (zh-en/cuda:0) and 4179009 (en-zh/cuda:5); per-branch logs, workspace translation status, and `nvidia-smi`
+- monitor: Fudan 145 PIDs 18229 (zh-en/cuda:0) and 182354 (en-zh/cuda:5); per-branch logs, workspace translation status, and `nvidia-smi`
 - ready_gate: anydataset batch 1024 benchmark, real WMT19 two-direction smoke, workspace fixed/live read, and 1024-row resume passed
 - output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/machine_translation/qwen3-0.6b/train`
 - host: 145
@@ -20,26 +20,8 @@
 - started_at: 2026-08-10T07:14:12+08:00
 - anydataset_revision: `cc40c67` (cost-aware planner preserves oldest pending index so dense segment publication cannot starve)
 - batch_budget: `max_batch_memory=55,000` exact prompt-plus-generation cost; `batch_size=1024`; `fragment_samples=1024`
-- observed: resumed from staging at 107,520 (zh-en) and 99,328 (en-zh); after the planner fix, public status advanced to 112,273 and 104,937, confirming dense catalog publication past the former 5,446 zh-en gap; both producers remain active. The earlier live-reader probe opened both branches in 0.16s and batch-read 256 rows in 0.28s. Producer model/tokenizer loading is verified; only the standalone profiler's direct Hub lookup failed offline.
+- observed: both producers remain active. At 2026-08-14 20:12 +08:00, their committed translation prefixes were 5,915,648/25,984,574 (zh-en) and 6,020,096/25,984,574 (en-zh). The earlier live-reader probe opened both branches in 0.16s and batch-read 256 rows in 0.28s.
 - task: Monitor both full-corpus producers through completion, then seal the source and record actual prompt/generated token throughput, peak memory, and final read verification. Token-count profiling must use the producer's resolved local Qwen snapshot rather than a bare Hub repo id.
-
-## P1: WMT19 translation speech quality audit
-
-- id: workspace-wmt19-translation-speech-quality-audit
-- priority: P1
-- rationale: The two formal launch-time-default Qwen speech branches now expose more than 1,000 committed pairs, so ASR and MOS distributions can gate downstream filtering before codec consumption expands.
-- state: probe
-- entry: `jobs/wmt19/translation/speech/audit.sh audit --branch both --provider qwen --qwen-lineage cycle_v1 --samples 1000`
-- num_gpus: 1
-- gpu: 1x4090-24GB
-- min_vram_gb_per_gpu: 17
-- preferred_hosts: 144,145
-- estimated_hours: 0.5
-- monitor: per-branch AnyDataset filter progress, generated summary JSON, and `nvidia-smi`
-- ready_gate: local Ruff, BasedPyright, shell syntax, and the full 594-test suite pass; the formal cycle-speaker v1 prefixes contain 3,290 zh-en and 2,162 en-zh model-v2-selected pairs; result 013 validates true SpeechQuality/Whisper batching through batch 16 on RTX 4090 D; AnyTrain `0517640`, AnyDataset `905a553`, and Workspace `99efd44` are published
-- output_root: `$DYNAMIC_HOME/debug/wmt19-translation-speech-audit-v1`
-- observed: Result 013 recommends batch 16, one reader worker and one writer on a 24 GB card. On the matched 32-pair/726-audio-second range, batch 8 reached 1.814 pair/s and batch 16 reached 2.450 pair/s; batch 32 OOMed. Batch 16 reserved 16.26 GB Torch memory. Active GPU telemetry averaged 55.7% SM for the batch-8/16 run. No FlashAttention2 was used.
-- task: Audit the first 1,000 model-v2-selected pairs in each formal v1 branch on a 24 GB card and summarize labels, flags, WER/chrF/BLEU, UTMOS, and duration distributions.
 
 ## P0: Common Voice LongCat first committed prefix
 
