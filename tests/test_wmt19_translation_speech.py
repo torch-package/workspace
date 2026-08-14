@@ -474,6 +474,48 @@ def test_quality_tokenizer_selection_factory_reads_the_shared_quality_decisions(
     assert selection_factory() is expected
 
 
+def test_speech_quality_reuses_translation_segment_decision_identity(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    speech = (
+        translations(
+            root=tmp_path / "translation",
+            split="train[:2]",
+            filter=None,
+        )
+        .direction(source=Lang.ZH, target=Lang.EN)
+        .synthesize("qwen", root=tmp_path / "speech", qwen_lineage="cycle_v1")
+    )
+    bound: dict[str, object] = {}
+
+    class _Stop(RuntimeError):
+        pass
+
+    class _Stage:
+        def bind(self, **options: object) -> object:
+            bound.update(options)
+            raise _Stop
+
+    monkeypatch.setattr(
+        translation_speech_module,
+        "_TranslationSpeechFactory",
+        lambda _source: lambda: object(),
+    )
+    monkeypatch.setattr(
+        translation_speech_module,
+        "_translation_filter_stage",
+        lambda: _Stage(),
+    )
+
+    factory = translation_speech_module._TranslationSpeechQualityInputFactory(speech)
+    with pytest.raises(_Stop):
+        factory()
+
+    assert bound["input_id"] is None
+    assert bound["max_new_samples"] == translation_speech_module.TRANSLATION_DECISION_SAMPLES
+
+
 def test_published_speech_quality_decisions_own_rule_and_input_identity(
     tmp_path,
     monkeypatch,

@@ -841,7 +841,7 @@ class _TranslationSpeechQualityInputFactory:
         speech = _TranslationSpeechFactory(complete)()
         translation = _translation_filter_stage().bind(
             dataset_factory=_TranslationBranchFactory(complete.source),
-            input_id=complete.source.input_id,
+            input_id=None,
             max_new_samples=TRANSLATION_DECISION_SAMPLES,
         ).open()
         try:
