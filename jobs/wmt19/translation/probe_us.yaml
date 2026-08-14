@@ -1,8 +1,8 @@
-JobName: wmt19-qwen3-probe-us
+JobName: wmt19-probe-us
 Description: Read-only US probe for the canonical WMT19 Qwen3 translation store
 Team: Video
 Project: video-a100
-ModelName: wmt19-qwen3-probe-us
+ModelName: wmt19-probe-us
 GPUClaimNumber: 1
 InstanceTypes:
   - A100-8GPU-2x200GNIC
