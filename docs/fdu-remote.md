@@ -150,6 +150,11 @@ its existing store until the production-path probe passes. Job wrappers resolve 
 `jobs/env.sh`, so switching engines never activates one environment and then
 tries to repair it in process.
 
+The CUDA 13 wheels report distribution versions `torch==2.11.0` and
+`torchaudio==2.11.0`; `torch.__version__` includes the runtime suffix
+`2.11.0+cu130`. The environment registry checks the distribution versions and
+checks CUDA `13.0` separately.
+
 WMT19 动态链的 MOSS backend 使用该隔离 Transformers 5.0.0 runtime。
 环境变更前后的 `pip freeze`、安装日志和导入验证记录保存在 family 的
 `maintenance/2026-08-06-transformers-5.0.0/`。
