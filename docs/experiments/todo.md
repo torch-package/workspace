@@ -23,6 +23,69 @@
 - observed: both producers remain active. At 2026-08-14 20:12 +08:00, their committed translation prefixes were 5,915,648/25,984,574 (zh-en) and 6,020,096/25,984,574 (en-zh). The earlier live-reader probe opened both branches in 0.16s and batch-read 256 rows in 0.28s.
 - task: Monitor both full-corpus producers through completion, then seal the source and record actual prompt/generated token throughput, peak memory, and final read verification. Token-count profiling must use the producer's resolved local Qwen snapshot rather than a bare Hub repo id.
 
+## P1: WMT19 zh-en online translation filter
+
+- id: workspace-wmt19-translation-filter-zh-en
+- priority: P1
+- rationale: Publish the growing model-v2 decision prefix so downstream readers can consume accepted zh-en translations before the full translation source is sealed.
+- state: running
+- entry: `jobs/wmt19/translation/filter/model_v2.sh produce --branch zh-en --batch-size 512 --num-workers 0`
+- num_gpus: 1
+- gpu: 1xRTX-4090-24GB
+- min_vram_gb_per_gpu: 24
+- preferred_hosts: 145
+- estimated_hours: 240
+- monitor: Fudan 145 PID 3782745 on physical GPU1; `model-v2-filter/zh-en.log`, translation-filter status, and `nvidia-smi`
+- ready_gate: translation `zh-en` committed prefix is readable; translation-quality profile GPU import passed; model-v2 batch 512, zero-worker 24 GB recommendation is recorded in result 003
+- output_root: `$ANYDATASET_HOME/cache/filters`
+- host: 145
+- cuda_visible_devices: 1
+- started_at: 2026-08-14T21:18:13+08:00
+- observed: first durable verification reached 6,470/5,951,881 decisions while the upstream source remained live and unsealed.
+- task: Follow the growing zh-en translation branch through source seal, then verify complete decision coverage and a fixed accepted read.
+
+## P1: WMT19 en-zh online translation filter
+
+- id: workspace-wmt19-translation-filter-en-zh
+- priority: P1
+- rationale: Publish the growing model-v2 decision prefix so downstream readers can consume accepted en-zh translations before the full translation source is sealed.
+- state: running
+- entry: `jobs/wmt19/translation/filter/model_v2.sh produce --branch en-zh --batch-size 512 --num-workers 0`
+- num_gpus: 1
+- gpu: 1xRTX-4090-24GB
+- min_vram_gb_per_gpu: 24
+- preferred_hosts: 145
+- estimated_hours: 240
+- monitor: Fudan 145 PID 3782747 on physical GPU2; `model-v2-filter/en-zh.log`, translation-filter status, and `nvidia-smi`
+- ready_gate: translation `en-zh` committed prefix is readable; translation-quality profile GPU import passed; model-v2 batch 512, zero-worker 24 GB recommendation is recorded in result 003
+- output_root: `$ANYDATASET_HOME/cache/filters`
+- host: 145
+- cuda_visible_devices: 2
+- started_at: 2026-08-14T21:18:13+08:00
+- observed: first durable verification reached 4,815/6,057,836 decisions while the upstream source remained live and unsealed.
+- task: Follow the growing en-zh translation branch through source seal, then verify complete decision coverage and a fixed accepted read.
+
+## P1: WMT19 zh-en Qwen translation speech
+
+- id: workspace-wmt19-qwen-translation-speech-zh-en
+- priority: P1
+- rationale: Materialize filtered zh-en translation pairs as reusable Qwen speech while the model-v2 accepted selection continues to grow.
+- state: running
+- entry: `jobs/wmt19/qwen_tts/translation_speech.sh zh-en --qwen-lineage cycle_v3 --device cuda:0 --batch-size 4 --fragment-samples 64 --num-workers 0 --write-workers 1 --write-prefetch 2`
+- num_gpus: 1
+- gpu: 1xRTX-4090-24GB
+- min_vram_gb_per_gpu: 24
+- preferred_hosts: 144
+- estimated_hours: 700 for the currently visible prefix; increases with the live upstream selection
+- monitor: Fudan 144 PID 3750122 on physical GPU1; `qwen-tts/zh-en-cycle-v3.log`, translation-speech status, and `nvidia-smi`
+- ready_gate: shared vllm_omni profile and canonical model artifact published; restart passed; single-card production and the two-card replica benchmark in result 018 committed complete fragments
+- output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/branches/zh-en`
+- host: 144
+- cuda_visible_devices: 1
+- started_at: 2026-08-15T13:45:00+08:00
+- observed: cycle_v3 reached 264 durable rows before an upstream filter-catalog NFS stale-handle error stopped the first process, then PID 3750122 resumed the same store and advanced to at least 456 rows. The matched 64-pair benchmark in result 018 measured 1.1866 pair/s hot provider capacity across two independent replicas versus 0.6221 pair/s on one card (1.9075x, 95.4% scaling efficiency), with at most 21,100 MiB per card and no OOM. The old cycle_v2 store remains intact at 584 rows. Commit e719b8f is pushed; the shared checkout pull remains pending because Fudan-to-GitHub HTTPS timed out, while the active runner explicitly selects cycle_v3 from the deployed feature revision.
+- task: Monitor sustained production and recurring upstream NFS failures; fast-forward the shared checkout to e719b8f when GitHub connectivity returns. When two stable cards are available for the canonical runner, stop at a durable fragment boundary and restart with one replica per card using `--devices`.
+
 ## P0: Common Voice LongCat first committed prefix
 
 - id: workspace-common-voice-longcat-prefix

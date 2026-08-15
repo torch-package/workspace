@@ -162,6 +162,20 @@ runner stopped with 584 durable rows and released GPU5 and its producer lock.
 The detached vLLM log is
 `$DYNAMIC_HOME/logs/anydataset/wmt19-machine-translation-qwen3-0.6b-train/qwen-tts/zh-en-cycle-v3.log`.
 
+A matched 64-pair replica probe on physical GPU0/GPU2 measured `1.1866 pair/s`
+of hot provider capacity versus `0.6221 pair/s` on one GPU (`1.9075x`, 95.4%
+scaling efficiency). Each worker remained an independent `world_size=1`,
+`tensor_parallel_size=1` model and peaked at 21,100/20,960 MiB. Including model
+load, spawn, shutdown, and commit, the short-run wall throughput improved only
+`1.3418x`; use replicas for long-lived producers rather than short bounded
+processes. The complete measurement and evidence paths are in
+[`018-wmt19-qwen-vllm-replica-scaling.md`](experiments/results/018-wmt19-qwen-vllm-replica-scaling.md).
+
+The first canonical PID later exited at 264 rows on an upstream NFS stale file
+handle, not a vLLM or OOM failure. PID `3750122` resumed the same store on GPU1
+and advanced past 456 durable rows. The job remains fail-fast; a detached
+process does not provide automatic crash restart.
+
 The CUDA 13 wheels report distribution versions `torch==2.11.0` and
 `torchaudio==2.11.0`; `torch.__version__` includes the runtime suffix
 `2.11.0+cu130`. The environment registry checks the distribution versions and
