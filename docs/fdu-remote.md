@@ -142,6 +142,14 @@ WHAM workload brought board memory as high as 23.35 GB. This is evidence for a
 shared-card starting point, not permission to increase batch size without a new
 headroom measurement.
 
+The candidate selected-input Qwen lineage is `cycle_v3`, backed by the shared
+`vllm_omni` profile. Its probe start point is concurrency 4, pair batch 4,
+and `gpu_memory_utilization=0.45`; it deliberately leaves `max_new_tokens`
+unset. The current default `cycle_v2` lineage remains bound to `qwen_torch` and
+its existing store until the production-path probe passes. Job wrappers resolve the lineage-to-profile mapping before
+`jobs/env.sh`, so switching engines never activates one environment and then
+tries to repair it in process.
+
 WMT19 动态链的 MOSS backend 使用该隔离 Transformers 5.0.0 runtime。
 环境变更前后的 `pip freeze`、安装日志和导入验证记录保存在 family 的
 `maintenance/2026-08-06-transformers-5.0.0/`。

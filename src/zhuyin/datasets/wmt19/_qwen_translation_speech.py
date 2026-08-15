@@ -33,6 +33,8 @@ DEFAULT_ATTN_IMPLEMENTATION = "flash_attention_2"
 DEFAULT_OPUS_SAMPLE_RATE = 48_000
 DEFAULT_OPUS_BIT_RATE = 64_000
 DEFAULT_OPUS_VBR = "on"
+DEFAULT_OMNI_MAX_CONCURRENCY = 4
+DEFAULT_OMNI_GPU_MEMORY_UTILIZATION = 0.45
 
 _ADAPTER_ID = "workspace-wmt19-translation-qwen-tts-pair-v2"
 
@@ -74,6 +76,41 @@ def _provider_id() -> str:
 
 
 DEFAULT_PROVIDER_ID = _provider_id()
+
+
+def _omni_provider_id() -> str:
+    payload = {
+        "adapter": "workspace-wmt19-translation-qwen-tts-pair-v3",
+        "audio": {
+            "format": "ogg-opus",
+            "sample_rate": DEFAULT_OPUS_SAMPLE_RATE,
+            "bit_rate": DEFAULT_OPUS_BIT_RATE,
+            "vbr": DEFAULT_OPUS_VBR,
+        },
+        "backend": {
+            "model": DEFAULT_MODEL,
+            "revision": DEFAULT_MODEL_REVISION,
+            "sample_rate": DEFAULT_SAMPLE_RATE,
+            "dtype": DEFAULT_DTYPE,
+            "language": "Auto",
+            "instruct": None,
+            "runtime_kwargs": {},
+            "inference": {
+                "transformer_engine": "vllm_omni",
+                "acoustic_engine": "torch",
+            },
+        },
+    }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"qwen-translation-speech-v3:{hashlib.sha256(encoded).hexdigest()}"
+
+
+OMNI_PROVIDER_ID = _omni_provider_id()
 
 
 def qwen_speech_provider_id(*, prefix: str, adapter: str) -> str:
@@ -262,15 +299,91 @@ class QwenSpeechProviderFactory:
                 )
         return WaveformToFileProvider(provider, DEFAULT_OPUS_ENCODER)
 
+
+@dataclass(frozen=True)
+class QwenOmniSpeechProviderFactory:
+    """Construct the pinned Qwen vLLM-Omni provider for one model replica."""
+
+    speaker_ids: tuple[str, ...]
+    cache_dir: str | PathLike[str] | None = None
+    local_files_only: bool = True
+    provider_id: str = OMNI_PROVIDER_ID
+    max_concurrency: int = DEFAULT_OMNI_MAX_CONCURRENCY
+    gpu_memory_utilization: float = DEFAULT_OMNI_GPU_MEMORY_UTILIZATION
+
+    output: ClassVar[AudioView] = AudioView.FILE
+
+    def __post_init__(self) -> None:
+        if not self.speaker_ids or any(
+            not isinstance(speaker, str) or not speaker
+            for speaker in self.speaker_ids
+        ):
+            raise ValueError("Qwen speech speaker_ids must be non-empty strings.")
+        if len(set(self.speaker_ids)) != len(self.speaker_ids):
+            raise ValueError("Qwen speech speaker_ids must be unique.")
+        if not isinstance(self.local_files_only, bool):
+            raise TypeError("local_files_only must be a boolean.")
+        if not isinstance(self.provider_id, str) or not self.provider_id:
+            raise ValueError("Qwen speech provider_id must be a non-empty string.")
+        if (
+            isinstance(self.max_concurrency, bool)
+            or not isinstance(self.max_concurrency, int)
+            or self.max_concurrency <= 0
+        ):
+            raise ValueError("max_concurrency must be a positive integer.")
+        if (
+            isinstance(self.gpu_memory_utilization, bool)
+            or not isinstance(self.gpu_memory_utilization, (int, float))
+            or not 0 < self.gpu_memory_utilization <= 1
+        ):
+            raise ValueError("gpu_memory_utilization must be in (0, 1].")
+
+    def __call__(self, device: str) -> WaveformToFileProvider:
+        if not isinstance(device, str) or not device:
+            raise ValueError("Qwen speech device must be a non-empty string.")
+        from anytrain.tts import TTSInferenceConfig, TTSTransformerEngine
+
+        source = QWEN_TTS.ensure(
+            cache_dir=self.cache_dir,
+            local_files_only=self.local_files_only,
+        )
+        provider = QwenTTSProvider(
+            str(source),
+            default_language="Auto",
+            runtime_kwargs={},
+            local_files_only=True,
+            inference=TTSInferenceConfig(
+                transformer_engine=TTSTransformerEngine.VLLM_OMNI,
+                max_concurrency=self.max_concurrency,
+            ),
+            omni_kwargs={
+                "gpu_memory_utilization": float(self.gpu_memory_utilization),
+            },
+        )
+        supported = tuple(provider.tts.supported_speakers())
+        if supported:
+            missing = sorted(set(self.speaker_ids) - set(supported))
+            if missing:
+                raise ValueError(
+                    "unsupported Qwen speech speaker ids: "
+                    f"{', '.join(missing)}; available speakers: "
+                    f"{', '.join(supported)}."
+                )
+        return WaveformToFileProvider(provider, DEFAULT_OPUS_ENCODER)
+
 __all__ = [
     "DEFAULT_MODEL",
     "DEFAULT_MODEL_REVISION",
+    "DEFAULT_OMNI_GPU_MEMORY_UTILIZATION",
+    "DEFAULT_OMNI_MAX_CONCURRENCY",
     "DEFAULT_OPUS_BIT_RATE",
     "DEFAULT_OPUS_ENCODER",
     "DEFAULT_OPUS_SAMPLE_RATE",
     "DEFAULT_OPUS_VBR",
     "DEFAULT_PROVIDER_ID",
+    "OMNI_PROVIDER_ID",
     "DEFAULT_SAMPLE_RATE",
+    "QwenOmniSpeechProviderFactory",
     "QwenSpeechPromptCost",
     "QwenSpeechProviderFactory",
     "qwen_speech_provider_id",

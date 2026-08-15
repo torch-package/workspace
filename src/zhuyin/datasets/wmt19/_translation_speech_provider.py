@@ -32,14 +32,15 @@ from ._cosyvoice import (
 from ._moss import MossProviderFactory
 from ._moss import text_schema as moss_text_schema
 from ._moss import waveform_schema as moss_waveform_schema
-from ._qwen_translation_speech import QwenSpeechProviderFactory
+from ._qwen_translation_speech import (
+    QwenOmniSpeechProviderFactory,
+    QwenSpeechProviderFactory,
+)
 from ._qwen_tts_resource import TranslationSpeechResource, translation_speech_resource
 from ._spark import SparkProviderFactory
 
 DEFAULT_SPEAKERS = ("vivian", "ryan")
 DEFAULT_SPEAKER_SEED = 0
-DEFAULT_BATCH_SIZE = 32
-
 QWEN_PROVIDER = "qwen"
 MOSS_PROVIDER = "moss"
 SPARK_PROVIDER = "spark"
@@ -216,7 +217,7 @@ class QwenBinding:
 
     @property
     def default_batch_size(self) -> int:
-        return DEFAULT_BATCH_SIZE
+        return self.qwen_resource.batch_size
 
     @property
     def cost_name(self) -> str:
@@ -228,6 +229,12 @@ class QwenBinding:
         cache_dir: str | PathLike[str] | None = None,
         local_files_only: bool = True,
     ) -> SpeechProviderFactory:
+        if self.qwen_resource.engine == "vllm_omni":
+            return QwenOmniSpeechProviderFactory(
+                self.resolved_speaker_ids,
+                cache_dir=cache_dir,
+                local_files_only=local_files_only,
+            )
         return QwenSpeechProviderFactory(
             self.resolved_speaker_ids,
             cache_dir=cache_dir,

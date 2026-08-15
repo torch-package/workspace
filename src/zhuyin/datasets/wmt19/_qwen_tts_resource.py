@@ -22,7 +22,7 @@ SPEAKER_GRID_DEFAULT_OFFSET = 0
 SPEAKER_GRID_DEFAULT_LIMIT = 10_000
 SPEAKER_GRID_DEFAULT_VARIANT = "train_0_10000"
 QWEN_TTS_RESOURCE_DIR = Path("wmt19") / "qwen_tts"
-QWEN_TRANSLATION_SPEECH_LINEAGES = ("cycle_v1", "random_v2", "cycle_v2")
+QWEN_TRANSLATION_SPEECH_LINEAGES = ("cycle_v1", "random_v2", "cycle_v2", "cycle_v3")
 DEFAULT_QWEN_TRANSLATION_SPEECH_LINEAGE = "cycle_v2"
 QWEN_TRANSLATION_SPEECH_LINEAGE_ENV = "WMT19_QWEN_SPEECH_LINEAGE"
 SPEAKER_GRID_V2_PROVIDER_ID = qwen_speech_provider_id(
@@ -64,6 +64,8 @@ class TranslationSpeechResource:
     speaker_identity_mode: str
     speaker_seeded: bool
     selected_input: bool
+    engine: Literal["torch", "vllm_omni"]
+    batch_size: int
 
 
 _WAVEFORM_RESOURCE = SpeakerGridResource(
@@ -90,6 +92,8 @@ _TRANSLATION_SPEECH_RESOURCES = {
         speaker_identity_mode="pair-cycle",
         speaker_seeded=False,
         selected_input=False,
+        engine="torch",
+        batch_size=32,
     ),
     "random_v2": TranslationSpeechResource(
         lineage="random_v2",
@@ -103,6 +107,8 @@ _TRANSLATION_SPEECH_RESOURCES = {
         speaker_identity_mode="pair-random-v1",
         speaker_seeded=True,
         selected_input=False,
+        engine="torch",
+        batch_size=32,
     ),
     "cycle_v2": TranslationSpeechResource(
         lineage="cycle_v2",
@@ -118,6 +124,25 @@ _TRANSLATION_SPEECH_RESOURCES = {
         speaker_identity_mode="pair-cycle",
         speaker_seeded=False,
         selected_input=True,
+        engine="torch",
+        batch_size=32,
+    ),
+    "cycle_v3": TranslationSpeechResource(
+        lineage="cycle_v3",
+        relative_dir=(
+            QWEN_TTS_RESOURCE_DIR
+            / "machine_translation"
+            / "qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1"
+        ),
+        dataset_id="wmt19-qwen-translation-speech-v4",
+        input_schema="workspace-wmt19-translation-speech-input-v4",
+        input_prefix="wmt19-translation-speech-v4",
+        speaker_mode="cycle",
+        speaker_identity_mode="pair-cycle",
+        speaker_seeded=False,
+        selected_input=True,
+        engine="vllm_omni",
+        batch_size=4,
     ),
 }
 

@@ -287,12 +287,19 @@ Pass `--devices cuda:0 cuda:1` to run one isolated full-model replica per GPU;
 AnyDataset shards samples across those workers while each model runtime sees
 `RANK=0` and `WORLD_SIZE=1`. This replica mode is separate from a vLLM-Omni
 `deploy_config`, which places one model instance across multiple visible GPUs.
+Qwen `cycle_v3` uses this replica contract with vLLM-Omni concurrency 4,
+`gpu_memory_utilization=0.45`, and pair batch 4. It does not set
+`max_new_tokens`, so production does not truncate speech to the benchmark limit.
+Select it explicitly until the production-path probe promotes it.
 
 Pass `--provider cosyvoice2` for CosyVoice2. The retained
 `jobs/wmt19/qwen_tts/translation_speech.sh` wrapper always passes
 `--provider qwen`; the resource contract owns the canonical selected-input
-`cycle_v2`. Set `WMT19_QWEN_SPEECH_LINEAGE=cycle_v1` or `random_v2` explicitly
-when resuming an older full-universe store. A root override never selects a lineage implicitly. CosyVoice concurrency submits scalar upstream requests in parallel
+`cycle_v2` PyTorch lineage. Select `cycle_v3` for the versioned vLLM-Omni store,
+or select `cycle_v1` / `random_v2` for older full-universe stores. The wrapper
+resolves this lineage and its required profile
+before sourcing `jobs/env.sh`; there is no cross-environment runtime fallback.
+A root override never selects a lineage implicitly. CosyVoice concurrency submits scalar upstream requests in parallel
 so vLLM can dynamically batch the LLM stage; Flow/HiFT decoding remains
 per-request. Source and target are two separate concurrent phases. When
 `--batch-size` is omitted, it follows `--max-concurrency`; explicit batch size

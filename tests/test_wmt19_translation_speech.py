@@ -43,6 +43,7 @@ from zhuyin.datasets.wmt19._qwen_translation_speech import (
     DEFAULT_PROVIDER_ID as QWEN_PROVIDER_ID,
 )
 from zhuyin.datasets.wmt19._qwen_translation_speech import (
+    QwenOmniSpeechProviderFactory,
     QwenSpeechPromptCost,
     QwenSpeechProviderFactory,
     _QwenPromptEstimator,
@@ -759,6 +760,17 @@ def test_translation_speech_revalidates_bound_provider_before_use(
     )
     with pytest.raises(ValueError, match="canonical provider contract"):
         speech._provider()
+
+
+def test_cycle_v3_selects_the_vllm_omni_provider(tmp_path) -> None:
+    speech = (
+        translations(root=tmp_path / "translation", split="train[:2]", filter=None)
+        .direction(source=Lang.ZH, target=Lang.EN)
+        .synthesize("qwen", root=tmp_path / "speech", qwen_lineage="cycle_v3")
+    )
+
+    assert isinstance(speech._canonical_provider(), QwenOmniSpeechProviderFactory)
+    assert speech._batch_size(None) == 4
 
 
 def test_translation_directions_have_independent_speech_roots(
