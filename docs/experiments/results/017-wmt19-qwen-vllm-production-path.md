@@ -17,7 +17,8 @@ pairs written by each probe.
 
 - date: 2026-08-15;
 - host/device: Fudan `144`, physical GPU1, RTX 4090 24 GB;
-- Workspace: `781e9aa10a069c7e050f288a97137135e89552ca`;
+- deployed Workspace feature revision: `781e9aa10a069c7e050f288a97137135e89552ca`;
+- default-promotion revision: `690c5fc`;
 - AnyDataset: `11be2e572a42660674d1373cbe97c20776211f8e`;
 - AnyTrain: `ce9e81beaffc57ff2a5f18cc913b52991ff5e199`;
 - runtime: Python 3.12.13, Torch/TorchAudio 2.11.0, CUDA 13.0,
@@ -28,6 +29,8 @@ pairs written by each probe.
   `/mnt/pami202/zhuyin/models/qwen3-tts-customvoice/0c0e3051f131929182e2c023b9537f8b1c68adfe`;
 - isolated output:
   `/mnt/pami202/zhuyin/dynamic/debug/wmt19-qwen-vllm-production-probe`.
+- canonical output:
+  `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train`.
 
 The shared profile index resolves `vllm_omni` directly to
 `/mnt/pami201/zhuyin/dynamic/envs/py312-cu130-vllm-omni/conda`. Its production
@@ -52,11 +55,11 @@ The observed request rate is intentionally lower than result 015's fixed
 produced up to 20.3 seconds per side. Across both successful batches, the
 provider generated 191.008 audio seconds in 14.37 seconds.
 
-The sampled board allocation reached 11,759 MiB during stage-0 initialization
-and both two-stage runs completed without OOM. Sampling did not establish an
-exact whole-run peak; result 015 measured 17,953 MiB for the same concurrency
-and utilization on an RTX 4090. Production monitoring should retain that prior
-peak as the capacity bound until continuous telemetry replaces it.
+The bounded probe sampled 11,759 MiB during stage-0 initialization and both
+two-stage runs completed without OOM. The canonical long runner later reached
+22,304 MiB while sustaining generation, leaving about 2.2 GiB on the 24,564 MiB
+board. This is the production capacity observation; do not co-locate another
+GPU workload or raise concurrency without a new peak-memory measurement.
 
 ## Durability And Resume
 
@@ -79,6 +82,27 @@ This is a transient shared-filesystem reader risk, not a vLLM failure; a
 repeated failure would require a separately reviewed AnyDataset read-retry
 change.
 
+## Production Rollout
+
+The canonical long runner started on Fudan `144 / GPU1` with explicit
+`--qwen-lineage cycle_v3`, pair batch 4 and 64-pair fragments. It reused the
+eight identity-matching staged probe rows, published them as the first
+canonical segment, then generated and committed a complete 64-pair segment for
+72 durable rows. Steady provider batches ran at about `0.7 pair/s`, with recent
+4-pair batches taking 2.94 to 7.26 seconds.
+
+The previous PyTorch `cycle_v2` producer was stopped after the vLLM canonical
+prefix was live. Its store remains intact at 584 durable rows, its producer
+lock was released, and physical GPU5 returned to idle. The vLLM runner remains
+detached under PID `3674764`; its log is
+`$DYNAMIC_HOME/logs/anydataset/wmt19-machine-translation-qwen3-0.6b-train/qwen-tts/zh-en-cycle-v3.log`.
+
+The promotion commit was pushed successfully. Fudan's GitHub HTTPS fetch timed
+out during rollout, so the active process uses the already deployed feature
+revision and selects `cycle_v3` explicitly. The shared checkout can fast-forward
+to `690c5fc` when GitHub connectivity returns without changing the active
+process or store identity.
+
 ## Decision
 
 Promote `cycle_v3` to the resource and job-wrapper default. Retain PyTorch
@@ -86,8 +110,8 @@ Promote `cycle_v3` to the resource and job-wrapper default. Retain PyTorch
 The wrappers continue to select `vllm_omni` or `qwen_torch` before sourcing
 `jobs/env.sh`, so no process activates one profile and repairs it into another.
 
-The first canonical long runner should use one full-model replica on one GPU,
-pair batch 4 and 64-pair durable fragments. Additional GPUs should use
+The canonical long runner uses one full-model replica on one GPU, pair batch 4
+and 64-pair durable fragments. Additional GPUs should use
 AnyDataset's one-replica-per-device mode; vLLM-Omni `deploy_config` remains the
 separate contract for splitting one model instance across devices.
 

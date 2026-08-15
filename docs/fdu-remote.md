@@ -155,6 +155,13 @@ Job wrappers resolve the lineage-to-profile mapping before
 `jobs/env.sh`, so switching engines never activates one environment and then
 tries to repair it in process.
 
+The canonical `cycle_v3` runner started on `144 / GPU1` with pair batch 4 and
+64-pair fragments. It published 72 durable rows, sustained about 0.7 pair/s,
+and sampled 22,304 MiB board memory during generation. The former `cycle_v2`
+runner stopped with 584 durable rows and released GPU5 and its producer lock.
+The detached vLLM log is
+`$DYNAMIC_HOME/logs/anydataset/wmt19-machine-translation-qwen3-0.6b-train/qwen-tts/zh-en-cycle-v3.log`.
+
 The CUDA 13 wheels report distribution versions `torch==2.11.0` and
 `torchaudio==2.11.0`; `torch.__version__` includes the runtime suffix
 `2.11.0+cu130`. The environment registry checks the distribution versions and
