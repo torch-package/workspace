@@ -20,7 +20,7 @@ dependency closure unless a combined profile is separately registered and verifi
 | `glm4` | production | producer | workspace | GLM-4 tokenizer producer; pinned Transformers 4.44.1 source |
 | `qwen_translation` | production | producer | workspace | Qwen3 WMT19 translation generation; Accelerate 1.12.0 |
 | `translation_quality` | production | producer | workspace | WMT19 model-v2 decisions with Bicleaner |
-| `qwen_torch` | production | producer | workspace | Qwen3-TTS PyTorch, Transformers 4.57.3 |
+| `qwen_torch` | production | producer | workspace | Qwen3-TTS PyTorch, FlashAttention 2.8.3, Transformers 4.57.3 |
 | `moss_torch` | production | producer | workspace | MOSS-TTS PyTorch, Transformers 5.0.0 |
 | `cosyvoice_vllm` | production | producer | workspace | CosyVoice embedded vLLM 0.11 |
 | `vllm_omni` | production | producer | workspace | Qwen3-TTS through vLLM-Omni 0.26 |

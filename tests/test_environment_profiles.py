@@ -170,6 +170,7 @@ def test_conflicting_tts_closures_are_explicit() -> None:
     assert profiles["bicodec"]["torch"] == "==2.5.1+cu124"
     assert profiles["bicodec"]["transformers"] == "==4.51.3"
     assert profiles["qwen_torch"]["requirements"] == [
+        "flash-attn==2.8.3",
         "qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@"
         "022e286b98fbec7e1e916cb940cdf532cd9f488e"
     ]
@@ -280,6 +281,7 @@ def test_registry_empty_package_group_stays_empty() -> None:
                 "torch==2.9.0+cu129",
                 "torchaudio==2.9.0+cu129",
                 "transformers==4.57.3",
+                "flash-attn==2.8.3",
             },
             {"torchcodec>=0.8,<0.9"},
         ),
@@ -434,6 +436,10 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
     assert all(call["constraint"] for call in downstream)
     assert all(expected <= set(cast(list[str], call["constraints"])) for call in downstream)
     if profile_id == "qwen_torch":
+        profile_installer = (
+            ENVIRONMENTS / "profiles" / "qwen_torch" / "install.sh"
+        ).read_text()
+        assert '--no-build-isolation "flash-attn==2.8.3"' in profile_installer
         assert all(
             any(requirement.startswith("qwen-tts @ git+https://") for requirement in call["constraints"])
             for call in downstream

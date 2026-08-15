@@ -130,8 +130,8 @@ transformers = "==4.57.3"
 torch_index = "https://download.pytorch.org/whl/cu129"
 conda_requirements = []
 anytrain_extras = ["qwen-tts"]
-requirements = ["qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@022e286b98fbec7e1e916cb940cdf532cd9f488e"]
-external_sources = ["qwen-tts==0.1.1", "qwen3-tts@022e286b98fbec7e1e916cb940cdf532cd9f488e"]
+requirements = ["flash-attn==2.8.3", "qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@022e286b98fbec7e1e916cb940cdf532cd9f488e"]
+external_sources = ["flash-attn==2.8.3", "qwen-tts==0.1.1", "qwen3-tts@022e286b98fbec7e1e916cb940cdf532cd9f488e"]
 incompatible = ["moss_torch", "cosyvoice_vllm", "vllm_omni", "moss_vllm_omni", "stable_codec"]
 source_trees = []
 installer = "profiles/qwen_torch/install.sh"
