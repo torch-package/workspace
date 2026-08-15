@@ -31,17 +31,19 @@
 - state: running
 - entry: `jobs/wmt19/translation/filter/model_v2.sh produce --branch zh-en --batch-size 512 --num-workers 0`
 - num_gpus: 1
-- gpu: 1xRTX-4090-24GB
-- min_vram_gb_per_gpu: 24
+- gpu: shared 1xRTX-4090-24GB
+- min_vram_gb_per_gpu: 6
 - preferred_hosts: 145
 - estimated_hours: 240
-- monitor: Fudan 145 PID 3782745 on physical GPU1; `model-v2-filter/zh-en.log`, translation-filter status, and `nvidia-smi`
-- ready_gate: translation `zh-en` committed prefix is readable; translation-quality profile GPU import passed; model-v2 batch 512, zero-worker 24 GB recommendation is recorded in result 003
+- monitor: Fudan 145 PID 3258419 on shared physical GPU7; `model-v2-filter/zh-en.log`, translation-filter status, and `nvidia-smi`
+- ready_gate: translation `zh-en` committed prefix is readable; translation-quality profile GPU import passed; model-v2 batch 512 and zero workers peak at 5,014 MB; both directions use 9,932 MB together on a 24 GB card
 - output_root: `$ANYDATASET_HOME/cache/filters`
 - host: 145
-- cuda_visible_devices: 1
-- started_at: 2026-08-14T21:18:13+08:00
-- observed: first durable verification reached 6,470/5,951,881 decisions while the upstream source remained live and unsealed.
+- cuda_visible_devices: 7
+- started_at: 2026-08-15T17:52:34+08:00
+- workspace_revision: `abfac71`
+- anydataset_revision: `ec790c7`
+- observed: restarted from the committed prefix after the unified read-path rollout; coverage advanced from at least 3,003,919 to 3,006,727 decisions while the upstream source remained live and unsealed.
 - task: Follow the growing zh-en translation branch through source seal, then verify complete decision coverage and a fixed accepted read.
 
 ## P1: WMT19 en-zh online translation filter
@@ -52,17 +54,19 @@
 - state: running
 - entry: `jobs/wmt19/translation/filter/model_v2.sh produce --branch en-zh --batch-size 512 --num-workers 0`
 - num_gpus: 1
-- gpu: 1xRTX-4090-24GB
-- min_vram_gb_per_gpu: 24
+- gpu: shared 1xRTX-4090-24GB
+- min_vram_gb_per_gpu: 6
 - preferred_hosts: 145
 - estimated_hours: 240
-- monitor: Fudan 145 PID 3782747 on physical GPU2; `model-v2-filter/en-zh.log`, translation-filter status, and `nvidia-smi`
-- ready_gate: translation `en-zh` committed prefix is readable; translation-quality profile GPU import passed; model-v2 batch 512, zero-worker 24 GB recommendation is recorded in result 003
+- monitor: Fudan 145 PID 3258420 on shared physical GPU7; `model-v2-filter/en-zh.log`, translation-filter status, and `nvidia-smi`
+- ready_gate: translation `en-zh` committed prefix is readable; translation-quality profile GPU import passed; model-v2 batch 512 and zero workers peak at 5,014 MB; both directions use 9,932 MB together on a 24 GB card
 - output_root: `$ANYDATASET_HOME/cache/filters`
 - host: 145
-- cuda_visible_devices: 2
-- started_at: 2026-08-14T21:18:13+08:00
-- observed: first durable verification reached 4,815/6,057,836 decisions while the upstream source remained live and unsealed.
+- cuda_visible_devices: 7
+- started_at: 2026-08-15T17:52:34+08:00
+- workspace_revision: `abfac71`
+- anydataset_revision: `ec790c7`
+- observed: restarted from the committed prefix after the unified read-path rollout; coverage advanced from at least 3,322,099 to 3,324,372 decisions while the upstream source remained live and unsealed.
 - task: Follow the growing en-zh translation branch through source seal, then verify complete decision coverage and a fixed accepted read.
 
 ## P1: WMT19 zh-en Qwen translation speech
