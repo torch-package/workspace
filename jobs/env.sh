@@ -91,6 +91,13 @@ if [[ -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
 fi
 
 export WORKSPACE_PYTHON="${WORKSPACE_PYTHON:-${WORKSPACE_RUNTIME_PYTHON:-python}}"
+if [[ -n "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" && "$WORKSPACE_PYTHON" == */* ]]; then
+  workspace_runtime_bin="${WORKSPACE_PYTHON%/*}"
+  case ":${PATH:-}:" in
+    *":$workspace_runtime_bin:"*) ;;
+    *) export PATH="$workspace_runtime_bin${PATH:+:$PATH}" ;;
+  esac
+fi
 
 workspace_export_pythonpath() {
   WORKSPACE_PYTHONPATH="$WORKSPACE_ROOT/src:$REPOS_ROOT/third_party/anydataset/src:$REPOS_ROOT/third_party/anytrain/src"

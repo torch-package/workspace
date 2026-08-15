@@ -616,12 +616,17 @@ def test_jobs_env_resolves_fudan_profile_venv_before_conda_activation(
         ),
         output=(
             'printf "%s\\n" "$WORKSPACE_SKIP_CONDA_ACTIVATE" '
-            '"$WORKSPACE_ENV_HOME" "$WORKSPACE_PYTHON"'
+            '"$WORKSPACE_ENV_HOME" "$WORKSPACE_PYTHON" "${PATH%%:*}"'
         ),
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == ["1", str(prefix.parent), str(python)]
+    assert result.stdout.splitlines() == [
+        "1",
+        str(prefix.parent),
+        str(python),
+        str(python.parent),
+    ]
 
 
 def test_jobs_env_validates_explicit_profile_with_the_active_python() -> None:
