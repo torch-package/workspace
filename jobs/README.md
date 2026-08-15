@@ -311,19 +311,24 @@ Both retained Qwen wrappers reject a caller-supplied `--provider`; use the
 provider-neutral wrappers when provider selection is required.
 
 Translation-speech tokenizer views are separate canonical siblings of each
-branch's waveform store. An unqualified producer follows the physical speech
-store; a quality-bound producer follows only the speech-quality `accept`
-selection and writes a distinct versioned path. Each bounded producer call keeps
-the tokenizer provider alive for its duration:
+branch's waveform store. The Qwen launcher follows both physical speech branches
+through one long-lived tokenizer provider while preserving independent stores,
+producer locks, and resume watermarks. It does not add a speech-quality gate;
+the Qwen speech stores already inherit the generated-translation selection:
 
 ```bash
 jobs/wmt19/translation/speech/tokenize.sh zh-en longcat \
   --provider cosyvoice3 --device cuda:0
-jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh zh-en bicodec \
+jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec \
   --device cuda:0 --batch-size 24
-jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh zh-en glm4 \
+jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh glm4 \
   --device cuda:1 --batch-size 16
 ```
+
+The multi-branch follower visits each branch in bounded `--branch-samples`
+quanta, so an older backlog in one direction cannot starve the other. Multiple
+visible devices create independent full-model provider replicas; this is data
+parallel materialization, not DDP.
 
 The wrappers above are producer launchers. Use the real CLI for a read-only
 coverage check, for example

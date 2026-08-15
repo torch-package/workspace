@@ -1,14 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from anydataset.filter import DecisionStatus
 from anydataset.store import MaterializationStatus
 
-from scripts._materialization import FollowOptions
 from scripts.wmt19 import translation_speech_tokenizer as script
 
 
@@ -79,6 +79,27 @@ def test_all_pinned_tokenizers_use_neutral_batch_default(tokenizer: str) -> None
     assert config.options.device == "auto"
 
 
+def test_produce_defaults_to_both_translation_directions() -> None:
+    config = script.config_from_args(
+        script.parse_args(
+            [
+                "produce",
+                "--provider",
+                "qwen",
+                "--tokenizer",
+                "bicodec",
+                "--once",
+            ]
+        )
+    )
+
+    assert isinstance(config, script.TokenizerProduceConfig)
+    assert tuple(resource.branch for resource in config.resources) == (
+        "zh-en",
+        "en-zh",
+    )
+
+
 @pytest.mark.parametrize(
     ("device_args", "expected"),
     [
@@ -147,11 +168,10 @@ def test_produce_reports_provider_lineage_and_tokenizer_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     speech_status = MaterializationStatus(Path("speech"), 3, 3, True)
-    selected_speech_status = MaterializationStatus(Path("speech"), 2, 2, True)
-    token_before = MaterializationStatus(Path("tokens"), 2, 0, False)
-    token_after = MaterializationStatus(Path("tokens"), 2, 2, True)
-    quality_status = DecisionStatus(3, 3, {"accept": 2, "reject": 1})
+    token_before = MaterializationStatus(Path("tokens"), 3, 0, False)
     produce_options: list[dict[str, object]] = []
+    service_options: list[tuple[str, object]] = []
+    views: dict[str, FakeView] = {}
 
     class FakeView:
         def __init__(self) -> None:
@@ -160,17 +180,24 @@ def test_produce_reports_provider_lineage_and_tokenizer_identity(
         def status(self) -> MaterializationStatus:
             return self.current
 
-        def produce(self, **kwargs: object) -> MaterializationStatus:
-            produce_options.append(kwargs)
-            self.current = token_after
-            return token_after
+    @contextmanager
+    def fake_service(name: str, device: object) -> Iterator[SimpleNamespace]:
+        service_options.append((name, device))
+        yield SimpleNamespace()
 
-    view = FakeView()
+    def fake_produce(view: FakeView, _service: object, **kwargs: object) -> MaterializationStatus:
+        produce_options.append(kwargs)
+        samples = cast(int, kwargs["max_new_samples"])
+        view.current = MaterializationStatus(Path("tokens"), 3, samples, samples == 3)
+        return view.current
 
     class FakeSpeech:
         provider = "qwen"
         output_dir = Path("speech")
         resolved_qwen_lineage = "cycle_v1"
+
+        def __init__(self, branch: str) -> None:
+            self.branch = branch
 
         @staticmethod
         def status() -> MaterializationStatus:
@@ -178,60 +205,59 @@ def test_produce_reports_provider_lineage_and_tokenizer_identity(
 
         @staticmethod
         def selection_status() -> MaterializationStatus:
-            return selected_speech_status
+            return speech_status
 
-        def quality(self) -> FakeSpeech:
-            return self
-
-        @staticmethod
-        def quality_decisions() -> SimpleNamespace:
-            return SimpleNamespace(status=lambda: quality_status)
-
-        @staticmethod
-        def tokenize(_tokenizer: str, *, root: Path | None = None) -> FakeView:
+        def tokenize(self, _tokenizer: str, *, root: Path | None = None) -> FakeView:
             assert root is None
-            return view
+            return views[self.branch]
 
-    resource = script.TranslationSpeechConfig(branch="zh-en", provider="qwen")
+    for branch in ("zh-en", "en-zh"):
+        views[branch] = FakeView()
     monkeypatch.setattr(
         script.TranslationSpeechConfig,
         "resources",
-        lambda _self: (SimpleNamespace(), FakeSpeech()),
+        lambda self: (SimpleNamespace(), FakeSpeech(self.branch)),
     )
-    config = script.TokenizerProduceConfig(
-        resource,
-        "longcat",
-        None,
-        script.TokenizerProduceOptions(
-            device=("cuda:0", "cuda:1"),
-            follow=FollowOptions(once=True),
-        ),
+    monkeypatch.setattr(script, "audio_tokenizer_service", fake_service)
+    monkeypatch.setattr(script, "produce_audio_tokens", fake_produce)
+    config = script.config_from_args(
+        script.parse_args(
+            [
+                "produce",
+                "--provider",
+                "qwen",
+                "--tokenizer",
+                "longcat",
+                "--devices",
+                "cuda:0",
+                "cuda:1",
+                "--once",
+            ]
+        )
     )
+    assert isinstance(config, script.TokenizerProduceConfig)
 
     report = script.produce(config)
 
-    assert produce_options[0]["device"] == ("cuda:0", "cuda:1")
-    assert produce_options[0]["max_new_samples"] == 2
-    speech_value = cast(dict[str, object], report["speech"])
+    assert service_options == [("longcat", ("cuda:0", "cuda:1"))]
+    assert [options["max_new_samples"] for options in produce_options] == [3, 3]
+    branches = cast(dict[str, dict[str, object]], report["branches"])
+    speech_value = cast(dict[str, object], branches["zh-en"]["speech"])
     tokenizer_value = cast(dict[str, object], report["tokenizer"])
-    quality_value = cast(dict[str, object], report["quality_gate"])
     assert speech_value["qwen_lineage"] == "cycle_v1"
-    assert quality_value["completed_samples"] == 3
-    assert quality_value["counts"] == {"accept": 2, "reject": 1}
     recent_events = cast(list[dict[str, Any]], report["recent_events"])
-    assert recent_events[0]["upstream"]["completed_samples"] == 2
+    assert {event["target"] for event in recent_events} == {"zh-en", "en-zh"}
+    assert recent_events[0]["upstream"]["completed_samples"] == 3
     assert tokenizer_value["name"] == "longcat"
     assert str(tokenizer_value["provider_id"]).startswith("audio-tokenizer-v1:")
     assert tokenizer_value["output_view"] == "longcat"
 
 
-def test_status_reports_quality_selected_physical_token_coverage(
+def test_status_reports_physical_token_coverage_without_quality_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     speech_status = MaterializationStatus(Path("speech"), 3, 3, True)
-    selected_speech_status = MaterializationStatus(Path("speech"), 2, 2, True)
-    token_status = MaterializationStatus(Path("tokens"), 2, 2, True)
-    quality_status = DecisionStatus(3, 3, {"accept": 2, "reject": 1})
+    token_status = MaterializationStatus(Path("tokens"), 3, 3, True)
 
     class FakeView:
         @staticmethod
@@ -249,14 +275,7 @@ def test_status_reports_quality_selected_physical_token_coverage(
 
         @staticmethod
         def selection_status() -> MaterializationStatus:
-            return selected_speech_status
-
-        def quality(self) -> FakeSpeech:
-            return self
-
-        @staticmethod
-        def quality_decisions() -> SimpleNamespace:
-            return SimpleNamespace(status=lambda: quality_status)
+            return speech_status
 
         @staticmethod
         def tokenize(_tokenizer: str, *, root: Path | None = None) -> FakeView:
@@ -274,7 +293,6 @@ def test_status_reports_quality_selected_physical_token_coverage(
 
     speech_value = cast(dict[str, object], report["speech_status"])
     token_value = cast(dict[str, object], report["tokenizer_status"])
-    quality_value = cast(dict[str, object], report["quality_gate"])
     assert speech_value["completed_samples"] == 3
-    assert token_value["completed_samples"] == 2
-    assert quality_value["counts"] == {"accept": 2, "reject": 1}
+    assert token_value["completed_samples"] == 3
+    assert "quality_gate" not in report

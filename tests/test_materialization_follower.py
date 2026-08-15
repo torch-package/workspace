@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from anydataset.store import MaterializationStatus
 
-from scripts._materialization import FollowOptions, follow
+from scripts._materialization import FollowOptions, FollowTarget, follow, follow_many
 
 
 def test_follow_produces_backlog_and_final_seal_without_duplicate_paths(
@@ -112,6 +112,43 @@ def test_follow_rejects_coverage_inversion_and_no_progress(tmp_path: Path) -> No
             emit=lambda _event: None,
         )
 
+
+def test_follow_many_round_robins_independent_bindings(tmp_path: Path) -> None:
+    calls: list[tuple[str, int]] = []
+
+    def target(name: str) -> FollowTarget:
+        upstream = _Statuses(
+            MaterializationStatus(tmp_path / name / "source", 4, 4, sealed=True)
+        )
+        derived = _Statuses(
+            MaterializationStatus(tmp_path / name / "view", 4, 0, sealed=False)
+        )
+
+        def produce(samples: int) -> MaterializationStatus:
+            calls.append((name, samples))
+            completed = min(4, derived.value.completed_samples + samples)
+            derived.value = MaterializationStatus(
+                tmp_path / name / "view",
+                4,
+                completed,
+                sealed=completed == 4,
+            )
+            return derived.value
+
+        return FollowTarget(name, upstream, derived, produce)
+
+    result = follow_many(
+        (target("left"), target("right")),
+        step_samples=2,
+        options=FollowOptions(poll_interval=0.01),
+        emit=lambda _event: None,
+        sleep=lambda _seconds: None,
+    )
+
+    assert calls == [("left", 2), ("right", 2), ("left", 2), ("right", 2)]
+    assert result.requested_samples == 8
+    assert result.iterations == 2
+    assert all(status.sealed for status in result.statuses.values())
 
 class _Statuses:
     def __init__(self, value: MaterializationStatus) -> None:

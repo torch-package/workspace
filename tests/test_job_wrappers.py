@@ -153,7 +153,7 @@ def test_waveform_job_rejects_removed_bound_aliases(
     ("job", "prefix"),
     [
         (SPEECH_JOB, ["zh-en"]),
-        (TOKENIZER_JOB, ["zh-en", "bicodec"]),
+        (TOKENIZER_JOB, ["bicodec"]),
     ],
 )
 @pytest.mark.parametrize("provider", ["--provider", "--provider=moss"])
@@ -175,7 +175,7 @@ def test_qwen_translation_speech_jobs_reject_provider_overrides(
         (SPEECH_JOB, ["zh-en"], "scripts.wmt19.translation_speech"),
         (
             TOKENIZER_JOB,
-            ["zh-en", "bicodec"],
+            ["bicodec"],
             "scripts.wmt19.translation_speech_tokenizer",
         ),
     ],
@@ -200,6 +200,9 @@ def test_qwen_translation_speech_jobs_forward_execution_options(
     arguments = capture.read_text(encoding="utf-8").splitlines()
     assert arguments[:3] == ["-m", module, "produce"]
     assert arguments[-2:] == ["--device", "cuda:1"]
+    if job == TOKENIZER_JOB:
+        branch_index = arguments.index("--branches")
+        assert arguments[branch_index + 1 : branch_index + 3] == ["zh-en", "en-zh"]
 
 
 @pytest.mark.parametrize(
@@ -216,7 +219,7 @@ def test_qwen_translation_speech_jobs_forward_execution_options(
         (TRANSLATION_FILTER_JOB, ["status"], "translation_quality"),
         (SPEECH_AUDIT_JOB, ["status"], "speech_quality"),
         (SPEECH_TOKENIZER_JOB, ["zh-en", "bicodec"], "bicodec"),
-        (TOKENIZER_JOB, ["zh-en", "glm4"], "glm4"),
+        (TOKENIZER_JOB, ["glm4"], "glm4"),
         (SPEECH_JOB, ["zh-en"], "vllm_omni"),
         (SPEECH_JOB, ["zh-en", "--qwen-lineage", "cycle_v2"], "qwen_torch"),
         (SPEECH_PRODUCE_JOB, ["zh-en"], "cosyvoice_vllm"),
