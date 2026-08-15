@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import tempfile
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from enum import StrEnum, auto
 from os import PathLike
@@ -24,6 +25,7 @@ from zhuyin.env import static_home
 
 MODELS_HOME_ENV = "MODELS_HOME"
 MANIFEST_FILENAME = ".workspace-model.json"
+_HUGGINGFACE_METADATA_DIR = Path(".cache/huggingface")
 _MANIFEST_SCHEMA = 1
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 _REVISION = re.compile(r"[0-9a-f]{40}")
@@ -271,6 +273,7 @@ class Artifact:
                 cache_dir=resolved_cache,
                 local_files_only=local_files_only,
             )
+            _remove_download_metadata(staging)
             if not _has_payload(staging):
                 raise ArtifactDownloadError(
                     f"downloader produced no model payload for artifact {self.name!r}."
@@ -321,13 +324,14 @@ def _huggingface_download(
         raise ImportError(
             "Downloading workspace model artifacts requires huggingface-hub."
         ) from exc
-    return snapshot_download(
+    snapshot = snapshot_download(
         repo_id=repo_id,
         revision=revision,
-        local_dir=local_dir,
         cache_dir=cache_dir,
         local_files_only=local_files_only,
     )
+    shutil.copytree(snapshot, local_dir, dirs_exist_ok=True)
+    return local_dir
 
 
 def _load_manifest(path: Path) -> ArtifactManifest:
@@ -364,7 +368,34 @@ def _write_manifest(path: Path, manifest: ArtifactManifest) -> None:
 
 
 def _has_payload(path: Path) -> bool:
-    return any(item.name != MANIFEST_FILENAME for item in path.iterdir())
+    for item in path.iterdir():
+        if item.name == MANIFEST_FILENAME:
+            continue
+        if (
+            item.name == _HUGGINGFACE_METADATA_DIR.parts[0]
+            and item.is_dir()
+            and not item.is_symlink()
+            and all(
+                child.name == _HUGGINGFACE_METADATA_DIR.parts[1]
+                for child in item.iterdir()
+            )
+        ):
+            continue
+        return True
+    return False
+
+
+def _remove_download_metadata(path: Path) -> None:
+    cache = path / _HUGGINGFACE_METADATA_DIR.parts[0]
+    if not cache.is_dir() or cache.is_symlink():
+        return
+    metadata = path / _HUGGINGFACE_METADATA_DIR
+    if metadata.is_dir() and not metadata.is_symlink():
+        shutil.rmtree(metadata)
+    elif metadata.exists() or metadata.is_symlink():
+        metadata.unlink()
+    with suppress(OSError):
+        cache.rmdir()
 
 
 def _remove_stale_downloads(target: Path) -> None:

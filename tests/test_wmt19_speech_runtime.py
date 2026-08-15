@@ -7,6 +7,7 @@ from typing import Any, ClassVar, cast
 import pytest
 from anydataset import Lang
 from anydataset.dataset import MapStyleABC
+from anydataset.filter import FilterRule
 from anydataset.store import MaterializationStatus, MaterializedViewAccess
 from anydataset.types import AudioView, Role, Sample
 
@@ -144,11 +145,18 @@ def test_translation_speech_bound_provider_is_used_directly(
     assert selected == [bound]
 
 
-@pytest.mark.parametrize("provider", _TRANSLATION_PROVIDERS)
+@pytest.mark.parametrize(
+    ("provider", "waveform_sample_rate"),
+    [
+        (provider, 24_000 if provider == "qwen" else None)
+        for provider in _TRANSLATION_PROVIDERS
+    ],
+)
 def test_translation_speech_read_paths_do_not_resolve_devices(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
+    waveform_sample_rate: int | None,
 ) -> None:
     speech = _translation_speech(tmp_path, provider)
     speech.output_dir.mkdir(parents=True)
@@ -156,6 +164,7 @@ def test_translation_speech_read_paths_do_not_resolve_devices(
     catalog.parent.mkdir(parents=True, exist_ok=True)
     catalog.write_text("{}", encoding="utf-8")
     calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+    sample_rates: list[int | None] = []
 
     def binding(
         resource: WMT19TranslationSpeech,
@@ -177,6 +186,20 @@ def test_translation_speech_read_paths_do_not_resolve_devices(
         lambda _value: pytest.fail("read path resolved devices"),
     )
     monkeypatch.setattr(WMT19TranslationSpeech, "_binding", binding)
+
+    def waveform_view(
+        dataset: MapStyleABC,
+        roles: object,
+        *,
+        sample_rate: int | None,
+        trim_to_duration: bool,
+    ) -> MapStyleABC:
+        assert roles == (Role.SOURCE, Role.TARGET)
+        assert trim_to_duration
+        sample_rates.append(sample_rate)
+        return dataset
+
+    monkeypatch.setattr(translation_speech_module, "AudioWaveformView", waveform_view)
     monkeypatch.setattr(
         WMT19TranslationSpeech,
         "_roles",
@@ -193,6 +216,7 @@ def test_translation_speech_read_paths_do_not_resolve_devices(
     assert len(speech.open_live(timeout=1.0, poll_interval=0.01)) == 0
     assert speech.status().completed_samples == 0
     assert [name for name, _args, _options in calls] == ["open", "open_live", "status"]
+    assert sample_rates == [waveform_sample_rate, waveform_sample_rate]
 
 
 @pytest.mark.parametrize("provider", _SYNTHESIS_PROVIDERS)
@@ -201,31 +225,57 @@ def test_synthesis_produce_uses_pinned_provider_and_frozen_devices(
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
 ) -> None:
-    synthesis = WMT19(split="train[:1]").synthesize(provider, root=tmp_path / "speech")
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    source_rule = FilterRule(
+        "source-filter",
+        lambda: lambda _sample: True,
+        version="1",
+        content_id="source-filter-v1",
+    )
+    speech_rule = FilterRule(
+        "speech-filter",
+        lambda: lambda _sample: True,
+        version="1",
+        content_id="speech-filter-v1",
+    )
+    synthesis = (
+        WMT19(split="train[:1]")
+        .filter(source_rule)
+        .synthesize(provider, root=tmp_path / "speech")
+        .filter(speech_rule)
+    )
     descriptor = synthesis._provider_factory()
-    bindings: list[tuple[object | None, _Binding]] = []
+    bindings: list[object] = []
+    produce_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    provider_calls = 0
 
-    def binding(
-        resource: SpeechSynthesis,
-        access: MaterializedViewAccess,
-        *,
-        provider_factory: object | None = None,
-    ) -> _Binding:
-        assert access is MaterializedViewAccess.WRITE
-        value = _Binding(resource._output_dir(), [])
-        bindings.append((provider_factory, value))
-        return value
+    def provider_factory(
+        _resource: SpeechSynthesis,
+    ) -> synthesis_module.SpeechProviderFactory:
+        nonlocal provider_calls
+        provider_calls += 1
+        return descriptor
+
+    def produce(binding: object, *args: Any, **options: Any) -> MaterializationStatus:
+        bindings.append(binding)
+        produce_calls.append((args, options))
+        output_dir = cast(Any, binding).output_dir
+        return MaterializationStatus(output_dir, 0, 0, True)
 
     monkeypatch.setattr(synthesis_module, "resolve_devices", lambda _value: ("cuda:4",))
-    monkeypatch.setattr(SpeechSynthesis, "_binding", binding)
+    monkeypatch.setattr(SpeechSynthesis, "_provider_factory", provider_factory)
+    monkeypatch.setattr(synthesis_module.MaterializedSampleBinding, "produce", produce)
 
     assert synthesis.produce(device="auto", max_new_samples=2).sealed
-    selected, binding_spy = bindings[0]
-    assert selected is not None
-    selected = cast(synthesis_module.SpeechProviderFactory, selected)
-    assert selected.provider_id == descriptor.provider_id
-    assert selected.output is descriptor.output
-    assert binding_spy.calls[0][2]["device"] == ("cuda:4",)
+    binding = cast(Any, bindings[0])
+    assert binding.access is MaterializedViewAccess.WRITE
+    assert binding.provider_factory is descriptor
+    assert binding.selection_factory is None
+    assert binding.provider_id == descriptor.provider_id
+    assert binding.output is descriptor.output
+    assert produce_calls[0][1]["device"] == ("cuda:4",)
+    assert produce_calls[0][1]["max_new_samples"] == 2
+    assert provider_calls == 1
 
 
 @pytest.mark.parametrize("provider", _SYNTHESIS_PROVIDERS)

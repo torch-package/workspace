@@ -14,6 +14,8 @@ from anydataset import AnyDataset
 from anydataset.store import ItemMetadataPatch, patch_item_metadata
 from anydataset.types import AudioItem, AudioMeta, AudioView
 
+from scripts._argparse import positive_int
+
 
 @dataclass(frozen=True)
 class Config:
@@ -104,7 +106,7 @@ def _common_arguments(parser: argparse.ArgumentParser) -> None:
         help="replace conflicting duration metadata",
     )
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--log-every", type=_positive_int, default=10_000)
+    parser.add_argument("--log-every", type=positive_int, default=10_000)
 
 
 def _planned_patches(
@@ -235,7 +237,7 @@ def _validate_config(config: Config, *, store: Path, source: Path | None) -> Non
         raise FileNotFoundError(store)
     if source is not None and not source.is_dir():
         raise FileNotFoundError(source)
-    _positive_int(config.log_every, name="log_every")
+    _validate_positive_int(config.log_every, name="log_every")
 
 
 def _close(dataset: AnyDataset) -> None:
@@ -244,12 +246,7 @@ def _close(dataset: AnyDataset) -> None:
         close()
 
 
-def _positive_int(value: object, *, name: str = "value") -> int:
-    if isinstance(value, str):
-        try:
-            value = int(value)
-        except ValueError as exc:
-            raise argparse.ArgumentTypeError(f"{name} must be an integer.") from exc
+def _validate_positive_int(value: object, *, name: str = "value") -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise argparse.ArgumentTypeError(f"{name} must be an integer.")
     if value <= 0:

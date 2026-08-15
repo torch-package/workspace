@@ -226,9 +226,8 @@ def test_custom_filter_appends_shared_stage_with_explicit_metrics() -> None:
 def test_policy_decisions_bind_every_stage_to_same_pinned_source() -> None:
     resource = module.WMT19(split="train[:2048]")
 
-    bound = module.decisions(
-        split=resource.split,
-        filter=module.Filter.MODEL_V1,
+    bound = resource.decisions(
+        module.Filter.MODEL_V1,
         max_new_samples=2048,
     )
 

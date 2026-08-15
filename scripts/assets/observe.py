@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TypedDict
 
+from scripts._argparse import non_negative_int
 from zhuyin.assets import builtin_materialized_asset_catalog
 from zhuyin.tokenizers.audio_bpe import Artifact
 
@@ -328,7 +329,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--level", choices=_LEVELS, default="open")
     parser.add_argument("--split", default="train")
-    parser.add_argument("--sample-index", type=_non_negative_int, default=0)
+    parser.add_argument("--sample-index", type=non_negative_int, default=0)
     parser.add_argument(
         "--only",
         action="append",
@@ -508,16 +509,6 @@ def _selection_mapping(values: Sequence[tuple[str, str]]) -> dict[str, str]:
         if key in result:
             raise ValueError(f"selection {key!r} was provided more than once.")
         result[key] = value
-    return result
-
-
-def _non_negative_int(value: str) -> int:
-    try:
-        result = int(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("value must be an integer.") from error
-    if result < 0:
-        raise argparse.ArgumentTypeError("value must be non-negative.")
     return result
 
 

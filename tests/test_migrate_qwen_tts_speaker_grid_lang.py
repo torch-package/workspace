@@ -122,6 +122,11 @@ def test_parser_defaults_to_standard_languages(tmp_path: Path) -> None:
     assert config.target_lang is Lang.EN
 
 
+def test_parser_rejects_removed_log_every_option(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        migration.parse_args([str(tmp_path), "--log-every", "1"])
+
+
 def test_new_manifest_rejects_store_sample_id_drift(tmp_path: Path) -> None:
     store = tmp_path / "grid"
     sample = _sample("你好", source_index=0, speaker_id="Vivian")

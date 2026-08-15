@@ -280,7 +280,7 @@ def _qwen_probe(tokenizer: str | None) -> AssetProbe:
 
 
 def _resolve_qwen(split: str, *, tokenizer: str | None) -> dict[str, object]:
-    from zhuyin.datasets.wmt19._qwen_tts_resource import (
+    from scripts.wmt19.qwen_tts._resource import (
         speaker_grid_manifest_path,
         speaker_grid_resource,
         speaker_grid_root,

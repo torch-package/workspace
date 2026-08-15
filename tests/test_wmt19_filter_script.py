@@ -7,7 +7,7 @@ from typing import cast
 
 import pytest
 from anydataset.dataset import MapStyleABC
-from anydataset.filter import DecisionRecord, DecisionStatus, DecisionView, FilterPipeline
+from anydataset.filter import DecisionRecord, DecisionStatus, DecisionView
 from anydataset.types import Lang, Modality, Role, Sample, TextItem, TextMeta, TextView
 
 from scripts.wmt19 import filter as script
@@ -129,12 +129,12 @@ def test_producer_uses_complete_policy_and_one_pinned_source_contract(
         bound["decisions"] = kwargs
         return cast(tuple[DecisionView, ...], (lightweight, model))
 
-    def open_pipeline(_pipeline: FilterPipeline, **kwargs: object) -> MapStyleABC:
-        bound["pipeline"] = kwargs
+    def load(selected_resource: wmt19.WMT19) -> MapStyleABC:
+        bound["selected_resource"] = selected_resource
         return selected
 
     monkeypatch.setattr(wmt19.Policy, "decisions", decisions)
-    monkeypatch.setattr(FilterPipeline, "open", open_pipeline)
+    monkeypatch.setattr(wmt19.WMT19, "load", load)
     monkeypatch.setattr(script, "resolve_devices", resolve_devices)
 
     produced = script.produce(resolved, resource, config)
@@ -144,11 +144,11 @@ def test_producer_uses_complete_policy_and_one_pinned_source_contract(
     assert produced.selected_samples == 2
     assert selected.closed is True
     decision_contract = cast(dict[str, object], bound["decisions"])
-    pipeline_contract = cast(dict[str, object], bound["pipeline"])
+    selected_resource = cast(wmt19.WMT19, bound["selected_resource"])
     assert decision_contract["input_id"] == resource.spec.id
-    assert pipeline_contract["input_id"] == resource.spec.id
     assert decision_contract["max_new_samples"] == script.wmt19.DEFAULT_DECISION_SAMPLES
-    assert pipeline_contract["max_new_samples"] == script.wmt19.DEFAULT_DECISION_SAMPLES
+    assert selected_resource.spec.id == resource.spec.id
+    assert selected_resource.filters == resolved.pipeline.stages
     assert device_calls == [
         ("cpu", "cpu", "cpu"),
         ("cuda:0", "cuda:1"),

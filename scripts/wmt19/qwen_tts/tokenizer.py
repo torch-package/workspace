@@ -5,13 +5,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 from anydataset.runtime import resolve_devices
@@ -34,15 +32,16 @@ from anydataset.types import (
     TextView,
 )
 
-from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
-from zhuyin._model_factories import audio_tokenizer_factory
-from zhuyin.datasets.wmt19 import SpeakerGridTokenizer, qwen_speaker_grid
-from zhuyin.datasets.wmt19._qwen_tts_resource import (
+from scripts._argparse import non_negative_int, positive_int
+from scripts._audio_tokenizers import audio_tokenizer_binding, audio_tokenizer_factory
+from scripts._io import write_bytes, write_json
+from scripts.wmt19.qwen_tts._resource import (
     load_speaker_grid_manifest,
     published_speaker_grid_variant,
     speaker_grid_manifest_path,
     speaker_grid_root,
 )
+from zhuyin.datasets.wmt19 import SpeakerGridTokenizer, qwen_speaker_grid
 from zhuyin.env import context
 
 Command = Literal["status", "produce"]
@@ -362,14 +361,12 @@ def _schema(output: AudioView) -> dict[tuple[Role, Modality], AudioReq | TextReq
 
 
 def _manifest_contract(root: Path, *, split: str) -> dict[str, object]:
-    if not (root / ".ready").is_file():
-        raise ValueError(f"Qwen tokenizer source store is not sealed: {root}.")
+    store = inspect_store(root)
     speaker_ids, rows = load_speaker_grid_manifest(root)
     if any(row.sample_id is None for row in rows):
         raise ValueError(
             "Qwen tokenizer source manifest requires explicit sample_id values."
         )
-    store = inspect_store(root)
     if store.split != split:
         raise ValueError("Qwen tokenizer source store split does not match.")
     path = speaker_grid_manifest_path(root)
@@ -416,12 +413,27 @@ def _recovery_marker(output_root: Path) -> Path:
 
 def _write_or_validate_recovery(path: Path, expected: Mapping[str, object]) -> None:
     if path.exists():
-        with path.open(encoding="utf-8") as handle:
-            observed = json.load(handle)
+        observed = _read_recovery(path)
         if observed != expected:
             raise ValueError("Qwen tokenizer recovery source contract does not match.")
         return
-    _write_json(path, expected)
+    write_json(path, expected)
+
+
+def _read_recovery(path: Path) -> dict[str, object]:
+    with path.open(encoding="utf-8") as handle:
+        observed = json.load(handle)
+    if not isinstance(observed, dict):
+        raise TypeError("Qwen tokenizer recovery contract must be a JSON object.")
+    schema_version = observed.get("schema_version")
+    if isinstance(schema_version, bool) or not isinstance(schema_version, int):
+        raise TypeError("Qwen tokenizer recovery schema_version must be an integer.")
+    if schema_version != RECOVERY_SCHEMA_VERSION:
+        raise ValueError(
+            "unsupported Qwen tokenizer recovery schema_version: "
+            f"{schema_version!r}."
+        )
+    return observed
 
 
 def _validate_published_manifest(
@@ -444,11 +456,10 @@ def _validate_published_manifest(
             )
         binding = _binding(config, source=source, access=MaterializedViewAccess.READ)
         expected = _recovery_contract(config, source=source, binding=binding)
-        with marker.open(encoding="utf-8") as handle:
-            observed = json.load(handle)
+        observed = _read_recovery(marker)
         if observed != expected:
             raise ValueError("Qwen tokenizer recovery contract does not match the source.")
-        _write_bytes(target_path, source_path.read_bytes())
+        write_bytes(target_path, source_path.read_bytes())
     observed = _manifest_contract(config.output_root, split=config.split)
     if observed != source:
         raise ValueError("published Qwen tokenizer manifest contract does not match source.")
@@ -494,25 +505,6 @@ def _validate_roots(input_root: Path, output_root: Path) -> None:
         raise ValueError("Qwen tokenizer input_root and output_root must not be nested.")
 
 
-def _write_json(path: Path, value: Mapping[str, object]) -> None:
-    payload = json.dumps(
-        value,
-        allow_nan=False,
-        ensure_ascii=True,
-        indent=2,
-        sort_keys=True,
-    ) + "\n"
-    _write_bytes(path, payload.encode("utf-8"))
-
-
-def _write_bytes(path: Path, payload: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as temporary:
-        staged = Path(temporary) / path.name
-        staged.write_bytes(payload)
-        os.replace(staged, path)
-
-
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -544,12 +536,12 @@ def _view_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _produce_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--devices", default="auto")
-    parser.add_argument("--max-shard-samples", type=_positive_int_arg, default=100_000)
-    parser.add_argument("--batch-size", type=_positive_int_arg)
-    parser.add_argument("--num-workers", type=_non_negative_int_arg, default=4)
-    parser.add_argument("--read-prefetch", type=_positive_int_arg, default=2)
-    parser.add_argument("--write-workers", type=_non_negative_int_arg, default=4)
-    parser.add_argument("--write-prefetch", type=_positive_int_arg, default=8)
+    parser.add_argument("--max-shard-samples", type=positive_int, default=100_000)
+    parser.add_argument("--batch-size", type=positive_int)
+    parser.add_argument("--num-workers", type=non_negative_int, default=4)
+    parser.add_argument("--read-prefetch", type=positive_int, default=2)
+    parser.add_argument("--write-workers", type=non_negative_int, default=4)
+    parser.add_argument("--write-prefetch", type=positive_int, default=8)
 
 
 def _non_empty_string(value: str, *, name: str) -> str:
@@ -574,20 +566,6 @@ def _optional_positive_int(value: int | None, *, name: str) -> int | None:
     if value is None:
         return None
     return _positive_int(value, name=name)
-
-
-def _positive_int_arg(value: str) -> int:
-    parsed = int(value)
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("value must be positive.")
-    return parsed
-
-
-def _non_negative_int_arg(value: str) -> int:
-    parsed = int(value)
-    if parsed < 0:
-        raise argparse.ArgumentTypeError("value must be non-negative.")
-    return parsed
 
 
 if __name__ == "__main__":

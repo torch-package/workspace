@@ -1072,7 +1072,8 @@ synthesize_target_batch(texts, *, source_texts, source_audio)
 
 - 与 translation speech 共享 provider binding/configuration，不共享资源基类。
 - 合并重复的 `SampleMaterializer` 组装。
-- `MossSynthesis` 历史 alias 在调用方迁移完成后删除，不继续扩展。
+- `MossSynthesis` 历史 alias 已在调用方迁移完成后删除；后续只保留
+  `SpeechSynthesis`。
 
 ### `_cosyvoice.py`
 

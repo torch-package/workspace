@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import math
+import os
 import shutil
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -16,15 +18,14 @@ from typing import Any, cast
 from anydataset.store.manifest.schema import SampleManifestEntry
 from anydataset.types import AudioMeta
 
+from scripts._argparse import positive_float
+from scripts.wmt19.qwen_tts._resource import selection_artifact as artifact
+from scripts.wmt19.qwen_tts._resource import speaker_grid_root
 from zhuyin.datasets.wmt19 import (
     LoadedQwenSpeakerGrid,
     SpeakerGridTokenizer,
     qwen_speaker_grid,
 )
-from zhuyin.datasets.wmt19 import (
-    _qwen_tts_selection as artifact,
-)
-from zhuyin.datasets.wmt19._qwen_tts_resource import speaker_grid_root
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,10 @@ class DurationSelection:
             "rejected_source_indices": list(self.rejected_source_indices),
             "anomalous_cells": [asdict(value) for value in self.anomalies],
         }
+
+
+class _PublishConflict(Exception):
+    """A competing publisher created the destination before our rename."""
 
 
 def select_sources_by_max_duration(
@@ -184,19 +189,26 @@ def publish(
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix=f".{split}-", dir=output.parent))
     try:
-        (temporary / artifact.SOURCES_FILE).write_bytes(source_payload)
-        (temporary / artifact.AUDIT_FILE).write_bytes(audit_payload)
-        (temporary / artifact.MANIFEST_FILE).write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
+        _write_bytes(temporary / artifact.SOURCES_FILE, source_payload)
+        _write_bytes(temporary / artifact.AUDIT_FILE, audit_payload)
+        _write_bytes(
+            temporary / artifact.MANIFEST_FILE,
+            (
+                json.dumps(
+                    manifest,
+                    allow_nan=False,
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n"
+            ).encode("utf-8"),
         )
-        (temporary / artifact.READY_FILE).write_text("ready\n", encoding="utf-8")
-        temporary.rename(output)
-    except Exception:
-        if output.exists():
-            _verify_existing(root, manifest, selected, dict(audit))
-            return output
-        raise
+        _write_bytes(temporary / artifact.READY_FILE, b"ready\n")
+        _publish_directory(temporary, output)
+    except _PublishConflict:
+        _verify_existing(root, manifest, selected, dict(audit))
+        return output
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
@@ -245,14 +257,12 @@ def attach(
             artifact.MANIFEST_FILE,
             artifact.READY_FILE,
         ):
-            shutil.copyfile(source / name, temporary / name)
+            _write_bytes(temporary / name, (source / name).read_bytes())
         _verify_attached(temporary, manifest, sources, audit)
-        temporary.rename(output)
-    except Exception:
-        if output.exists():
-            _verify_attached(output, manifest, sources, audit)
-            return output
-        raise
+        _publish_directory(temporary, output)
+    except _PublishConflict:
+        _verify_attached(output, manifest, sources, audit)
+        return output
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
@@ -351,7 +361,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--split", default="train")
     parser.add_argument("--revision", required=True)
-    parser.add_argument("--max-duration-seconds", type=float, required=True)
+    parser.add_argument("--max-duration-seconds", type=positive_float, required=True)
     return parser.parse_args(argv)
 
 
@@ -459,6 +469,32 @@ def _verify_attached(
             f"Qwen TTS grid selection attachment already exists with different content: "
             f"{directory}"
         )
+
+
+def _write_bytes(path: Path, payload: bytes) -> None:
+    with path.open("xb") as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _publish_directory(staged: Path, output: Path) -> None:
+    _fsync_directory(staged)
+    try:
+        staged.rename(output)
+    except OSError as error:
+        if error.errno in {errno.EEXIST, errno.ENOTEMPTY} and output.exists():
+            raise _PublishConflict from error
+        raise
+    _fsync_directory(output.parent)
+
+
+def _fsync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 if __name__ == "__main__":

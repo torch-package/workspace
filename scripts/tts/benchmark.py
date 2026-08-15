@@ -11,13 +11,12 @@ import argparse
 import json
 import os
 import platform
-import subprocess
 import sys
-import threading
 import time
 import uuid
 import wave
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -36,8 +35,9 @@ from anytrain.tts.cosyvoice import CosyVoiceTTS
 from anytrain.tts.moss import MossTTS
 from anytrain.tts.qwen import QwenCustomVoiceTTS
 
-from scripts._argparse import positive_float, positive_int
+from scripts._argparse import non_negative_float, non_negative_int, positive_int
 from scripts._io import write_json
+from scripts._telemetry import GpuTelemetry
 from zhuyin.env import dynamic_home
 from zhuyin.models import (
     COSYVOICE2,
@@ -112,7 +112,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     if config.output_dir.exists():
         raise FileExistsError(f"benchmark output already exists: {config.output_dir}")
     config.output_dir.mkdir(parents=True)
-    telemetry = BoardTelemetry(config.telemetry_interval)
+    telemetry = GpuTelemetry(
+        reports_dir=config.output_dir,
+        name="benchmark",
+        sample_interval=config.telemetry_interval,
+    )
     started_at = _timestamp()
     telemetry.start()
     try:
@@ -129,11 +133,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             for _ in range(config.repeats)
         ]
     finally:
-        telemetry.stop()
+        _stop_telemetry(telemetry)
 
-    samples = telemetry.samples
+    telemetry_payload = telemetry.summary()
     report = {
-        "schema": "workspace-tts-performance-v1",
+        "schema": "workspace-tts-performance-v2",
         "started_at": started_at,
         "ended_at": _timestamp(),
         "config": config_payload(config),
@@ -142,15 +146,21 @@ def main(argv: Sequence[str] | None = None) -> None:
         "first_completed_request": asdict(first),
         "steady_runs": [asdict(item) for item in steady],
         "steady_aggregate": asdict(aggregate(steady)),
-        "telemetry": telemetry_summary(samples),
+        "telemetry": telemetry_payload,
         "artifacts": {
             "sample_audio": str(config.output_dir / "sample.wav"),
             "telemetry": str(config.output_dir / "telemetry.json"),
+            "telemetry_csv": telemetry_payload["csv_path"],
         },
     }
-    write_json(config.output_dir / "telemetry.json", samples)
+    write_json(config.output_dir / "telemetry.json", telemetry_payload)
     write_json(config.output_dir / "report.json", report)
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+
+
+def _stop_telemetry(telemetry: GpuTelemetry) -> None:
+    with suppress(Exception):
+        telemetry.stop()
 
 
 def load_backend(config: BenchmarkConfig) -> TTSBackend:
@@ -307,104 +317,6 @@ def aggregate(runs: Sequence[RunMetrics]) -> RunMetrics:
     )
 
 
-class BoardTelemetry:
-    def __init__(self, interval: float) -> None:
-        self.interval = interval
-        self.samples: list[dict[str, object]] = []
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-
-    def start(self) -> None:
-        self._thread = threading.Thread(target=self._run, name="nvidia-smi", daemon=True)
-        self._thread.start()
-
-    def stop(self) -> None:
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=max(5.0, self.interval * 4))
-
-    def _run(self) -> None:
-        while True:
-            sample = board_sample()
-            if sample is not None:
-                self.samples.append(sample)
-            if self._stop.wait(self.interval):
-                return
-
-
-def board_sample() -> dict[str, object] | None:
-    command = [
-        "nvidia-smi",
-        "--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,power.draw",
-        "--format=csv,noheader,nounits",
-    ]
-    try:
-        process = subprocess.run(command, check=True, capture_output=True, text=True)
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        return None
-    selected = _visible_physical_indexes()
-    devices: list[dict[str, object]] = []
-    for line in process.stdout.splitlines():
-        fields = [field.strip() for field in line.split(",")]
-        if len(fields) != 7:
-            continue
-        index = int(fields[0])
-        if selected is not None and index not in selected:
-            continue
-        devices.append(
-            {
-                "index": index,
-                "uuid": fields[1],
-                "name": fields[2],
-                "memory_total_mib": _number(fields[3]),
-                "memory_used_mib": _number(fields[4]),
-                "utilization_gpu_percent": _number(fields[5]),
-                "power_watts": _number(fields[6]),
-            }
-        )
-    return {"timestamp": _timestamp(), "devices": devices}
-
-
-def telemetry_summary(samples: Sequence[Mapping[str, object]]) -> dict[str, object]:
-    devices: dict[int, dict[str, object]] = {}
-    for sample in samples:
-        values = sample.get("devices")
-        if not isinstance(values, Sequence):
-            continue
-        for value in values:
-            if not isinstance(value, Mapping):
-                continue
-            index = value.get("index")
-            if not isinstance(index, int):
-                continue
-            entry = devices.setdefault(
-                index,
-                {
-                    "index": index,
-                    "name": value.get("name"),
-                    "samples": 0,
-                    "memory_used_mib": [],
-                    "utilization_gpu_percent": [],
-                    "power_watts": [],
-                },
-            )
-            entry["samples"] = cast(int, entry["samples"]) + 1
-            for key in ("memory_used_mib", "utilization_gpu_percent", "power_watts"):
-                number = value.get(key)
-                if isinstance(number, (int, float)):
-                    cast(list[float], entry[key]).append(float(number))
-    summaries: list[dict[str, object]] = []
-    for index in sorted(devices):
-        entry = devices[index]
-        summary = {key: value for key, value in entry.items() if not isinstance(value, list)}
-        for key in ("memory_used_mib", "utilization_gpu_percent", "power_watts"):
-            values = cast(list[float], entry[key])
-            summary[f"{key}_peak"] = max(values) if values else None
-            summary[f"{key}_mean"] = sum(values) / len(values) if values else None
-        summaries.append(summary)
-    return {"sample_count": len(samples), "devices": summaries}
-
-
 def runtime_payload() -> dict[str, object]:
     packages = {
         name: _package_version(name)
@@ -465,7 +377,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--max-concurrency", type=positive_int, default=1)
     parser.add_argument("--batch-size", type=positive_int, default=1)
-    parser.add_argument("--warmup-repeats", type=int, default=1)
+    parser.add_argument("--warmup-repeats", type=non_negative_int, default=1)
     parser.add_argument("--repeats", type=positive_int, default=2)
     parser.add_argument("--max-new-tokens", type=positive_int)
     parser.add_argument("--speaker", default="Vivian")
@@ -476,7 +388,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--device", default="auto")
     parser.add_argument("--load-kwargs", default="{}")
     parser.add_argument("--omni-kwargs", default="{}")
-    parser.add_argument("--telemetry-interval", type=positive_float, default=0.5)
+    parser.add_argument("--telemetry-interval", type=non_negative_float, default=0.5)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--text", action="append", dest="texts")
     return parser.parse_args(argv)
@@ -526,25 +438,6 @@ def _json_mapping(value: str, name: str) -> Mapping[str, object]:
     if not isinstance(parsed, dict) or any(not isinstance(key, str) for key in parsed):
         raise TypeError(f"{name} must be a JSON object with string keys.")
     return cast(dict[str, object], parsed)
-
-
-def _visible_physical_indexes() -> frozenset[int] | None:
-    value = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if value is None:
-        return None
-    indexes: set[int] = set()
-    for token in value.split(","):
-        token = token.strip()
-        if token.isdigit():
-            indexes.add(int(token))
-    return frozenset(indexes) if indexes else None
-
-
-def _number(value: str) -> float | None:
-    try:
-        return float(value)
-    except ValueError:
-        return None
 
 
 def _package_version(name: str) -> str | None:

@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass
+from math import isfinite
 from os import PathLike
 from pathlib import Path
 from typing import Any, ClassVar
@@ -87,7 +88,6 @@ class CosyVoiceProviderFactory:
                 "Custom CosyVoice models require a pinned revision."
             )
         for name, value in (
-            ("load_vllm", self.load_vllm),
             ("load_trt", self.load_trt),
             ("fp16", self.fp16),
             ("local_files_only", self.local_files_only),
@@ -95,11 +95,7 @@ class CosyVoiceProviderFactory:
         ):
             if not isinstance(value, bool):
                 raise TypeError(f"CosyVoice {name} must be a bool.")
-        _positive_int("max_concurrency", self.max_concurrency)
-        if self.max_concurrency > 1 and not self.load_vllm:
-            raise ValueError(
-                "CosyVoice max_concurrency greater than 1 requires load_vllm=True."
-            )
+        validate_cosyvoice_batching(self.load_vllm, self.max_concurrency)
         _positive_float("speed", self.speed)
 
     @property
@@ -300,8 +296,8 @@ def _positive_float(name: str, value: float | None) -> None:
         return
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"CosyVoice {name} must be a number when set.")
-    if value <= 0:
-        raise ValueError(f"CosyVoice {name} must be positive when set.")
+    if not isfinite(value) or value <= 0:
+        raise ValueError(f"CosyVoice {name} must be finite and positive when set.")
 
 
 def _positive_int(name: str, value: int) -> None:
@@ -309,6 +305,18 @@ def _positive_int(name: str, value: int) -> None:
         raise TypeError(f"CosyVoice {name} must be an integer.")
     if value <= 0:
         raise ValueError(f"CosyVoice {name} must be positive.")
+
+
+def validate_cosyvoice_batching(load_vllm: bool, max_concurrency: int) -> None:
+    """Validate the shared CosyVoice backend batching contract."""
+
+    if not isinstance(load_vllm, bool):
+        raise TypeError("CosyVoice load_vllm must be a bool.")
+    _positive_int("max_concurrency", max_concurrency)
+    if max_concurrency > 1 and not load_vllm:
+        raise ValueError(
+            "CosyVoice max_concurrency greater than 1 requires load_vllm=True."
+        )
 
 
 def _optional_float(value: float | None) -> float | None:

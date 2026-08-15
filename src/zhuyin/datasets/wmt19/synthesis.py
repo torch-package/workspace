@@ -17,6 +17,7 @@ import hashlib
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from math import isfinite
 from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol
@@ -135,9 +136,12 @@ class SpeechSynthesis:
         if self.reference_seconds is not None and (
             isinstance(self.reference_seconds, bool)
             or not isinstance(self.reference_seconds, (int, float))
+            or not isfinite(self.reference_seconds)
             or self.reference_seconds <= 0
         ):
-            raise ValueError("WMT19 synthesis reference_seconds must be positive or None.")
+            raise ValueError(
+                "WMT19 synthesis reference_seconds must be finite and positive or None."
+            )
         if any(not isinstance(stage, FilterStage) for stage in self.filters):
             raise TypeError("WMT19 synthesis filters must contain FilterStage values.")
         if self.provider == _MOSS_PROVIDER:
@@ -188,16 +192,8 @@ class SpeechSynthesis:
     ) -> MaterializationStatus:
         """Run one explicit bounded provider-specific synthesis step."""
 
-        descriptor = self._provider_factory()
         devices = resolve_devices(device)
         provider = self._provider_factory()
-        if (
-            provider.provider_id != descriptor.provider_id
-            or provider.output is not descriptor.output
-        ):
-            raise ValueError(
-                f"provider {self.provider!r} changed the published speech contract."
-            )
         options = ViewMaterializationOptions(
             max_shard_samples=max_shard_samples,
             batch_size=self._batch_size(batch_size),
@@ -327,16 +323,26 @@ class SpeechSynthesis:
         *,
         provider_factory: SpeechProviderFactory | None = None,
     ) -> MaterializedSampleBinding:
-        descriptor = self._provider_factory()
+        descriptor = (
+            self._provider_factory()
+            if provider_factory is None
+            else provider_factory
+        )
+        selection_factory = (
+            self._selection_factory()
+            if access is MaterializedViewAccess.READ
+            else None
+        )
+        dataset_factory = self.source._dataset_factory()
         return MaterializedSampleBinding(
             output_dir=self._output_dir(),
             access=access,
-            dataset_factory=self.source._dataset_factory(),
-            selection_factory=self._selection_factory(),
+            dataset_factory=dataset_factory,
+            selection_factory=selection_factory,
             staging_dir=self._staging_dir(),
             split=self.source.split,
             dataset_id=self.source.split,
-            input_id=_wmt19_input_id(self.source._dataset_factory()),
+            input_id=_wmt19_input_id(dataset_factory),
             provider_id=descriptor.provider_id,
             output=descriptor.output,
             provider_factory=provider_factory,
@@ -515,7 +521,4 @@ def _split_path(root: Path, split: str) -> Path:
     return root / split
 
 
-# Compatibility alias for callers that imported the old concrete class name.
-MossSynthesis = SpeechSynthesis
-
-__all__ = ["DEFAULT_PROVIDER", "MossSynthesis", "SpeechSynthesis"]
+__all__ = ["DEFAULT_PROVIDER", "SpeechSynthesis"]

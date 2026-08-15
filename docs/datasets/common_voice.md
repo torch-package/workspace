@@ -135,12 +135,17 @@ filtered staging:   .../<tokenizer>/<language>/<split>/selection/<selection-id-p
 根下使用由 canonical 路径派生的隔离子槽，避免多个显式 store 共享活动 fragments；路径哈希
 只参与物理隔离，不进入 source、provider 或 transform identity。未过滤资源继续以逻辑 split
 作为 `dataset_id`；过滤资源使用 versioned selection 后缀，绝不会静默复用历史全量 token store。
+selection 路径后缀是 filter pipeline identity 的 16 位物理命名摘要，不绑定 corpus revision；
+完整的 source-bound selection identity 仍写入 materializer provenance，并负责拒绝 source drift。
 
 Common Voice `input_id` 由 source schema revision、corpus version、split 和有序 language
 selection 计算，不含绝对路径；同一份 corpus 移动到另一个目录仍得到相同 identity。过滤 token
 input ID 在该 source identity 上按 stage 顺序折叠 rule identity 与 labels。ready
 路径会构造一次轻量 source spec 来计算并校验 identity，但不会读取 sample，也不会加载
 LongCat。因而 source metadata/spec 必须仍可解析。
+
+需要先加载 source、随后构造派生 identity 的 workflow 应先调用 `CommonVoice.freeze()`；返回对象会
+固定当前发现的 `cv-corpus-*` 目录，避免运行期间新增 corpus version 造成 source/identity 漂移。
 
 tokenizer `provider_id` 是全局 AnyTrain backend 与 AnyDataset adapter provenance，不写入 sample，
 也不包含 dataset、filter、sample、device、cache 或物理路径。当前 `longcat` 固定到：

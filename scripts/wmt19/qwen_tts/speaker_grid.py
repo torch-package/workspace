@@ -13,7 +13,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
-from anydataset import AnyDataset
 from anydataset.dataset import MapStyleABC, OrderedIndexView
 from anydataset.runtime import resolve_devices
 from anydataset.store import (
@@ -21,6 +20,7 @@ from anydataset.store import (
     MaterializedModalityBinding,
     MaterializedViewAccess,
     ViewMaterializationOptions,
+    inspect_store,
 )
 from anydataset.types import (
     AudioMeta,
@@ -36,19 +36,18 @@ from anydataset.types import (
     TextView,
 )
 
+from scripts._argparse import non_negative_int, positive_int
 from scripts._io import write_json
-from zhuyin.datasets.wmt19 import wmt19
-from zhuyin.datasets.wmt19._qwen_translation_speech import (
-    QwenSpeechProviderFactory,
-    qwen_speech_provider_id,
-)
-from zhuyin.datasets.wmt19._qwen_tts_resource import (
+from scripts.wmt19.qwen_tts._resource import (
     SPEAKER_GRID_V2_PROVIDER_ID,
     published_speaker_grid_variant,
+    qwen_speech_provider,
+    qwen_speech_provider_id,
     speaker_grid_manifest_path,
     speaker_grid_root,
     speaker_grid_summary_manifest_path,
 )
+from zhuyin.datasets.wmt19 import wmt19
 
 DEFAULT_SPEAKERS = ("vivian", "ryan")
 DEFAULT_ROLES = (Role.SOURCE, Role.TARGET)
@@ -145,7 +144,7 @@ def run(config: SpeakerGridConfig) -> dict[str, object]:
     else:
         _reject_legacy_produce(config.output_dir)
         devices = resolve_devices(config.selected_devices)
-        provider: ProviderFactory = QwenSpeechProviderFactory(
+        provider: ProviderFactory = qwen_speech_provider(
             config.speaker_ids,
             cache_dir=config.cache_dir,
             local_files_only=config.local_files_only,
@@ -501,15 +500,16 @@ def _manifest_entries(
 
 
 def _reject_legacy_produce(root: Path) -> None:
-    if not (root / ".ready").is_file():
-        return
-    dataset = AnyDataset.from_store(root, views=())
     try:
-        manifest = getattr(dataset.dataset, "manifest", None)
-        provenance = getattr(manifest, "provenance", {})
-        provider_id = provenance.get("provider_id") if isinstance(provenance, Mapping) else None
-    finally:
-        _close(dataset)
+        store = inspect_store(root)
+    except FileNotFoundError:
+        return
+    except ValueError as error:
+        not_ready = f"Store dataset is not ready: {root.expanduser().resolve()}"
+        if str(error) == not_ready:
+            return
+        raise
+    provider_id = store.provenance.get("provider_id")
     if provider_id == LEGACY_PROVIDER_ID:
         raise RuntimeError(
             "legacy qwen-tts-speaker-grid-opus stores are read-only; choose the "
@@ -543,8 +543,8 @@ def _add_source_args(parser: argparse.ArgumentParser) -> None:
         action="store_const",
         const=None,
     )
-    parser.add_argument("--offset", type=_non_negative_int_arg, default=0)
-    parser.add_argument("--limit", type=_positive_int_arg, default=DEFAULT_LIMIT)
+    parser.add_argument("--offset", type=non_negative_int, default=0)
+    parser.add_argument("--limit", type=positive_int, default=DEFAULT_LIMIT)
     parser.add_argument("--role", action="append", type=_role)
     parser.add_argument("--speaker-id", action="append", type=_non_empty_str)
     parser.add_argument("--report", type=Path)
@@ -561,34 +561,34 @@ def _add_execution_args(parser: argparse.ArgumentParser) -> None:
         action=argparse.BooleanOptionalAction,
         default=True,
     )
-    parser.add_argument("--batch-size", type=_positive_int_arg, default=DEFAULT_BATCH_SIZE)
+    parser.add_argument("--batch-size", type=positive_int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument(
         "--num-workers",
-        type=_non_negative_int_arg,
+        type=non_negative_int,
         default=DEFAULT_NUM_WORKERS,
     )
     parser.add_argument(
         "--prefetch-factor",
-        type=_positive_int_arg,
+        type=positive_int,
         default=DEFAULT_PREFETCH_FACTOR,
     )
     parser.add_argument(
         "--write-workers",
-        type=_non_negative_int_arg,
+        type=non_negative_int,
         default=DEFAULT_WRITE_WORKERS,
     )
     parser.add_argument(
         "--write-prefetch",
-        type=_positive_int_arg,
+        type=positive_int,
         default=DEFAULT_WRITE_PREFETCH,
     )
-    parser.add_argument("--max-shard-samples", type=_positive_int_arg, default=100_000)
+    parser.add_argument("--max-shard-samples", type=positive_int, default=100_000)
     parser.add_argument(
         "--fragment-samples",
-        type=_positive_int_arg,
+        type=positive_int,
         default=DEFAULT_FRAGMENT_SAMPLES,
     )
-    parser.add_argument("--max-new-samples", type=_positive_int_arg)
+    parser.add_argument("--max-new-samples", type=positive_int)
 
 
 def config_from_args(args: argparse.Namespace) -> SpeakerGridConfig:
@@ -700,6 +700,7 @@ def _publish_sidecars(
         staged_summary = None
         os.replace(staged_manifest, manifest_path)
         staged_manifest = None
+        _fsync_directory(manifest_path.parent)
     finally:
         if staged_manifest is not None:
             staged_manifest.unlink(missing_ok=True)
@@ -719,6 +720,14 @@ def _stage_bytes(path: Path, payload: bytes) -> Path:
         stream.flush()
         os.fsync(stream.fileno())
         return Path(stream.name)
+
+
+def _fsync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _report_config(config: SpeakerGridConfig) -> dict[str, object]:
@@ -823,20 +832,6 @@ def _non_negative_int(value: int, *, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{name} must be a non-negative integer.")
     return value
-
-
-def _positive_int_arg(value: str) -> int:
-    try:
-        return _positive_int(int(value), name="value")
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(str(exc)) from exc
-
-
-def _non_negative_int_arg(value: str) -> int:
-    try:
-        return _non_negative_int(int(value), name="value")
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def _non_empty_str(value: str) -> str:

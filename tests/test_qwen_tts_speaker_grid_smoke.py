@@ -155,7 +155,7 @@ def test_materialize_uses_pinned_shared_provider(
 
     monkeypatch.setattr(speaker_grid, "_binding", binding)
     monkeypatch.setattr(speaker_grid, "resolve_devices", resolve_devices)
-    monkeypatch.setattr(speaker_grid, "QwenSpeechProviderFactory", AlternateFactory)
+    monkeypatch.setattr(speaker_grid, "qwen_speech_provider", AlternateFactory)
     config = replace(_config(tmp_path), devices=("cuda:0", "cuda:1"))
 
     result = speaker_grid.materialize(config)

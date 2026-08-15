@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import sys
 import wave
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Literal, cast
 
 import pytest
@@ -1458,6 +1460,23 @@ def test_translation_speech_rejects_backend_specific_option_mixing(tmp_path) -> 
         resource.synthesize("qwen", load_vllm=True)
 
 
+@pytest.mark.parametrize("provider", ["moss", "cosyvoice3"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_translation_speech_rejects_non_finite_reference_seconds(
+    tmp_path: Path,
+    provider: str,
+    value: float,
+) -> None:
+    resource = translations(
+        root=tmp_path / "translation",
+        split="train[:2]",
+        filter=None,
+    ).direction(source=Lang.ZH, target=Lang.EN)
+
+    with pytest.raises(ValueError, match="finite and positive"):
+        resource.synthesize(provider, reference_seconds=value)
+
+
 def test_translation_speech_seed_changes_input_identity(tmp_path) -> None:
     resource = translations(
         root=tmp_path / "translation",
@@ -1668,14 +1687,16 @@ def test_qwen_prompt_estimator_loads_processor_from_artifact_path(
         def __call__(self, **_kwargs: object) -> dict[str, torch.Tensor]:
             return {"input_ids": torch.arange(4).reshape(1, 4)}
 
-    from transformers import AutoProcessor
+    class AutoProcessor:
+        @staticmethod
+        def from_pretrained(source: str, **kwargs: object) -> Processor:
+            calls.append((source, kwargs))
+            return Processor()
 
-    def from_pretrained(source: str, **kwargs: object) -> Processor:
-        calls.append((source, kwargs))
-        return Processor()
-
-    monkeypatch.setattr(AutoProcessor, "from_pretrained", from_pretrained)
     estimator = _QwenPromptEstimator(tmp_path / "artifact")
+    transformers = ModuleType("transformers")
+    transformers.AutoProcessor = AutoProcessor  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
 
     assert estimator.estimate("hello") == 4
     assert estimator.estimate("again") == 4

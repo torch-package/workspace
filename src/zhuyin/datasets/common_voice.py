@@ -22,7 +22,6 @@ from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from anydataset.dataset import SelectionView
 from anydataset.filter import DecisionView, FilterLabel, FilterPipeline, FilterRule
 from anydataset.store import MaterializedViewAccess, MaterializedViewBinding
 
@@ -41,7 +40,7 @@ from zhuyin.env import datasets_home, dynamic_home
 if TYPE_CHECKING:
     from anydataset.dataset import MapStyleABC
     from anydataset.presets.common_voice import CommonVoice as AnyDatasetCommonVoice
-    from anydataset.types import AudioView, Schema
+    from anydataset.types import AudioView, Schema, Spec
 else:
     AnyDatasetCommonVoice = Any
 
@@ -52,6 +51,7 @@ DATASET_NAME = "common_voice"
 TOKENIZED_DATASET_NAME = "common_voice_tokenized"
 
 _SOURCE_ID_REVISION = 1
+# This is a Common Voice producer window, not part of the shared quality rule.
 _DECISION_SAMPLES = 100_000
 _LONGCAT_PRESET = "longcat"
 _SPLITS = frozenset(
@@ -94,6 +94,18 @@ class CommonVoice:
             return factory()
         return _CommonVoiceSelectionFactory(factory, self.filters)()
 
+    def freeze(self) -> CommonVoice:
+        """Pin the currently discovered corpus directory for repeatable reads.
+
+        Common Voice roots may contain more than one corpus version. Freezing
+        once before loading makes the physical snapshot and every derived
+        identity refer to the same version even if a newer directory appears
+        later in the process.
+        """
+
+        factory, _input_id = self._dataset_factory().resolve()
+        return replace(self, root=factory.root)
+
     def filter(
         self,
         rule: FilterRule,
@@ -120,12 +132,7 @@ class CommonVoice:
     def quality_decisions(self) -> DecisionView:
         """Bind shared speech-quality decisions to this corpus snapshot."""
 
-        factory = self._dataset_factory()
-        dataset: MapStyleABC | None = factory()
-        try:
-            input_id = _input_id(dataset)
-        finally:
-            _close(dataset)
+        factory, input_id = self._dataset_factory().resolve()
         return speech_quality_rule().bind(
             dataset_factory=factory,
             labels=SPEECH_FILTER_LABELS,
@@ -169,15 +176,14 @@ class CommonVoice:
             / TOKENIZED_DATASET_NAME
             / relative
         )
-        source_factory = self._dataset_factory(
+        source_factory, input_id = self._dataset_factory(
             sample_rate=descriptor.spec.sample_rate,
-        )
+        ).resolve()
         dataset_factory: Any = source_factory
-        input_id_factory: Any = _input_id
         dataset_id = self.split
         if self.filters:
             dataset_factory = _CommonVoiceSelectionFactory(source_factory, self.filters)
-            input_id_factory = _CommonVoiceSelectionInputId(self.filters)
+            input_id = self.filters.selection_id(input_id=input_id)
             dataset_id = f"{self.split}:selection:{selection_path}"
         return MaterializedViewBinding(
             output_dir=output_dir,
@@ -190,7 +196,7 @@ class CommonVoice:
             dataset_id=dataset_id,
             dataset_factory=dataset_factory,
             selection_factory=None,
-            input_id_factory=input_id_factory,
+            input_id=input_id,
             provider_id=descriptor.provider_id,
             output=descriptor.output,
             keep_schema=_keep_schema(),
@@ -212,6 +218,18 @@ class _CommonVoiceFactory:
     language: str
     split: str
     sample_rate: int | None = None
+
+    def resolve(self) -> tuple[_CommonVoiceFactory, str]:
+        """Freeze one corpus snapshot and return its path-independent identity."""
+
+        from anydataset import Preset
+
+        spec = Preset.COMMON_VOICE.spec(
+            split=self.split,
+            root=dataset_root(self.root),
+            languages=(self.language,),
+        )
+        return replace(self, root=Path(spec.path)), _input_id_from_spec(spec)
 
     def __call__(self) -> AnyDatasetCommonVoice:
         return _load_common_voice(
@@ -248,14 +266,6 @@ class _OpenedCommonVoiceFactory:
 
     def __call__(self) -> MapStyleABC:
         return self.dataset
-
-
-@dataclass(frozen=True)
-class _CommonVoiceSelectionInputId:
-    filters: FilterPipeline
-
-    def __call__(self, dataset: object) -> str:
-        return self.filters.selection_id(input_id=_input_id(_selection_source(dataset)))
 
 
 def _load_common_voice(
@@ -369,20 +379,20 @@ def _validate_stable_filters(filters: FilterPipeline) -> None:
 def _selection_path(filters: FilterPipeline) -> str | None:
     if not filters:
         return None
+    # The path partitions filter policies independently of corpus revisions. The
+    # full source-bound selection identity remains in materializer provenance.
     selection_id = filters.selection_id(input_id="common-voice-path-v1")
     return selection_id.removeprefix("filter-selection-v1:")[:16]
-
-
-def _selection_source(dataset: object) -> object:
-    if isinstance(dataset, SelectionView):
-        return dataset.universe.dataset
-    return dataset
 
 
 def _input_id(dataset: object) -> str:
     spec = getattr(dataset, "spec", None)
     if spec is None:
         raise TypeError("Common Voice input identity requires a dataset with spec.")
+    return _input_id_from_spec(spec)
+
+
+def _input_id_from_spec(spec: Spec) -> str:
     version = spec.version
     split = spec.split
     if not isinstance(version, str) or not version:

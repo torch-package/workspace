@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -152,6 +153,20 @@ def test_ready_store_missing_manifest_cannot_be_attached_without_recovery(
         script.produce(config)
 
     assert not script._recovery_marker(config.output_root).exists()
+
+
+@pytest.mark.parametrize("schema_version", (True, 1.0, "1"))
+def test_recovery_marker_rejects_non_integer_schema_version(
+    tmp_path: Path,
+    schema_version: object,
+) -> None:
+    path = tmp_path / "recovery.json"
+    expected = _source()
+    observed = {**expected, "schema_version": schema_version}
+    path.write_text(json.dumps(observed), encoding="utf-8")
+
+    with pytest.raises(TypeError, match="schema_version must be an integer"):
+        script._write_or_validate_recovery(path, expected)
 
 
 def test_store_factory_returns_lifecycle_aware_cells(

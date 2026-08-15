@@ -11,7 +11,7 @@ a predicate or produces a missing decision catalog.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from os import PathLike
 from pathlib import Path
@@ -36,7 +36,12 @@ from ._quality import MODEL_FILTER_RULE, MODEL_V2_FILTER_RULE
 
 if TYPE_CHECKING:
     from anydataset.dataset import MapStyleABC
-    from anydataset.filter import BoundFilterPipeline, DecisionView, FilterLabel
+    from anydataset.filter import (
+        BoundFilterPipeline,
+        DecisionView,
+        FilterFactory,
+        FilterLabel,
+    )
 
     from .synthesis import SpeechSynthesis
 
@@ -134,6 +139,23 @@ class WMT19:
         """Bind committed decisions without opening the physical source."""
 
         return self._selection_factory()
+
+    def decisions(
+        self,
+        value: Filter | str = Filter.DEFAULT,
+        *,
+        max_new_samples: int = DEFAULT_DECISION_SAMPLES,
+        factories: Mapping[str, FilterFactory] | None = None,
+    ) -> tuple[DecisionView, ...]:
+        """Bind every stage of one published policy to this source."""
+
+        _filtered_languages(self.source_lang, self.target_lang)
+        return policy(value).decisions(
+            dataset_factory=self._dataset_factory(),
+            input_id=self.spec.id,
+            max_new_samples=max_new_samples,
+            factories=factories,
+        )
 
     def synthesize(
         self,
@@ -323,11 +345,8 @@ def decisions(
         revision=revision,
         load_options=tuple(load_options.items()),
     )
-    _filtered_languages(source_lang, target_lang)
-    dataset_factory = resource._dataset_factory()
-    return policy(filter).decisions(
-        dataset_factory=dataset_factory,
-        input_id=resource.spec.id,
+    return resource.decisions(
+        filter,
         max_new_samples=max_new_samples,
     )
 

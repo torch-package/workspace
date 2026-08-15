@@ -24,19 +24,13 @@ from anydataset.runtime import resolve_devices
 from scripts._argparse import non_negative_int, optional_positive_int, positive_int
 from scripts._io import write_json
 from scripts._materialization import status_value
+from scripts.wmt19._workspace import speech_quality_report_contract
 from scripts.wmt19.translation_speech import (
     TranslationSpeechConfig,
     add_translation_speech_arguments,
     resource_id,
     resource_value,
     translation_speech_config,
-)
-from zhuyin.datasets.wmt19._translation_speech_quality import (
-    SPEECH_DECISION_SAMPLES,
-    evaluator_identity,
-    evaluator_payload,
-    profile_payload,
-    rule_payload,
 )
 from zhuyin.datasets.wmt19.translation import DIRECTIONS, WMT19TranslationDirection
 from zhuyin.env import context, dynamic_home
@@ -285,6 +279,7 @@ def _status(
 def audit(config: AuditConfig) -> dict[str, object]:
     factories = config.resource.factories()
     options = config.options
+    quality = speech_quality_report_contract()
     root = options.reports_dir or dynamic_home() / "debug" / "wmt19-translation-speech-audit-v1"
     devices = resolve_devices(options.device)
     report: dict[str, object] = {}
@@ -292,7 +287,7 @@ def audit(config: AuditConfig) -> dict[str, object]:
         speech = factory.speech()
         speech_resource = resource_value(factory.resource, speech)
         report_root = root / resource_id(factory.resource, speech)
-        requested_samples = getattr(factory, "samples", SPEECH_DECISION_SAMPLES)
+        requested_samples = factory.samples
         decisions = _audit_decisions(factory)
         before = decisions.status()
         if before.total_samples < requested_samples:
@@ -323,8 +318,8 @@ def audit(config: AuditConfig) -> dict[str, object]:
                     "input_id": factory.input_id,
                     "requested_samples": requested_samples,
                     "speech": speech_resource,
-                    "evaluator_identity": evaluator_identity(),
-                    "evaluator": evaluator_payload(),
+                    "evaluator_identity": quality.evaluator_identity,
+                    "evaluator": quality.evaluator,
                 }
             )
             report[branch] = summary
@@ -334,10 +329,10 @@ def audit(config: AuditConfig) -> dict[str, object]:
             _close(result)
     output = {
         "branches": report,
-        "evaluator": evaluator_payload(),
-        "evaluator_identity": evaluator_identity(),
-        "profile": profile_payload(),
-        "rule": rule_payload(),
+        "evaluator": quality.evaluator,
+        "evaluator_identity": quality.evaluator_identity,
+        "profile": quality.profile,
+        "rule": quality.rule,
     }
     resource_ids = sorted(
         resource_id(factory.resource, factory.speech()) for factory in factories.values()

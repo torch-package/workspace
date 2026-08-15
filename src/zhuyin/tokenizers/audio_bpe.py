@@ -254,9 +254,12 @@ def _manifest(value: object) -> dict[str, Any]:
     expected = {"schema_version", "artifact", "state", "source", "trainer"}
     if set(value) != expected:
         raise ValueError("audio BPE manifest fields do not match schema version 1.")
-    if value["schema_version"] != MANIFEST_VERSION:
+    schema_version = value["schema_version"]
+    if isinstance(schema_version, bool) or not isinstance(schema_version, int):
+        raise TypeError("audio BPE manifest schema_version must be an integer.")
+    if schema_version != MANIFEST_VERSION:
         raise ValueError(
-            f"unsupported audio BPE manifest schema_version {value['schema_version']!r}."
+            f"unsupported audio BPE manifest schema_version {schema_version!r}."
         )
     for name in ("artifact", "state", "source", "trainer"):
         if not isinstance(value[name], Mapping):

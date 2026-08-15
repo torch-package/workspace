@@ -19,7 +19,7 @@ from anytrain.translation.qwen import QwenTranslationLoadOptions
 
 from scripts._argparse import non_negative_int, positive_int
 from scripts._io import write_json
-from zhuyin._model_factories import (
+from scripts.wmt19._workspace import (
     qwen_translation_estimator,
     qwen_translation_factory,
 )

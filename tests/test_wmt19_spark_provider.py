@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pytest
 import torch
 from anydataset.types import (
     AudioItem,
@@ -152,6 +153,17 @@ def test_spark_provider_identity_is_location_neutral_and_tracks_semantics() -> N
     assert first.provider_id != changed_reference_text.provider_id
     assert first.provider_id != changed_option.provider_id
     assert first.provider_id != changed_revision.provider_id
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_spark_factory_rejects_non_finite_temperature(value: float) -> None:
+    with pytest.raises(ValueError, match="finite and positive"):
+        SparkProviderFactory(
+            reference_audio="reference.wav",
+            reference_text="reference",
+            reference_id="speaker-a-v1",
+            temperature=value,
+        )
 
 
 def test_spark_provider_factory_passes_pinned_revision_to_backend(

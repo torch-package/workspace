@@ -20,7 +20,7 @@ from anydataset.types import (
     remap_lang,
 )
 
-from zhuyin.datasets.wmt19._qwen_tts_resource import (
+from scripts.wmt19.qwen_tts._resource import (
     load_speaker_grid_manifest,
     speaker_grid_manifest_path,
 )
@@ -34,7 +34,6 @@ class Config:
     target_lang: Lang = Lang.EN
     overwrite: bool = False
     dry_run: bool = False
-    log_every: int = 10_000
 
 
 @dataclass(frozen=True)
@@ -97,7 +96,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--target-lang", type=_lang, default=Lang.EN)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--log-every", type=_positive_int, default=10_000)
     return parser.parse_args(argv)
 
 
@@ -109,7 +107,6 @@ def config_from_args(args: argparse.Namespace) -> Config:
         target_lang=args.target_lang,
         overwrite=args.overwrite,
         dry_run=args.dry_run,
-        log_every=args.log_every,
     )
 
 
@@ -248,7 +245,6 @@ def _same_lang(value: object, expected: Lang) -> bool:
 def _validate_config(config: Config, store: Path) -> None:
     if not store.is_dir():
         raise FileNotFoundError(store)
-    _positive_int(config.log_every, name="log_every")
 
 
 def _close(dataset: AnyDataset) -> None:
@@ -264,19 +260,6 @@ def _lang(value: object) -> Lang:
         return remap_lang(value)
     except (TypeError, ValueError) as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
-
-
-def _positive_int(value: object, *, name: str = "value") -> int:
-    if isinstance(value, str):
-        try:
-            value = int(value)
-        except ValueError as exc:
-            raise argparse.ArgumentTypeError(f"{name} must be an integer.") from exc
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise argparse.ArgumentTypeError(f"{name} must be an integer.")
-    if value <= 0:
-        raise argparse.ArgumentTypeError(f"{name} must be positive.")
-    return value
 
 
 if __name__ == "__main__":

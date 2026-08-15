@@ -64,19 +64,20 @@ from zhuyin.env import datasets_home, dynamic_home
 from . import _qwen_translation_speech
 from ._cosyvoice import DEFAULT_PROMPT_ID
 from ._filter_policy import Stage, policy
-from ._qwen_translation_speech import DEFAULT_SAMPLE_RATE
 from ._qwen_tts_resource import (
     QWEN_TRANSLATION_SPEECH_LINEAGES,
     TranslationSpeechResource,
     qwen_tts_datasets_home,
     translation_speech_resource,
 )
-from ._translation_speech_provider import QWEN_PROVIDER as _QWEN_PROVIDER
 from ._translation_speech_provider import (
+    DEFAULT_SPEAKER_SEED,
+    DEFAULT_SPEAKERS,
     SpeechProviderFactory,
     TranslationSpeechProviderBinding,
     translation_speech_provider_binding,
 )
+from ._translation_speech_provider import QWEN_PROVIDER as _QWEN_PROVIDER
 from ._translation_speech_provider import provider_contract as _provider_contract
 from ._translation_speech_quality import (
     SPEECH_DECISION_SAMPLES,
@@ -108,8 +109,6 @@ from .translation import (
 )
 from .wmt19 import Filter
 
-DEFAULT_SPEAKERS = ("vivian", "ryan")
-DEFAULT_SPEAKER_SEED = 0
 DEFAULT_BATCH_SIZE = 32
 DEFAULT_FRAGMENT_SAMPLES = 64
 DEFAULT_WRITE_WORKERS = 1
@@ -238,7 +237,7 @@ class WMT19TranslationSpeech:
         return AudioWaveformView(
             dataset,
             self._roles(),
-            sample_rate=DEFAULT_SAMPLE_RATE,
+            sample_rate=self._waveform_sample_rate(),
             trim_to_duration=True,
         )
 
@@ -261,7 +260,7 @@ class WMT19TranslationSpeech:
         return AudioWaveformView(
             dataset,
             self._roles(),
-            sample_rate=DEFAULT_SAMPLE_RATE,
+            sample_rate=self._waveform_sample_rate(),
             trim_to_duration=True,
         )
 
@@ -645,6 +644,9 @@ class WMT19TranslationSpeech:
 
     def _cost_name(self) -> str:
         return self._provider_binding().cost_name
+
+    def _waveform_sample_rate(self) -> int | None:
+        return self._provider_binding().waveform_sample_rate
 
     def _provider_binding(self) -> TranslationSpeechProviderBinding:
         return translation_speech_provider_binding(

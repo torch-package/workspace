@@ -12,16 +12,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from anydataset.types import AudioItem, AudioView, Modality, Role
 
-from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
+from scripts._argparse import positive_int
+from scripts._audio_tokenizers import audio_tokenizer_binding
+from scripts._io import write_json
 from zhuyin.datasets.common_voice import DEFAULT_LANGUAGE, CommonVoice
 
 if TYPE_CHECKING:
@@ -95,10 +95,13 @@ class CostSidecar:
             raise ValueError(
                 f"cost sidecar fields do not match schema: missing={missing}, extra={extra}."
             )
-        if value["schema_version"] != SCHEMA_VERSION:
+        schema_version = value["schema_version"]
+        if isinstance(schema_version, bool) or not isinstance(schema_version, int):
+            raise TypeError("cost sidecar schema_version must be an integer.")
+        if schema_version != SCHEMA_VERSION:
             raise ValueError(
                 "unsupported cost sidecar schema_version: "
-                f"{value['schema_version']!r}."
+                f"{schema_version!r}."
             )
         costs = value["costs"]
         if not isinstance(costs, list):
@@ -211,12 +214,12 @@ def load_costs(
     source: CommonVoice,
     tokenizer: str,
 ) -> tuple[int, ...]:
-    """Load and validate one sidecar for a Common Voice tokenizer producer."""
+    """Validate one sidecar against a caller-frozen Common Voice source."""
 
     sidecar = read_costs(path)
     dataset = source.load()
     try:
-        source_id = _source_id(source, dataset, tokenizer=tokenizer)
+        source_id = _source_id(source, tokenizer=tokenizer)
         return validate_costs(
             sidecar,
             dataset,
@@ -238,18 +241,7 @@ def write_costs(sidecar: CostSidecar, output: str | Path) -> Path:
     if not isinstance(sidecar, CostSidecar):
         raise TypeError("sidecar must be a CostSidecar.")
     target = Path(output).expanduser()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(
-        sidecar.to_dict(),
-        allow_nan=False,
-        ensure_ascii=True,
-        indent=2,
-        sort_keys=True,
-    ) + "\n"
-    with TemporaryDirectory(prefix=f".{target.name}.", dir=target.parent) as temporary:
-        staged = Path(temporary) / target.name
-        staged.write_text(payload, encoding="utf-8")
-        os.replace(staged, target)
+    write_json(target, sidecar.to_dict())
     return target
 
 
@@ -291,13 +283,11 @@ def _ordered_audio_paths(dataset: Any) -> tuple[tuple[Path, ...], str]:
     return tuple(paths), f"{ROW_ID_PREFIX}:{digest.hexdigest()}"
 
 
-def _source_id(source: CommonVoice, dataset: Any, *, tokenizer: str) -> str:
-    binding = source._tokenization_binding(tokenizer)
-    factory = binding.input_id_factory
-    if factory is None:
-        raise RuntimeError("Common Voice tokenization binding has no input_id_factory.")
-    value = factory(dataset)
-    return _string(value, "Common Voice source identity")
+def _source_id(source: CommonVoice, *, tokenizer: str) -> str:
+    return _string(
+        source.tokenize(tokenizer).input_id,
+        "Common Voice source identity",
+    )
 
 
 def _estimator(tokenizer: str) -> AudioPlanningEstimator:
@@ -372,7 +362,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--tokenizer", choices=SUPPORTED_TOKENIZERS, default="bicodec")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--legacy-costs", type=Path)
-    parser.add_argument("--progress-every", type=int, default=10_000)
+    parser.add_argument("--progress-every", type=positive_int, default=10_000)
     return parser.parse_args(argv)
 
 
@@ -382,10 +372,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         root=args.root,
         language=args.language,
         split=args.split,
-    )
+    ).freeze()
     dataset = source.load()
     try:
-        source_id = _source_id(source, dataset, tokenizer=args.tokenizer)
+        source_id = _source_id(source, tokenizer=args.tokenizer)
         if args.legacy_costs is None:
             sidecar = build_costs(
                 dataset,

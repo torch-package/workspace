@@ -22,8 +22,9 @@ from anydataset.store import DatasetWriter, inspect_store
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample, View
 from torch import Tensor
 
-from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
-from zhuyin.datasets.wmt19._qwen_tts_resource import (
+from scripts._argparse import positive_int
+from scripts._audio_tokenizers import audio_tokenizer_binding
+from scripts.wmt19.qwen_tts._resource import (
     SPEAKER_GRID_MANIFEST_NAME,
     SPEAKER_GRID_SUMMARY_MANIFEST_NAME,
     load_speaker_grid_manifest,
@@ -131,7 +132,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input_dir", type=Path)
     parser.add_argument("output_dir", type=Path)
-    parser.add_argument("--max-shard-samples", type=_positive_int, default=100_000)
+    parser.add_argument("--max-shard-samples", type=positive_int, default=100_000)
     return parser.parse_args(argv)
 
 
@@ -337,7 +338,7 @@ def _validate_config(config: Config, *, input_dir: Path, output_dir: Path) -> No
         raise ValueError("BiCodec migration input_dir and output_dir must not be nested.")
     if output_dir.exists():
         raise FileExistsError(output_dir)
-    _positive_int(config.max_shard_samples)
+    _validate_positive_int(config.max_shard_samples)
 
 
 def _store(
@@ -348,12 +349,7 @@ def _store(
     return AnyDataset.from_store(root, views=views)
 
 
-def _positive_int(value: object) -> int:
-    if isinstance(value, str):
-        try:
-            value = int(value)
-        except ValueError as exc:
-            raise argparse.ArgumentTypeError("value must be an integer.") from exc
+def _validate_positive_int(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise argparse.ArgumentTypeError("value must be an integer.")
     if value <= 0:

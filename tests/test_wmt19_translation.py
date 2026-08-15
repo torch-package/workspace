@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import pickle
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Any, cast
 
 import pytest
@@ -378,15 +380,15 @@ def test_translation_cost_estimator_uses_workspace_artifact(
             tokenizer.padding_side = "right"
             return tokenizer
 
-    import transformers
-
     monkeypatch.setattr(type(QWEN_TRANSLATION), "ensure", ensure)
-    monkeypatch.setattr(transformers, "AutoTokenizer", AutoTokenizer)
     load_options = QwenTranslationLoadOptions(
         cache_dir=tmp_path / "cache",
         local_files_only=True,
     )
     cost = _costs(load_options)["zh-en"]
+    transformers = ModuleType("transformers")
+    transformers.AutoTokenizer = AutoTokenizer  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
 
     value = cost({"translation": {"zh": "source sentence", "en": "unused"}})
 

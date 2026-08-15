@@ -8,6 +8,7 @@ published identity in one provider-specific binding.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from os import PathLike
 from pathlib import Path
 from typing import Any, ClassVar, Protocol
@@ -28,11 +29,13 @@ from ._cosyvoice import (
     DEFAULT_PROMPT_ID,
     DEFAULT_PROMPT_TEXT,
     CosyVoiceProviderFactory,
+    validate_cosyvoice_batching,
 )
 from ._moss import MossProviderFactory
 from ._moss import text_schema as moss_text_schema
 from ._moss import waveform_schema as moss_waveform_schema
 from ._qwen_translation_speech import (
+    DEFAULT_SAMPLE_RATE,
     QwenOmniSpeechProviderFactory,
     QwenSpeechProviderFactory,
 )
@@ -103,6 +106,9 @@ class TranslationSpeechProviderBinding(Protocol):
     @property
     def cost_name(self) -> str: ...
 
+    @property
+    def waveform_sample_rate(self) -> int | None: ...
+
     def factory(
         self,
         *,
@@ -147,6 +153,10 @@ class _ReferenceBinding:
     @property
     def cost_name(self) -> str:
         raise NotImplementedError
+
+    @property
+    def waveform_sample_rate(self) -> int | None:
+        return None
 
     def keep_schema(self) -> Schema:
         return _text_schema(self.roles)
@@ -222,6 +232,10 @@ class QwenBinding:
     @property
     def cost_name(self) -> str:
         return PROMPT_COST_NAME
+
+    @property
+    def waveform_sample_rate(self) -> int | None:
+        return DEFAULT_SAMPLE_RATE
 
     def factory(
         self,
@@ -401,7 +415,7 @@ class CosyVoiceBinding(_ReferenceBinding):
     def __post_init__(self) -> None:
         if self.name not in COSYVOICE_PROVIDERS:
             raise ValueError(f"unsupported CosyVoice translation speech provider {self.name!r}.")
-        _cosyvoice_batching(self.name, self.load_vllm, self.max_concurrency)
+        validate_cosyvoice_batching(self.load_vllm, self.max_concurrency)
         _positive_float("reference_seconds", self.reference_seconds)
         if self.reference_audio is not None and not isinstance(self.reference_audio, (str, PathLike)):
             raise TypeError("CosyVoice translation speech reference_audio must be path-like.")
@@ -500,7 +514,7 @@ def translation_speech_provider_binding(
             f"Unsupported WMT19 translation speech provider {name!r}; "
             f"available providers: {available}."
         )
-    _cosyvoice_batching(name, load_vllm, max_concurrency)
+    _batching_options(name, load_vllm, max_concurrency)
     if name == QWEN_PROVIDER:
         if qwen_lineage is None:
             raise ValueError("Qwen translation speech lineage must be resolved before construction.")
@@ -615,21 +629,19 @@ def _reference_id(provider: str, reference_id: str) -> None:
         raise ValueError(f"{provider} translation speech reference_id must be non-empty.")
 
 
-def _cosyvoice_batching(provider: str, load_vllm: bool, max_concurrency: int) -> None:
+def _batching_options(provider: str, load_vllm: bool, max_concurrency: int) -> None:
+    if provider in COSYVOICE_PROVIDERS:
+        return
     if not isinstance(load_vllm, bool):
         raise TypeError("translation speech load_vllm must be a bool.")
     if isinstance(max_concurrency, bool) or not isinstance(max_concurrency, int):
         raise TypeError("translation speech max_concurrency must be an integer.")
     if max_concurrency <= 0:
         raise ValueError("translation speech max_concurrency must be positive.")
-    if provider not in COSYVOICE_PROVIDERS:
-        if load_vllm or max_concurrency != 1:
-            raise ValueError(
-                f"{provider} translation speech does not accept CosyVoice batching options."
-            )
-        return
-    if max_concurrency > 1 and not load_vllm:
-        raise ValueError("CosyVoice max_concurrency greater than 1 requires load_vllm=True.")
+    if load_vllm or max_concurrency != 1:
+        raise ValueError(
+            f"{provider} translation speech does not accept CosyVoice batching options."
+        )
 
 
 def _spark_reference(reference_audio: str | PathLike[str], reference_text: str) -> None:
@@ -662,8 +674,10 @@ def _positive_float(name: str, value: float | None) -> None:
         return
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"translation speech {name} must be numeric when set.")
-    if value <= 0:
-        raise ValueError(f"translation speech {name} must be positive when set.")
+    if not isfinite(value) or value <= 0:
+        raise ValueError(
+            f"translation speech {name} must be finite and positive when set."
+        )
 
 
 __all__: list[str] = []

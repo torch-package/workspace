@@ -14,6 +14,7 @@ from anydataset.dataset import CostBatching
 from anydataset.store import MaterializationStatus
 
 from scripts._argparse import (
+    non_negative_float,
     non_negative_int,
     optional_positive_int,
     positive_float,
@@ -21,8 +22,8 @@ from scripts._argparse import (
 )
 from scripts._io import write_json
 from scripts._materialization import FollowOptions, follow, status_value
+from scripts.wmt19._workspace import DEFAULT_PROMPT_ID
 from zhuyin.datasets.wmt19 import translations
-from zhuyin.datasets.wmt19._cosyvoice import DEFAULT_PROMPT_ID
 from zhuyin.datasets.wmt19.translation import DIRECTIONS, Direction, direction_for_branch
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_FRAGMENT_SAMPLES,
@@ -534,7 +535,7 @@ def _produce_arguments(parser: argparse.ArgumentParser) -> None:
         default="sum",
     )
     parser.add_argument("--planning-window", type=positive_int, default=256)
-    parser.add_argument("--max-padding-ratio", type=float, default=0.2)
+    parser.add_argument("--max-padding-ratio", type=non_negative_float, default=0.2)
     parser.add_argument(
         "--oldest-pending-policy",
         choices=("singleton", "include", "defer"),

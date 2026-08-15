@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -17,15 +16,16 @@ from typing import TYPE_CHECKING, Literal, Protocol
 from anydataset.store import inspect_store
 from anydataset.types import AudioItem, AudioView, Modality, Role, Sample
 
-from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
-from zhuyin._model_factories import audio_bpe
-from zhuyin.datasets.wmt19 import SpeakerGridTokenizer, qwen_speaker_grid
-from zhuyin.datasets.wmt19._qwen_tts_resource import (
+from scripts._argparse import non_negative_int, positive_int
+from scripts._audio_tokenizers import audio_bpe, audio_tokenizer_binding
+from scripts._io import write_json
+from scripts.wmt19.qwen_tts._resource import (
     load_speaker_grid_manifest,
     published_speaker_grid_variant,
     speaker_grid_manifest_path,
     speaker_grid_root,
 )
+from zhuyin.datasets.wmt19 import SpeakerGridTokenizer, qwen_speaker_grid
 from zhuyin.env import context
 from zhuyin.tokenizers.audio_bpe import Artifact
 
@@ -146,7 +146,7 @@ def run(config: BPEConfig) -> dict[str, object]:
                 make_corpus,
                 show_progress=config.show_progress,
             )
-            _write_json(config.report, evaluation)
+            write_json(config.report, evaluation)
             return {**evaluation, "report": str(config.report)}
     raise ValueError(f"unsupported BPE command: {config.command!r}.")
 
@@ -306,7 +306,7 @@ def _train(
             make_corpus,
             show_progress=show_progress,
         )
-        _write_json(staged / EVAL_FILE, evaluation["eval"])
+        write_json(staged / EVAL_FILE, evaluation["eval"])
         artifact.validate_manifest(staged, source=source, trainer=trainer)
         restored = codec_bpe.from_pretrained(staged)
         if restored.codebook_sizes != artifact.codebook_sizes:
@@ -375,21 +375,6 @@ def _read_json(path: Path) -> object:
         return json.load(handle)
 
 
-def _write_json(path: Path, value: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(
-        value,
-        allow_nan=False,
-        ensure_ascii=False,
-        indent=2,
-        sort_keys=True,
-    ) + "\n"
-    with TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as temporary:
-        staged = Path(temporary) / path.name
-        staged.write_text(payload, encoding="utf-8")
-        os.replace(staged, path)
-
-
 def config_from_args(args: argparse.Namespace) -> BPEConfig:
     return BPEConfig(
         command=args.command,
@@ -423,30 +408,16 @@ def _common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--split", default="train")
     parser.add_argument("--variant", default=published_speaker_grid_variant())
     parser.add_argument("--bpe-root", type=Path)
-    parser.add_argument("--vocab-size", type=_positive_int, default=100_000)
-    parser.add_argument("--min-frequency", type=_non_negative_int, default=0)
-    parser.add_argument("--max-token-length", type=_positive_int)
-    parser.add_argument("--cell-limit", type=_positive_int)
-    parser.add_argument("--max-frames", type=_positive_int, default=DEFAULT_MAX_FRAMES)
+    parser.add_argument("--vocab-size", type=positive_int, default=100_000)
+    parser.add_argument("--min-frequency", type=non_negative_int, default=0)
+    parser.add_argument("--max-token-length", type=positive_int)
+    parser.add_argument("--cell-limit", type=positive_int)
+    parser.add_argument("--max-frames", type=positive_int, default=DEFAULT_MAX_FRAMES)
     parser.add_argument(
         "--show-progress",
         action=argparse.BooleanOptionalAction,
         default=True,
     )
-
-
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("value must be positive.")
-    return parsed
-
-
-def _non_negative_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 0:
-        raise argparse.ArgumentTypeError("value must be non-negative.")
-    return parsed
 
 
 if __name__ == "__main__":

@@ -83,6 +83,15 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
 
         return self._binding().status()
 
+    @property
+    def input_id(self) -> str:
+        """Return the stable logical source identity used by materialization."""
+
+        value = self._binding().input_id
+        if not isinstance(value, str) or not value:
+            raise RuntimeError("Tokenized view binding requires a concrete input identity.")
+        return value
+
     def produce(
         self,
         *,

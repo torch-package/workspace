@@ -283,6 +283,14 @@ def test_moss_provider_factory_identity_is_global_and_lazy(
     assert pickle.loads(pickle.dumps(first)) == first
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_moss_factory_rejects_non_finite_positive_floats(value: float) -> None:
+    with pytest.raises(ValueError, match="finite and positive"):
+        MossProviderFactory(reference_seconds=value)
+    with pytest.raises(ValueError, match="finite and positive"):
+        MossProviderFactory(temperature=value)
+
+
 def test_moss_provider_factory_loads_backend_only_when_called(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

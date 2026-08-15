@@ -211,6 +211,20 @@ def test_positive_float_parser_rejects_non_finite_values() -> None:
         )
 
 
+@pytest.mark.parametrize("value", ["-0.1", "nan", "inf"])
+def test_non_negative_float_parser_rejects_invalid_padding_ratio(value: str) -> None:
+    with pytest.raises(SystemExit):
+        script.parse_args(
+            [
+                "produce",
+                "--branch",
+                "zh-en",
+                "--max-padding-ratio",
+                value,
+            ]
+        )
+
+
 def test_status_never_loads_prompt_estimator(monkeypatch: pytest.MonkeyPatch) -> None:
     translation_status = MaterializationStatus(Path("translation"), 8, 5, False)
     speech_status = MaterializationStatus(Path("speech"), 8, 4, False)
