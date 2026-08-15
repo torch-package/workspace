@@ -176,6 +176,26 @@ handle, not a vLLM or OOM failure. PID `3750122` resumed the same store on GPU1
 and advanced past 456 durable rows. The job remains fail-fast; a detached
 process does not provide automatic crash restart.
 
+### Filtered Live Reader
+
+The translation-speech input filter is an index projection over the same map-style
+dataset contract; it does not have a separate WMT19 reader. Fixed `load()` and
+growing `open_live()` differ only in whether the committed metadata prefix can
+advance. Both must preserve `__getitems__` batching through selection remapping,
+DataLoader adaptation, and the direct `num_workers=0` materializer path.
+
+On 2026-08-15, the filtered Qwen producers exposed a generic batching regression:
+the accepted selections already contained millions of rows, but reader batches
+took about 9-10.7 seconds for four pairs and left vLLM waiting. AnyDataset
+`aea974d`, `2b84c1f`, `a77b595`, and `8c15fa0` respectively reuse the live
+selection prefix, avoid positive batch length refreshes, preserve batched map
+reads through the runtime adapter, and batch the single-device direct path.
+After rollout, both directions read subsequent four-pair batches in 0.05-0.06
+seconds while the provider remained about 0.7 pair/s. The producer is therefore
+provider-bound; increasing reader workers is not the current throughput lever.
+The matched progression and validation are recorded in
+[`019-wmt19-live-selection-reader-performance.md`](experiments/results/019-wmt19-live-selection-reader-performance.md).
+
 The CUDA 13 wheels report distribution versions `torch==2.11.0` and
 `torchaudio==2.11.0`; `torch.__version__` includes the runtime suffix
 `2.11.0+cu130`. The environment registry checks the distribution versions and

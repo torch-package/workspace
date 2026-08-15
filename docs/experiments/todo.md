@@ -81,16 +81,16 @@
 - min_vram_gb_per_gpu: 24
 - preferred_hosts: 144
 - estimated_hours: 700 for the currently visible prefix; increases with the live upstream selection
-- monitor: Fudan 144 PID 823176 on physical GPUs 1,4,5; `qwen-tts/zh-en-cycle-v3.log`, translation-speech status, and `nvidia-smi`
-- ready_gate: shared vllm_omni profile and canonical model artifact published; restart passed; single-card production and the two-card replica benchmark in result 018 committed complete fragments
+- monitor: Fudan 144 PID 1383582 on physical GPUs 1,4,5; `qwen-tts/zh-en-cycle-v3.log`, translation-speech status, and `nvidia-smi`
+- ready_gate: shared vllm_omni profile and canonical model artifact published; restart passed; single-card production and the two-card replica benchmark in result 018 committed complete fragments; result 019 verified the filtered live reader is provider-bound
 - output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/branches/zh-en`
 - host: 144
 - cuda_visible_devices: 1,4,5
-- started_at: 2026-08-15T14:10:26Z
-- workspace_revision: `49b8c87`
-- anydataset_revision: `ec790c7`
+- started_at: 2026-08-15T15:42:18Z
+- workspace_revision: `5ff3633`
+- anydataset_revision: `a77b595` (the active three-replica process preserves batched map reads; the shared checkout is now `8c15fa0`)
 - anytrain_revision: `ce9e81b`
-- observed: resumed the filtered zh-en speech store from durable row 4,936; the first two-replica run committed row 5,000, then the producer was stopped at that boundary and restarted as three independent replicas. The three-card run reached row 5,066 with peak per-card board memory about 21,336 MiB. Commit `49b8c87` exposes skipped-profile runtime executables such as `ninja`, allowing all cold engine replicas to initialize.
+- observed: the current three-replica process resumed at row 7,508 and reached durable row 8,806 by 2026-08-16 00:05 +08:00. After the generic batched-map fixes, its reader reports 0.05 s per four-pair batch while the provider remains about 0.7 pair/s; result 019 records the matched diagnosis. Peak per-card board memory remains about 21,336 MiB.
 - task: Monitor sustained three-replica production and recurring upstream NFS failures; preserve the current durable watermark when restarting.
 
 ## P1: WMT19 en-zh Qwen translation speech
@@ -105,16 +105,16 @@
 - min_vram_gb_per_gpu: 24
 - preferred_hosts: 145
 - estimated_hours: 700 for the currently visible prefix; increases with the live upstream selection
-- monitor: Fudan 145 PID 558885 on physical GPU3; `qwen-tts/en-zh-cycle-v3.log`, translation-speech status, and `nvidia-smi`
-- ready_gate: shared vllm_omni profile and canonical model artifact published; filtered live-reader status and first durable speech fragment passed
+- monitor: Fudan 145 PID 1413456 on physical GPU3; `qwen-tts/en-zh-cycle-v3.log`, translation-speech status, and `nvidia-smi`
+- ready_gate: shared vllm_omni profile and canonical model artifact published; filtered live-reader status and durable resume passed; result 019 verified the single-device direct path keeps batched map reads
 - output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/branches/en-zh`
 - host: 145
 - cuda_visible_devices: 3
-- started_at: 2026-08-15T21:44:42+08:00
-- workspace_revision: `49b8c87`
-- anydataset_revision: `ec790c7`
+- started_at: 2026-08-15T23:59:03+08:00
+- workspace_revision: `5ff3633`
+- anydataset_revision: `8c15fa0`
 - anytrain_revision: `ce9e81b`
-- observed: opened the live filtered en-zh input without source-cache writes and resumed from an empty speech branch. Read-only status reports 6,867,589 translation rows; the world-size-one Qwen vLLM-Omni replica on GPU3 committed the first 64 rows of the 2,698,160-row accepted selection.
+- observed: restarted at the durable row-832 boundary after deploying the final direct-map batching fix, then committed row 896. Subsequent four-pair reader batches fell from 3.2-4.2 s to 0.05-0.06 s while provider throughput remained about 0.7 pair/s. The filtered live input is now provider-bound without source-cache writes.
 - task: Monitor sustained en-zh production and recurring upstream NFS failures; preserve the current durable watermark when restarting.
 
 ## P0: Common Voice LongCat first committed prefix
