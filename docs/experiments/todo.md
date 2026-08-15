@@ -75,20 +75,47 @@
 - priority: P1
 - rationale: Materialize filtered zh-en translation pairs as reusable Qwen speech while the model-v2 accepted selection continues to grow.
 - state: running
-- entry: `jobs/wmt19/qwen_tts/translation_speech.sh zh-en --qwen-lineage cycle_v3 --device cuda:0 --batch-size 4 --fragment-samples 64 --num-workers 0 --write-workers 1 --write-prefetch 2`
-- num_gpus: 1
-- gpu: 1xRTX-4090-24GB
+- entry: `jobs/wmt19/qwen_tts/translation_speech.sh zh-en --qwen-lineage cycle_v3 --devices cuda:0 cuda:1 cuda:2 --batch-size 4 --fragment-samples 64 --num-workers 0 --write-workers 1 --write-prefetch 2`
+- num_gpus: 3
+- gpu: 3xRTX-4090-24GB
 - min_vram_gb_per_gpu: 24
 - preferred_hosts: 144
 - estimated_hours: 700 for the currently visible prefix; increases with the live upstream selection
-- monitor: Fudan 144 PID 3750122 on physical GPU1; `qwen-tts/zh-en-cycle-v3.log`, translation-speech status, and `nvidia-smi`
+- monitor: Fudan 144 PID 823176 on physical GPUs 1,4,5; `qwen-tts/zh-en-cycle-v3.log`, translation-speech status, and `nvidia-smi`
 - ready_gate: shared vllm_omni profile and canonical model artifact published; restart passed; single-card production and the two-card replica benchmark in result 018 committed complete fragments
 - output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/branches/zh-en`
 - host: 144
-- cuda_visible_devices: 1
-- started_at: 2026-08-15T13:45:00+08:00
-- observed: cycle_v3 reached 264 durable rows before an upstream filter-catalog NFS stale-handle error stopped the first process, then PID 3750122 resumed the same store and advanced to at least 456 rows. The matched 64-pair benchmark in result 018 measured 1.1866 pair/s hot provider capacity across two independent replicas versus 0.6221 pair/s on one card (1.9075x, 95.4% scaling efficiency), with at most 21,100 MiB per card and no OOM. The old cycle_v2 store remains intact at 584 rows. Commit e719b8f is pushed; the shared checkout pull remains pending because Fudan-to-GitHub HTTPS timed out, while the active runner explicitly selects cycle_v3 from the deployed feature revision.
-- task: Monitor sustained production and recurring upstream NFS failures; fast-forward the shared checkout to e719b8f when GitHub connectivity returns. When two stable cards are available for the canonical runner, stop at a durable fragment boundary and restart with one replica per card using `--devices`.
+- cuda_visible_devices: 1,4,5
+- started_at: 2026-08-15T14:10:26Z
+- workspace_revision: `49b8c87`
+- anydataset_revision: `ec790c7`
+- anytrain_revision: `ce9e81b`
+- observed: resumed the filtered zh-en speech store from durable row 4,936; the first two-replica run committed row 5,000, then the producer was stopped at that boundary and restarted as three independent replicas. The three-card run reached row 5,066 with peak per-card board memory about 21,336 MiB. Commit `49b8c87` exposes skipped-profile runtime executables such as `ninja`, allowing all cold engine replicas to initialize.
+- task: Monitor sustained three-replica production and recurring upstream NFS failures; preserve the current durable watermark when restarting.
+
+## P1: WMT19 en-zh Qwen translation speech
+
+- id: workspace-wmt19-qwen-translation-speech-en-zh
+- priority: P1
+- rationale: Materialize filtered en-zh translation pairs as reusable Qwen speech while the model-v2 accepted selection continues to grow.
+- state: running
+- entry: `jobs/wmt19/qwen_tts/translation_speech.sh en-zh --qwen-lineage cycle_v3 --devices cuda:0 --batch-size 4 --fragment-samples 64 --num-workers 0 --write-workers 1 --write-prefetch 2`
+- num_gpus: 1
+- gpu: 1xRTX-4090D-24GB
+- min_vram_gb_per_gpu: 24
+- preferred_hosts: 145
+- estimated_hours: 700 for the currently visible prefix; increases with the live upstream selection
+- monitor: Fudan 145 PID 558885 on physical GPU3; `qwen-tts/en-zh-cycle-v3.log`, translation-speech status, and `nvidia-smi`
+- ready_gate: shared vllm_omni profile and canonical model artifact published; filtered live-reader status and first durable speech fragment passed
+- output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/branches/en-zh`
+- host: 145
+- cuda_visible_devices: 3
+- started_at: 2026-08-15T21:44:42+08:00
+- workspace_revision: `49b8c87`
+- anydataset_revision: `ec790c7`
+- anytrain_revision: `ce9e81b`
+- observed: opened the live filtered en-zh input without source-cache writes and resumed from an empty speech branch. Read-only status reports 6,867,589 translation rows; the world-size-one Qwen vLLM-Omni replica on GPU3 committed the first 64 rows of the 2,698,160-row accepted selection.
+- task: Monitor sustained en-zh production and recurring upstream NFS failures; preserve the current durable watermark when restarting.
 
 ## P0: Common Voice LongCat first committed prefix
 
