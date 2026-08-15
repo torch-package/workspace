@@ -176,7 +176,7 @@ def test_default_policy_keeps_published_translation_quality_profile() -> None:
 def test_model_v1_selection_factory_freezes_source_and_catalog_contract() -> None:
     resource = module.WMT19(split="train[:2048]").with_policy(module.Filter.MODEL_V1)
 
-    factory = resource._selection_factory()
+    factory = resource.selection()
 
     assert isinstance(factory, BoundFilterPipeline)
     assert factory.input_id == resource.spec.id

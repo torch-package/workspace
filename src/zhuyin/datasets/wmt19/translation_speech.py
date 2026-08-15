@@ -525,7 +525,7 @@ class WMT19TranslationSpeech:
             return None
         if self.source.resource.filter_revision is None:
             return None
-        return _TranslationSelectionFactory(self.source)
+        return self.source.resource._selection_factory()
 
     def _token_selection_factory(self) -> Callable[[], MapStyleABC] | None:
         if self.quality_filter or self._provider_binding().selected_input:
@@ -533,7 +533,7 @@ class WMT19TranslationSpeech:
         revision = self.source.resource.filter_revision
         if revision is None:
             return None
-        return _TranslationSpeechFactory(self)
+        return self.source.resource._selection_factory()
 
     def quality_decisions(
         self,
@@ -549,8 +549,7 @@ class WMT19TranslationSpeech:
         return _speech_quality_input_id(self)
 
     def _roles(self) -> tuple[Role, Role]:
-        branch = self.source._branch()
-        return branch.source_role, branch.target_role
+        return self.source.direction.source_role, self.source.direction.target_role
 
     def _input_id(self) -> str:
         binding = self._provider_binding()
@@ -884,14 +883,6 @@ class _TranslationSpeechFactory:
 
 
 @dataclass(frozen=True)
-class _TranslationSelectionFactory:
-    source: WMT19TranslationDirection
-
-    def __call__(self) -> Any:
-        return self.source._branch().selection_factory()
-
-
-@dataclass(frozen=True)
 class _TranslationSpeechQualityInputFactory:
     source: WMT19TranslationSpeech
 
@@ -976,12 +967,12 @@ def _unfiltered_translation(
 
 
 def _translation_identity(source: WMT19TranslationDirection) -> dict[str, object]:
-    branch = _unfiltered_translation(source)._branch()
+    branch = _unfiltered_translation(source)
     return {
         "dataset_id": TRANSLATION_DATASET_ID,
         "provider_id": TRANSLATION_PROVIDER_ID,
         "qualified_branch": branch.qualified_id,
-        "request_id": branch.request_factory.input_id,
+        "request_id": branch.input_id,
     }
 
 

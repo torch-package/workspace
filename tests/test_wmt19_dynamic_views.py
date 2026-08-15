@@ -378,6 +378,7 @@ def test_source_and_post_synthesis_filters_each_scan_the_complete_universe(
         "__call__",
         lambda _self: _TextDataset(4),
     )
+    monkeypatch.setattr(wmt19_module, "WMT19Dataset", _TextDataset)
     provider_calls: list[int] = []
     monkeypatch.setattr(
         synthesis_module.MossProviderFactory,
@@ -516,6 +517,7 @@ def test_complete_filtered_chain_materializes_every_stage_before_returning_inter
         "__call__",
         lambda _self: _TextDataset(4),
     )
+    monkeypatch.setattr(wmt19_module, "WMT19Dataset", _TextDataset)
     synthesis_calls: list[int] = []
     token_calls: list[int] = []
     monkeypatch.setattr(
@@ -591,6 +593,7 @@ def test_token_filter_scans_complete_token_universe_and_only_changes_returned_se
         "__call__",
         lambda _self: _TextDataset(4),
     )
+    monkeypatch.setattr(wmt19_module, "WMT19Dataset", _TextDataset)
     synthesis_calls: list[int] = []
     token_calls: list[int] = []
     monkeypatch.setattr(

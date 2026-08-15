@@ -21,7 +21,14 @@ from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
-from anydataset.filter import FilterPipeline, FilterRule, FilterStage
+from anydataset.filter import (
+    BoundFilterPipeline,
+    BoundSelection,
+    DecisionSource,
+    FilterPipeline,
+    FilterRule,
+    FilterStage,
+)
 from anydataset.runtime import resolve_devices
 from anydataset.store import (
     MaterializedSampleBinding,
@@ -276,25 +283,36 @@ class SpeechSynthesis:
         )
 
     def _complete_factory(self) -> _SynthesisFactory:
-        return self._factory(with_source_selection=False)
+        return self._factory()
 
-    def _selection_factory(self) -> DatasetFactory | None:
-        has_source_selection = bool(self.source.filters)
-        if not has_source_selection and not self.filters:
-            return None
-        base = self._factory(with_source_selection=has_source_selection)
+    def _selection_factory(self) -> BoundSelection | None:
+        pipelines: list[BoundFilterPipeline] = []
+        source = self.source._selection_factory()
+        if source is not None:
+            pipelines.append(source)
         if not self.filters:
-            return base
-        return FilterPipeline(self.filters).selection_factory(base)
+            if not pipelines:
+                return None
+            return BoundSelection(self._complete_factory(), tuple(pipelines))
 
-    def _factory(self, *, with_source_selection: bool) -> _SynthesisFactory:
+        base = self._complete_factory()
+        catalog_id = base.segment_catalog_id()
+        if catalog_id is None:
+            raise RuntimeError("WMT19 waveform catalog identity is incomplete.")
+        speech = FilterPipeline(self.filters).selection_factory(
+            base,
+            source=DecisionSource.segment_catalog(catalog_id),
+        )
+        if speech is None:
+            raise RuntimeError("WMT19 speech selection pipeline is empty.")
+        pipelines.append(speech)
+        return BoundSelection(base, tuple(pipelines))
+
+    def _factory(self) -> _SynthesisFactory:
         provider = self._provider_factory()
         dataset_factory = self.source._dataset_factory()
         return _SynthesisFactory(
             dataset_factory=dataset_factory,
-            selection_factory=(
-                self.source._selection_factory() if with_source_selection else None
-            ),
             output_dir=self._output_dir(),
             staging_dir=self._staging_dir(),
             split=self.source.split,
@@ -427,10 +445,9 @@ class SpeechSynthesis:
 
 @dataclass(frozen=True)
 class _SynthesisFactory:
-    """Open one complete synthesis universe, optionally replaying selection."""
+    """Open one complete physical synthesis universe."""
 
     dataset_factory: DatasetFactory
-    selection_factory: DatasetFactory | None
     output_dir: Path
     staging_dir: Path
     split: str
@@ -439,6 +456,12 @@ class _SynthesisFactory:
     provider_factory: SpeechProviderFactory
 
     def __call__(self) -> MapStyleABC:
+        return self._binding().open()
+
+    def segment_catalog_id(self) -> str | None:
+        return self._binding().segment_catalog_id()
+
+    def _binding(self) -> MaterializedSampleBinding:
         return MaterializedSampleBinding(
             self.output_dir,
             access=MaterializedViewAccess.READ,
@@ -451,8 +474,7 @@ class _SynthesisFactory:
             provider_id=self.provider_factory.provider_id,
             output=self.provider_factory.output,
             schema=waveform_schema(),
-            selection_factory=self.selection_factory,
-        ).open()
+        )
 
 
 def _wmt19_input_id(factory: _DatasetFactory) -> str:

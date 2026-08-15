@@ -140,7 +140,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         write_workers=args.write_workers,
     )
     branch = source.branch(args.branch)
-    before = branch.status()
+    before = branch.production_status()
     if before.expected_samples is None:
         raise RuntimeError("WMT19 translation source has no fixed sample count.")
     max_new_samples = _new_sample_limit(

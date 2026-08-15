@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from anydataset import FilterRule, Lang
+from anydataset import AnyDataset, FilterRule, Lang, Preset
 from anydataset.dataset import MapStyleABC, SampleIdentity
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import MaterializationStatus
@@ -43,6 +43,24 @@ class _Pairs(MapStyleABC):
 
     def sample_id(self, index: int) -> str:
         return f"pair-{index}"
+
+
+class _WMT19Rows:
+    def __len__(self) -> int:
+        return 2
+
+    def __getitem__(self, index: int) -> dict[str, dict[str, str]]:
+        values = (
+            {
+                "zh": "\u4eba\u53e3\u8fbe\u52306.8\u4ebf\u3002",
+                "en": "The population reached 680 million.",
+            },
+            {
+                "zh": "\u4ef7\u503c1.5\u4ebf\u7f8e\u5143\u3002",
+                "en": "It was worth $1.5 trillion.",
+            },
+        )
+        return {"translation": values[index]}
 
 
 @dataclass(frozen=True)
@@ -115,6 +133,123 @@ def test_resource_reads_fixed_flat_and_direction_views(tmp_path, monkeypatch) ->
         assert len(both) == 4
     finally:
         _close(both)
+
+
+@pytest.mark.parametrize("view", ("collection", "direction"))
+def test_missing_translation_load_does_not_create_catalog(
+    tmp_path: Path,
+    view: str,
+) -> None:
+    output = tmp_path / "missing"
+    resource = translations(
+        root=output,
+        staging_dir=tmp_path / "staging",
+        split="train[:2]",
+        filter=None,
+    )
+
+    with pytest.raises(FileNotFoundError, match="translation source catalog does not exist"):
+        if view == "collection":
+            resource.load()
+        else:
+            resource.direction(source=Lang.ZH, target=Lang.EN).load()
+
+    assert not output.exists()
+    assert not (output / "sources.json").exists()
+    assert not (output / ".sources.lock").exists()
+
+
+def test_missing_translation_status_is_empty_without_creating_catalog(tmp_path: Path) -> None:
+    output = tmp_path / "missing"
+    resource = translations(
+        root=output,
+        staging_dir=tmp_path / "staging",
+        split="train[:2]",
+        filter=None,
+    )
+
+    statuses = resource.status()
+
+    assert set(statuses) == {"zh-en", "en-zh"}
+    assert all(status.expected_samples is None for status in statuses.values())
+    assert all(status.completed_samples == 0 for status in statuses.values())
+    assert all(not status.sealed for status in statuses.values())
+    assert not output.exists()
+    assert not (output / "sources.json").exists()
+    assert not (output / ".sources.lock").exists()
+
+
+def test_default_fixed_reads_project_committed_decisions_without_opening_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
+    split = "train[:2]"
+    native = resource_module.wmt19.WMT19(split=split)
+
+    def prepared_source() -> AnyDataset:
+        dataset = AnyDataset.preset(
+            Preset.WMT19,
+            split=split,
+            source_lang=Lang.ZH,
+            target_lang=Lang.EN,
+            revision=resource_module.wmt19.DEFAULT_DATASET_REVISION,
+        )
+        cast(Any, dataset)._dataset = _WMT19Rows()
+        return dataset
+
+    decisions = (
+        resource_module.wmt19.policy(resource_module.wmt19.Filter.DEFAULT)
+        .stages[0]
+        .bind(
+            dataset_factory=prepared_source,
+            input_id=native.spec.id,
+            max_new_samples=resource_module.wmt19.DEFAULT_DECISION_SAMPLES,
+        )
+    )
+    decision_status = decisions.produce(device="cpu", write_workers=0)
+    assert decision_status.completed_samples == decision_status.total_samples == 2
+
+    monkeypatch.setattr(resource_module.wmt19, "raw", lambda **_options: prepared_source())
+    resource = translations(
+        root=tmp_path / "output",
+        staging_dir=tmp_path / "staging",
+        split=split,
+    )
+    source = resource.bind(
+        TranslationProviderFactory(_BackendFactory()),
+        batch_size=2,
+        fragment_samples=1,
+    )
+    source.branch("zh-en").produce(device="cpu", max_new_samples=2)
+    source.branch("en-zh").produce(device="cpu", max_new_samples=2)
+    source.seal()
+
+    def fail_source(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("fixed translation read prepared or opened the WMT19 source")
+
+    monkeypatch.setattr(resource_module.wmt19, "raw", fail_source)
+    monkeypatch.setattr(resource_module.wmt19.WMT19, "load", fail_source)
+    monkeypatch.setattr(AnyDataset, "prepare", fail_source)
+
+    statuses = resource.status()
+    assert statuses == resource.filter(None).status()
+    assert statuses["zh-en"].completed_samples == 2
+    assert statuses["en-zh"].completed_samples == 2
+
+    selected = resource.direction(source=Lang.ZH, target=Lang.EN).load()
+    complete = resource.filter(None).direction(source=Lang.ZH, target=Lang.EN).load()
+    both = resource.load()
+    try:
+        assert len(selected) == 1
+        assert isinstance(selected, SampleIdentity)
+        assert selected.sample_id(0) == f"spec:{native.spec.id}:0"
+        assert len(complete) == 2
+        assert len(both) == 2
+    finally:
+        _close(both)
+        _close(complete)
+        _close(selected)
 
 
 def test_direction_decisions_follow_committed_translation_fragments(
@@ -393,6 +528,7 @@ def test_translation_produce_resolves_once_and_passes_frozen_devices(
     assert len(resource.bind_calls) == 1
     provider, _options = resource.bind_calls[0]
     assert provider.backend_factory is selected
+    assert branch.production_status_calls == 1
     assert branch.produce_calls == [{"device": ("cuda:4", "cuda:5"), "max_new_samples": 1}]
     assert isinstance(branch.produce_calls[0]["device"], tuple)
     assert '"branch": "zh-en"' in capsys.readouterr().out
@@ -409,7 +545,11 @@ def test_translation_direction_exposes_pair_and_stable_branch_identity(tmp_path)
     assert direction.source_language is Lang.ZH
     assert direction.target_language is Lang.EN
     assert direction.branch_id == "zh-en"
-    assert direction.input_id == direction._branch().request_factory.input_id
+    assert direction.input_id == (
+        "translation-request-v3:"
+        f"{resource_module._source_id('train[:2]')}:source>target:en"
+    )
+    assert not (tmp_path / "output").exists()
 
 
 def test_translation_direction_rejects_unsupported_pair(tmp_path) -> None:
@@ -487,8 +627,13 @@ class _ScriptBranch:
         self.before = before
         self.after = after
         self.produce_calls: list[dict[str, object]] = []
+        self.production_status_calls = 0
 
     def status(self) -> MaterializationStatus:
+        return self.before
+
+    def production_status(self) -> MaterializationStatus:
+        self.production_status_calls += 1
         return self.before
 
     def produce(self, **kwargs: object) -> MaterializationStatus:

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from anydataset import Lang, machine_translation
 from anydataset.dataset import CostBatching, MapStyleABC
+from anydataset.filter import BoundFilterPipeline
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import MaterializationStatus
 from anydataset.translation import TranslationBranch, TranslationSource
@@ -159,12 +160,16 @@ class WMT19Translations:
     def load(self) -> MapStyleABC:
         """Open a fixed, read-filtered flat collection of both directions."""
 
+        self._require_source_catalog()
         return self.bind().open()
 
     def status(self) -> Mapping[str, MaterializationStatus]:
-        """Return durable production status for both translation directions."""
+        """Return committed consumer status for both translation directions."""
 
-        return self.bind().status()
+        return {
+            direction.branch_id: WMT19TranslationDirection(self, direction).status()
+            for direction in DIRECTIONS
+        }
 
     def bind(
         self,
@@ -202,7 +207,7 @@ class WMT19Translations:
             write_workers=write_workers,
         )
         source = collection.add_source(_source_id(self.split), _WMT19Factory(self.split))
-        selection = _selection_factory(self.split, self.filter_revision)
+        selection = self._selection_factory()
         for direction in DIRECTIONS:
             costs_for_branch = values.get(direction.branch_id)
             source.lang(
@@ -217,6 +222,17 @@ class WMT19Translations:
                 work_metrics=metrics.get(direction.branch_id),
             )
         return source
+
+    def _selection_factory(self) -> BoundFilterPipeline | None:
+        return _selection_factory(self.split, self.filter_revision)
+
+    def _require_source_catalog(self) -> Path:
+        catalog = self.output_dir / "sources.json"
+        if not catalog.is_file():
+            raise FileNotFoundError(
+                f"translation source catalog does not exist: {catalog}"
+            )
+        return catalog
 
 
 @dataclass(frozen=True)
@@ -253,11 +269,25 @@ class WMT19TranslationDirection:
     def input_id(self) -> str:
         """Return the stable translation request identity for this branch."""
 
-        return self._branch().request_factory.input_id
+        source_id = _source_id(self.resource.split)
+        return (
+            "translation-request-v3:"
+            f"{source_id}:"
+            f"{self.direction.source_role.value}>"
+            f"{self.direction.target_role.value}:"
+            f"{self.direction.target_language.value}"
+        )
+
+    @property
+    def qualified_id(self) -> str:
+        """Return the stable source-qualified branch identity."""
+
+        return f"{_source_id(self.resource.split)}:{self.branch_id}"
 
     def load(self) -> MapStyleABC:
         """Open the fixed branch with the resource's read-time filter."""
 
+        self.resource._require_source_catalog()
         return self._branch().open()
 
     def open_live(
@@ -266,7 +296,7 @@ class WMT19TranslationDirection:
         timeout: float | None = None,
         poll_interval: float = 0.1,
     ) -> MapStyleABC:
-        """Open the complete growing branch without applying read-time filtering."""
+        """Open the growing branch with the resource's read-time filter."""
 
         return self._branch().open_live(
             timeout=timeout,
@@ -283,9 +313,6 @@ class WMT19TranslationDirection:
             / "branches"
             / self.branch_id
         )
-        catalog_path = self.resource.output_dir / "sources.json"
-        if output_dir.exists() and not catalog_path.is_file():
-            raise FileNotFoundError(f"translation source catalog does not exist: {catalog_path}")
         if not output_dir.exists():
             return MaterializationStatus(
                 output_dir=output_dir,
@@ -293,6 +320,7 @@ class WMT19TranslationDirection:
                 completed_samples=0,
                 sealed=False,
             )
+        self.resource._require_source_catalog()
         return self._branch().status()
 
     def synthesize(
@@ -348,15 +376,6 @@ class _WMT19Factory:
         return wmt19.raw(split=self.split)
 
 
-@dataclass(frozen=True)
-class _WMT19SelectionFactory:
-    split: str
-    revision: wmt19.Filter
-
-    def __call__(self) -> MapStyleABC:
-        return wmt19.WMT19(split=self.split).with_policy(self.revision).load()
-
-
 def translations(
     *,
     root: str | PathLike[str] | None = None,
@@ -402,10 +421,10 @@ MATERIALIZED_ASSETS = (
 def _selection_factory(
     split: str,
     revision: wmt19.Filter | None,
-) -> _WMT19SelectionFactory | None:
+) -> BoundFilterPipeline | None:
     if revision is None:
         return None
-    return _WMT19SelectionFactory(split, revision)
+    return wmt19.WMT19(split=split).with_policy(revision).selection()
 
 
 def _source_id(split: str) -> str:

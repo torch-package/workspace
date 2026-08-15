@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from anydataset import AnyDataset, FilterRule, Lang, Preset, Spec
-from anydataset.filter import FilterPipeline, FilterStage
+from anydataset.filter import DecisionSource, FilterPipeline, FilterStage
+from anydataset.presets import WMT19 as WMT19Dataset
 
 from ._cosyvoice import DEFAULT_PROMPT_ID, DEFAULT_PROMPT_TEXT
 from ._filter_policy import (
@@ -126,8 +127,13 @@ class WMT19:
     def load(self) -> MapStyleABC:
         """Open the native text universe with committed decision selections."""
 
-        factory = self._selection_factory()
+        factory = self.selection()
         return self._dataset_factory()() if factory is None else factory()
+
+    def selection(self) -> BoundFilterPipeline | None:
+        """Bind committed decisions without opening the physical source."""
+
+        return self._selection_factory()
 
     def synthesize(
         self,
@@ -192,10 +198,18 @@ class WMT19:
         )
 
     def _selection_factory(self) -> BoundFilterPipeline | None:
-        return FilterPipeline(self.filters).selection_factory(
+        pipeline = FilterPipeline(self.filters)
+        if not pipeline:
+            return None
+        return pipeline.selection_factory(
             self._dataset_factory(),
             input_id=self.spec.id,
             max_new_samples=DEFAULT_DECISION_SAMPLES,
+            source=DecisionSource.dataset(
+                WMT19Dataset,
+                catalog_id=self.spec.id,
+                spec=self.spec,
+            ),
         )
 
 
