@@ -47,17 +47,17 @@ COSYVOICE_PROVIDERS = ("cosyvoice2", "cosyvoice3")
 PROVIDERS = (QWEN_PROVIDER, MOSS_PROVIDER, SPARK_PROVIDER, *COSYVOICE_PROVIDERS)
 
 MOSS_RESOURCE_DIR = (
-    Path("wmt19") / "moss_tts" / "machine_translation" / "qwen3-0.6b-source-reference-v1"
+    Path("wmt19") / "moss_tts" / "machine_translation" / "qwen3-0.6b-source-reference-v2"
 )
 SPARK_RESOURCE_DIR = (
-    Path("wmt19") / "spark_tts" / "machine_translation" / "qwen3-0.6b-reference-v2"
+    Path("wmt19") / "spark_tts" / "machine_translation" / "qwen3-0.6b-reference-v3"
 )
 COSYVOICE_RESOURCE_ROOT = Path("wmt19") / "speech"
-MOSS_INPUT_SCHEMA = "workspace-wmt19-translation-moss-speech-input-v1"
-SPARK_INPUT_SCHEMA = "workspace-wmt19-translation-spark-speech-input-v2"
-COSYVOICE_INPUT_SCHEMA = "workspace-wmt19-translation-cosyvoice-speech-input-v1"
-MOSS_DATASET_ID = "wmt19-moss-translation-speech-v1"
-SPARK_DATASET_ID = "wmt19-spark-translation-speech-v2"
+MOSS_INPUT_SCHEMA = "workspace-wmt19-translation-moss-speech-input-v2"
+SPARK_INPUT_SCHEMA = "workspace-wmt19-translation-spark-speech-input-v3"
+COSYVOICE_INPUT_SCHEMA = "workspace-wmt19-translation-cosyvoice-speech-input-v2"
+MOSS_DATASET_ID = "wmt19-moss-translation-speech-v2"
+SPARK_DATASET_ID = "wmt19-spark-translation-speech-v3"
 PROMPT_COST_NAME = "qwen_pair_max_prompt_tokens"
 
 
@@ -71,6 +71,9 @@ class TranslationSpeechProviderBinding(Protocol):
 
     @property
     def is_qwen(self) -> bool: ...
+
+    @property
+    def selected_input(self) -> bool: ...
 
     @property
     def qwen_resource(self) -> TranslationSpeechResource: ...
@@ -121,6 +124,10 @@ class _ReferenceBinding:
         return False
 
     @property
+    def selected_input(self) -> bool:
+        return True
+
+    @property
     def qwen_resource(self) -> TranslationSpeechResource:
         raise RuntimeError("Reference-conditioned translation speech has no Qwen lineage.")
 
@@ -163,6 +170,10 @@ class QwenBinding:
     @property
     def is_qwen(self) -> bool:
         return True
+
+    @property
+    def selected_input(self) -> bool:
+        return self.qwen_resource.selected_input
 
     def __post_init__(self) -> None:
         _speaker_options(self.speaker_ids, self.speaker_seed)
@@ -268,7 +279,7 @@ class MossBinding(_ReferenceBinding):
 
     @property
     def input_prefix(self) -> str:
-        return "wmt19-translation-moss-speech-v1"
+        return "wmt19-translation-moss-speech-v2"
 
     def factory(
         self,
@@ -337,7 +348,7 @@ class SparkBinding(_ReferenceBinding):
 
     @property
     def input_prefix(self) -> str:
-        return "wmt19-translation-spark-speech-v2"
+        return "wmt19-translation-spark-speech-v3"
 
     def factory(
         self,
@@ -401,12 +412,12 @@ class CosyVoiceBinding(_ReferenceBinding):
             COSYVOICE_RESOURCE_ROOT
             / self.name
             / "machine_translation"
-            / "qwen3-0.6b-source-reference-v1"
+            / "qwen3-0.6b-source-reference-v2"
         )
 
     @property
     def dataset_id(self) -> str:
-        return f"wmt19-{self.name}-translation-speech-v1"
+        return f"wmt19-{self.name}-translation-speech-v2"
 
     @property
     def cost_name(self) -> str:
@@ -418,7 +429,7 @@ class CosyVoiceBinding(_ReferenceBinding):
 
     @property
     def input_prefix(self) -> str:
-        return f"wmt19-translation-{self.name}-speech-v1"
+        return f"wmt19-translation-{self.name}-speech-v2"
 
     @property
     def default_batch_size(self) -> int:

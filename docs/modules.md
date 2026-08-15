@@ -33,20 +33,23 @@ Shell 任务只 source `jobs/env.sh`。它先推断 `LOCATION`，再选择/激�
 ## `zhuyin.datasets.common_voice`
 
 `CommonVoice` 以 `language + split` 表达一个逻辑 source；`filter()` 追加 decision selection，
-`tokenize()` 派生对齐 token view。`load()` 只读；只有 `TokenizedView.produce()` 写入。
+`quality()` 复用发布的无长度限制 speech-quality rule，`tokenize()` 派生对齐 token view。
+`quality_decisions()` 和 `TokenizedView.produce()` 是对应写入入口，`load()` 只读。
 
 ```python
 from zhuyin.datasets.common_voice import CommonVoice
 
 source = CommonVoice(language="zh-CN", split="train")
 raw = source.load()
-tokens = source.tokenize("longcat").load()
-status = source.tokenize("longcat").status()
+source.quality_decisions().produce(device="cuda:0")
+tokens = source.quality().tokenize("longcat").load()
+status = source.quality().tokenize("longcat").status()
 ```
 
 默认 token store 为
 `$STATIC_HOME/datasets/common_voice_tokenized/<tokenizer>/<language>/<split>`。多语言物理扫描属于
 `anydataset.presets.CommonVoice(languages=...)`；workspace 的处理资源始终一语言一仓。
+过滤 token store 追加 `selection/<id>`，并只物化 selection 内的样本。
 
 生产入口：
 
@@ -72,7 +75,8 @@ longcat = speech.tokenize("longcat").load()
 ```
 
 `translations()` 管理双向 generated-text 资源；先 `direction(source=..., target=...)`，再
-`synthesize()`、`quality()` 或 `tokenize()`。生产命令矩阵见 [`../WORKFLOW.md`](../WORKFLOW.md)，
+`synthesize()`、`quality()` 或 `tokenize()`。新 speech store 物理消费 generated-translation
+model-v2 accept selection；`.quality()` 只追加 speech-quality，不隐式改变翻译策略。生产命令矩阵见 [`../WORKFLOW.md`](../WORKFLOW.md)，
 完整资源契约见 [`datasets/wmt19.md`](datasets/wmt19.md)。
 
 ## 其他 dataset 模块

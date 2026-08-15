@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
 Command = Literal["status", "produce"]
 SpeechProvider = Literal["cosyvoice2", "cosyvoice3", "qwen", "moss", "spark"]
+Device = str | tuple[str, ...]
 SPEECH_PROVIDERS: tuple[SpeechProvider, ...] = (
     "cosyvoice2",
     "cosyvoice3",
@@ -128,7 +129,7 @@ class SpeechStatusConfig:
 class SpeechProduceOptions:
     """Operational policy for one speech producer invocation."""
 
-    device: str = "auto"
+    device: Device = "auto"
     batch_size: int | None = None
     fragment_samples: int = DEFAULT_FRAGMENT_SAMPLES
     max_batch_memory: int | None = None
@@ -216,7 +217,7 @@ def status(config: SpeechStatusConfig) -> dict[str, object]:
 def produce(config: SpeechProduceConfig) -> dict[str, object]:
     """Follow committed translations through one bounded speech producer."""
 
-    translation, speech = config.resource.resources()
+    _translation, speech = config.resource.resources()
     options = config.options
     costs: PromptCosts | None = (
         cast(
@@ -248,7 +249,7 @@ def produce(config: SpeechProduceConfig) -> dict[str, object]:
         )
 
     result = follow(
-        upstream_status=translation.status,
+        upstream_status=speech.production_input_status,
         derived_status=speech.status,
         produce=produce_samples,
         event_fields={
@@ -306,8 +307,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("speech-root and speech-staging-dir must be distinct")
     if args.translation_root is not None and args.translation_root == args.translation_staging_dir:
         parser.error("translation-root and translation-staging-dir must be distinct")
-    if args.command == "produce" and not _production_device(args.device):
-        parser.error("production requires auto or a cuda:<index> device")
+    if args.command == "produce":
+        devices = tuple(args.devices) if args.devices is not None else (args.device or "auto")
+        selected = (devices,) if isinstance(devices, str) else devices
+        if any(not _production_device(device) for device in selected):
+            parser.error("production requires auto or cuda:<index> devices")
+        if not isinstance(devices, str) and "auto" in devices:
+            parser.error("--devices requires explicit cuda:<index> devices")
     return args
 
 
@@ -330,10 +336,11 @@ def config_from_args(args: argparse.Namespace) -> SpeechConfig:
     )
     if args.provider != "qwen" and args.max_batch_memory is not None:
         raise ValueError("max_batch_memory is only supported by the Qwen speech provider.")
+    device: Device = tuple(args.devices) if args.devices is not None else (args.device or "auto")
     return SpeechProduceConfig(
         resource,
         SpeechProduceOptions(
-            device=args.device,
+            device=device,
             batch_size=args.batch_size,
             fragment_samples=args.fragment_samples,
             max_batch_memory=args.max_batch_memory,
@@ -504,7 +511,9 @@ def _status_report(
 
 def _produce_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--report", type=Path)
-    parser.add_argument("--device", default="auto")
+    device_group = parser.add_mutually_exclusive_group()
+    device_group.add_argument("--device")
+    device_group.add_argument("--devices", nargs="+")
     parser.add_argument("--cache-dir", type=Path)
     parser.add_argument(
         "--local-files-only",

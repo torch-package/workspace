@@ -3,9 +3,9 @@
 `environments.toml` is the dependency source of truth. It lists each isolated
 dependency closure, its support status, consumer scope, Python/CUDA/Torch/
 TorchAudio/TorchCodec/Transformers constraints, additional distribution
-requirements, AnyTrain extras, pinned external sources, conflicts, installer
-and verifier. `LOCATION` never changes these versions; it only selects where an
-environment is installed and activated.
+requirements, exact native Conda requirements, AnyTrain extras, pinned external
+sources, conflicts, installer and verifier. `LOCATION` never changes these
+versions; it only selects where an environment is installed and activated.
 
 `incompatible` records symmetric, explicitly forbidden profile pairs. It is not
 an invitation to merge unlisted profiles: each profile remains an isolated
@@ -18,7 +18,7 @@ dependency closure unless a combined profile is separately registered and verifi
 | `bicodec` | production | training | workspace | BiCodec views; separate from GLM-4 |
 | `longcat` | production | producer | workspace | LongCat codec view production |
 | `glm4` | production | producer | workspace | GLM-4 tokenizer producer; pinned Transformers 4.44.1 source |
-| `qwen_translation` | production | producer | workspace | Qwen3 WMT19 translation generation |
+| `qwen_translation` | production | producer | workspace | Qwen3 WMT19 translation generation; Accelerate 1.12.0 |
 | `translation_quality` | production | producer | workspace | WMT19 model-v2 decisions with Bicleaner |
 | `qwen_torch` | production | producer | workspace | Qwen3-TTS PyTorch, Transformers 4.57.3 |
 | `moss_torch` | production | producer | workspace | MOSS-TTS PyTorch, Transformers 5.0.0 |
@@ -53,6 +53,14 @@ WORKSPACE_PROFILE_CONSUMER=/path/to/speech-to-speech \
   environments/profiles/bicodec/install.sh /absolute/env/bin/python
 ```
 
+When a profile declares `conda_requirements`, the target Python must belong to a
+Conda-managed prefix containing `conda-meta`. Before running pip, the common
+installer installs those exact native package versions into that prefix. It uses
+`WORKSPACE_CONDA_EXE` when set, otherwise `CONDA_EXE`, then `conda` from `PATH`.
+Every profile that installs `torchcodec>=0.8,<0.9` also installs
+`ffmpeg==6.1.1` this way so the TorchCodec runtime has its required native
+libraries.
+
 The common layer reads complete Torch/TorchAudio/TorchCodec/Transformers
 requirements and the CUDA wheel index from the registry, upgrades build tooling,
 installs Torch/TorchAudio from that CUDA index and TorchCodec/Transformers from
@@ -70,6 +78,12 @@ validator with the active Python. The manifest must identify exactly that profil
 carry its registered `status` and `kind`, and record the same resolved Python
 executable. A missing or mismatched manifest is an error, not an invitation to
 install or patch dependencies from a job wrapper.
+
+At Fudan, a profile-bound wrapper resolves the active prefix before Conda activation
+through the location-owned `envs/by-profile/<id>` symlink. The symlink targets the
+exact Conda or venv prefix, not its family directory. Publishing this deployment
+index is a separate maintenance step after installation and verification; it does
+not alter registry dependencies.
 
 Workspace installs base `anydataset`, `datasets` without its `audio` extra, and
 `huggingface-hub`. Audio decoding remains on Workspace/AnyDataset's explicit AV

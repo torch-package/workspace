@@ -23,41 +23,42 @@ Published immutable model artifacts live under `MODELS_HOME` (default
 | --- | --- | --- | --- | --- | --- |
 | Generate translation | `qwen_translation` | `jobs/wmt19/translation/qwen3.sh {zh-en|en-zh}` | raw WMT19 | growing `translations()` branches | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
 | Decide translation quality | `translation_quality` | `jobs/wmt19/translation/filter/model_v2.sh produce` | committed translation fragments | growing model-v2 decision view | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
-| Generate paired speech | `cosyvoice_vllm` for the default CosyVoice path, `qwen_torch` for the retained Qwen path | `jobs/wmt19/translation/speech/produce.sh {zh-en|en-zh}` | committed translations | branch waveform store | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
-| Audit speech quality | `speech_quality` | `jobs/wmt19/translation/speech/audit.sh audit` | configured provider's complete model-v2-selected waveform universe | reusable speech-quality decisions and report | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
-| Produce codec tokens | `longcat`, `bicodec`, or `glm4` | `jobs/wmt19/translation/speech/tokenize.sh {zh-en|en-zh} TOKENIZER` | complete branch waveform store | complete tokenizer sibling store; model-v2 ∩ speech-quality `accept` reader | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
+| Generate paired speech | `cosyvoice_vllm` for the default CosyVoice path, `qwen_torch` for Qwen | `jobs/wmt19/translation/speech/produce.sh {zh-en|en-zh}` | model-v2 `accept` generated translations | versioned selected-input branch waveform store | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
+| Audit speech quality | `speech_quality` | `jobs/wmt19/translation/speech/audit.sh audit` | configured provider's physical waveform universe | reusable speech-quality decisions and report | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
+| Produce codec tokens | `longcat`, `bicodec`, or `glm4` | `jobs/wmt19/translation/speech/tokenize.sh {zh-en|en-zh} TOKENIZER` | speech-quality `accept` waveform selection | versioned quality-selected tokenizer store | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
 | Consume published views | consumer profile | consumer-owned read-only entry | published stores and model artifacts | consumer-owned outputs | `STATIC_HOME` read-only; `DYNAMIC_HOME` read/write |
 
 Translation generation and the model-v2 filter can run incrementally as fragments
-commit. The translation selection is a reader view and does not change the
-universe used by the later speech producer.
+commit. New speech resources pass the fixed committed `accept` selection as the
+materializer `dataset_factory`; rejected rows are never sent to TTS. The existing
+model-v2 decision binding keeps `input_id=None`, so running decision caches do not
+move. A separately computed selection identity enters the downstream speech input ID.
 
 The audit reconstructs the same provider-specific speech resource as the speech
 producer and tokenizer jobs. It defaults to `cosyvoice3`; provider identity
 arguments such as `--provider`, CosyVoice reference identity and `--load-vllm`,
 or Qwen `--qwen-lineage` must match the waveform producer. Speech-quality
-decisions are bound to that complete waveform universe after the translation
-model-v2 selection. `--samples` is the decision-prefix target used for readiness
+decisions are bound directly to that physical waveform universe. `quality()` does
+not add or change translation filtering. `--samples` is the decision-prefix target used for readiness
 and report summarization; it is not part of the decision input identity. Physical
 production advances in stable windows of up to 1,000 rows, so an invocation may
 publish past that target and later invocations reuse the same growing selection.
-Tokenizer reads use the intersection of
-the model-v2 selection and the reusable speech-quality `accept` decisions. The
-tokenizer producer still follows the complete physical waveform prefix, including
-rows that the reader will later reject. This deliberate extra work keeps physical
-coverage complete and resumable. The waveform and tokenizer physical identities do
-not change when the read-time selection is applied. The consumer-visible read chain
-is `translations().direction(...).synthesize(PROVIDER).quality().tokenize(...)`;
-physical waveform and tokenizer production remains complete.
+Quality-gated tokenizer production passes the speech-quality `accept` selection as
+its physical input. Its path and input ID include that selection identity, so it
+cannot reuse the old full-waveform token store and it never tokenizes rows hidden
+from the consumer. `selection_factory` remains available only for reader projection.
+The chain is
+`translations().direction(...).synthesize(PROVIDER).quality().tokenize(...)`.
 
 ## Activation
 
 Install the selected profile once with
 `environments/profiles/<id>/install.sh`. The installer writes
 `<sys.prefix>/.workspace-environment.json` after verification. A profile-bound
-workflow wrapper selects its required `WORKSPACE_PROFILE_ID`; the caller selects
-the matching installed runtime through `WORKSPACE_PYTHON` or the activated Conda
-environment:
+workflow wrapper selects its required `WORKSPACE_PROFILE_ID`. At Fudan,
+`jobs/env.sh` resolves the matching installed runtime from the location-owned
+`envs/by-profile/<id>` symlink before Conda activation. An explicit runtime remains
+available for maintenance or a profile whose index has not been published:
 
 ```bash
 WORKSPACE_PYTHON=/absolute/env/bin/python \

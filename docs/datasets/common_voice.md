@@ -52,27 +52,34 @@ Common Voice 的 `client_id` 已由 anydataset preset 收进 default audio 的
 
 ## Filter and tokenizer views
 
-每一层 `filter()` 都只决定最终返回哪些样本；显式 decision producer 扫描该阶段的完整 universe，
-`tokenize()` 也始终覆盖完整的输入 universe。因此一对一转换前后的 `sample_id` 和 index
-对齐不会被过滤打断。连续调用 `filter()` 会按声明顺序追加 committed decision stage，不会覆盖
-之前的规则；各 stage 仍独立绑定完整 source universe，最终 reader 才做 ordered intersection。
+每一层 `filter()` 的 decision producer 都扫描完整 source universe；连续调用会按声明顺序追加
+committed stage，并以 ordered intersection 形成下游输入。`tokenize()` 对未过滤 source 保留原有
+完整物理 store；对已过滤 source 则把这个 intersection 直接作为 materializer 的
+`dataset_factory`，只生成可见样本。`selection_factory` 只用于现有物理 store 上的 reader
+projection，不承担 producer 输入筛选。
 
 ```python
 from zhuyin.datasets.common_voice import CommonVoice
 
 source = CommonVoice(root="/data/common_voice", language="en", split="train")
-audio_rule.bind(dataset_factory=source.load).produce(device="cpu")
-tokens = source.filter(audio_rule).tokenize("longcat")
+source.quality_decisions().produce(device="cuda:0")
+tokens = source.quality().tokenize("longcat")
 tokens.produce(max_new_samples=1024, commit_samples=256)
 token_rule.bind(dataset_factory=source.tokenize("longcat").load).produce(device="cpu")
 with tokens.filter(token_rule).load() as dataset:
     sample = dataset[0]
 ```
 
+`quality()` 复用 Workspace 发布的通用 speech-quality rule；Common Voice 的 default audio 与
+default text 是它的一路输入。该规则检查 CHRF、UTMOS 和 peak amplitude，但
+`max_duration_seconds` 与 `max_seconds_per_text_unit` 都是 `None`，不会因语音长或文本短拒绝样本。
+`quality_decisions()` 与 `.quality().load()` 使用同一个 path-independent concrete source
+identity，因此 producer 和 reader 不会落入不同 decision cache。
+
 `CommonVoice(...).tokenize("longcat")` 使用 AnyTrain 的 native LongCat contract：
 `AudioView.LONGCAT` 的值是包含 `semantic` 和 `acoustic` 的 mapping。末端 token filter 扫描完整
-token universe，但不会改变 token store 的 identity、coverage、`status()` 或 producer identity；
-ordered selection intersection 只在返回样本时应用。
+token universe，并继续只在读取边界投影；source speech filter 则已经是 tokenizer 的物理输入，
+其 selection identity 会进入 token store 的路径、dataset ID 和 input ID。
 
 workspace 只允许已经验收的 `bicodec`、`glm4` 和 `longcat` binding。静态 structured stream
 spec、provider adaptation 和 lazy model factory 来自 AnyDataset；workspace 只固定 artifact、revision、
@@ -118,16 +125,20 @@ consumer 和 producer 只通过相同物理 root 下的 committed state 通信�
 ```text
 canonical: $STATIC_HOME/datasets/common_voice_tokenized/<tokenizer>/<language>/<split>
 staging:   $DYNAMIC_HOME/anydataset/materialize/common_voice_tokenized/<tokenizer>/<language>/<split>
+
+filtered canonical: .../<tokenizer>/<language>/<split>/selection/<selection-id-prefix>
+filtered staging:   .../<tokenizer>/<language>/<split>/selection/<selection-id-prefix>
 ```
 
 `CommonVoice(root=...)` 的 `root` 只选择 raw source；`.tokenize("longcat", root=...)` 的
 `root` 指向一个精确的 canonical token store。自定义 canonical root 会在上述 dynamic staging
 根下使用由 canonical 路径派生的隔离子槽，避免多个显式 store 共享活动 fragments；路径哈希
-只参与物理隔离，不进入 source、provider 或 transform identity。逻辑 split 是稳定
-`dataset_id`，因此 canonical root 的 basename 不会改变 universe identity。
+只参与物理隔离，不进入 source、provider 或 transform identity。未过滤资源继续以逻辑 split
+作为 `dataset_id`；过滤资源使用 versioned selection 后缀，绝不会静默复用历史全量 token store。
 
 Common Voice `input_id` 由 source schema revision、corpus version、split 和有序 language
-selection 计算，不含绝对路径；同一份 corpus 移动到另一个目录仍得到相同 identity。ready
+selection 计算，不含绝对路径；同一份 corpus 移动到另一个目录仍得到相同 identity。过滤 token
+input ID 在该 source identity 上按 stage 顺序折叠 rule identity 与 labels。ready
 路径会构造一次轻量 source spec 来计算并校验 identity，但不会读取 sample，也不会加载
 LongCat。因而 source metadata/spec 必须仍可解析。
 
@@ -171,8 +182,9 @@ python -m scripts.common_voice.tokenizer_view produce longcat \
   --devices cuda:0 cuda:1 cuda:2 cuda:3 cuda:4 cuda:5
 ```
 
-`status` 是只读操作。`produce` 对完整 source universe 工作，复用 compatible staging，并只对
-缺失 index 调 provider；连续完成数量达到 `commit_samples` 后，新 sample coverage 原子变为可读。
+`status` 是只读操作。未过滤 `produce` 对完整 source universe 工作；过滤 `produce` 只对固定
+selection 中缺失的 logical position 调 provider。两者分别复用 compatible staging，连续完成数量
+达到 `commit_samples` 后，新 sample coverage 原子变为可读。
 active producer、损坏或不兼容的 root/state 都直接报错，不会静默 fallback。
 
 location-neutral job wrapper：

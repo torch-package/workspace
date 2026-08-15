@@ -61,6 +61,8 @@ class TokenizerSpeechResource(SpeechReportResource, Protocol):
 
     def status(self) -> MaterializationStatus: ...
 
+    def selection_status(self) -> MaterializationStatus: ...
+
     def tokenize(
         self,
         tokenizer: str,
@@ -155,7 +157,7 @@ def status(config: TokenizerStatusConfig) -> dict[str, object]:
 
 
 def produce(config: TokenizerProduceConfig) -> dict[str, object]:
-    """Follow complete committed speech and report its read-time quality gate."""
+    """Follow the committed speech-quality selection through tokenization."""
 
     _translation, speech = config.resource.resources()
     speech = _quality_resource(cast(TokenizerSpeechResource, speech))
@@ -178,7 +180,7 @@ def produce(config: TokenizerProduceConfig) -> dict[str, object]:
 
     descriptor = audio_tokenizer_binding(config.tokenizer)
     result = follow(
-        upstream_status=speech.status,
+        upstream_status=speech.selection_status,
         derived_status=view.status,
         produce=produce_samples,
         event_fields={
@@ -254,6 +256,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         invalid = (devices,) if isinstance(devices, str) else devices
         if any(not _production_device(device) for device in invalid):
             parser.error("production requires auto or cuda:<index> devices")
+        if not isinstance(devices, str) and "auto" in devices:
+            parser.error("--devices requires explicit cuda:<index> devices")
     return args
 
 

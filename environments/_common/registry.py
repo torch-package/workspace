@@ -18,6 +18,7 @@ SCOPES = frozenset({"producer", "training", "sidecar"})
 KINDS = frozenset({"workspace", "sidecar"})
 GIT_REQUIREMENT = re.compile(r"^[A-Za-z0-9_.-]+ @ git\+https://.+@[0-9a-f]{40}$")
 GIT_REVISION = re.compile(r"^[0-9a-f]{40}$")
+CONDA_REQUIREMENT = re.compile(r"^[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+$")
 PACKAGE_FIELDS = ("torch", "torchaudio", "torchcodec", "transformers")
 PYTORCH_FIELDS = ("torch", "torchaudio")
 RUNTIME_FIELDS = ("torchcodec", "transformers")
@@ -87,6 +88,7 @@ def _validate_profile(profile_id: str, profile: dict[str, Any]) -> None:
         raise ValueError(f"profile {profile_id!r} has invalid kind")
     for field in (
         "anytrain_extras",
+        "conda_requirements",
         "requirements",
         "external_sources",
         "incompatible",
@@ -104,6 +106,12 @@ def _validate_profile(profile_id: str, profile: dict[str, Any]) -> None:
             raise ValueError(
                 f"profile {profile_id!r} Git requirement must use HTTPS and a 40-character revision: "
                 f"{requirement}"
+            )
+    for requirement in profile["conda_requirements"]:
+        if CONDA_REQUIREMENT.fullmatch(requirement) is None:
+            raise ValueError(
+                f"profile {profile_id!r} Conda requirement must pin one exact "
+                f"package version: {requirement}"
             )
     for field in ("installer", "verifier"):
         path = (ROOT / profile[field]).resolve()

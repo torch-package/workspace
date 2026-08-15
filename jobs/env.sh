@@ -43,10 +43,14 @@ source "$WORKSPACE_JOBS_DIR/_locations/profile.sh"
 export LOCATION="${LOCATION:-$("$WORKSPACE_JOBS_DIR/location.sh")}"
 
 WORKSPACE_SHARED_RUNTIME=0
+WORKSPACE_RUNTIME_INDEXED=0
 WORKSPACE_RUNTIME_PYTHON=""
 WORKSPACE_RUNTIME_PROFILE=""
 if workspace_location_profile_select_runtime; then
-  workspace_location_profile_configure_runtime
+  workspace_location_profile_configure_runtime || {
+    status=$?
+    return "$status" 2>/dev/null || exit "$status"
+  }
 else
   export WORKSPACE_CONDA_ENV="${WORKSPACE_CONDA_ENV:-py312}"
 fi
@@ -143,44 +147,4 @@ export ANYTRAIN_HOME="${ANYTRAIN_HOME:-${WORKSPACE_ENV_HOME}/anytrain}"
 export TORCH_HOME="${TORCH_HOME:-${WORKSPACE_ENV_HOME}/torch}"
 
 workspace_location_profile_export_defaults
-export QWEN_TTS_DATASETS_HOME="${QWEN_TTS_DATASETS_HOME:-${STATIC_HOME}/datasets}"
-
-if [[ -n "${QWEN_TTS_OFFSET+x}" || -n "${QWEN_TTS_LIMIT+x}" ]]; then
-  echo "QWEN_TTS_OFFSET and QWEN_TTS_LIMIT are unsupported; use QWEN_TTS_SPEAKER_GRID_OFFSET and QWEN_TTS_SPEAKER_GRID_LIMIT" >&2
-  return 2 2>/dev/null || exit 2
-fi
-export QWEN_TTS_SPEAKER_GRID_OFFSET="${QWEN_TTS_SPEAKER_GRID_OFFSET:-0}"
-export QWEN_TTS_SPEAKER_GRID_LIMIT="${QWEN_TTS_SPEAKER_GRID_LIMIT:-10000}"
-if [[ -z "${QWEN_TTS_SPEAKER_GRID_VARIANT:-}" ]]; then
-  QWEN_TTS_SPEAKER_GRID_VARIANT="$(
-    "$WORKSPACE_PYTHON" - \
-      "$QWEN_TTS_SPEAKER_GRID_OFFSET" \
-      "$QWEN_TTS_SPEAKER_GRID_LIMIT" \
-      "${QWEN_TTS_SPEAKER_A:-vivian}" \
-      "${QWEN_TTS_SPEAKER_B:-ryan}" <<'PY'
-from __future__ import annotations
-
-import sys
-
-from zhuyin.datasets.wmt19._qwen_tts_resource import published_speaker_grid_variant
-
-print(
-    published_speaker_grid_variant(
-        offset=int(sys.argv[1]),
-        limit=int(sys.argv[2]),
-        speaker_ids=(sys.argv[3], sys.argv[4]),
-    )
-)
-PY
-  )" || {
-    status=$?
-    echo "failed to derive QWEN_TTS_SPEAKER_GRID_VARIANT" >&2
-    return "$status" 2>/dev/null || exit "$status"
-  }
-  if [[ -z "$QWEN_TTS_SPEAKER_GRID_VARIANT" ]]; then
-    echo "derived QWEN_TTS_SPEAKER_GRID_VARIANT is empty" >&2
-    return 2 2>/dev/null || exit 2
-  fi
-fi
-export QWEN_TTS_SPEAKER_GRID_VARIANT
 WORKSPACE_ENV_INITIALIZED=1

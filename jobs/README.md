@@ -9,9 +9,9 @@ supply concrete launch defaults. `jobs/` contains location-neutral shell
 launchers grouped by logical resource, processing stage, and launch variant.
 Location profiles define path prefixes, `jobs/env.sh` resolves the actual
 runtime environment, and each wrapper runs one shared Python entry point.
-US and Fudan shared-runtime validation and physical defaults live in their
-private `jobs/_locations/<location>.sh` profiles; callers do not source those
-files directly.
+US and Fudan shared-runtime validation and physical defaults live in private
+`jobs/_locations/<location>.sh` profiles; Fudan additionally owns its
+profile-to-runtime index. Callers do not source those files directly.
 
 Common environment:
 
@@ -20,12 +20,11 @@ Common environment:
 | `WORKSPACE_ROOT` | The `workspace/` project root. |
 | `REPOS_ROOT` | Parent directory containing `workspace/`, `third_party`, and experiment repos. |
 | `LOCATION` | Resolved machine profile; when unset, `jobs/location.sh` follows the registry priority `us > hz > fudan`; US and Fudan have concrete markers/profile defaults. |
-| `WORKSPACE_CONDA_ENV` | Conda environment activated by `jobs/env.sh`; local runs default to `py312`, US defaults to the shared `/share5_video/users/yin.zhu/envs/py312` prefix, while Fudan requires a shared `/mnt/.../envs/<family>/conda` prefix. |
-| `WORKSPACE_PROFILE_ID` | Optional for generic interactive work; profile-bound wrappers set their required value. A caller-supplied value must match, and the active Python prefix must carry that verified profile manifest. |
+| `WORKSPACE_CONDA_ENV` | Explicit Conda runtime override. Local runs default to `py312`; US defaults to shared `/share5_video/users/yin.zhu/envs/py312`, while profile-bound Fudan jobs normally resolve it from the location-owned profile index. |
+| `WORKSPACE_PROFILE_ID` | Optional for generic interactive work; profile-bound wrappers set their required value. Fudan resolves its runtime from this ID before Conda activation, then validates the matching manifest. |
 | `STATIC_HOME` | Resolved stable asset root. |
 | `DYNAMIC_HOME` | Resolved training/debug output root. |
 | `PYTHONPATH` | Prepends `workspace/src` and required `third_party` packages. |
-| `WMT19_QWEN_SPEECH_LINEAGE` | Qwen translation-speech lineage override; the canonical and Fudan-profile default is `cycle_v1`. |
 
 At Fudan, `STATIC_HOME` and `DYNAMIC_HOME` are shared location roots on `/mnt`,
 not per-server pami201/pami202 homes. Code checkout should also live on `/mnt`,
@@ -35,10 +34,13 @@ optional purpose suffix only for a confirmed dependency conflict, not by server 
 [`docs/dev-env.md`](../docs/dev-env.md) for the shared `/mnt` environment
 contract.
 
-Fudan does not have one implicit default family. Conda jobs must set the full
-`WORKSPACE_CONDA_ENV` prefix. Composed venv jobs set
-`WORKSPACE_SKIP_CONDA_ACTIVATE=1` and an executable shared `WORKSPACE_PYTHON`;
-`jobs/env.sh` derives `WORKSPACE_ENV_HOME` from either runtime path.
+Fudan does not have one implicit default family. Profile-bound jobs resolve
+`/mnt/pami202/zhuyin/dynamic/envs/by-profile/<WORKSPACE_PROFILE_ID>`, which must
+be a symlink directly to one verified Conda or venv prefix. Missing or malformed
+entries fail before activation. Unprofiled jobs and explicit maintenance overrides
+still select a full shared `WORKSPACE_CONDA_ENV`, or set
+`WORKSPACE_SKIP_CONDA_ACTIVATE=1` with an executable shared `WORKSPACE_PYTHON`.
+`jobs/env.sh` derives `WORKSPACE_ENV_HOME` from the selected runtime path.
 An explicit `LOCATION=fudan` always selects this shared-runtime contract.
 When `LOCATION` is unset, only a `/mnt` dynamic home or the concrete shared
 environment marker selects it; a local fallback to the Fudan logical profile
@@ -46,17 +48,14 @@ continues to use the local `py312` runtime.
 
 Root `jobs/env.sh` is the only shared workspace environment entry. It resolves
 and exports `LOCATION` through the shell-only `jobs/location.sh` before choosing
-or activating the selected conda environment, then delegates runtime validation,
-checkout fallback, mirrors, and
-workspace-owned dataset defaults to the private location profile; `LOCATION=us`
-and `LOCATION=fudan` each have one. It does not choose visible GPUs or
+or activating the selected conda environment, then delegates runtime lookup,
+validation, checkout fallback, mirrors, and workspace-owned dataset defaults to
+the private location profile; `LOCATION=us` and `LOCATION=fudan` each have one.
+It does not choose visible GPUs or
 define downstream-project helpers. Each downstream project composes this entry
 through its own `jobs/env.sh` and owns those launch defaults.
 Callers set overrides before the first source. Re-sourcing an initialized
 workspace environment is a no-op and does not reconfigure the active runtime.
-Speaker-grid bounds use only `QWEN_TTS_SPEAKER_GRID_OFFSET` and
-`QWEN_TTS_SPEAKER_GRID_LIMIT`; the removed `QWEN_TTS_OFFSET` and
-`QWEN_TTS_LIMIT` aliases are rejected explicitly.
 Do not put location-specific launch defaults in `scripts/`, and do not split
 ordinary job wrappers by location.
 
@@ -136,8 +135,9 @@ roots, dependency paths, model discovery, dataset overrides, and GPU selection
 belong to the consuming project's environment or job wrapper.
 
 Profile-bound workflow wrappers select their required `WORKSPACE_PROFILE_ID`.
-The caller selects a matching installed runtime through `WORKSPACE_PYTHON` or
-`WORKSPACE_CONDA_ENV`; a pre-set profile ID must match the wrapper. The environment
+At Fudan the location profile selects the indexed runtime before Conda activation;
+the caller only supplies an explicit `WORKSPACE_PYTHON` or `WORKSPACE_CONDA_ENV`
+override for maintenance or an unpublished index. A pre-set profile ID must match the wrapper. The environment
 entry validates `<sys.prefix>/.workspace-environment.json` and fails on a missing
 manifest, another profile, another status/kind, or another Python executable.
 `LOCATION` selects roots, not package versions; installation belongs exclusively
@@ -167,8 +167,9 @@ Both directions preserve canonical `SOURCE=zh` and `TARGET=en` roles, so they
 share the pinned model-v2 rule while retaining independent decision generations.
 The default decision window matches the translation materializer's fragment size,
 so each durable translation fragment can become readable independently.
-The filter scans each complete growing branch; selected labels affect only the
-returned reader and do not reduce later speech production.
+The filter scans each complete growing branch. New speech resources use its
+committed `accept` selection as the materializer input, so rejected translations
+do not reach TTS. The decision cache binding itself remains unchanged.
 
 The provider-neutral translation-speech audit reconstructs the same speech
 resource used by production and tokenization. It defaults to CosyVoice3 and first
@@ -200,16 +201,13 @@ batch 16 as the production headroom point. The reader itself remained about
 7.6x faster than the evaluator, and its single worker only prefetches decoded
 samples; it does not duplicate the GPU predicate.
 
-The audit publishes a reusable speech-quality decision view. Translation-speech
-tokenizer reads use the intersection of model-v2-selected rows and rows labeled
-`accept` by that speech-quality view. The selection is read-time only: waveform
-and tokenizer physical stores and their input identities remain unchanged. Token
-production therefore follows the complete waveform prefix and may intentionally
-materialize rows that the quality-gated reader excludes. The library form of this
-closure is `translations().direction(source=..., target=...).synthesize(PROVIDER)`
-followed by `.quality().tokenize("longcat")` (or `bicodec`/`glm4`); an
-unqualified `.tokenize(...)` call continues to expose the complete waveform
-universe.
+The audit publishes a reusable speech-quality decision view over the physical
+speech store. `.quality()` adds only this rule; translation quality belongs to the
+upstream selected speech resource. A quality-bound tokenizer uses speech-quality
+`accept` rows as its physical input and writes a versioned sibling store whose
+input identity includes the selection. The library form is
+`translations().direction(source=..., target=...).synthesize(PROVIDER)` followed
+by `.quality().tokenize("longcat")` (or `bicodec`/`glm4`).
 
 BiCodec BPE reads only the semantic stream from the materialized Qwen TTS
 speaker grid. Acoustic speaker/style slots stay as raw structured IDs. The
@@ -224,15 +222,19 @@ exports grouped wav files under
 one isolated run under `$DYNAMIC_HOME/debug/qwen_tts_speaker_grid_smoke/`:
 
 ```bash
-jobs/qwen_tts/speaker_grid/smoke.sh
+jobs/qwen_tts/speaker_grid/smoke.sh --devices cuda:0 cuda:1
 ```
+
+The explicit list starts one isolated full-model replica per GPU; omit it to
+use the GPUs already exposed to the job through the default `auto` request.
 
 WMT19 Qwen speaker-grid preparation expands each selected WMT19 sample into
 source/target roles across two Qwen speakers. The default wrapper writes
 10,000 WMT19 samples as 40,000 flat generated-audio rows in Ogg/Opus plus a
-role/speaker manifest. At Fudan, `jobs/env.sh` defaults
-`QWEN_TTS_DATASETS_HOME` to `/mnt/pami201/zhuyin/datasets`; other
-locations use `$STATIC_HOME/datasets`. The Qwen speaker-grid resource contract
+role/speaker manifest. The Qwen resource falls back to `$STATIC_HOME/datasets`.
+Fudan production that belongs on the larger pami201 store must set
+`QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets` before the first environment
+source; this resource-specific path is not part of shared `jobs/env.sh`. The Qwen speaker-grid resource contract
 is private to WMT19 Qwen and owns the default store suffixes,
 versioned semantic variant, and manifest filenames. The wrapper writes under
 `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000_v2_<digest>`
@@ -247,7 +249,9 @@ jobs/wmt19/qwen_tts/speaker_grid/waveform.sh
 This launcher owns the grid's split, source policy, bounds, roles, speakers,
 and output/staging roots. Passing those semantic axes again on the command line
 is an error; execution options such as device, batching, and worker counts are
-still forwarded.
+still forwarded. Its default bounds are 0/10,000; only this launcher interprets
+`QWEN_TTS_SPEAKER_GRID_OFFSET` and `QWEN_TTS_SPEAKER_GRID_LIMIT`, and rejects the
+removed short aliases.
 
 The derived LongCat, BiCodec, and GLM4 stores preserve the complete flat grid and copy
 the same role/speaker manifest. They are loaded through the same row/column/full
@@ -258,6 +262,8 @@ tokenizer job's input. Exact derived roots use
 `QWEN_TTS_SPEAKER_GRID_LONGCAT_ROOT`, `QWEN_TTS_SPEAKER_GRID_BICODEC_ROOT`, or
 `QWEN_TTS_SPEAKER_GRID_GLM4_ROOT`; the BiCodec root is also forwarded to the BPE
 job. With no exact roots, every stage resolves the shared semantic variant.
+The tokenizer and BPE CLIs own the published default variant. Set
+`QWEN_TTS_SPEAKER_GRID_VARIANT` only when deliberately consuming a non-default grid.
 
 ```bash
 jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
@@ -280,11 +286,16 @@ COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
   --device cuda:0
 ```
 
+Pass `--devices cuda:0 cuda:1` to run one isolated full-model replica per GPU;
+AnyDataset shards samples across those workers while each model runtime sees
+`RANK=0` and `WORLD_SIZE=1`. This replica mode is separate from a vLLM-Omni
+`deploy_config`, which places one model instance across multiple visible GPUs.
+
 Pass `--provider cosyvoice2` for CosyVoice2. The retained
 `jobs/wmt19/qwen_tts/translation_speech.sh` wrapper always passes
-`--provider qwen`; the Fudan profile exports the canonical `cycle_v1`. Set
-`WMT19_QWEN_SPEECH_LINEAGE=random_v2` explicitly when resuming the older random
-store. A root override never selects a lineage implicitly. CosyVoice concurrency submits scalar upstream requests in parallel
+`--provider qwen`; the resource contract owns the canonical selected-input
+`cycle_v2`. Set `WMT19_QWEN_SPEECH_LINEAGE=cycle_v1` or `random_v2` explicitly
+when resuming an older full-universe store. A root override never selects a lineage implicitly. CosyVoice concurrency submits scalar upstream requests in parallel
 so vLLM can dynamically batch the LLM stage; Flow/HiFT decoding remains
 per-request. Source and target are two separate concurrent phases. When
 `--batch-size` is omitted, it follows `--max-concurrency`; explicit batch size
@@ -297,10 +308,10 @@ Both retained Qwen wrappers reject a caller-supplied `--provider`; use the
 provider-neutral wrappers when provider selection is required.
 
 Translation-speech tokenizer views are separate canonical siblings of each
-branch's waveform store. Producers follow the complete physical waveform prefix;
-quality-bound reads separately apply the model-v2 ∩ speech-quality `accept`
-selection. Each bounded producer call keeps the tokenizer provider alive for its
-duration:
+branch's waveform store. An unqualified producer follows the physical speech
+store; a quality-bound producer follows only the speech-quality `accept`
+selection and writes a distinct versioned path. Each bounded producer call keeps
+the tokenizer provider alive for its duration:
 
 ```bash
 jobs/wmt19/translation/speech/tokenize.sh zh-en longcat \

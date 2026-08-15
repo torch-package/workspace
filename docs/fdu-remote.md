@@ -91,6 +91,13 @@ DDP/NCCL 正式任务放到 144。需要利用 144 多张卡时，优先提交�
 均已重定位，旧兼容入口、非便携环境和无 CUDA 维度的旧 cache 已删除。新 job 和文档只使用
 `dynamic/envs/<family>`。
 
+Profile-bound job 的部署索引固定在
+`/mnt/pami202/zhuyin/dynamic/envs/by-profile/<profile-id>`。每项必须是直接指向精确
+`.../conda` 或 `.../venv` prefix 的 symlink；`jobs/env.sh` 在 Conda 激活前读取该索引。
+安装器和 verifier 完成、manifest 匹配且跨机器验证通过后才能发布或切换 symlink。缺失索引时
+job 明确失败；不要把它临时指向下表中的历史 combined instance。只有 location 维护或替代共享
+挂载才设置 `FUDAN_WORKSPACE_ENV_ROOT`，普通 wrapper 不设置该变量。
+
 当前主环境：
 
 | Family | Profile ID | Prefix | Verified hosts |
@@ -127,7 +134,8 @@ WMT19 generated-translation `model_v2` decision 使用隔离的
 `translation_quality` profile。它将 Bicleaner、TensorFlow、legacy Keras 和
 Torch/Transformers closure 一起 pin；不要假设历史的通用 `py312-cu129` instance 带有该
 profile 所需的 manifest 或依赖 identity。active prefix 必须同时作为 Python runtime 和
-profile identity 导出：
+profile identity。发布 `by-profile/translation_quality` 后 wrapper 会自动选择它；下面的显式导出
+只用于索引发布前或维护：
 
 ```bash
 export WORKSPACE_PROFILE_ID=translation_quality

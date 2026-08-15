@@ -68,12 +68,12 @@ WMT19 speaker-grid prepare 入口和正式 job 拥有 source selection、样本�
 时，waveform 使用
 `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000`，tokenizer
 使用对应的 `speaker_grid/tokenizer/<name>/train_0_10000`。未设置
-`QWEN_TTS_DATASETS_HOME` 时回退到 `datasets_home()`。Fudan 的 `jobs/env.sh` 默认把它设为
-`/mnt/pami201/zhuyin/datasets`；其他 location 默认使用 `$STATIC_HOME/datasets`。
+`QWEN_TTS_DATASETS_HOME` 时回退到 `datasets_home()`。Fudan 的大 store 需要在提交前显式设置
+`QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets`；共享 `jobs/env.sh` 不持有该资源专属路径。
 
 `train_0_10000` 是已发布 v1 store 的读取默认，用于保持现有 waveform、
-BiCodec 和 LongCat 资产可读。新的正式生产 job 不覆写该路径；`jobs/env.sh`
-通过 `published_speaker_grid_variant()` 派生
+BiCodec 和 LongCat 资产可读。新的正式生产 job 不覆写该路径；waveform 与派生 tokenizer/BPE
+CLI 通过 `published_speaker_grid_variant()` 派生
 `train_0_10000_v2_<digest>`，digest 覆盖 source filter、role、speaker、provider 和
 output contract。waveform 与派生 tokenizer/BPE job 共用这个 v2 variant，避免新配置
 与 v1 或另一个 v2 发布共用物理目录。只有 v2 资产通过验收并显式更新

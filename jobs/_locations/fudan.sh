@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Fudan runtime, checkout and resource defaults for jobs/env.sh.
+# Fudan runtime, checkout and mirror defaults for jobs/env.sh.
 
 workspace_fudan_detect() {
   [[ -d /mnt ]]
@@ -21,12 +21,16 @@ workspace_fudan_configure_runtime() {
   WORKSPACE_SHARED_RUNTIME=1
   export LOCATION="${LOCATION:-fudan}"
 
+  if [[ -z "${WORKSPACE_CONDA_ENV:-}" && -z "${WORKSPACE_PYTHON:-}" && -n "${WORKSPACE_PROFILE_ID:-}" ]]; then
+    workspace_fudan_configure_profile_runtime
+  fi
+
   if [[ -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
     if [[ -z "${WORKSPACE_CONDA_ENV:-}" ]]; then
-      echo "Fudan jobs require WORKSPACE_CONDA_ENV=/mnt/.../envs/<family>/conda, or an explicit shared WORKSPACE_PYTHON with WORKSPACE_SKIP_CONDA_ACTIVATE=1" >&2
+      echo "Fudan jobs without WORKSPACE_PROFILE_ID require WORKSPACE_CONDA_ENV=/mnt/.../envs/<family>/conda, or an explicit shared WORKSPACE_PYTHON with WORKSPACE_SKIP_CONDA_ACTIVATE=1" >&2
       return 2
     fi
-    if [[ "$WORKSPACE_CONDA_ENV" != /mnt/*/envs/*/conda ]]; then
+    if [[ "$WORKSPACE_RUNTIME_INDEXED" != 1 && "$WORKSPACE_CONDA_ENV" != /mnt/*/envs/*/conda ]]; then
       echo "Fudan WORKSPACE_CONDA_ENV must be a shared /mnt/.../envs/<family>/conda prefix: $WORKSPACE_CONDA_ENV" >&2
       return 2
     fi
@@ -44,12 +48,58 @@ workspace_fudan_configure_runtime() {
   fi
 
   if [[ -z "${WORKSPACE_PYTHON:-}" || ! -x "$WORKSPACE_PYTHON" ]] || {
+    [[ "$WORKSPACE_RUNTIME_INDEXED" != 1 ]] &&
     [[ "$WORKSPACE_PYTHON" != /mnt/*/envs/*/conda/bin/python* ]] &&
       [[ "$WORKSPACE_PYTHON" != /mnt/*/envs/*/venv/bin/python* ]]
   }; then
     echo "Fudan WORKSPACE_SKIP_CONDA_ACTIVATE requires WORKSPACE_PYTHON under /mnt/.../envs/<family>/{conda,venv}/bin" >&2
     return 2
   fi
+}
+
+workspace_fudan_configure_profile_runtime() {
+  local profile_id="$WORKSPACE_PROFILE_ID"
+  if [[ ! "$profile_id" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+    echo "invalid Fudan WORKSPACE_PROFILE_ID for runtime lookup: $profile_id" >&2
+    return 2
+  fi
+
+  local env_root="${FUDAN_WORKSPACE_ENV_ROOT:-/mnt/pami202/zhuyin/dynamic/envs}"
+  if [[ "$env_root" != /* ]]; then
+    echo "FUDAN_WORKSPACE_ENV_ROOT must be an absolute path: $env_root" >&2
+    return 2
+  fi
+  local entry="$env_root/by-profile/$profile_id"
+  if [[ ! -L "$entry" ]]; then
+    echo "Fudan runtime index entry must be a symlink for WORKSPACE_PROFILE_ID=$profile_id: $entry" >&2
+    return 2
+  fi
+
+  local runtime_prefix
+  runtime_prefix="$(cd -P -- "$entry" 2>/dev/null && pwd)" || {
+    echo "Fudan runtime index entry is not a readable directory for WORKSPACE_PROFILE_ID=$profile_id: $entry" >&2
+    return 2
+  }
+  if [[ ! -x "$runtime_prefix/bin/python" ]]; then
+    echo "Fudan runtime index entry has no executable Python for WORKSPACE_PROFILE_ID=$profile_id: $runtime_prefix/bin/python" >&2
+    return 2
+  fi
+
+  if [[ -d "$runtime_prefix/conda-meta" && ! -f "$runtime_prefix/pyvenv.cfg" ]]; then
+    WORKSPACE_RUNTIME_INDEXED=1
+    export WORKSPACE_CONDA_ENV="$runtime_prefix"
+    WORKSPACE_RUNTIME_PYTHON="$runtime_prefix/bin/python"
+    return
+  fi
+  if [[ -f "$runtime_prefix/pyvenv.cfg" && ! -d "$runtime_prefix/conda-meta" ]]; then
+    WORKSPACE_RUNTIME_INDEXED=1
+    export WORKSPACE_SKIP_CONDA_ACTIVATE=1
+    export WORKSPACE_PYTHON="$runtime_prefix/bin/python"
+    return
+  fi
+
+  echo "Fudan runtime index entry must resolve to exactly one Conda or venv prefix for WORKSPACE_PROFILE_ID=$profile_id: $runtime_prefix" >&2
+  return 2
 }
 
 workspace_fudan_adjust_root() {
@@ -85,7 +135,5 @@ workspace_fudan_export_runtime_home() {
 }
 
 workspace_fudan_export_defaults() {
-  export QWEN_TTS_DATASETS_HOME="${QWEN_TTS_DATASETS_HOME:-/mnt/pami201/zhuyin/datasets}"
-  export WMT19_QWEN_SPEECH_LINEAGE="${WMT19_QWEN_SPEECH_LINEAGE:-cycle_v1}"
   export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
 }

@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 from builtins import __import__ as builtins_import
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from anydataset import FilterRule
-from anydataset.dataset import MapStyleABC
-from anydataset.filter import BoundFilterPipeline
+from anydataset.dataset import MapStyleABC, SampleIdentity
+from anydataset.filter import FilterDecision
 from anydataset.provider import PinnedAudioTokenizerFactory
 from anydataset.store import MaterializationStatus
 from anydataset.types import (
@@ -82,6 +83,28 @@ class _IdentitySource(MapStyleABC):
 
     def sample_id(self, index: int) -> str:
         return f"identity-{index}"
+
+
+class _FilterIdentitySource(_IdentitySource):
+    def __len__(self) -> int:
+        return 2
+
+    def __getitem__(self, index: int) -> dict[Any, Any]:
+        if index not in {0, 1}:
+            raise IndexError(index)
+        return {}
+
+
+@dataclass(frozen=True)
+class _AcceptFactory:
+    def __call__(self) -> _Accept:
+        return _Accept()
+
+
+@dataclass(frozen=True)
+class _Accept:
+    def __call__(self, _sample: object) -> FilterDecision:
+        return FilterDecision(label="accept", metrics={"accepted": True})
 
 
 class _WorkflowView:
@@ -215,7 +238,7 @@ def test_common_voice_input_identity_rejects_multiple_languages() -> None:
         common_voice_module._input_id(source)
 
 
-def test_filter_selection_does_not_change_tokenization_identity(
+def test_filter_selection_owns_distinct_physical_tokenization_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -233,14 +256,24 @@ def test_filter_selection_does_not_change_tokenization_identity(
     raw_binding = raw._tokenization_binding("longcat")
     filtered_binding = filtered._tokenization_binding("longcat")
 
-    assert filtered_binding.output_dir == raw_binding.output_dir
-    assert filtered_binding.staging_dir == raw_binding.staging_dir
+    assert filtered_binding.output_dir != raw_binding.output_dir
+    assert isinstance(filtered_binding.output_dir, Path)
+    assert filtered_binding.output_dir.parent.name == "selection"
+    assert filtered_binding.staging_dir != raw_binding.staging_dir
     assert filtered_binding.provider_id == raw_binding.provider_id
-    assert filtered_binding.dataset_id == raw_binding.dataset_id == "train"
-    assert filtered_binding.input_id_factory is common_voice_module._input_id
-    assert filtered_binding.dataset_factory == raw_binding.dataset_factory
+    assert raw_binding.dataset_id == "train"
+    assert filtered_binding.dataset_id is not None
+    assert filtered_binding.dataset_id.startswith("train:selection:")
+    assert isinstance(
+        filtered_binding.input_id_factory,
+        common_voice_module._CommonVoiceSelectionInputId,
+    )
+    assert isinstance(
+        filtered_binding.dataset_factory,
+        common_voice_module._CommonVoiceSelectionFactory,
+    )
     assert raw_binding.selection_factory is None
-    assert isinstance(filtered_binding.selection_factory, BoundFilterPipeline)
+    assert filtered_binding.selection_factory is None
 
 
 def test_filter_appends_committed_stages_in_declaration_order() -> None:
@@ -267,6 +300,65 @@ def test_filter_appends_committed_stages_in_declaration_order() -> None:
         ("accept",),
         ("review", "accept"),
     )
+
+
+def test_quality_decisions_bind_the_same_concrete_source_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dataset = _IdentitySource()
+    monkeypatch.setattr(
+        common_voice_module._CommonVoiceFactory,
+        "__call__",
+        lambda _self: dataset,
+    )
+
+    decisions = CommonVoice().quality_decisions()
+
+    assert decisions.input_id == common_voice_module._input_id(dataset)
+    assert decisions.rule == CommonVoice().quality().filters.stages[0].rule
+    assert decisions.labels == ("accept",)
+    assert decisions.metrics is True
+    assert decisions.max_new_samples == common_voice_module._DECISION_SAMPLES
+
+
+def test_quality_decisions_open_for_load_and_physical_token_input(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    monkeypatch.setattr(
+        common_voice_module._CommonVoiceFactory,
+        "__call__",
+        lambda _self: _FilterIdentitySource(),
+    )
+    rule = FilterRule(
+        "test-common-voice-quality",
+        _AcceptFactory(),
+        version="1",
+        content_id="test-common-voice-quality-v1",
+    )
+    monkeypatch.setattr(common_voice_module, "speech_quality_rule", lambda: rule)
+    source = CommonVoice().quality()
+
+    status = CommonVoice().quality_decisions().produce(
+        device="cpu",
+        batch_size=1,
+        commit_samples=2,
+        write_workers=0,
+    )
+    selected = source.load()
+    token_input = source._tokenization_binding("longcat").dataset_factory()
+    try:
+        assert status.completed_samples == status.total_samples == 2
+        assert len(selected) == len(token_input) == 2
+        assert isinstance(selected, SampleIdentity)
+        assert isinstance(token_input, SampleIdentity)
+        assert selected.sample_id(1) == token_input.sample_id(1) == "identity-1"
+    finally:
+        common_voice_module._close(selected)
+        common_voice_module._close(token_input)
 
 
 def test_tokenization_rejects_filter_without_stable_identity() -> None:

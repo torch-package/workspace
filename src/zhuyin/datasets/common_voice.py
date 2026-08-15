@@ -22,10 +22,16 @@ from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from anydataset.filter import FilterLabel, FilterPipeline, FilterRule
+from anydataset.dataset import SelectionView
+from anydataset.filter import DecisionView, FilterLabel, FilterPipeline, FilterRule
 from anydataset.store import MaterializedViewAccess, MaterializedViewBinding
 
 from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
+from zhuyin.datasets._speech_quality import (
+    SPEECH_FILTER_LABELS,
+    SPEECH_FILTER_METRICS,
+    speech_quality_rule,
+)
 from zhuyin.datasets._tokenization import TokenizedView
 from zhuyin.datasets._tokenization import (
     staging_dir as tokenization_staging_dir,
@@ -46,6 +52,7 @@ DATASET_NAME = "common_voice"
 TOKENIZED_DATASET_NAME = "common_voice_tokenized"
 
 _SOURCE_ID_REVISION = 1
+_DECISION_SAMPLES = 100_000
 _LONGCAT_PRESET = "longcat"
 _SPLITS = frozenset(
     {
@@ -85,17 +92,47 @@ class CommonVoice:
         factory = self._dataset_factory()
         if not self.filters:
             return factory()
-        return self.filters.open(dataset_factory=factory)
+        return _CommonVoiceSelectionFactory(factory, self.filters)()
 
     def filter(
         self,
         rule: FilterRule,
         *,
         labels: FilterLabel | Sequence[FilterLabel] | None = None,
+        metrics: bool = False,
     ) -> CommonVoice:
         """Append one committed decision stage in declaration order."""
 
-        return replace(self, filters=self.filters.append(rule, labels))
+        return replace(
+            self,
+            filters=self.filters.append(rule, labels, metrics=metrics),
+        )
+
+    def quality(self) -> CommonVoice:
+        """Append the shared published speech-quality selection."""
+
+        return self.filter(
+            speech_quality_rule(),
+            labels=SPEECH_FILTER_LABELS,
+            metrics=SPEECH_FILTER_METRICS,
+        )
+
+    def quality_decisions(self) -> DecisionView:
+        """Bind shared speech-quality decisions to this corpus snapshot."""
+
+        factory = self._dataset_factory()
+        dataset: MapStyleABC | None = factory()
+        try:
+            input_id = _input_id(dataset)
+        finally:
+            _close(dataset)
+        return speech_quality_rule().bind(
+            dataset_factory=factory,
+            labels=SPEECH_FILTER_LABELS,
+            input_id=input_id,
+            metrics=SPEECH_FILTER_METRICS,
+            max_new_samples=_DECISION_SAMPLES,
+        )
 
     def tokenize(
         self,
@@ -116,24 +153,32 @@ class CommonVoice:
     ) -> MaterializedViewBinding:
         descriptor = audio_tokenizer_binding(tokenizer)
         _validate_stable_filters(self.filters)
+        relative = Path(descriptor.preset) / self.language / self.split
+        selection_path = _selection_path(self.filters)
+        if selection_path is not None:
+            relative /= Path("selection") / selection_path
         output_dir = (
             Path(root).expanduser()
             if root is not None
-            else datasets_home()
-            / TOKENIZED_DATASET_NAME
-            / descriptor.preset
-            / self.language
-            / self.split
+            else datasets_home() / TOKENIZED_DATASET_NAME / relative
         )
         staging_base = (
             dynamic_home()
             / "anydataset"
             / "materialize"
             / TOKENIZED_DATASET_NAME
-            / descriptor.preset
-            / self.language
-            / self.split
+            / relative
         )
+        source_factory = self._dataset_factory(
+            sample_rate=descriptor.spec.sample_rate,
+        )
+        dataset_factory: Any = source_factory
+        input_id_factory: Any = _input_id
+        dataset_id = self.split
+        if self.filters:
+            dataset_factory = _CommonVoiceSelectionFactory(source_factory, self.filters)
+            input_id_factory = _CommonVoiceSelectionInputId(self.filters)
+            dataset_id = f"{self.split}:selection:{selection_path}"
         return MaterializedViewBinding(
             output_dir=output_dir,
             access=MaterializedViewAccess.READ,
@@ -142,12 +187,10 @@ class CommonVoice:
                 custom_root=root,
             ),
             split=self.split,
-            dataset_id=self.split,
-            dataset_factory=self._dataset_factory(
-                sample_rate=descriptor.spec.sample_rate,
-            ),
-            selection_factory=self.filters.selection_factory(self._dataset_factory()),
-            input_id_factory=_input_id,
+            dataset_id=dataset_id,
+            dataset_factory=dataset_factory,
+            selection_factory=None,
+            input_id_factory=input_id_factory,
             provider_id=descriptor.provider_id,
             output=descriptor.output,
             keep_schema=_keep_schema(),
@@ -177,6 +220,42 @@ class _CommonVoiceFactory:
             split=self.split,
             sample_rate=self.sample_rate,
         )
+
+
+@dataclass(frozen=True)
+class _CommonVoiceSelectionFactory:
+    source: _CommonVoiceFactory
+    filters: FilterPipeline
+
+    def __call__(self) -> MapStyleABC:
+        dataset: MapStyleABC | None = self.source()
+        try:
+            input_id = _input_id(dataset)
+            selected = self.filters.open(
+                dataset_factory=_OpenedCommonVoiceFactory(dataset),
+                input_id=input_id,
+                max_new_samples=_DECISION_SAMPLES,
+            )
+            dataset = None
+            return selected
+        finally:
+            _close(dataset)
+
+
+@dataclass(frozen=True)
+class _OpenedCommonVoiceFactory:
+    dataset: MapStyleABC
+
+    def __call__(self) -> MapStyleABC:
+        return self.dataset
+
+
+@dataclass(frozen=True)
+class _CommonVoiceSelectionInputId:
+    filters: FilterPipeline
+
+    def __call__(self, dataset: object) -> str:
+        return self.filters.selection_id(input_id=_input_id(_selection_source(dataset)))
 
 
 def _load_common_voice(
@@ -287,6 +366,19 @@ def _validate_stable_filters(filters: FilterPipeline) -> None:
             )
 
 
+def _selection_path(filters: FilterPipeline) -> str | None:
+    if not filters:
+        return None
+    selection_id = filters.selection_id(input_id="common-voice-path-v1")
+    return selection_id.removeprefix("filter-selection-v1:")[:16]
+
+
+def _selection_source(dataset: object) -> object:
+    if isinstance(dataset, SelectionView):
+        return dataset.universe.dataset
+    return dataset
+
+
 def _input_id(dataset: object) -> str:
     spec = getattr(dataset, "spec", None)
     if spec is None:
@@ -328,6 +420,14 @@ def _json_digest(payload: object) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _close(value: object | None) -> None:
+    if value is None:
+        return
+    close = getattr(value, "close", None)
+    if callable(close):
+        close()
 
 
 __all__ = [

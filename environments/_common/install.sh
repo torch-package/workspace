@@ -29,6 +29,7 @@ status="$($target_python "$registry" "$profile_id" status)"
 kind="$($target_python "$registry" "$profile_id" kind)"
 python_spec="$($target_python "$registry" "$profile_id" python)"
 torch_index="$($target_python "$registry" "$profile_id" torch_index)"
+conda_requirements_json="$($target_python "$registry" "$profile_id" conda_requirements)"
 pytorch_requirements_json="$($target_python "$registry" "$profile_id" pytorch_requirements)"
 runtime_requirements_json="$($target_python "$registry" "$profile_id" runtime_requirements)"
 package_requirements_json="$($target_python "$registry" "$profile_id" package_requirements)"
@@ -68,6 +69,30 @@ PY
 requirements_file="$(mktemp)"
 constraints_file="$(mktemp)"
 trap 'rm -f "$requirements_file" "$constraints_file"' EXIT
+"$target_python" - "$conda_requirements_json" <<'PY' >"$requirements_file"
+import json
+import sys
+
+requirements = json.loads(sys.argv[1])
+sys.stdout.write("".join(f"{requirement}\n" for requirement in requirements))
+PY
+if [[ -s "$requirements_file" ]]; then
+  profile_prefix="$($target_python -c 'import sys; print(sys.prefix)')"
+  if [[ ! -d "$profile_prefix/conda-meta" ]]; then
+    echo "profile $profile_id requires a Conda-managed prefix for native dependencies: $profile_prefix" >&2
+    exit 2
+  fi
+  conda_executable="${WORKSPACE_CONDA_EXE:-${CONDA_EXE:-}}"
+  if [[ -z "$conda_executable" ]]; then
+    conda_executable="$(command -v conda || true)"
+  fi
+  if [[ -z "$conda_executable" || ! -x "$conda_executable" ]]; then
+    echo "profile $profile_id requires conda; set WORKSPACE_CONDA_EXE to its executable" >&2
+    exit 2
+  fi
+  "$conda_executable" install --yes --prefix "$profile_prefix" \
+    --file "$requirements_file"
+fi
 "$target_python" - "$package_requirements_json" <<'PY' >"$constraints_file"
 import json
 import sys

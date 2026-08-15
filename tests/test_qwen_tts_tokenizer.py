@@ -228,6 +228,12 @@ def test_parser_uses_typed_commands_and_resource_roots(
         script.parse_args(["--tokenizer", "longcat"])
 
 
+def test_parser_defaults_to_the_published_speaker_grid_variant() -> None:
+    args = script.parse_args(["status", "--tokenizer", "longcat"])
+
+    assert args.variant == resource.published_speaker_grid_variant()
+
+
 def test_nested_roots_fail_before_materialization(tmp_path: Path) -> None:
     input_root = tmp_path / "grid"
     output_root = input_root / "bicodec"

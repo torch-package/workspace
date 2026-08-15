@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -45,6 +46,33 @@ def test_parser_derives_output_dirs_from_explicit_root(tmp_path: Path) -> None:
 
     assert args.output_dir == root / "store"
     assert args.export_dir == root / "wavs"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ([], "auto"),
+        (["--device", "cuda:2"], "cuda:2"),
+        (["--devices", "cuda:0", "cuda:1"], ("cuda:0", "cuda:1")),
+    ],
+)
+def test_config_preserves_single_or_replica_device_request(
+    tmp_path: Path,
+    arguments: list[str],
+    expected: str | tuple[str, ...],
+) -> None:
+    config = speaker_grid.config_from_args(
+        speaker_grid.parse_args(["--root", str(tmp_path / "smoke"), *arguments])
+    )
+
+    assert config.devices == expected
+
+
+def test_parser_rejects_auto_inside_explicit_replica_list(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        speaker_grid.parse_args(
+            ["--root", str(tmp_path / "smoke"), "--devices", "auto", "cuda:1"]
+        )
 
 
 def test_config_rejects_nested_output_and_export_paths(tmp_path: Path) -> None:
@@ -128,12 +156,12 @@ def test_materialize_uses_pinned_shared_provider(
     monkeypatch.setattr(speaker_grid, "_binding", binding)
     monkeypatch.setattr(speaker_grid, "resolve_devices", resolve_devices)
     monkeypatch.setattr(speaker_grid, "QwenSpeechProviderFactory", AlternateFactory)
-    config = _config(tmp_path)
+    config = replace(_config(tmp_path), devices=("cuda:0", "cuda:1"))
 
     result = speaker_grid.materialize(config)
 
     assert result == tmp_path / "store"
-    assert device_calls == ["auto"]
+    assert device_calls == [("cuda:0", "cuda:1")]
     assert calls["provider_factory"].provider_id == speaker_grid.PROVIDER_ID
     dataset = calls["dataset_factory"]()
     assert speaker_grid.smoke_input_id(dataset).startswith("qwen-speaker-grid-smoke-input-v1:")
