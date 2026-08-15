@@ -107,6 +107,7 @@ job 明确失败；不要把它临时指向下表中的历史 combined instance�
 | `py312-cu128-cosyvoice-vllm` | `cosyvoice_vllm` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu128-cosyvoice-vllm/conda` | `145` RTX 4090 D real provider smoke and concurrency sweep |
 | `py312-cu130-vllm-omni` | `vllm_omni`; `moss_vllm_omni` remains probe | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu130-vllm-omni/conda` | `121` A100 MOSS stage probe、`144` RTX 4090 Qwen3-TTS sweep |
 | `py312-cu129` | `qwen_torch`, `longcat`, `speech_quality` historical combined instance | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129/venv` | `125` RTX 3090、`144` RTX 4090 |
+| `py312-cu129-qwen-torch` | `qwen_torch` | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu129-qwen-torch/venv` | `144` RTX 4090 real FlashAttention2 kernel and translation-speech production smoke |
 | `py312-cu129-moss-tts` | `moss_torch` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda` | `121` A100、`144` RTX 4090 import smoke |
 
 额外的明确隔离入口包括 `py39-cu121-stable-train` 和
@@ -118,6 +119,28 @@ job 明确失败；不要把它临时指向下表中的历史 combined instance�
 profile-bound job 前必须为所选 profile 重新安装或发布独立带 manifest 的 prefix。尤其
 `qwen_translation` 和 `translation_quality` 是独立 production profile，而 `glm4` 和
 `speech_quality` 现在是 Workspace runtime，不是 sidecar。
+
+The isolated `qwen_torch` prefix was published on 2026-08-15 through
+`by-profile/qwen_torch`, which points directly to the prefix above. Its verified
+closure contains Python 3.12, Torch 2.9.0+cu129, Transformers 4.57.3,
+Accelerate 1.12.0, Qwen-TTS 0.1.1 at the registry revision, and
+FlashAttention 2.8.3. The matching official cp312/Torch 2.9/CUDA 12 wheel is
+retained under the family `wheels/` directory with SHA256
+`4e2f9e39313266b1544b68138b15b91ee6221eccf14f7902b7c6620351340810`;
+its filename is normalized to the wheel metadata version so current pip accepts
+it through `PIP_FIND_LINKS`. Installation and verifier output is appended to
+`/mnt/pami202/zhuyin/dynamic/logs/workspace/environments/qwen_torch-install.log`.
+
+The canonical Qwen checkpoint artifact is
+`/mnt/pami202/zhuyin/models/qwen3-tts-customvoice/0c0e3051f131929182e2c023b9537f8b1c68adfe`.
+It was published atomically from the existing Hub cache through Workspace's
+artifact API and carries the matching ready manifest. On `144`, a real
+FlashAttention2 bf16 kernel passed before the `cycle_v2` translation-speech
+producer committed an 8-row smoke and then a 64-row production fragment. Batch
+8 used about 11.9 GB in the Qwen process and remained live while a colocated
+WHAM workload brought board memory as high as 23.35 GB. This is evidence for a
+shared-card starting point, not permission to increase batch size without a new
+headroom measurement.
 
 WMT19 动态链的 MOSS backend 使用该隔离 Transformers 5.0.0 runtime。
 环境变更前后的 `pip freeze`、安装日志和导入验证记录保存在 family 的
