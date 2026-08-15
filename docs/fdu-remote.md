@@ -142,11 +142,16 @@ WHAM workload brought board memory as high as 23.35 GB. This is evidence for a
 shared-card starting point, not permission to increase batch size without a new
 headroom measurement.
 
-The candidate selected-input Qwen lineage is `cycle_v3`, backed by the shared
-`vllm_omni` profile. Its probe start point is concurrency 4, pair batch 4,
-and `gpu_memory_utilization=0.45`; it deliberately leaves `max_new_tokens`
-unset. The current default `cycle_v2` lineage remains bound to `qwen_torch` and
-its existing store until the production-path probe passes. Job wrappers resolve the lineage-to-profile mapping before
+The default selected-input Qwen lineage is `cycle_v3`, backed by the shared
+`vllm_omni` profile and its published `by-profile/vllm_omni` index. Its production
+start point is concurrency 4, pair batch 4, and `gpu_memory_utilization=0.45`;
+it deliberately leaves `max_new_tokens` unset. On `144 / GPU1`, the real
+production-path probe committed two 4-pair fragments, decoded all 16 Opus files,
+and resumed from row 4 to row 8. The provider stages took 7.77 and 6.60 seconds;
+the full first process paid a 233-second cold engine warmup, while the cached
+stage-0 engine initialized in 20.49 seconds. The PyTorch `cycle_v2` lineage
+remains bound to `qwen_torch` and its existing store as an explicit rollback.
+Job wrappers resolve the lineage-to-profile mapping before
 `jobs/env.sh`, so switching engines never activates one environment and then
 tries to repair it in process.
 

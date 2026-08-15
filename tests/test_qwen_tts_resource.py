@@ -64,8 +64,8 @@ def test_translation_speech_publishes_selected_default_without_remapping_legacy(
     cycle_v2 = translation_speech_resource("cycle_v2")
     cycle_v3 = translation_speech_resource("cycle_v3")
 
-    assert DEFAULT_QWEN_TRANSLATION_SPEECH_LINEAGE == "cycle_v2"
-    assert translation_speech_resource() == cycle_v2
+    assert DEFAULT_QWEN_TRANSLATION_SPEECH_LINEAGE == "cycle_v3"
+    assert translation_speech_resource() == cycle_v3
     assert cycle_v2.selected_input is True
     assert cycle_v2.dataset_id == "wmt19-qwen-translation-speech-v3"
     assert cycle_v2.engine == "torch"

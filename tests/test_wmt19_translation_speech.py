@@ -45,7 +45,6 @@ from zhuyin.datasets.wmt19._qwen_translation_speech import (
 from zhuyin.datasets.wmt19._qwen_translation_speech import (
     QwenOmniSpeechProviderFactory,
     QwenSpeechPromptCost,
-    QwenSpeechProviderFactory,
     _QwenPromptEstimator,
 )
 from zhuyin.datasets.wmt19._spark import SparkProviderFactory
@@ -746,7 +745,7 @@ def test_translation_speech_revalidates_bound_provider_before_use(
         .synthesize("qwen", root=tmp_path / "speech")
     )
     canonical = speech._canonical_provider()
-    assert isinstance(canonical, QwenSpeechProviderFactory)
+    assert isinstance(canonical, QwenOmniSpeechProviderFactory)
     bound = replace(canonical, cache_dir=tmp_path / "cache")
     speech = speech.bind(bound)
 
@@ -940,7 +939,7 @@ def test_translation_speech_tokenizer_views_share_one_aligned_input(
     assert bicodec.output_dir == (tmp_path / "speech/tokenizer/bicodec/branches/zh-en")
     assert glm4.output_dir == tmp_path / "speech/tokenizer/glm4/branches/zh-en"
     assert bicodec.input_id == glm4.input_id
-    assert bicodec.dataset_id == glm4.dataset_id == ("wmt19-qwen-translation-speech-v3:zh-en")
+    assert bicodec.dataset_id == glm4.dataset_id == ("wmt19-qwen-translation-speech-v4:zh-en")
     assert bicodec.output is AudioView.BICODEC
     assert glm4.output is AudioView.GLM4
     assert bicodec.selection_factory is None
@@ -1503,14 +1502,14 @@ def test_qwen_translation_speech_uses_canonical_lineage_default(
         .synthesize("qwen")
     )
 
-    assert speech._qwen_resource().lineage == "cycle_v2"
+    assert speech._qwen_resource().lineage == "cycle_v3"
     assert speech.output_dir == (
         tmp_path
         / "datasets/wmt19/qwen_tts/machine_translation/"
-        "qwen3-0.6b-model-v2-selection-v1/train/branches/zh-en"
+        "qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/branches/zh-en"
     )
-    assert speech._dataset_id() == "wmt19-qwen-translation-speech-v3"
-    assert speech._input_id().startswith("wmt19-translation-speech-v3:")
+    assert speech._dataset_id() == "wmt19-qwen-translation-speech-v4"
+    assert speech._input_id().startswith("wmt19-translation-speech-v4:")
     input_factory = cast(Any, speech._input_factory())
     assert input_factory.speaker_mode == "cycle"
     assert input_factory.speaker_seed is None

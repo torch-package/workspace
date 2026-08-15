@@ -236,8 +236,10 @@ source/target 使用同一 speaker。Qwen speech 的 lineage 是独立逻辑参�
 `qwen3-0.6b-random-speaker-v1` store；两者都是可显式读取/续跑的历史全量资源。
 `cycle_v2` 使用 cycle assignment、v3 identity 和
 `qwen3-0.6b-model-v2-selection-v1` store，并把 generated-translation model-v2
-`accept` selection 作为物理输入。当前 canonical 默认选择 `cycle_v2`；复现旧任务时必须显式传
-`qwen_lineage="cycle_v1"` 或 `qwen_lineage="random_v2"`。MOSS 不接受 speaker 参数：它先无 reference 生成 source，再只对
+`accept` selection 作为物理输入。`cycle_v3` 保持相同 selection 和 cycle assignment，使用
+vLLM-Omni、v4 identity 和独立的 `qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1`
+store。当前 canonical 默认选择 `cycle_v3`；复现 PyTorch selected-input 任务或更旧任务时必须显式传
+`qwen_lineage="cycle_v2"`、`qwen_lineage="cycle_v1"` 或 `qwen_lineage="random_v2"`。MOSS 不接受 speaker 参数：它先无 reference 生成 source，再只对
 target 使用 generated source reference。`en-zh` branch 的 source role 是 `Role.TARGET`、target
 role 是 `Role.SOURCE`，实现按 branch 契约解析角色，不假设固定方向。
 
@@ -301,8 +303,8 @@ COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
 
 传 `--provider cosyvoice2` 可切换版本。Qwen 生产使用
 `jobs/wmt19/qwen_tts/translation_speech.sh`，该 wrapper 显式传 `--provider qwen`，并让 workspace
-resource 默认选择 `cycle_v2`。旧 cycle-v1/random-v2 任务必须显式设置
-`WMT19_QWEN_SPEECH_LINEAGE=cycle_v1` 或 `random_v2` 后再 resume；同时覆写 root 时也必须显式给 lineage，代码
+resource 默认选择 `cycle_v3`。PyTorch `cycle_v2` 和旧 cycle-v1/random-v2 任务必须显式设置
+`WMT19_QWEN_SPEECH_LINEAGE=cycle_v2`、`cycle_v1` 或 `random_v2` 后再 resume；同时覆写 root 时也必须显式给 lineage，代码
 不会根据目录名猜版本。每完成一个 `fragment_samples` fragment 就发布新的
 可读 segment；`WMT19_TRANSLATION_SPEECH_ROOT` 和
 `WMT19_TRANSLATION_SPEECH_STAGING_DIR` 可以覆写 provider-specific root。

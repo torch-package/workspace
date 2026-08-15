@@ -82,12 +82,12 @@ loader default 后，普通 `speaker_grid()` 读取才会切换。
 ## Translation Speech
 
 机器翻译语音和 speaker grid 使用同一个 Qwen/Opus provider composition，但拥有独立的
-pair store。候选 `cycle_v3` 读取 model-v2 `accept` selection，使用 vLLM-Omni、并发 4、
+pair store。默认 `cycle_v3` 读取 model-v2 `accept` selection，使用 vLLM-Omni、并发 4、
 pair batch 4 和 `gpu_memory_utilization=0.45`。生产配置不设置 `max_new_tokens`，长语音不会
 因为性能 benchmark 的 256-token 上限被截断。
 
-当前默认 `cycle_v2` 保留同一 selected-input 语义下的 PyTorch store；`cycle_v3` 通过真实
-production-path probe 后再提升为默认。`cycle_v1` 和 `random_v2`
+`cycle_v3` 的真实 production-path probe 已完成两次 4-pair fragment，并从 row 4 正确续跑到
+row 8。`cycle_v2` 保留同一 selected-input 语义下的 PyTorch rollback store；`cycle_v1` 和 `random_v2`
 保留历史 full-universe store。每个 lineage 固定物理路径、dataset/provider identity 和所需
 runtime profile；切换引擎会进入新的 versioned sibling store，不会向旧 store 混写。多设备
 列表由 AnyDataset 启动一张卡一个完整模型的 replica，vLLM-Omni `deploy_config` 只负责一个

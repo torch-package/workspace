@@ -49,7 +49,8 @@ Consumer defaults should point only at **Published** assets.
 - Historical `/mnt/pami202/zhuyin/datasets/wmt19_tts/{base,longcat,...}` data may remain on disk,
   but workspace no longer registers, probes, builds or reads it.
 - Qwen translation-speech lineage is a logical identity independent of `LOCATION`. The resource
-  default is selected-input `cycle_v2`; `cycle_v1` and `random_v2` remain explicit legacy choices.
+  default is selected-input vLLM-Omni `cycle_v3`; PyTorch `cycle_v2`, `cycle_v1`, and `random_v2`
+  remain explicit rollback or legacy choices.
   Shared environment setup does not choose a lineage, and a physical `root` override never changes it.
 - The former flat Qwen-TTS roots were moved into the canonical `wmt19/qwen_tts/speaker_grid`
   hierarchy. The legacy BiCodec `semantic/acoustic` root is retained as the hidden

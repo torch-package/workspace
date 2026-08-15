@@ -15,7 +15,7 @@ launcher="jobs/wmt19/qwen_tts/translation_speech.sh"
 qwen_lineage="$(jobs_option_value \
   "$launcher" \
   --qwen-lineage \
-  "${WMT19_QWEN_SPEECH_LINEAGE:-cycle_v2}" \
+  "${WMT19_QWEN_SPEECH_LINEAGE:-cycle_v3}" \
   "$@")"
 case "$qwen_lineage" in
   cycle_v3) profile=vllm_omni ;;
