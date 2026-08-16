@@ -122,34 +122,48 @@
 - id: workspace-wmt19-qwen-speech-bicodec
 - priority: P1
 - rationale: Materialize both growing translation-speech directions through one long-lived BiCodec provider so downstream training can consume aligned semantic/global tokens without duplicate model residency.
-- state: probe
-- entry: `jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --device cuda:0 --batch-size 24 --branch-samples 1024`
-- num_gpus: 1
-- gpu: shared 1xRTX-4090-24GB
-- min_vram_gb_per_gpu: 12
+- state: running
+- entry: `jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --devices cuda:0 cuda:1 --batch-size 24 --branch-samples 1024 --commit-samples 64`
+- num_gpus: 2
+- gpu: 2xRTX-4090-24GB
+- min_vram_gb_per_gpu: 24
 - preferred_hosts: 144
 - estimated_hours: 240; catches up quickly, then follows the growing Qwen speech prefixes
-- monitor: detached job log, per-branch tokenizer status, provider summaries, and `nvidia-smi`
-- ready_gate: code revision `f510e66` pushed; prior real BiCodec batch-24 probe peaked at 8,598 MiB; publish or verify the `bicodec` runtime profile, then pass one real bounded two-branch resume smoke
+- monitor: Fudan 144 PID 3724665 on physical GPUs 1,4; `wmt19-translation-speech-tokenizers/qwen-bicodec-bidirectional-144.log`, per-branch tokenizer status, and `nvidia-smi`
+- ready_gate: Workspace `8560b84`, AnyTrain `204d05d`, and the isolated `bicodec` profile are published; a real two-direction smoke committed row 1 in both stores after the shared padded-length device fix
 - output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/tokenizer/bicodec`
-- task: Verify the Fudan `bicodec` profile index, run a bounded two-direction smoke on an available RTX 4090, then leave the follower running against both physical Qwen speech stores.
+- host: 144
+- cuda_visible_devices: 1,4
+- started_at: 2026-08-16T09:21:03+08:00
+- workspace_revision: `8560b84`
+- anydataset_revision: `28fd755`
+- anytrain_revision: `204d05d`
+- observed: resumed both branches at row 1 and advanced zh-en past row 545. Two provider replicas sustain about 3.1 provider pair/s and 2.7 durable pair/s in the initial window. Long batches use resilient 24-to-12/6 splits after OOM and continue committing; peak board memory reached about 23.9/22.1 GiB.
+- task: Monitor the two-direction follower through backlog catch-up, verify en-zh progress after the first 1,024-row branch quantum, and retain 64-row durable commits for resume.
 
 ## P1: WMT19 bidirectional Qwen-speech GLM4 view
 
 - id: workspace-wmt19-qwen-speech-glm4
 - priority: P1
 - rationale: Materialize both growing translation-speech directions through one long-lived GLM4 provider so downstream training can consume aligned codec tokens without separate per-direction model processes.
-- state: probe
-- entry: `jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh glm4 --device cuda:0 --batch-size 16 --branch-samples 1024`
+- state: running
+- entry: `jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh glm4 --device cuda:0 --batch-size 16 --branch-samples 1024 --commit-samples 64`
 - num_gpus: 1
 - gpu: shared 1xRTX-4090-24GB
 - min_vram_gb_per_gpu: 8
 - preferred_hosts: 144
 - estimated_hours: 240; catches up quickly, then follows the growing Qwen speech prefixes
-- monitor: detached job log, per-branch tokenizer status, provider summaries, and `nvidia-smi`
-- ready_gate: code revision `f510e66` pushed; prior real GLM4 batch-16 probe peaked at 3,663 MiB; publish or verify the `glm4` runtime profile and source checkout, then pass one real bounded two-branch resume smoke
+- monitor: Fudan 144 PID 3725063 on physical GPU5; `wmt19-translation-speech-tokenizers/qwen-glm4-bidirectional-144.log`, per-branch tokenizer status, and `nvidia-smi`
+- ready_gate: Workspace `8560b84`, AnyTrain `204d05d`, the isolated `glm4` profile, and the pinned source checkout are published; a real two-direction smoke committed row 1 in both stores after the shared padded-length device fix
 - output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/tokenizer/glm4`
-- task: Verify the Fudan `glm4` profile index and `GLM4_VOICE_SOURCE_ROOT`, run a bounded two-direction smoke on an available RTX 4090, then leave the follower running against both physical Qwen speech stores.
+- host: 144
+- cuda_visible_devices: 5
+- started_at: 2026-08-16T09:21:19+08:00
+- workspace_revision: `8560b84`
+- anydataset_revision: `28fd755`
+- anytrain_revision: `204d05d`
+- observed: resumed both branches at row 1 and advanced zh-en past row 193 without OOM. The initial hot window sustains about 1.6 provider pair/s and 0.8-1.0 durable pair/s with about 6.4 GiB board memory.
+- task: Monitor the two-direction follower through backlog catch-up, verify en-zh progress after the first 1,024-row branch quantum, and retain 64-row durable commits for resume.
 
 ## P0: Common Voice LongCat first committed prefix
 
