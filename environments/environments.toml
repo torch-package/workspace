@@ -43,6 +43,7 @@ requirements = [
   "lightning>=2.0",
   "omegaconf>=2.3",
   "peft>=0.17.1,<0.21",
+  "psutil>=5.9",
   "spark-tts @ git+https://github.com/rookiejune/Spark-TTS.git@44ddcbf8b382ce5a55a7d500f5e9266c05516bb0",
   "tensorboard>=2.14",
   "tokenizers>=0.20",

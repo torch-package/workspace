@@ -8,5 +8,6 @@ fi
 
 : "${WORKSPACE_PROFILE_PYTHON:?common installer must set WORKSPACE_PROFILE_PYTHON}"
 
-# flash-attn imports Torch while selecting its matching prebuilt wheel.
+# flash-attn imports Torch and psutil while selecting its matching prebuilt wheel.
+"$WORKSPACE_PROFILE_PYTHON" -m pip install --no-build-isolation "psutil>=5.9"
 "$WORKSPACE_PROFILE_PYTHON" -m pip install --no-build-isolation "flash-attn==2.8.3"

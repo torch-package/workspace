@@ -311,6 +311,7 @@ def test_registry_empty_package_group_stays_empty() -> None:
                 "flash-attn==2.8.3",
                 "hydra-core>=1.3,<1.4",
                 "peft>=0.17.1,<0.21",
+                "psutil>=5.9",
                 "tensorboard>=2.14",
             },
             {"torchcodec>=0.8,<0.9"},
