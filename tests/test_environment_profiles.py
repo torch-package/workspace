@@ -179,9 +179,8 @@ def test_registry_builds_complete_package_requirements() -> None:
         "transformers==5.15.0",
     ]
     assert (
-        "qwen-tts @ https://github.com/QwenLM/Qwen3-TTS/archive/"
-        "022e286b98fbec7e1e916cb940cdf532cd9f488e.tar.gz#sha256="
-        "c7129dc1399dac840ccd99ef62ebef82849378b9a5486f553b1264e59e1012e1"
+        "qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@"
+        "022e286b98fbec7e1e916cb940cdf532cd9f488e"
     ) in registry.package_requirements(profiles["qwen_torch"])
     assert registry.package_requirements(profiles["cosyvoice_vllm"])[-2:] == [
         "vllm==0.11.0",
@@ -499,12 +498,16 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
         runtime_installer = (
             ENVIRONMENTS / "runtimes" / "torch_cuda129" / "install.sh"
         ).read_text()
+        assert "for attempt in 1 2 3" in runtime_installer
+        assert "for package in longcat-audio-codec qwen-tts spark-tts" in (
+            runtime_installer
+        )
         assert '--no-build-isolation "psutil>=5.9"' in runtime_installer
         assert '--no-build-isolation "flash-attn==2.8.3"' in runtime_installer
         if profile_id == "qwen_torch":
             assert all(
                 any(
-                    requirement.startswith("qwen-tts @ https://github.com/")
+                    requirement.startswith("qwen-tts @ git+https://")
                     for requirement in call["constraints"]
                 )
                 for call in downstream

@@ -85,10 +85,6 @@ AnyTrain contract, the runtime verifier, and
 `<sys.prefix>/.workspace-environment.json`. It is fail-fast and can be rerun on
 the same prefix. It never uses `--no-deps`.
 
-GitHub source dependencies use archives for exact commit hashes with SHA-256
-verification. This preserves source identity while allowing pip's HTTP retry and
-shared wheel cache behavior on remote hosts.
-
 When a job sets `WORKSPACE_PROFILE_ID`, `jobs/env.sh` invokes the activation
 validator with the active Python. A schema 2 manifest identifies the runtime,
 lists all profiles it supports, carries the runtime kind, and records the same
