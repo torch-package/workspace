@@ -15,7 +15,8 @@ dependency closure unless a combined profile is separately registered and verifi
 
 | ID | Status | Scope | Runtime | Boundary |
 | --- | --- | --- | --- | --- |
-| `bicodec` | production | training | workspace | BiCodec views; separate from GLM-4 |
+| `bicodec` | production | producer | workspace | BiCodec tokenizer views; separate from GLM-4 and S2S training |
+| `s2s_bicodec` | production | training | workspace | Qwen3 S2S training over materialized GLM4/BiCodec codes |
 | `longcat` | production | producer | workspace | LongCat codec view production |
 | `glm4` | production | producer | workspace | GLM-4 tokenizer producer; pinned Transformers 4.44.1 source |
 | `qwen_translation` | production | producer | workspace | Qwen3 WMT19 translation generation; Accelerate 1.12.0 |
@@ -50,7 +51,7 @@ For a full training consumer, set its project root before installation:
 
 ```bash
 WORKSPACE_PROFILE_CONSUMER=/path/to/speech-to-speech \
-  environments/profiles/bicodec/install.sh /absolute/env/bin/python
+  environments/profiles/s2s_bicodec/install.sh /absolute/env/bin/python
 ```
 
 When a profile declares `conda_requirements`, the target Python must belong to a

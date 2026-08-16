@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ENVIRONMENTS = ROOT / "environments"
 REQUIRED_PROFILES = {
     "bicodec",
+    "s2s_bicodec",
     "longcat",
     "glm4",
     "qwen_translation",
@@ -175,6 +176,13 @@ def test_conflicting_tts_closures_are_explicit() -> None:
     ]
     assert profiles["bicodec"]["torch"] == "==2.5.1+cu124"
     assert profiles["bicodec"]["transformers"] == "==4.51.3"
+    assert profiles["bicodec"]["scope"] == "producer"
+    assert "s2s_bicodec" in profiles["bicodec"]["incompatible"]
+    assert profiles["s2s_bicodec"]["torch"] == "==2.9.0+cu129"
+    assert profiles["s2s_bicodec"]["transformers"] == "==4.57.3"
+    assert profiles["s2s_bicodec"]["scope"] == "training"
+    assert "bicodec" in profiles["s2s_bicodec"]["incompatible"]
+    assert "hydra-core>=1.3,<1.4" in profiles["s2s_bicodec"]["requirements"]
     assert profiles["qwen_torch"]["requirements"] == [
         "flash-attn==2.8.3",
         "qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@"
@@ -291,6 +299,19 @@ def test_registry_empty_package_group_stays_empty() -> None:
                 "torchaudio==2.9.0+cu129",
                 "transformers==4.57.3",
                 "flash-attn==2.8.3",
+            },
+            {"torchcodec>=0.8,<0.9"},
+        ),
+        (
+            "s2s_bicodec",
+            {
+                "torch==2.9.0+cu129",
+                "torchaudio==2.9.0+cu129",
+                "transformers==4.57.3",
+                "flash-attn==2.8.3",
+                "hydra-core>=1.3,<1.4",
+                "peft>=0.17.1,<0.21",
+                "tensorboard>=2.14",
             },
             {"torchcodec>=0.8,<0.9"},
         ),
@@ -444,15 +465,19 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
     assert downstream
     assert all(call["constraint"] for call in downstream)
     assert all(expected <= set(cast(list[str], call["constraints"])) for call in downstream)
-    if profile_id == "qwen_torch":
+    if profile_id in {"qwen_torch", "s2s_bicodec"}:
         profile_installer = (
-            ENVIRONMENTS / "profiles" / "qwen_torch" / "install.sh"
+            ENVIRONMENTS / "profiles" / profile_id / "install.sh"
         ).read_text()
         assert '--no-build-isolation "flash-attn==2.8.3"' in profile_installer
-        assert all(
-            any(requirement.startswith("qwen-tts @ git+https://") for requirement in call["constraints"])
-            for call in downstream
-        )
+        if profile_id == "qwen_torch":
+            assert all(
+                any(
+                    requirement.startswith("qwen-tts @ git+https://")
+                    for requirement in call["constraints"]
+                )
+                for call in downstream
+            )
 
 
 def test_cosyvoice_verifier_checks_parent_gitlink_and_submodule_head(
