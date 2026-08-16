@@ -162,6 +162,7 @@ class WMT19:
         provider: str = "cosyvoice3",
         *,
         root: str | PathLike[str] | None = None,
+        speaker_ids: Sequence[str] | None = None,
         reference_seconds: float | None = None,
         model: str | None = None,
         revision: str | None = None,
@@ -180,9 +181,10 @@ class WMT19:
     ) -> SpeechSynthesis:
         """Derive a paired source/target waveform universe.
 
-        CosyVoice2/3 use one fixed seed prompt for source speech, then use the
-        generated source waveform and source text as the pair-local target
-        prompt. ``prompt_audio`` may also be supplied through
+        Qwen assigns one deterministic speaker to both native WMT roles and uses
+        the pinned vLLM-Omni/Opus backend. CosyVoice2/3 use one fixed seed prompt
+        for source speech, then use the generated source waveform and source text
+        as the pair-local target prompt. ``prompt_audio`` may also be supplied through
         ``COSYVOICE_PROMPT_AUDIO`` when the provider is CosyVoice. Explicit
         ``provider="moss"`` keeps the legacy store and provider contract.
         """
@@ -193,6 +195,7 @@ class WMT19:
             source=self,
             provider=provider,
             root=root,
+            speaker_ids=None if speaker_ids is None else tuple(speaker_ids),
             reference_seconds=reference_seconds,
             model=model,
             revision=revision,

@@ -73,6 +73,7 @@ jobs/wmt19/qwen_tts/speaker_grid/bpe.sh
 jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
 jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
 jobs/wmt19/qwen_tts/speaker_grid/glm4.sh
+jobs/wmt19/qwen_tts/source_validation_speech.sh
 jobs/wmt19/qwen_tts/translation_speech.sh
 jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh
 jobs/wmt19/filter/model_v1.sh
@@ -229,6 +230,18 @@ jobs/qwen_tts/speaker_grid/smoke.sh --devices cuda:0 cuda:1
 
 The explicit list starts one isolated full-model replica per GPU; omit it to
 use the GPUs already exposed to the job through the default `auto` request.
+
+Native WMT19 Qwen validation speech skips generated translation and materializes the
+3,981 official validation pairs directly. The launcher fixes the split and the shared
+Vivian/Ryan pair-cycle assignment; device and bounded execution options remain submit-time
+arguments:
+
+```bash
+jobs/wmt19/qwen_tts/source_validation_speech.sh --device cuda:0
+```
+
+It uses the `vllm_omni` profile and writes the canonical
+`$STATIC_HOME/datasets/wmt19/speech/qwen/waveform/validation` store.
 
 WMT19 Qwen speaker-grid preparation expands each selected WMT19 sample into
 source/target roles across two Qwen speakers. The default wrapper writes

@@ -1,4 +1,4 @@
-"""Pinned Qwen CustomVoice provider for translated WMT19 speech pairs."""
+"""Pinned Qwen CustomVoice providers for paired WMT19 speech resources."""
 
 from __future__ import annotations
 
@@ -79,8 +79,21 @@ DEFAULT_PROVIDER_ID = _provider_id()
 
 
 def _omni_provider_id() -> str:
+    return qwen_omni_speech_provider_id(
+        prefix="qwen-translation-speech-v3",
+        adapter="workspace-wmt19-translation-qwen-tts-pair-v3",
+    )
+
+
+def qwen_omni_speech_provider_id(*, prefix: str, adapter: str) -> str:
+    """Build a versioned identity for a pinned Qwen vLLM-Omni composition."""
+
+    if not isinstance(prefix, str) or not prefix:
+        raise ValueError("Qwen speech provider identity prefix must be non-empty.")
+    if not isinstance(adapter, str) or not adapter:
+        raise ValueError("Qwen speech provider adapter must be non-empty.")
     payload = {
-        "adapter": "workspace-wmt19-translation-qwen-tts-pair-v3",
+        "adapter": adapter,
         "audio": {
             "format": "ogg-opus",
             "sample_rate": DEFAULT_OPUS_SAMPLE_RATE,
@@ -107,7 +120,7 @@ def _omni_provider_id() -> str:
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    return f"qwen-translation-speech-v3:{hashlib.sha256(encoded).hexdigest()}"
+    return f"{prefix}:{hashlib.sha256(encoded).hexdigest()}"
 
 
 OMNI_PROVIDER_ID = _omni_provider_id()
@@ -386,5 +399,6 @@ __all__ = [
     "QwenOmniSpeechProviderFactory",
     "QwenSpeechPromptCost",
     "QwenSpeechProviderFactory",
+    "qwen_omni_speech_provider_id",
     "qwen_speech_provider_id",
 ]

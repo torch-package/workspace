@@ -5,7 +5,7 @@
 waveform synthesis and later tokenization each materialize their complete
 universe and apply selections only at the returned dataset boundary.
 
-New CosyVoice stores use provider-neutral roots below
+New CosyVoice and Qwen stores use provider-neutral roots below
 ``datasets/wmt19/speech/<provider>``. Explicit legacy ``provider="moss"``
 continues to address the existing ``datasets/wmt19/moss_tts`` stores without
 changing their identity or layout.
@@ -20,8 +20,16 @@ from dataclasses import dataclass, field, replace
 from math import isfinite
 from os import PathLike
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, cast
 
+from anydataset.dataset import (
+    AudioWaveformView,
+    DatasetUniverse,
+    IndexIdentity,
+    MapStyleABC,
+    SampleIdentity,
+)
+from anydataset.dataset.speaker import SpeakerAssignment, SpeakerIdDataset
 from anydataset.filter import (
     BoundFilterPipeline,
     BoundSelection,
@@ -37,7 +45,14 @@ from anydataset.store import (
     MaterializedViewBinding,
     ViewMaterializationOptions,
 )
-from anydataset.types import AudioView
+from anydataset.types import (
+    AudioMeta,
+    AudioReq,
+    AudioView,
+    Modality,
+    Role,
+    Schema,
+)
 
 from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
 from zhuyin.datasets._tokenization import TokenizedView
@@ -55,9 +70,16 @@ from ._cosyvoice import (
     waveform_schema,
 )
 from ._moss import MossProviderFactory
+from ._qwen_translation_speech import (
+    DEFAULT_OMNI_GPU_MEMORY_UTILIZATION,
+    QwenOmniSpeechProviderFactory,
+    qwen_omni_speech_provider_id,
+)
+from ._qwen_translation_speech import (
+    DEFAULT_SAMPLE_RATE as QWEN_SAMPLE_RATE,
+)
 
 if TYPE_CHECKING:
-    from anydataset.dataset import MapStyleABC
     from anydataset.filter import FilterLabel
     from anydataset.store import MaterializationStatus
 
@@ -65,11 +87,17 @@ if TYPE_CHECKING:
 
 
 DEFAULT_PROVIDER = "cosyvoice3"
-_PROVIDERS = ("cosyvoice2", "cosyvoice3", "moss")
+_PROVIDERS = ("cosyvoice2", "cosyvoice3", "qwen", "moss")
 _MOSS_PROVIDER = "moss"
+_QWEN_PROVIDER = "qwen"
 _MOSS_RESOURCE_PATH = Path("wmt19") / "moss_tts"
 _SPEECH_RESOURCE_PATH = Path("wmt19") / "speech"
 _WAVEFORM_VIEW = "waveform"
+_QWEN_DEFAULT_SPEAKERS = ("vivian", "ryan")
+_QWEN_PROVIDER_ID = qwen_omni_speech_provider_id(
+    prefix="qwen-wmt19-source-speech-v1",
+    adapter="workspace-wmt19-source-qwen-tts-pair-v1",
+)
 _MOSS_WAVEFORM_RECIPE = {
     "name": "wmt19-paired-moss-waveform",
     "revision": 1,
@@ -85,6 +113,14 @@ _COSYVOICE_WAVEFORM_RECIPE = {
     "source_reference": "seed-prompt-audio-and-text",
     "target_reference": "generated-source-waveform-and-text",
     "output": AudioView.WAVEFORM.value,
+    "retained": "paired-text-v1",
+}
+_QWEN_WAVEFORM_RECIPE = {
+    "name": "wmt19-paired-qwen-waveform",
+    "revision": 1,
+    "roles": ("source", "target"),
+    "speaker_assignment": "pair-cycle",
+    "output": AudioView.FILE.value,
     "retained": "paired-text-v1",
 }
 
@@ -107,6 +143,7 @@ class SpeechSynthesis:
     source: WMT19
     provider: str = DEFAULT_PROVIDER
     root: str | PathLike[str] | None = None
+    speaker_ids: tuple[str, ...] | None = None
     reference_seconds: float | None = None
     model: str | None = None
     revision: str | None = None
@@ -145,8 +182,13 @@ class SpeechSynthesis:
         if any(not isinstance(stage, FilterStage) for stage in self.filters):
             raise TypeError("WMT19 synthesis filters must contain FilterStage values.")
         if self.provider == _MOSS_PROVIDER:
+            self._reject_speaker_ids()
             self._validate_moss_options()
+        elif self.provider == _QWEN_PROVIDER:
+            self._validate_qwen_options()
+            self._provider_factory()
         else:
+            self._reject_speaker_ids()
             CosyVoiceProviderFactory(
                 provider=self.provider,
                 reference_seconds=self.reference_seconds,
@@ -305,16 +347,21 @@ class SpeechSynthesis:
         return BoundSelection(base, tuple(pipelines))
 
     def _factory(self) -> _SynthesisFactory:
+        dataset_factory = self._input_factory()
         provider = self._provider_factory()
-        dataset_factory = self.source._dataset_factory()
         return _SynthesisFactory(
             dataset_factory=dataset_factory,
             output_dir=self._output_dir(),
             staging_dir=self._staging_dir(),
             split=self.source.split,
             dataset_id=self.source.split,
-            input_id=_wmt19_input_id(dataset_factory),
+            input_id=self._input_id(),
             provider_factory=provider,
+            keep_schema=text_schema(),
+            schema=self._speech_schema(provider.output),
+            waveform_sample_rate=(
+                QWEN_SAMPLE_RATE if self.provider == _QWEN_PROVIDER else None
+            ),
         )
 
     def _binding(
@@ -333,7 +380,7 @@ class SpeechSynthesis:
             if access is MaterializedViewAccess.READ
             else None
         )
-        dataset_factory = self.source._dataset_factory()
+        dataset_factory = self._input_factory()
         return MaterializedSampleBinding(
             output_dir=self._output_dir(),
             access=access,
@@ -342,17 +389,26 @@ class SpeechSynthesis:
             staging_dir=self._staging_dir(),
             split=self.source.split,
             dataset_id=self.source.split,
-            input_id=_wmt19_input_id(dataset_factory),
+            input_id=self._input_id(),
             provider_id=descriptor.provider_id,
             output=descriptor.output,
             provider_factory=provider_factory,
             keep_schema=text_schema(),
-            schema=waveform_schema(),
+            schema=self._speech_schema(descriptor.output),
         )
 
     def _provider_factory(self) -> SpeechProviderFactory:
         if self.provider == _MOSS_PROVIDER:
             return MossProviderFactory(reference_seconds=self.reference_seconds)
+        if self.provider == _QWEN_PROVIDER:
+            return QwenOmniSpeechProviderFactory(
+                self._speaker_ids(),
+                cache_dir=self.cache_dir,
+                local_files_only=self.local_files_only,
+                provider_id=_QWEN_PROVIDER_ID,
+                max_concurrency=self.max_concurrency,
+                gpu_memory_utilization=DEFAULT_OMNI_GPU_MEMORY_UTILIZATION,
+            )
         return CosyVoiceProviderFactory(
             provider=self.provider,
             reference_seconds=self.reference_seconds,
@@ -418,7 +474,86 @@ class SpeechSynthesis:
             self.source._dataset_factory(),
             self._provider_factory(),
             provider=self.provider,
+            speaker_ids=(
+                self._speaker_ids() if self.provider == _QWEN_PROVIDER else None
+            ),
         )
+
+    def _input_factory(self) -> DatasetFactory:
+        source = self.source._dataset_factory()
+        if self.provider != _QWEN_PROVIDER:
+            return source
+        return _QwenInputFactory(source, self._speaker_ids())
+
+    def _input_id(self) -> str:
+        factory = self.source._dataset_factory()
+        if self.provider != _QWEN_PROVIDER:
+            return _wmt19_input_id(factory)
+        payload = {
+            "source_spec": factory.spec_id,
+            "speaker_assignment": {
+                "mode": "pair-cycle",
+                "speaker_ids": self._speaker_ids(),
+            },
+        }
+        return _semantic_id("wmt19-qwen-source-speech-input-v1", payload)
+
+    def _speaker_ids(self) -> tuple[str, ...]:
+        return _QWEN_DEFAULT_SPEAKERS if self.speaker_ids is None else self.speaker_ids
+
+    def _speech_schema(self, output: AudioView) -> Schema:
+        if self.provider != _QWEN_PROVIDER:
+            if output is not AudioView.WAVEFORM:
+                raise ValueError("WMT19 paired waveform provider output must be waveform audio.")
+            return waveform_schema()
+        if output is not AudioView.FILE:
+            raise ValueError("WMT19 Qwen synthesis provider must output encoded audio files.")
+        requirement = AudioReq(
+            views=frozenset({AudioView.FILE}),
+            meta=frozenset({AudioMeta.DURATION, AudioMeta.SPEAKER_ID}),
+        )
+        return {
+            **text_schema(),
+            (Role.SOURCE, Modality.AUDIO): requirement,
+            (Role.TARGET, Modality.AUDIO): requirement,
+        }
+
+    def _reject_speaker_ids(self) -> None:
+        if self.speaker_ids is not None:
+            raise ValueError(
+                f"WMT19 {self.provider} synthesis does not accept speaker_ids."
+            )
+
+    def _validate_qwen_options(self) -> None:
+        speakers = self._speaker_ids()
+        if not isinstance(speakers, tuple) or not speakers:
+            raise ValueError("WMT19 Qwen synthesis speaker_ids must be a non-empty tuple.")
+        if any(not isinstance(speaker, str) or not speaker for speaker in speakers):
+            raise ValueError("WMT19 Qwen synthesis speaker ids must be non-empty strings.")
+        if len(set(speakers)) != len(speakers):
+            raise ValueError("WMT19 Qwen synthesis speaker ids must be unique.")
+        configured = {
+            "reference_seconds": self.reference_seconds,
+            "model": self.model,
+            "revision": self.revision,
+            "model_path": self.model_path,
+            "prompt_audio": self.prompt_audio,
+            "prompt_text": (
+                None if self.prompt_text == DEFAULT_PROMPT_TEXT else self.prompt_text
+            ),
+            "prompt_id": None if self.prompt_id == DEFAULT_PROMPT_ID else self.prompt_id,
+            "load_vllm": self.load_vllm or None,
+            "load_trt": self.load_trt or None,
+            "fp16": self.fp16 or None,
+            "speed": None if self.speed == 1.0 else self.speed,
+            "text_frontend": None if self.text_frontend else self.text_frontend,
+        }
+        names = sorted(name for name, value in configured.items() if value is not None)
+        if names:
+            raise ValueError(
+                "Qwen synthesis does not accept reference/CosyVoice options: "
+                f"{', '.join(names)}."
+            )
 
     def _validate_moss_options(self) -> None:
         configured = {
@@ -460,9 +595,24 @@ class _SynthesisFactory:
     dataset_id: str
     input_id: str
     provider_factory: SpeechProviderFactory
+    keep_schema: Schema
+    schema: Schema
+    waveform_sample_rate: int | None
 
     def __call__(self) -> MapStyleABC:
-        return self._binding().open()
+        dataset = self._binding().open()
+        if self.waveform_sample_rate is None:
+            return dataset
+        try:
+            return AudioWaveformView(
+                dataset,
+                (Role.SOURCE, Role.TARGET),
+                sample_rate=self.waveform_sample_rate,
+                trim_to_duration=True,
+            )
+        except BaseException:
+            dataset.close()
+            raise
 
     def segment_catalog_id(self) -> str | None:
         return self._binding().segment_catalog_id()
@@ -475,12 +625,47 @@ class _SynthesisFactory:
             staging_dir=self.staging_dir,
             split=self.split,
             dataset_id=self.dataset_id,
-            keep_schema=text_schema(),
+            keep_schema=self.keep_schema,
             input_id=self.input_id,
             provider_id=self.provider_factory.provider_id,
             output=self.provider_factory.output,
-            schema=waveform_schema(),
+            schema=self.schema,
         )
+
+
+@dataclass(frozen=True)
+class _QwenInputFactory:
+    source: DatasetFactory
+    speaker_ids: tuple[str, ...]
+
+    def __call__(self) -> MapStyleABC:
+        dataset = self.source()
+        try:
+            if not isinstance(dataset, MapStyleABC):
+                raise TypeError("WMT19 Qwen synthesis input must be map-style.")
+            if not isinstance(dataset, SampleIdentity):
+                raise TypeError("WMT19 Qwen synthesis input must provide sample_id().")
+            assignment = SpeakerAssignment(self.speaker_ids, mode="cycle")
+            wrapped = SpeakerIdDataset(
+                dataset,
+                {
+                    (Role.SOURCE, Modality.TEXT): assignment,
+                    (Role.TARGET, Modality.TEXT): assignment,
+                },
+            )
+            index_identity = (
+                cast(IndexIdentity, dataset) if isinstance(dataset, IndexIdentity) else None
+            )
+            result = DatasetUniverse(
+                wrapped,
+                sample_identity=dataset,
+                index_identity=index_identity,
+            )
+            dataset = None
+            return result
+        finally:
+            if dataset is not None:
+                _close(dataset)
 
 
 def _wmt19_input_id(factory: _DatasetFactory) -> str:
@@ -492,12 +677,14 @@ def _waveform_input_id(
     provider_factory: SpeechProviderFactory,
     *,
     provider: str,
+    speaker_ids: tuple[str, ...] | None = None,
 ) -> str:
-    recipe = (
-        _MOSS_WAVEFORM_RECIPE
-        if provider == _MOSS_PROVIDER
-        else _COSYVOICE_WAVEFORM_RECIPE
-    )
+    if provider == _MOSS_PROVIDER:
+        recipe = _MOSS_WAVEFORM_RECIPE
+    elif provider == _QWEN_PROVIDER:
+        recipe = {**_QWEN_WAVEFORM_RECIPE, "speaker_ids": speaker_ids}
+    else:
+        recipe = _COSYVOICE_WAVEFORM_RECIPE
     payload = {
         "source_spec": factory.spec_id,
         "provider": provider_factory.provider_id,
@@ -515,6 +702,22 @@ def _waveform_input_id(
         else f"wmt19-{provider}-waveform-v1"
     )
     return f"{prefix}:{hashlib.sha256(encoded).hexdigest()}"
+
+
+def _semantic_id(prefix: str, payload: object) -> str:
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"{prefix}:{hashlib.sha256(encoded).hexdigest()}"
+
+
+def _close(dataset: object) -> None:
+    close = getattr(dataset, "close", None)
+    if callable(close):
+        close()
 
 
 def _split_path(root: Path, split: str) -> Path:
