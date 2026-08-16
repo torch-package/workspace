@@ -200,9 +200,10 @@ samples; it does not duplicate the GPU predicate.
 
 The audit publishes a reusable speech-quality decision view over the physical
 speech store. `.quality()` adds only this rule; translation quality belongs to the
-upstream selected speech resource. A quality-bound tokenizer uses speech-quality
-`accept` rows as its physical input and writes a versioned sibling store whose
-input identity includes the selection. The library form is
+upstream selected speech resource. Every tokenizer follows that physical speech
+universe and writes one shared full-universe store. A quality-bound tokenizer
+projects speech-quality `accept` rows from the shared store by stable `sample_id`;
+the filter does not change tokenizer path or input identity. The library form is
 `translations().direction(source=..., target=...).synthesize(PROVIDER)` followed
 by `.quality().tokenize("longcat")` (or `bicodec`/`glm4`).
 
@@ -228,14 +229,13 @@ use the GPUs already exposed to the job through the default `auto` request.
 WMT19 Qwen speaker-grid preparation expands each selected WMT19 sample into
 source/target roles across two Qwen speakers. The default wrapper writes
 10,000 WMT19 samples as 40,000 flat generated-audio rows in Ogg/Opus plus a
-role/speaker manifest. The Qwen resource falls back to `$STATIC_HOME/datasets`.
-Fudan production that belongs on the larger pami201 store must set
-`QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets` before the first environment
-source; this resource-specific path is not part of shared `jobs/env.sh`. The Qwen speaker-grid resource contract
-is private to WMT19 Qwen and owns the default store suffixes,
-versioned semantic variant, and manifest filenames. The wrapper writes under
-`$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000_v2_<digest>`
-unless `QWEN_TTS_SPEAKER_GRID_ROOT` overrides it. The production
+role/speaker manifest. The Qwen resource always resolves its default below
+`$STATIC_HOME/datasets`; Fudan exposes the larger physical store through the canonical
+`$STATIC_HOME/datasets/wmt19/qwen_tts` symlink. The Qwen speaker-grid resource contract
+is private to WMT19 Qwen and owns the default store suffixes, versioned semantic variant,
+and manifest filenames. The wrapper writes under
+`$STATIC_HOME/datasets/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000_v2_<digest>`
+unless `QWEN_TTS_SPEAKER_GRID_ROOT` explicitly selects an isolated standard store. The production
 wrapper defaults are tuned for Fudan A100 40GB runs; keep the concrete
 GPU/batch benchmark notes in [`docs/fdu-remote.md`](../docs/fdu-remote.md):
 

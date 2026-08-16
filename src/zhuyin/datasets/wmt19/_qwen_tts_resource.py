@@ -210,17 +210,6 @@ def published_speaker_grid_variant(
     return f"{base}_v2_{digest[:12]}"
 
 
-def qwen_tts_datasets_home() -> Path:
-    """Resolve the datasets home shared by Qwen translation and speech assets."""
-
-    configured = environ.get("QWEN_TTS_DATASETS_HOME")
-    if configured is not None:
-        if not configured:
-            raise ValueError("QWEN_TTS_DATASETS_HOME must not be empty when set.")
-        return Path(configured).expanduser()
-    return datasets_home()
-
-
 def translation_speech_resource(
     lineage: str | None = None,
 ) -> TranslationSpeechResource:
@@ -251,7 +240,7 @@ def _default_translation_speech_lineage() -> str:
 def speaker_grid_datasets_root() -> Path:
     """Resolve the canonical ``wmt19/qwen_tts`` datasets root."""
 
-    return qwen_tts_datasets_home() / QWEN_TTS_RESOURCE_DIR
+    return datasets_home() / QWEN_TTS_RESOURCE_DIR
 
 
 def speaker_grid_root(
@@ -488,7 +477,6 @@ __all__ = [
     "published_speaker_grid_variant",
     "speaker_grid_datasets_root",
     "speaker_grid_manifest_path",
-    "qwen_tts_datasets_home",
     "speaker_grid_resource",
     "speaker_grid_root",
     "speaker_grid_summary_manifest_path",

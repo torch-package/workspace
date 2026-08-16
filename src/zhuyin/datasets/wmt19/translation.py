@@ -25,12 +25,12 @@ from anydataset.types import Role
 
 from zhuyin.assets import MaterializedAssetDeclaration
 from zhuyin.datasets._tokenization import staging_dir as materialization_staging_dir
-from zhuyin.env import dynamic_home
+from zhuyin.env import datasets_home, dynamic_home
 from zhuyin.models import QWEN_TRANSLATION
 
 from . import wmt19
 from ._cosyvoice import DEFAULT_PROMPT_ID
-from ._qwen_tts_resource import qwen_tts_datasets_home, translation_speech_resource
+from ._qwen_tts_resource import translation_speech_resource
 
 if TYPE_CHECKING:
     from anytrain.translation.qwen import QwenTranslationSpec
@@ -129,7 +129,7 @@ class WMT19Translations:
 
         if self.root is not None:
             return Path(self.root).expanduser()
-        return qwen_tts_datasets_home() / RESOURCE_DIR / self.split
+        return datasets_home() / RESOURCE_DIR / self.split
 
     @property
     def materialization_staging_dir(self) -> Path:

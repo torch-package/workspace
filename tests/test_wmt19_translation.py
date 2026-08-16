@@ -100,6 +100,21 @@ def _accept_all_factory():
     return lambda _sample: True
 
 
+def test_translation_default_root_uses_shared_dataset_home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        resource_module,
+        "datasets_home",
+        lambda: tmp_path / "datasets",
+    )
+
+    assert translations(split="train").output_dir == (
+        tmp_path / "datasets/wmt19/machine_translation/qwen3-0.6b/train"
+    )
+
+
 def test_resource_reads_fixed_flat_and_direction_views(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
     monkeypatch.setattr(resource_module.wmt19, "raw", lambda **_options: _Pairs())

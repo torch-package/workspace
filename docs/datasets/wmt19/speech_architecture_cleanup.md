@@ -699,9 +699,9 @@ synthesize_target_batch(texts, *, source_texts, source_audio)
 - workspace-local 方案是继续把 fake provider 隔离在一个 private reader adapter 中；推荐方案是
   AnyDataset 允许 read/status collection 不绑定 provider，并仅在 `produce()` 时要求
   `TranslationProviderFactory`。`provider_id` 仍需保留，用于校验所读 store 的语义 identity。
-- translation 默认 root 不应反向依赖 `_qwen_tts_resource.py`。Qwen translation 与 Qwen TTS
-  确实共享当前容量盘 override 时，resolver 应放在中性的 Qwen resource/path 模块；具体
-  translation、speech 和 speaker-grid 相对路径仍由各自资源 binding 持有。
+- translation、speech 和 speaker-grid 的默认 root 都应直接基于 `datasets_home()`；跨盘容量部署
+  由规范逻辑路径下的文件系统软链接处理，不进入 Qwen resource resolver。各资源 binding 只持有
+  自己的相对路径和显式标准 store `root`。
 - model、revision、prompt/decoder protocol 和所有会改变输出的生成参数共同组成 provider
   identity。当前 `DEFAULT_PROVIDER_ID` 与 `scripts/wmt19/translation.py` 中实际 AnyTrain config
   分开维护；后续使用一个 pinned Qwen translation spec 同时构造 backend 和 semantic id，物理
@@ -709,7 +709,7 @@ synthesize_target_batch(texts, *, source_texts, source_audio)
 - batch size、worker、cost 和 work metric 是 producer execution options，不是逻辑资源 identity；
   workflow 可以传给 `bind()`，但它们不能混入 dataset/provider id，也不应驱动 read path。
 - 当前全量双向 producer 正在写
-  `$QWEN_TTS_DATASETS_HOME/wmt19/machine_translation/qwen3-0.6b/train`。完成并 seal 前不得改变
+  `$STATIC_HOME/datasets/wmt19/machine_translation/qwen3-0.6b/train`。完成并 seal 前不得改变
   provider id、dataset id、source id、branch id 或默认 root；结构清理先保持这些值逐字兼容，
   identity/path 迁移另行发布和验证。
 

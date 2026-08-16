@@ -34,15 +34,19 @@ stash 或人工处理，不要静默覆盖。rsync 只适合非 repo 的临时�
 
 ## Storage
 
+复旦的文件内容可以物理分布在不同共享盘，但开发和运行契约中逻辑上只有一个规范共享盘。
+跨盘放置统一通过规范逻辑路径下的文件系统软链接实现；loader、script 和 job 只使用逻辑路径，
+不得枚举多个 `/mnt/pami*` 根、按物理盘分支或增加多根 fallback。本文出现的具体挂载路径只记录
+维护者可见的物理部署，不构成新的对外路径契约。
+
 Fudan dataset publication status lives in `docs/fdu-assets.md`. Treat that file
 as the asset registry before changing loader defaults, publishing selections, or
 promoting staging stores into canonical roots.
 
-Qwen-TTS 大 store 默认放到容量更大的 /mnt/pami201：
-
-~~~bash
-export QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets
-~~~
+Qwen-TTS 的规范逻辑入口是
+`/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts`。Fudan 当前将该入口软链接到容量更大的
+`/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts` 实体；调用方只使用逻辑入口，不设置数据集专用
+root 环境变量。
 
 Fudan filter cache 的位置拓扑由 `zhuyin.env.filter_cache_roots()` 导出：
 
@@ -56,8 +60,8 @@ Fudan filter cache 的位置拓扑由 `zhuyin.env.filter_cache_roots()` 导出�
 
 WMT19 MOSS 动态视图按 `docs/datasets/wmt19.md` 发布到
 `$STATIC_HOME/datasets/wmt19/moss_tts/{waveform,longcat}/<split>`；不要使用已删除 loader 的
-`wmt19_tts/{base,longcat,...}` 目录。/mnt/pami202 容量紧张，只适合代码 checkout、日志和
-debug 输出；不要把正式 Qwen-TTS audio store 写到 /mnt/pami202。
+`wmt19_tts/{base,longcat,...}` 目录。正式 Qwen-TTS audio store 的实体放在 pami201，但必须经由
+上述 pami202 逻辑入口访问；不要让 loader、script 或 job 直接依赖实体路径。
 
 ## Host Scheduling Notes
 
@@ -455,7 +459,6 @@ AnyTrain `0517640` 已发布 `torch.cat` batch-shape 修复，使 UTMOS backend
 ~~~bash
 LOCATION=fudan \
 CUDA_VISIBLE_DEVICES=3 \
-QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets \
 QWEN_TTS_BATCH_SIZE=32 \
 QWEN_TTS_NUM_WORKERS=4 \
 QWEN_TTS_WRITE_WORKERS=2 \
@@ -569,7 +572,7 @@ audio_format=opus
 不得作为新 v2 发布路径：
 
 ~~~text
-/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume
+/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume
 ~~~
 
 materializer 会校验 resume metadata；不匹配时会把旧 resume quarantine 成
@@ -593,7 +596,7 @@ materializer 会校验 resume metadata；不匹配时会把旧 resume quarantine
 ssh -o IPQoS=none -o BatchMode=yes -o ConnectTimeout=30 121 'bash -lc '\''
 pgrep -af "scripts.wmt19.qwen_tts.speaker_grid|speaker_grid/waveform.sh" || true
 tail -100 /mnt/pami202/zhuyin/dynamic/debug/qwen_tts_jobs/*.log
-wc -l /mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume/fragments/.completed-indexes.jsonl 2>/dev/null || true
+wc -l /mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume/fragments/.completed-indexes.jsonl 2>/dev/null || true
 nvidia-smi -i 3
 '\'''
 ~~~

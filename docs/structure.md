@@ -105,8 +105,9 @@ docs/
 数据集 export、模型 checkpoint 等具体资产路径不属于 `zhuyin.env`；它们由对应 loader 或
 资源模块根据 workspace root 解析。
 
-Fudan 的默认 home 和代码 checkout 都应位于共享 `/mnt` 树下，允许使用 pami201/pami202
-这类共享挂载前缀；不要落到单台服务器本地 home。当前代码默认放在 `$DYNAMIC_HOME/repos/workspace`。
+Fudan 的规范逻辑 home 和代码 checkout 都位于 pami202 共享树下；其他共享盘上的实体通过规范
+逻辑路径内的文件系统软链接接入，不成为 loader 或 job 的第二套路径。不要落到单台服务器本地
+home。当前代码默认放在 `$DYNAMIC_HOME/repos/workspace`。
 `HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE`、`ANYTRAIN_HOME` 和 `TORCH_HOME` 属于
 runtime/cache 环境，由 `jobs/env.sh` 按 `$WORKSPACE_ENV_HOME` 统一派生，默认跟随
 `$DYNAMIC_HOME/envs/$WORKSPACE_CONDA_ENV`，不在具体 job wrapper 中重复定义。
@@ -180,8 +181,8 @@ tokens = source.quality().tokenize("longcat").filter(token_rule)
 `CommonVoice.language` 和 `split` 共同选择单个逻辑资源，默认 token store 按
 `<tokenizer>/<language>/<split>` 分仓。`CommonVoice.root` 只选择 raw source；
 `.tokenize(..., root=...)` 的 `root` 是精确的 canonical token store。decision 始终扫描当前阶段的
-完整 source universe；上游 speech selection 是 tokenizer 的实际物理输入，并以 selection identity
-隔离 store。token view 自身的下游过滤仍只在读取边界投影。完整契约见
+完整 source universe；tokenizer 同样物化完整 source universe。上游 speech selection 和 token view
+自身的下游过滤都只在读取边界按 `sample_id` 投影，不改变 token store 的路径或 identity。完整契约见
 [`docs/datasets/common_voice.md`](datasets/common_voice.md)。
 
 CoVoST 2 和 LibriTTS 是相互独立的在线验证入口，分别观察 S2TT 与 TTS；当前 S2ST 主训练
@@ -271,11 +272,12 @@ training_data = translation_speech_dataset().load()
 ```
 
 新 translation-speech 资源把 model-v2 translation `accept` selection 作为 TTS 的物理输入；
-speech quality 不再隐式添加翻译规则，quality tokenizer 也只物化 speech-quality accept rows。
-两级 selection identity 分别进入下游 input ID，并使用新的 versioned store，旧 Qwen lineage
-只能显式选择。每个方向拥有独立的 committed waveform prefix、producer lock 和恢复状态。训练 factory 合并
-两个 fixed prefix，保留方向前缀的 sample identity；codec token 不在 workspace 物化，而由训练
-进程在目标设备上从 waveform 在线编码。完整契约见
+speech quality 不再隐式添加翻译规则，也不创建独立 tokenizer store。每个 tokenizer 物化该
+lineage 的完整 waveform universe；`.quality().tokenize(...)` 只把 speech-quality selection 投影到
+同一 token store。model-v2 selection identity 进入 waveform input ID，speech-quality identity 只属于
+decision/reader projection。旧 Qwen lineage 只能显式选择。每个方向拥有独立的 committed waveform
+和 tokenizer prefix、producer lock 与恢复状态。训练 factory 合并两个 fixed prefix，保留方向前缀的
+sample identity。完整契约见
 [`docs/datasets/wmt19.md`](datasets/wmt19.md)。
 
 Qwen TTS speaker-grid loader 读取已经按 flat cell 展开的物理 store，

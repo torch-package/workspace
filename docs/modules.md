@@ -51,7 +51,8 @@ status = source.quality().tokenize("longcat").status()
 默认 token store 为
 `$STATIC_HOME/datasets/common_voice_tokenized/<tokenizer>/<language>/<split>`。多语言物理扫描属于
 `anydataset.presets.CommonVoice(languages=...)`；workspace 的处理资源始终一语言一仓。
-过滤 token store 追加 `selection/<id>`，并只物化 selection 内的样本。
+所有 source filter 共享这一份完整 token store；过滤后的 token view 只在读取时按稳定
+`sample_id` 投影对应 decision selection。
 
 生产入口：
 

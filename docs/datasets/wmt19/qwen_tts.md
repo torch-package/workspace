@@ -63,13 +63,11 @@ WMT19 speaker-grid prepare 入口和正式 job 拥有 source selection、样本�
 是带 `speaker_grid_manifest.jsonl` 的 flat audio store；运行默认和 benchmark 分别以
 `jobs/wmt19/qwen_tts/speaker_grid/waveform.sh` 与 [`docs/fdu-remote.md`](../fdu-remote.md) 为准。
 
-路径、env 名、默认 variant 和 manifest 文件名由内部 contract
-私有 WMT19 Qwen resource contract 统一持有。显式 `root` 表示一个标准 store；没有显式 root
-时，waveform 使用
-`$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000`，tokenizer
-使用对应的 `speaker_grid/tokenizer/<name>/train_0_10000`。未设置
-`QWEN_TTS_DATASETS_HOME` 时回退到 `datasets_home()`。Fudan 的大 store 需要在提交前显式设置
-`QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets`；共享 `jobs/env.sh` 不持有该资源专属路径。
+默认 variant 和 manifest 文件名由内部 WMT19 Qwen resource contract 统一持有。显式 `root`
+表示一个标准 store；没有显式 root 时，waveform 使用
+`datasets_home()/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000`，tokenizer 使用对应的
+`speaker_grid/tokenizer/<name>/train_0_10000`。Fudan 的大 store 实体通过规范逻辑入口下的
+文件系统软链接接入；loader、script 和 job 不设置数据集专用 root 环境变量，也不直接依赖物理盘。
 
 `train_0_10000` 是已发布 v1 store 的读取默认，用于保持现有 waveform、
 BiCodec 和 LongCat 资产可读。新的正式生产 job 不覆写该路径；waveform 与派生 tokenizer/BPE

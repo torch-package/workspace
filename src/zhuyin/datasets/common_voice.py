@@ -1,10 +1,11 @@
 """Load Common Voice resources and derive incrementally materialized token views.
 
 ``CommonVoice`` is the primary immutable resource entrance. ``filter()`` binds
-an upstream AnyDataset filter view and ``tokenize()`` derives a native AnyTrain
-audio-token view from that exact source. ``load()`` opens the fixed committed
-prefix read-only; only ``produce()`` loads the tokenizer and advances durable
-coverage through the shared physical root.
+an upstream AnyDataset selection and ``tokenize()`` derives a native AnyTrain
+audio-token view over the complete source universe. Filtered token views project
+the same physical token store by stable sample identity. ``load()`` opens the
+fixed committed prefix read-only; only ``produce()`` loads the tokenizer and
+advances durable coverage through the shared physical root.
 
 Experiment-specific resources such as speaker vocabularies or run directories
 stay outside this loader. Each resource selects one language and one corpus
@@ -22,7 +23,13 @@ from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from anydataset.filter import DecisionView, FilterLabel, FilterPipeline, FilterRule
+from anydataset.filter import (
+    DecisionSource,
+    DecisionView,
+    FilterLabel,
+    FilterPipeline,
+    FilterRule,
+)
 from anydataset.store import MaterializedViewAccess, MaterializedViewBinding
 
 from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
@@ -132,13 +139,15 @@ class CommonVoice:
     def quality_decisions(self) -> DecisionView:
         """Bind shared speech-quality decisions to this corpus snapshot."""
 
-        factory, input_id = self._dataset_factory().resolve()
+        source = self._dataset_factory()
+        factory, input_id = source.resolve()
         return speech_quality_rule().bind(
             dataset_factory=factory,
             labels=SPEECH_FILTER_LABELS,
             input_id=input_id,
             metrics=SPEECH_FILTER_METRICS,
             max_new_samples=_DECISION_SAMPLES,
+            source=source.decision_source(),
         )
 
     def tokenize(
@@ -161,9 +170,6 @@ class CommonVoice:
         descriptor = audio_tokenizer_binding(tokenizer)
         _validate_stable_filters(self.filters)
         relative = Path(descriptor.preset) / self.language / self.split
-        selection_path = _selection_path(self.filters)
-        if selection_path is not None:
-            relative /= Path("selection") / selection_path
         output_dir = (
             Path(root).expanduser()
             if root is not None
@@ -176,15 +182,16 @@ class CommonVoice:
             / TOKENIZED_DATASET_NAME
             / relative
         )
-        source_factory, input_id = self._dataset_factory(
+        source = self._dataset_factory(
             sample_rate=descriptor.spec.sample_rate,
-        ).resolve()
-        dataset_factory: Any = source_factory
-        dataset_id = self.split
-        if self.filters:
-            dataset_factory = _CommonVoiceSelectionFactory(source_factory, self.filters)
-            input_id = self.filters.selection_id(input_id=input_id)
-            dataset_id = f"{self.split}:selection:{selection_path}"
+        )
+        source_factory, input_id = source.resolve()
+        selection_factory = self.filters.selection_factory(
+            source_factory,
+            input_id=input_id,
+            max_new_samples=_DECISION_SAMPLES,
+            source=source.decision_source(),
+        )
         return MaterializedViewBinding(
             output_dir=output_dir,
             access=MaterializedViewAccess.READ,
@@ -193,9 +200,9 @@ class CommonVoice:
                 custom_root=root,
             ),
             split=self.split,
-            dataset_id=dataset_id,
-            dataset_factory=dataset_factory,
-            selection_factory=None,
+            dataset_id=self.split,
+            dataset_factory=source_factory,
+            selection_factory=selection_factory,
             input_id=input_id,
             provider_id=descriptor.provider_id,
             output=descriptor.output,
@@ -222,14 +229,29 @@ class _CommonVoiceFactory:
     def resolve(self) -> tuple[_CommonVoiceFactory, str]:
         """Freeze one corpus snapshot and return its path-independent identity."""
 
+        spec = self._spec()
+        return replace(self, root=Path(spec.path)), _input_id_from_spec(spec)
+
+    def decision_source(self) -> DecisionSource:
+        """Describe the physical decision catalog without loading source rows."""
+
+        from anydataset.presets.common_voice import CommonVoice as AnyCommonVoice
+
+        spec = self._spec()
+        return DecisionSource.dataset(
+            AnyCommonVoice,
+            catalog_id=spec.id,
+            spec=spec,
+        )
+
+    def _spec(self) -> Spec:
         from anydataset import Preset
 
-        spec = Preset.COMMON_VOICE.spec(
+        return Preset.COMMON_VOICE.spec(
             split=self.split,
             root=dataset_root(self.root),
             languages=(self.language,),
         )
-        return replace(self, root=Path(spec.path)), _input_id_from_spec(spec)
 
     def __call__(self) -> AnyDatasetCommonVoice:
         return _load_common_voice(
@@ -374,15 +396,6 @@ def _validate_stable_filters(filters: FilterPipeline) -> None:
                 "Common Voice tokenization requires every filter rule to have "
                 "explicit version and content_id."
             )
-
-
-def _selection_path(filters: FilterPipeline) -> str | None:
-    if not filters:
-        return None
-    # The path partitions filter policies independently of corpus revisions. The
-    # full source-bound selection identity remains in materializer provenance.
-    selection_id = filters.selection_id(input_id="common-voice-path-v1")
-    return selection_id.removeprefix("filter-selection-v1:")[:16]
 
 
 def _input_id(dataset: object) -> str:

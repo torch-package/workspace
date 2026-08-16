@@ -34,13 +34,14 @@ with selected_tokens.load() as dataset:
 这里的 transform 和 selection 是两层契约：
 
 - WMT 文本 filter 会扫描完整原生 WMT19 universe。
-- 当 filtered translation view 直接作为 `synthesize()` 的输入时，TTS 只为当前 selection 生成
-  source/target waveform；selection identity 进入新的 waveform store 与 input identity。
-- speech filter 扫描这个物理 waveform universe；当其 selection 继续作为 `tokenize()` 输入时，
-  LongCat 只处理可见行，并写入独立 tokenizer store。
-- token filter 扫描实际 token universe，并只在该 view 的读取边界追加 selection。
-- 每个 selected-input transform 都重新使用稠密 `sample_index`，同时跨一对一阶段保留稳定
-  `sample_id`；未选择行不会产生后续不可见的 waveform 或 token payload。
+- 普通 source-owned TTS 和 tokenizer 都物化各自完整的物理输入 universe；filter selection 不进入
+  transform path、provider identity 或输出目录。
+- speech filter 扫描物理 waveform universe，token filter 扫描物理 token universe；两者都只在
+  读取边界按稳定 `sample_id` 投影。
+- 不同 filter pipeline 即使 accept 集不同，也共享相同 waveform/token store；ordered intersection
+  只定义最终逻辑 view。
+- Qwen translation-speech 的 model-v2 selected-input lineage 是显式资源边界：它先定义 waveform
+  universe；该 waveform 上的 speech-quality filter 仍与 tokenizer 并行，不再派生第二份 token store。
 
 每次 `load()` 都只打开调用时的固定 committed prefix；epoch 结束后重新调用入口即可
 看到新 prefix，旧 dataset 不会在 epoch 内变长。`status()` 可选地报告当前 committed coverage；
@@ -323,10 +324,10 @@ input ID。MOSS、Spark 和 CosyVoice 分别发布了新的 resource directory�
 
 `.quality()` 只追加共享 speech-quality selection，不隐式改写 translation resource 的 filter。
 该规则对每个 audio role 检查 CHRF、UTMOS 和 peak amplitude，但不限制 duration 或
-seconds-per-text-unit。quality decision 直接扫描物理 speech store。后续
-`.quality().tokenize(...)` 把 accept selection 作为 tokenizer 的实际 `dataset_factory`，写到
-`quality/workspace_speech_quality_v2/tokenizer/...`，其 input ID 包含 speech selection identity；
-未加 `.quality()` 的 tokenizer view 仍是独立资源。`selection_factory` 只负责读取已有 store 时投影。
+seconds-per-text-unit。quality decision 直接扫描物理 speech store。`tokenize(...)` 始终物化该
+speech lineage 的完整 waveform universe；`.quality().tokenize(...)` 复用同一个 tokenizer 目录、
+`dataset_id` 和 `input_id`，仅通过 `selection_factory` 在读取时投影 accept rows。不同 quality rule
+或 label selection 因此不复制 token store，也不重新执行 codec。
 
 显式 Qwen speech producer 默认仍使用固定 `batch_size`。传入 `--max-batch-memory` 时，producer
 会用每个 pair 的 source/target Qwen assistant-prompt token 数较大值作为 cost，通过

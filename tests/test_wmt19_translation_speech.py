@@ -14,7 +14,7 @@ import torch
 from anydataset import FilterRule, Lang
 from anydataset.dataset import CostBatching, MapStyleABC, SampleIdentity
 from anydataset.dataset.speaker import speaker_for_index
-from anydataset.filter import FilterDecision
+from anydataset.filter import BoundSelection, FilterDecision
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import (
     MaterializedModalityBinding,
@@ -547,7 +547,7 @@ def test_selected_speech_identity_does_not_move_translation_decision_binding(
     assert translation_speech_module._translation_filter_decisions(source).input_id is None
 
 
-def test_quality_gated_longcat_physically_materializes_only_accepted_samples(
+def test_quality_gated_longcat_projects_shared_full_token_store(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -672,10 +672,12 @@ def test_quality_gated_longcat_physically_materializes_only_accepted_samples(
         commit_samples=1,
         write_workers=0,
     )
-    assert quality_token_status.completed_samples == 1
+    assert quality_token_status.completed_samples == 2
     assert quality_token_status.sealed
-    assert quality_tokens._binding().output_dir != physical._binding().output_dir
-    assert quality_tokens._binding().input_id != physical._binding().input_id
+    assert quality_tokens._binding().output_dir == physical._binding().output_dir
+    assert quality_tokens._binding().staging_dir == physical._binding().staging_dir
+    assert quality_tokens._binding().dataset_id == physical._binding().dataset_id
+    assert quality_tokens._binding().input_id == physical._binding().input_id
 
     selected = quality_tokens.load()
     try:
@@ -806,7 +808,7 @@ def test_translation_directions_have_independent_speech_roots(
     assert zh_en.output_dir != en_zh.output_dir
 
 
-def test_quality_token_input_keeps_growing_after_decisions_catch_up(
+def test_quality_token_projection_keeps_growing_after_decisions_catch_up(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -953,7 +955,7 @@ def test_translation_speech_tokenizer_views_share_one_aligned_input(
         assert glm4.schema[role, Modality.AUDIO].views == frozenset({AudioView.GLM4})
 
 
-def test_quality_tokenizer_uses_selected_physical_input_identity(
+def test_quality_tokenizer_reuses_full_physical_input_identity(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -974,17 +976,21 @@ def test_quality_tokenizer_uses_selected_physical_input_identity(
 
     assert quality.source.resource.filter_revision is None
     assert quality.quality_filter is True
-    assert raw.input_id != selected.input_id
-    assert raw.dataset_id != selected.dataset_id
-    assert raw.output_dir != selected.output_dir
+    assert raw.input_id == selected.input_id
+    assert raw.dataset_id == selected.dataset_id
+    assert raw.output_dir == selected.output_dir
+    assert raw.staging_dir == selected.staging_dir
     raw_factory = cast(Any, raw.dataset_factory)
     selected_factory = cast(Any, selected.dataset_factory)
     assert raw_factory.source.quality_filter is False
     assert selected_factory.source.quality_filter is False
-    assert selected.selection_factory is None
+    assert raw_factory == selected_factory
+    assert raw.selection_factory is None
+    assert isinstance(selected.selection_factory, BoundSelection)
+    assert len(selected.selection_factory.pipelines) == 1
 
 
-def test_quality_tokenizer_dataset_factory_reads_the_shared_quality_decisions(
+def test_quality_tokenizer_selection_factory_uses_shared_quality_contract(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -998,24 +1004,27 @@ def test_quality_tokenizer_dataset_factory_reads_the_shared_quality_decisions(
         .synthesize("qwen", root=tmp_path / "speech", qwen_lineage="cycle_v1")
         .quality()
     )
-    expected = object()
-
-    class _Decisions:
-        def open_live(self) -> object:
-            return expected
-
-    def decisions(_source: object, *, live: bool = False) -> _Decisions:
-        assert live
-        return _Decisions()
-
-    monkeypatch.setattr(
-        translation_speech_module,
-        "_speech_quality_decisions",
-        decisions,
+    rule = FilterRule(
+        "test-shared-quality-selection",
+        _SourceTextFilterFactory(frozenset({"zh-0"}), metrics=True),
+        content_id="test-shared-quality-selection-v1",
     )
-    dataset_factory = speech.tokenize("bicodec")._binding().dataset_factory
+    monkeypatch.setattr(translation_speech_module, "speech_quality_rule", lambda: rule)
 
-    assert dataset_factory() is expected
+    binding = speech.tokenize("bicodec")._binding()
+    selection = binding.selection_factory
+    assert isinstance(selection, BoundSelection)
+    assert len(selection.pipelines) == 1
+    pipeline = selection.pipelines[0]
+
+    assert pipeline.pipeline.stages[0].rule is rule
+    assert pipeline.pipeline.stages[0].labels == tuple(
+        translation_speech_module.SPEECH_FILTER_LABELS
+    )
+    assert pipeline.pipeline.stages[0].metrics
+    assert pipeline.input_id == speech.quality_input_id
+    assert pipeline.source is not None
+    assert pipeline.source.type == "segment-catalog"
 
 
 def test_speech_quality_reads_the_physical_speech_store_directly(
@@ -1514,7 +1523,11 @@ def test_qwen_translation_speech_uses_canonical_lineage_default(
 ) -> None:
     monkeypatch.delenv("LOCATION", raising=False)
     monkeypatch.delenv("WMT19_QWEN_SPEECH_LINEAGE", raising=False)
-    monkeypatch.setenv("QWEN_TTS_DATASETS_HOME", str(tmp_path / "datasets"))
+    monkeypatch.setattr(
+        translation_speech_module,
+        "datasets_home",
+        lambda: tmp_path / "datasets",
+    )
     speech = (
         translations(root=tmp_path / "translation", split="train", filter=None)
         .direction(source=Lang.ZH, target=Lang.EN)
@@ -1555,7 +1568,11 @@ def test_qwen_translation_speech_freezes_environment_lineage(
     tmp_path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("QWEN_TTS_DATASETS_HOME", str(tmp_path / "datasets"))
+    monkeypatch.setattr(
+        translation_speech_module,
+        "datasets_home",
+        lambda: tmp_path / "datasets",
+    )
     monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "cycle_v1")
     speech = (
         translations(root=tmp_path / "translation", split="train", filter=None)
@@ -2026,7 +2043,11 @@ def test_translation_speech_dataset_freezes_qwen_lineage(
         opened.append(resource)
         return _LoadedDirection(resource.source.branch_id)
 
-    monkeypatch.setenv("QWEN_TTS_DATASETS_HOME", str(tmp_path / "datasets"))
+    monkeypatch.setattr(
+        translation_speech_module,
+        "datasets_home",
+        lambda: tmp_path / "datasets",
+    )
     monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "cycle_v1")
     resource = translation_speech_dataset(
         provider="qwen",

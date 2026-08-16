@@ -37,7 +37,6 @@ def _jobs_environment(**overrides: str) -> dict[str, str]:
         "FUDAN_WORKSPACE_ENV_ROOT",
         "CONDA_DEFAULT_ENV",
         "HF_ENDPOINT",
-        "QWEN_TTS_DATASETS_HOME",
         "QWEN_TTS_LIMIT",
         "QWEN_TTS_OFFSET",
         "QWEN_TTS_SPEAKER_GRID_LIMIT",
@@ -492,7 +491,6 @@ def test_jobs_env_delegates_fudan_details_to_location_profile() -> None:
         assert detail not in source
         assert detail in profile
     for project_default in (
-        "QWEN_TTS_DATASETS_HOME",
         "QWEN_TTS_SPEAKER_GRID",
         "WMT19_QWEN_SPEECH_LINEAGE",
     ):

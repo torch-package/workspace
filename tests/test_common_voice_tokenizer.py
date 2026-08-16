@@ -9,7 +9,7 @@ from typing import Any, cast
 import pytest
 from anydataset import FilterRule
 from anydataset.dataset import MapStyleABC, SampleIdentity
-from anydataset.filter import FilterDecision
+from anydataset.filter import BoundFilterPipeline, FilterDecision
 from anydataset.provider import PinnedAudioTokenizerFactory
 from anydataset.store import MaterializationStatus
 from anydataset.types import (
@@ -250,7 +250,7 @@ def test_common_voice_input_identity_rejects_multiple_languages() -> None:
         common_voice_module._input_id(source)
 
 
-def test_filter_selection_owns_distinct_physical_tokenization_identity(
+def test_filter_selections_share_physical_tokenization_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -258,39 +258,49 @@ def test_filter_selection_owns_distinct_physical_tokenization_identity(
     monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
     source_root = _corpus(tmp_path / "source", language="en", split="train")
     rule = FilterRule(
-        "quality",
+        "first-quality",
         lambda: lambda _sample: True,
         version="v1",
-        content_id="quality-v1",
+        content_id="first-quality-v1",
+    )
+    other_rule = FilterRule(
+        "second-quality",
+        lambda: lambda _sample: False,
+        version="v1",
+        content_id="second-quality-v1",
     )
     raw = CommonVoice(root=source_root)
-    filtered = raw.filter(rule, labels=True)
+    first = raw.filter(rule, labels=True)
+    second = raw.filter(other_rule, labels=True)
 
     raw_binding = raw._tokenization_binding("longcat")
-    filtered_binding = filtered._tokenization_binding("longcat")
+    first_binding = first._tokenization_binding("longcat")
+    second_binding = second._tokenization_binding("longcat")
 
-    assert filtered_binding.output_dir != raw_binding.output_dir
-    assert isinstance(filtered_binding.output_dir, Path)
-    assert filtered_binding.output_dir.parent.name == "selection"
-    assert filtered_binding.staging_dir != raw_binding.staging_dir
-    assert filtered_binding.provider_id == raw_binding.provider_id
-    assert raw_binding.dataset_id == "train"
-    assert filtered_binding.dataset_id is not None
-    assert filtered_binding.dataset_id.startswith("train:selection:")
+    assert first_binding.output_dir == second_binding.output_dir == raw_binding.output_dir
+    assert first_binding.staging_dir == second_binding.staging_dir == raw_binding.staging_dir
+    assert first_binding.provider_id == second_binding.provider_id == raw_binding.provider_id
+    assert (
+        first_binding.dataset_id
+        == second_binding.dataset_id
+        == raw_binding.dataset_id
+        == "train"
+    )
     raw_input_id = raw_binding.input_id
     assert raw_input_id is not None
     assert raw_input_id == common_voice_module._input_id(_IdentitySource())
-    assert filtered_binding.input_id == filtered.filters.selection_id(
-        input_id=raw_input_id
-    )
+    assert first_binding.input_id == second_binding.input_id == raw_input_id
     assert raw_binding.input_id_factory is None
-    assert filtered_binding.input_id_factory is None
-    assert isinstance(
-        filtered_binding.dataset_factory,
-        common_voice_module._CommonVoiceSelectionFactory,
-    )
+    assert first_binding.input_id_factory is None
+    assert second_binding.input_id_factory is None
+    assert first_binding.dataset_factory == second_binding.dataset_factory
+    assert first_binding.dataset_factory == raw_binding.dataset_factory
     assert raw_binding.selection_factory is None
-    assert filtered_binding.selection_factory is None
+    assert isinstance(first_binding.selection_factory, BoundFilterPipeline)
+    assert isinstance(second_binding.selection_factory, BoundFilterPipeline)
+    assert first_binding.selection_factory.pipeline == first.filters
+    assert second_binding.selection_factory.pipeline == second.filters
+    assert first_binding.selection_factory != second_binding.selection_factory
 
 
 def test_filter_appends_committed_stages_in_declaration_order() -> None:
@@ -398,7 +408,7 @@ def test_quality_decisions_freeze_factory_when_newer_corpus_appears(
         dataset.close()
 
 
-def test_quality_decisions_open_for_load_and_physical_token_input(
+def test_quality_decisions_project_the_full_physical_token_input(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -427,15 +437,26 @@ def test_quality_decisions_open_for_load_and_physical_token_input(
         write_workers=0,
     )
     selected = source.load()
-    token_input = source._tokenization_binding("longcat").dataset_factory()
+    binding = source._tokenization_binding("longcat")
+    token_input = binding.dataset_factory()
+    selection_factory = binding.selection_factory
+    assert selection_factory is not None
+    token_selection = selection_factory()
     try:
         assert status.completed_samples == status.total_samples == 2
-        assert len(selected) == len(token_input) == 2
+        assert len(selected) == len(token_selection) == len(token_input) == 2
         assert isinstance(selected, SampleIdentity)
+        assert isinstance(token_selection, SampleIdentity)
         assert isinstance(token_input, SampleIdentity)
-        assert selected.sample_id(1) == token_input.sample_id(1) == "identity-1"
+        assert (
+            selected.sample_id(1)
+            == token_selection.sample_id(1)
+            == token_input.sample_id(1)
+            == "identity-1"
+        )
     finally:
         common_voice_module._close(selected)
+        common_voice_module._close(token_selection)
         common_voice_module._close(token_input)
 
 
