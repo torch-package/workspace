@@ -1,5 +1,29 @@
 # Experiment TODO
 
+## P1: WMT19 native Qwen validation speech
+
+- id: workspace-wmt19-qwen-native-validation-speech
+- priority: P1
+- rationale: Publish a validation set aligned with Qwen translation-speech training while using the official WMT19 target text directly instead of generated translation.
+- state: running
+- entry: `jobs/wmt19/qwen_tts/source_validation_speech.sh --device cuda:0`
+- num_gpus: 1
+- gpu: 1xRTX-4090D-24GB or 1xA100-PCIE-40GB
+- min_vram_gb_per_gpu: 24
+- preferred_hosts: 145,144,121
+- estimated_hours: 2
+- monitor: Fudan 145 PID 724035 on physical GPU0; `wmt19-native-validation-production-145-gpu0-1b710e1.log`, source-speech status, and `nvidia-smi`
+- ready_gate: local direct-chain contract tests pass; Fudan WMT19 validation fixed read reports 3,981 pairs; publish the Workspace revision, then run a four-pair real-provider smoke with resume and fixed-read verification
+- output_root: `$STATIC_HOME/datasets/wmt19/speech/qwen/waveform/validation`
+- host: 145
+- cuda_visible_devices: 0
+- started_at: 2026-08-17T02:23:10+08:00
+- workspace_revision: `1b710e1`
+- anydataset_revision: `9a6dac0`
+- anytrain_revision: `204d05d`
+- observed: the real-provider smoke committed four native validation pairs, fixed `load()` decoded all eight 24 kHz source/target waveforms with the expected shared Vivian/Ryan pair-cycle speakers, and 210 one-second telemetry samples measured a 19,916 MiB GPU-memory peak. The production restart reported `resumed=4 | run=0/3977`, proving the committed prefix was not recomputed.
+- task: Monitor the resumed producer through 64-row durable commits and final publication of all 3,981 validation pairs.
+
 ## P1: WMT19 bidirectional Qwen translation
 
 - id: workspace-wmt19-bidirectional-translation
