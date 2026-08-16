@@ -1,36 +1,42 @@
 # Reproducible Environments
 
-`environments.toml` is the dependency source of truth. It lists each isolated
-dependency closure, its support status, consumer scope, Python/CUDA/Torch/
-TorchAudio/TorchCodec/Transformers constraints, additional distribution
-requirements, exact native Conda requirements, AnyTrain extras, pinned external
-sources, conflicts, installer and verifier. `LOCATION` never changes these
-versions; it only selects where an environment is installed and activated.
+`environments.toml` is the dependency source of truth. A runtime is one
+installable dependency closure: it owns Python/CUDA and package constraints,
+native Conda requirements, AnyTrain extras and contracts, source trees, installer,
+and verifier. A profile is a workload capability with its own support status,
+consumer scope, and pinned external assets. Several profiles may reference one
+runtime and use the same verified prefix. `LOCATION` only selects where that
+prefix is installed and activated.
 
-`incompatible` records symmetric, explicitly forbidden profile pairs. It is not
-an invitation to merge unlisted profiles: each profile remains an isolated
-dependency closure unless a combined profile is separately registered and verified.
+Resolved profiles derive `incompatible` from differing runtime IDs. Profiles
+that reference the same runtime are compatible capabilities of the same prefix;
+genuinely conflicting closures remain separate runtimes.
 
 ## Profiles
 
 | ID | Status | Scope | Runtime | Boundary |
 | --- | --- | --- | --- | --- |
-| `bicodec` | production | producer | workspace | BiCodec tokenizer views; separate from GLM-4 and S2S training |
-| `s2s_bicodec` | production | training | workspace | Qwen3 S2S training over materialized GLM4/BiCodec codes |
-| `longcat` | production | producer | workspace | LongCat codec view production |
-| `glm4` | production | producer | workspace | GLM-4 tokenizer producer; pinned Transformers 4.44.1 source |
-| `qwen_translation` | production | producer | workspace | Qwen3 WMT19 translation generation; Accelerate 1.12.0 |
-| `translation_quality` | production | producer | workspace | WMT19 model-v2 decisions with Bicleaner |
-| `qwen_torch` | production | producer | workspace | Qwen3-TTS PyTorch, FlashAttention 2.8.3, Transformers 4.57.3 |
-| `moss_torch` | production | producer | workspace | MOSS-TTS PyTorch, Transformers 5.0.0 |
-| `cosyvoice_vllm` | production | producer | workspace | CosyVoice embedded vLLM 0.11 |
-| `vllm_omni` | production | producer | workspace | Qwen3-TTS through vLLM-Omni 0.26 |
-| `moss_vllm_omni` | probe | producer | workspace | blocked on 1600/1606 codec weights |
-| `speech_quality` | production | sidecar | workspace | pinned Whisper and UTMOS audit job |
-| `stable_codec` | legacy | sidecar | sidecar | Python 3.9 historical closure only |
+| `bicodec` | production | producer | `torch_cuda129` | BiCodec tokenizer views |
+| `s2s_bicodec` | production | training | `torch_cuda129` | Qwen3 S2S training over materialized GLM4/BiCodec codes |
+| `longcat` | production | producer | `torch_cuda129` | LongCat codec view production |
+| `glm4` | production | producer | `glm4_cuda124` | GLM-4 tokenizer producer; pinned Transformers 4.44.1 source |
+| `qwen_translation` | production | producer | `torch_cuda129` | Qwen3 WMT19 translation generation; Accelerate 1.12.0 |
+| `translation_quality` | production | producer | `torch_cuda129` | WMT19 model-v2 decisions with Bicleaner and TensorFlow 2.21 |
+| `qwen_torch` | production | producer | `torch_cuda129` | Qwen3-TTS PyTorch, FlashAttention 2.8.3, Transformers 4.57.3 |
+| `moss_torch` | production | producer | `moss_torch_cuda129` | MOSS-TTS PyTorch, Transformers 5.0.0 |
+| `cosyvoice_vllm` | production | producer | `cosyvoice_vllm_cuda128` | CosyVoice embedded vLLM 0.11 |
+| `vllm_omni` | production | producer | `vllm_omni_cuda130` | Qwen3-TTS through vLLM-Omni 0.26 |
+| `moss_vllm_omni` | probe | producer | `vllm_omni_cuda130` | runtime-compatible; blocked on 1600/1606 codec weights |
+| `speech_quality` | production | sidecar | `torch_cuda129` | pinned Whisper and UTMOS audit job |
+| `stable_codec` | legacy | sidecar | `stable_codec_cuda121` | Python 3.9 historical closure only |
+
+Versions follow “newest compatible and verified”, not newest distribution in
+isolation. For example, Qwen3-TTS fixes Transformers 4.57.3 and Accelerate 1.12.0,
+MOSS fixes Transformers 5.0.0, and vLLM-Omni owns the newer Transformers 5.15 /
+Torch 2.11 closure. These hard boundaries are why six runtimes remain.
 
 `workspace` runtimes install the local projects in dependency order:
-AnyDataset, AnyTrain with the selected extras, Workspace, and the optional
+AnyDataset, AnyTrain with every extra declared by the runtime, Workspace, and the optional
 consumer. Sidecars install AnyTrain plus the selected extra but not packages
 whose Python or dependency constraints conflict with the sidecar.
 
@@ -40,8 +46,9 @@ jobs and therefore require the complete Workspace runtime.
 
 ## Install
 
-Create an empty environment with the Python minor listed by the profile, then
-pass its Python executable explicitly:
+Create an empty environment with the Python minor listed by the profile's
+runtime, then pass its Python executable explicitly. Installing any profile
+installs its complete runtime, including the other compatible capabilities:
 
 ```bash
 environments/profiles/qwen_torch/install.sh /absolute/env/bin/python
@@ -58,7 +65,7 @@ When a profile declares `conda_requirements`, the target Python must belong to a
 Conda-managed prefix containing `conda-meta`. Before running pip, the common
 installer installs those exact native package versions into that prefix. It uses
 `WORKSPACE_CONDA_EXE` when set, otherwise `CONDA_EXE`, then `conda` from `PATH`.
-Every profile that installs TorchCodec also installs `ffmpeg==6.1.1` this way
+Every runtime that installs TorchCodec also installs `ffmpeg==6.1.1` this way
 so the TorchCodec runtime has its required native libraries. CUDA 12.9 profiles
 currently use TorchCodec 0.8, while the Torch 2.11 vLLM-Omni profiles use
 TorchCodec 0.15.
@@ -68,24 +75,27 @@ requirements and the CUDA wheel index from the registry, upgrades build tooling,
 installs Torch/TorchAudio from that CUDA index and TorchCodec/Transformers from
 the normal package index, then exports the full registry package set as
 `PIP_CONSTRAINT`.
-That constraint remains active for profile-specific dependencies, AnyTrain extras,
+That constraint remains active for runtime-specific dependencies, AnyTrain extras,
 Workspace and an optional consumer, so a conflicting dependency fails during
 resolution instead of mutating the environment before verification. It then installs
-the local project chain. It finishes with `pip check`, the profile verifier and
+the local project chain. It finishes with `pip check`, every runtime-declared
+AnyTrain contract, the runtime verifier, and
 `<sys.prefix>/.workspace-environment.json`. It is fail-fast and can be rerun on
 the same prefix. It never uses `--no-deps`.
 
 When a job sets `WORKSPACE_PROFILE_ID`, `jobs/env.sh` invokes the activation
-validator with the active Python. The manifest must identify exactly that profile,
-carry its registered `status` and `kind`, and record the same resolved Python
-executable. A missing or mismatched manifest is an error, not an invitation to
-install or patch dependencies from a job wrapper.
+validator with the active Python. A schema 2 manifest identifies the runtime,
+lists all profiles it supports, carries the runtime kind, and records the same
+resolved Python executable. `jobs/env.sh` may switch between listed profiles in
+one initialized shell, but rejects a profile from another runtime. Schema 1
+single-profile manifests remain accepted for already published prefixes.
 
 At Fudan, a profile-bound wrapper resolves the active prefix before Conda activation
 through the location-owned `envs/by-profile/<id>` symlink. The symlink targets the
 exact Conda or venv prefix, not its family directory. Publishing this deployment
-index is a separate maintenance step after installation and verification; it does
-not alter registry dependencies.
+index is a separate maintenance step after installation and verification. Multiple
+`by-profile` links may target one verified runtime prefix; the index does not alter
+registry dependencies.
 
 Workspace installs base `anydataset`, `datasets` without its `audio` extra, and
 `huggingface-hub`. Audio decoding remains on Workspace/AnyDataset's explicit AV

@@ -67,17 +67,19 @@ def _activate_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
 
 def test_environment_registry_has_required_profiles_and_contract_fields() -> None:
     payload = _registry()
-    assert payload["schema"] == 1
+    assert payload["schema"] == 2
+    runtimes = payload["runtimes"]
+    runtime_ids = [runtime["id"] for runtime in runtimes]
+    assert len(runtime_ids) == len(set(runtime_ids))
     profiles = payload["profiles"]
     ids = [profile["id"] for profile in profiles]
     assert len(ids) == len(set(ids))
     assert set(ids) == REQUIRED_PROFILES
 
-    for profile in profiles:
-        assert profile["status"] in {"production", "probe", "legacy"}
-        assert profile["scope"] in {"producer", "training", "sidecar"}
-        assert profile["kind"] in {"workspace", "sidecar"}
+    assert {profile["runtime"] for profile in profiles} <= set(runtime_ids)
+    for runtime in runtimes:
         for field in (
+            "name",
             "python",
             "cuda",
             "torch",
@@ -85,19 +87,26 @@ def test_environment_registry_has_required_profiles_and_contract_fields() -> Non
             "torchcodec",
             "transformers",
             "torch_index",
+            "installer",
+            "verifier",
         ):
-            assert isinstance(profile[field], str)
+            assert isinstance(runtime[field], str)
         for field in (
             "anytrain_extras",
+            "anytrain_contracts",
             "conda_requirements",
             "requirements",
-            "external_sources",
-            "incompatible",
             "source_trees",
         ):
-            assert isinstance(profile[field], list)
-        assert (ENVIRONMENTS / profile["installer"]).is_file()
-        assert (ENVIRONMENTS / profile["verifier"]).is_file()
+            assert isinstance(runtime[field], list)
+        assert (ENVIRONMENTS / runtime["installer"]).is_file()
+        assert (ENVIRONMENTS / runtime["verifier"]).is_file()
+
+    for profile in profiles:
+        assert profile["status"] in {"production", "probe", "legacy"}
+        assert profile["scope"] in {"producer", "training", "sidecar"}
+        assert isinstance(profile["runtime"], str)
+        assert isinstance(profile["external_sources"], list)
         readme = ENVIRONMENTS / "profiles" / profile["id"] / "README.md"
         assert readme.is_file()
         documentation = readme.read_text()
@@ -109,11 +118,25 @@ def test_environment_registry_has_required_profiles_and_contract_fields() -> Non
 
 
 def test_registry_loader_validates_cross_profile_references() -> None:
-    profiles = cast(Any, _registry_module()).load_profiles()
+    registry = cast(Any, _registry_module())
+    profiles = registry.load_profiles()
+    runtimes = registry.load_runtimes()
     assert set(profiles) == REQUIRED_PROFILES
     for profile_id, profile in profiles.items():
         for other in profile["incompatible"]:
             assert profile_id in profiles[other]["incompatible"]
+    assert registry.profiles_for_runtime("torch_cuda129") == (
+        "bicodec",
+        "s2s_bicodec",
+        "longcat",
+        "qwen_translation",
+        "translation_quality",
+        "qwen_torch",
+        "speech_quality",
+    )
+    assert runtimes["torch_cuda129"]["profiles"] == list(
+        registry.profiles_for_runtime("torch_cuda129")
+    )
 
 
 def test_workspace_huggingface_dependencies_do_not_enable_audio_extra() -> None:
@@ -134,10 +157,10 @@ def test_registry_builds_complete_package_requirements() -> None:
 
     assert registry.package_requirements(
         profiles["qwen_torch"], registry.PYTORCH_FIELDS
-    ) == ["torch==2.9.0+cu129", "torchaudio==2.9.0+cu129"]
+    ) == ["torch==2.9.1+cu129", "torchaudio==2.9.1+cu129"]
     assert registry.package_requirements(
         profiles["moss_torch"], registry.PYTORCH_FIELDS
-    ) == ["torch==2.9.0+cu129", "torchaudio==2.9.0+cu129"]
+    ) == ["torch==2.9.1+cu129", "torchaudio==2.9.1+cu129"]
     assert registry.package_requirements(
         profiles["moss_torch"], registry.RUNTIME_FIELDS
     ) == [
@@ -153,10 +176,10 @@ def test_registry_builds_complete_package_requirements() -> None:
         "torchcodec>=0.15,<0.16",
         "transformers==5.15.0",
     ]
-    assert registry.package_requirements(profiles["qwen_torch"])[-1] == (
+    assert (
         "qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@"
         "022e286b98fbec7e1e916cb940cdf532cd9f488e"
-    )
+    ) in registry.package_requirements(profiles["qwen_torch"])
     assert registry.package_requirements(profiles["cosyvoice_vllm"])[-2:] == [
         "vllm==0.11.0",
         "onnxruntime-gpu==1.20.2",
@@ -164,7 +187,7 @@ def test_registry_builds_complete_package_requirements() -> None:
 
 
 def test_conflicting_tts_closures_are_explicit() -> None:
-    profiles = {profile["id"]: profile for profile in _registry()["profiles"]}
+    profiles = cast(Any, _registry_module()).load_profiles()
     assert profiles["qwen_torch"]["transformers"] == "==4.57.3"
     assert "vllm_omni" in profiles["qwen_torch"]["incompatible"]
     assert profiles["vllm_omni"]["transformers"] == "==5.15.0"
@@ -174,41 +197,38 @@ def test_conflicting_tts_closures_are_explicit() -> None:
         "vllm==0.11.0",
         "onnxruntime-gpu==1.20.2",
     ]
-    assert profiles["bicodec"]["torch"] == "==2.5.1+cu124"
-    assert profiles["bicodec"]["transformers"] == "==4.51.3"
+    assert profiles["bicodec"]["torch"] == "==2.9.1+cu129"
+    assert profiles["bicodec"]["transformers"] == "==4.57.3"
     assert profiles["bicodec"]["scope"] == "producer"
-    assert "s2s_bicodec" in profiles["bicodec"]["incompatible"]
-    assert profiles["s2s_bicodec"]["torch"] == "==2.9.0+cu129"
+    assert "s2s_bicodec" not in profiles["bicodec"]["incompatible"]
+    assert profiles["s2s_bicodec"]["torch"] == "==2.9.1+cu129"
     assert profiles["s2s_bicodec"]["transformers"] == "==4.57.3"
     assert profiles["s2s_bicodec"]["scope"] == "training"
-    assert "bicodec" in profiles["s2s_bicodec"]["incompatible"]
+    assert "bicodec" not in profiles["s2s_bicodec"]["incompatible"]
     assert "hydra-core>=1.3,<1.4" in profiles["s2s_bicodec"]["requirements"]
-    assert profiles["qwen_torch"]["requirements"] == [
-        "flash-attn==2.8.3",
-        "qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@"
-        "022e286b98fbec7e1e916cb940cdf532cd9f488e"
-    ]
+    assert "flash-attn==2.8.3" in profiles["qwen_torch"]["requirements"]
+    assert profiles["qwen_torch"]["runtime"] == "torch_cuda129"
 
 
 def test_workflow_profiles_use_workspace_runtimes() -> None:
-    profiles = {profile["id"]: profile for profile in _registry()["profiles"]}
+    profiles = cast(Any, _registry_module()).load_profiles()
 
     assert profiles["qwen_translation"]["kind"] == "workspace"
-    assert profiles["qwen_translation"]["anytrain_extras"] == ["translation"]
-    assert profiles["qwen_translation"]["requirements"] == ["accelerate==1.12.0"]
+    assert "translation" in profiles["qwen_translation"]["anytrain_extras"]
+    assert "accelerate==1.12.0" in profiles["qwen_translation"]["requirements"]
     assert profiles["translation_quality"]["kind"] == "workspace"
-    assert profiles["translation_quality"]["requirements"] == [
+    assert {
         "bicleaner-ai==3.6",
-        "tensorflow==2.20.0",
-        "tf-keras==2.20.1",
-    ]
+        "tensorflow==2.21.0",
+        "tf-keras==2.21.0",
+    } <= set(profiles["translation_quality"]["requirements"])
     assert profiles["glm4"]["kind"] == "workspace"
     assert profiles["speech_quality"]["kind"] == "workspace"
     assert profiles["speech_quality"]["torchcodec"] == ">=0.8,<0.9"
 
 
 def test_torchcodec_profiles_pin_ffmpeg() -> None:
-    profiles = {profile["id"]: profile for profile in _registry()["profiles"]}
+    profiles = cast(Any, _registry_module()).load_profiles()
 
     for profile_id in ("longcat", "moss_torch", "speech_quality"):
         assert profiles[profile_id]["torchcodec"] == ">=0.8,<0.9"
@@ -219,7 +239,7 @@ def test_torchcodec_profiles_pin_ffmpeg() -> None:
 
 
 def test_nonproduction_profiles_expose_their_blocker() -> None:
-    profiles = {profile["id"]: profile for profile in _registry()["profiles"]}
+    profiles = cast(Any, _registry_module()).load_profiles()
     assert profiles["moss_vllm_omni"]["status"] == "probe"
     assert profiles["moss_vllm_omni"]["anytrain_extras"] == ["tts-vllm-omni"]
     assert "1600/1606" in profiles["moss_vllm_omni"]["blocker"]
@@ -244,15 +264,15 @@ def test_installers_delegate_to_common_layer_and_never_use_no_deps() -> None:
 
 
 def test_cosyvoice_installer_preserves_profile_runtime_and_source_import() -> None:
-    script = (ENVIRONMENTS / "profiles" / "cosyvoice_vllm" / "install.sh").read_text()
+    script = (
+        ENVIRONMENTS / "runtimes" / "cosyvoice_vllm_cuda128" / "install.sh"
+    ).read_text()
     assert "requirements.txt" in script
     assert "filtered_requirements" in script
     assert "workspace_cosyvoice.pth" in script
     assert "WORKSPACE_PROFILE_TORCH" not in script
     assert "WORKSPACE_PROFILE_TRANSFORMERS" not in script
-    profile = next(
-        profile for profile in _registry()["profiles"] if profile["id"] == "cosyvoice_vllm"
-    )
+    profile = cast(Any, _registry_module()).load_profiles()["cosyvoice_vllm"]
     assert "vllm==0.11.0" in profile["requirements"]
     assert "onnxruntime-gpu==1.20.2" in profile["requirements"]
     assert profile["source_trees"] == [
@@ -284,29 +304,31 @@ def test_common_installer_owns_registry_runtime_versions() -> None:
 
 def test_registry_empty_package_group_stays_empty() -> None:
     registry = cast(Any, _registry_module())
-    profile = registry.load_profiles()["longcat"]
+    profile = registry.load_profiles()["stable_codec"]
 
     assert registry.package_requirements(profile, ("transformers",)) == []
 
 
 @pytest.mark.parametrize(
-    ("profile_id", "expected", "unexpected"),
+    ("profile_id", "expected"),
     (
         (
             "qwen_torch",
             {
-                "torch==2.9.0+cu129",
-                "torchaudio==2.9.0+cu129",
+                "torch==2.9.1+cu129",
+                "torchaudio==2.9.1+cu129",
+                "torchcodec>=0.8,<0.9",
                 "transformers==4.57.3",
                 "flash-attn==2.8.3",
+                "tensorflow==2.21.0",
             },
-            {"torchcodec>=0.8,<0.9"},
         ),
         (
             "s2s_bicodec",
             {
-                "torch==2.9.0+cu129",
-                "torchaudio==2.9.0+cu129",
+                "torch==2.9.1+cu129",
+                "torchaudio==2.9.1+cu129",
+                "torchcodec>=0.8,<0.9",
                 "transformers==4.57.3",
                 "flash-attn==2.8.3",
                 "hydra-core>=1.3,<1.4",
@@ -314,49 +336,47 @@ def test_registry_empty_package_group_stays_empty() -> None:
                 "psutil>=5.9",
                 "tensorboard>=2.14",
             },
-            {"torchcodec>=0.8,<0.9"},
         ),
         (
             "moss_torch",
             {
-                "torch==2.9.0+cu129",
-                "torchaudio==2.9.0+cu129",
+                "torch==2.9.1+cu129",
+                "torchaudio==2.9.1+cu129",
                 "torchcodec>=0.8,<0.9",
                 "transformers==5.0.0",
             },
-            set(),
         ),
         (
             "qwen_translation",
             {
-                "torch==2.9.0+cu129",
-                "torchaudio==2.9.0+cu129",
+                "torch==2.9.1+cu129",
+                "torchaudio==2.9.1+cu129",
+                "torchcodec>=0.8,<0.9",
                 "transformers==4.57.3",
                 "accelerate==1.12.0",
             },
-            {"torchcodec>=0.8,<0.9"},
         ),
         (
             "translation_quality",
             {
-                "torch==2.9.0+cu129",
-                "torchaudio==2.9.0+cu129",
+                "torch==2.9.1+cu129",
+                "torchaudio==2.9.1+cu129",
+                "torchcodec>=0.8,<0.9",
                 "transformers==4.57.3",
                 "bicleaner-ai==3.6",
-                "tensorflow==2.20.0",
-                "tf-keras==2.20.1",
+                "tensorflow==2.21.0",
+                "tf-keras==2.21.0",
             },
-            {"torchcodec>=0.8,<0.9"},
         ),
         (
             "speech_quality",
             {
-                "torch==2.9.0+cu129",
-                "torchaudio==2.9.0+cu129",
+                "torch==2.9.1+cu129",
+                "torchaudio==2.9.1+cu129",
                 "torchcodec>=0.8,<0.9",
+                "transformers==4.57.3",
                 "openai-whisper==20250625",
             },
-            set(),
         ),
     ),
 )
@@ -364,7 +384,6 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
     tmp_path: Path,
     profile_id: str,
     expected: set[str],
-    unexpected: set[str],
 ) -> None:
     log = tmp_path / "pip.jsonl"
     prefix = tmp_path / "prefix"
@@ -425,11 +444,10 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
         for requirement in cast(list[str], call["requirements"])
     }
     assert expected <= installed
-    assert installed.isdisjoint(unexpected)
     torch_calls = [
         call
         for call in calls
-        if "torch==2.9.0+cu129" in cast(list[str], call["requirements"])
+        if "torch==2.9.1+cu129" in cast(list[str], call["requirements"])
     ]
     assert len(torch_calls) == 1
     assert torch_calls[0]["args"][:3] == [
@@ -450,14 +468,13 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
             for requirement in ("transformers==5.0.0", "torchcodec>=0.8,<0.9")
         )
     ]
-    if profile_id in {"moss_torch", "speech_quality"}:
-        assert len(runtime_calls) == 1
-        assert "--index-url" not in cast(list[str], runtime_calls[0]["args"])
-        assert "-c" in cast(list[str], runtime_calls[0]["args"])
-        assert "torchcodec>=0.8,<0.9" in cast(
-            list[str], runtime_calls[0]["requirements"]
-        )
-        assert expected <= set(cast(list[str], runtime_calls[0]["constraints"]))
+    assert len(runtime_calls) == 1
+    assert "--index-url" not in cast(list[str], runtime_calls[0]["args"])
+    assert "-c" in cast(list[str], runtime_calls[0]["args"])
+    assert "torchcodec>=0.8,<0.9" in cast(
+        list[str], runtime_calls[0]["requirements"]
+    )
+    assert expected <= set(cast(list[str], runtime_calls[0]["constraints"]))
     downstream = [
         call
         for call in calls
@@ -467,10 +484,11 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
     assert all(call["constraint"] for call in downstream)
     assert all(expected <= set(cast(list[str], call["constraints"])) for call in downstream)
     if profile_id in {"qwen_torch", "s2s_bicodec"}:
-        profile_installer = (
-            ENVIRONMENTS / "profiles" / profile_id / "install.sh"
+        runtime_installer = (
+            ENVIRONMENTS / "runtimes" / "torch_cuda129" / "install.sh"
         ).read_text()
-        assert '--no-build-isolation "flash-attn==2.8.3"' in profile_installer
+        assert '--no-build-isolation "psutil>=5.9"' in runtime_installer
+        assert '--no-build-isolation "flash-attn==2.8.3"' in runtime_installer
         if profile_id == "qwen_torch":
             assert all(
                 any(
@@ -486,9 +504,7 @@ def test_cosyvoice_verifier_checks_parent_gitlink_and_submodule_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     verify = cast(Any, _verify_module(monkeypatch))
-    profile = next(
-        profile for profile in _registry()["profiles"] if profile["id"] == "cosyvoice_vllm"
-    )
+    profile = cast(Any, _registry_module()).load_profiles()["cosyvoice_vllm"]
     source = profile["source_trees"][0]
     root = tmp_path / "CosyVoice"
     (root / "cosyvoice" / "cli").mkdir(parents=True)
@@ -532,6 +548,7 @@ def test_qwen_translation_verifier_checks_pinned_accelerate(
 ) -> None:
     verify = cast(Any, _verify_module(monkeypatch))
     checked: list[str] = []
+    contracts: list[str] = []
 
     monkeypatch.setattr(verify, "_check", lambda name, _specifier: f"checked-{name}")
     monkeypatch.setattr(
@@ -540,6 +557,13 @@ def test_qwen_translation_verifier_checks_pinned_accelerate(
         lambda requirement: checked.append(str(requirement)) or "1.12.0",
     )
     monkeypatch.setattr(verify.subprocess, "run", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(verify, "_conda_version", lambda _prefix, _name: "6.1.1")
+    monkeypatch.setattr(verify.importlib, "import_module", lambda _name: SimpleNamespace())
+    environments = ModuleType("anytrain.tts.environments")
+    environments.environment_contract = lambda contract_id: SimpleNamespace(  # type: ignore[attr-defined]
+        validate=lambda: contracts.append(contract_id)
+    )
+    monkeypatch.setitem(sys.modules, "anytrain.tts.environments", environments)
     monkeypatch.setitem(
         sys.modules,
         "torch",
@@ -548,8 +572,12 @@ def test_qwen_translation_verifier_checks_pinned_accelerate(
 
     report = verify.verify("qwen_translation")
 
-    assert checked == ["accelerate==1.12.0"]
+    assert "accelerate==1.12.0" in checked
     assert report["versions"]["accelerate"] == "1.12.0"
+    assert contracts == ["qwen_torch"]
+    assert report["schema"] == 2
+    assert report["runtime"] == "torch_cuda129"
+    assert "qwen_torch" in report["profiles"]
 
 
 def test_conda_version_reads_the_single_matching_record(
@@ -614,7 +642,7 @@ def test_legacy_installer_fails_before_running_target_python() -> None:
     assert "legacy sidecar" in result.stderr
 
 
-def test_activate_accepts_verified_workspace_profile(
+def test_activate_accepts_shared_runtime_for_each_listed_profile(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -627,9 +655,9 @@ def test_activate_accepts_verified_workspace_profile(
     (tmp_path / activate.MANIFEST).write_text(
         json.dumps(
             {
-                "schema": 1,
-                "profile": profile_id,
-                "status": profile["status"],
+                "schema": 2,
+                "runtime": profile["runtime"],
+                "profiles": profile["profiles"],
                 "kind": profile["kind"],
                 "python": str(python),
             }
@@ -639,18 +667,13 @@ def test_activate_accepts_verified_workspace_profile(
     monkeypatch.setattr(activate.sys, "prefix", str(tmp_path))
     monkeypatch.setattr(activate.sys, "executable", str(python))
 
-    assert activate.validate(profile_id)["profile"] == profile_id
+    assert activate.validate(profile_id)["runtime"] == "torch_cuda129"
+    assert activate.validate("translation_quality")["runtime"] == "torch_cuda129"
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    (("profile", "translation_quality"), ("kind", "sidecar"), ("python", "")),
-)
-def test_activate_rejects_manifest_that_does_not_match_active_runtime(
+def test_activate_accepts_schema_one_manifest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    field: str,
-    value: str,
 ) -> None:
     activate = cast(Any, _activate_module(monkeypatch))
     profile_id = "qwen_translation"
@@ -662,6 +685,41 @@ def test_activate_rejects_manifest_that_does_not_match_active_runtime(
         "schema": 1,
         "profile": profile_id,
         "status": profile["status"],
+        "kind": profile["kind"],
+        "python": str(python),
+    }
+    (tmp_path / activate.MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(activate.sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(activate.sys, "executable", str(python))
+
+    assert activate.validate(profile_id)["profile"] == profile_id
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    (
+        ("runtime", "moss_torch_cuda129"),
+        ("profiles", ["bicodec"]),
+        ("kind", "sidecar"),
+        ("python", ""),
+    ),
+)
+def test_activate_rejects_manifest_that_does_not_match_active_runtime(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: object,
+) -> None:
+    activate = cast(Any, _activate_module(monkeypatch))
+    profile_id = "qwen_translation"
+    profile = activate.load_profiles()[profile_id]
+    python = tmp_path / "bin" / "python"
+    python.parent.mkdir()
+    python.touch()
+    manifest = {
+        "schema": 2,
+        "runtime": profile["runtime"],
+        "profiles": profile["profiles"],
         "kind": profile["kind"],
         "python": str(python),
     }

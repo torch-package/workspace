@@ -32,6 +32,7 @@ def _jobs_environment(**overrides: str) -> dict[str, str]:
         "WORKSPACE_PYTHON",
         "WORKSPACE_PROFILE_ID",
         "WORKSPACE_ACTIVE_PROFILE_ID",
+        "WORKSPACE_ACTIVE_RUNTIME_ID",
         "WORKSPACE_PROFILE_LOG",
         "WORKSPACE_SKIP_CONDA_ACTIVATE",
         "FUDAN_WORKSPACE_ENV_ROOT",
@@ -767,19 +768,46 @@ def test_jobs_env_uses_profile_activator_before_marking_initialized(
     assert log.read_text(encoding="utf-8").splitlines() == ["translation_quality"]
 
 
-def test_jobs_env_rejects_requested_profile_that_conflicts_with_active_profile() -> None:
+def test_jobs_env_allows_switching_profiles_in_the_active_runtime(tmp_path: Path) -> None:
     root = Path(__file__).parents[1]
-    result = _run_failing_jobs_env(
+    python = tmp_path / "python"
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ \"$1\" == */environments/_common/activate.py ]]; then exit 0; fi\n"
+        f'exec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    result = _run_jobs_env(
         _jobs_environment(
             WORKSPACE_ROOT=str(root),
             WORKSPACE_ENV_INITIALIZED="1",
             WORKSPACE_PROFILE_ID="qwen_translation",
             WORKSPACE_ACTIVE_PROFILE_ID="translation_quality",
+            WORKSPACE_PYTHON=str(python),
+        ),
+        output='printf "%s\n" "$WORKSPACE_ACTIVE_PROFILE_ID" "$WORKSPACE_ACTIVE_RUNTIME_ID"',
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["qwen_translation", "torch_cuda129"]
+
+
+def test_jobs_env_rejects_requested_profile_from_a_different_runtime() -> None:
+    root = Path(__file__).parents[1]
+    result = _run_failing_jobs_env(
+        _jobs_environment(
+            WORKSPACE_ROOT=str(root),
+            WORKSPACE_ENV_INITIALIZED="1",
+            WORKSPACE_PROFILE_ID="moss_torch",
+            WORKSPACE_ACTIVE_PROFILE_ID="translation_quality",
+            WORKSPACE_ACTIVE_RUNTIME_ID="torch_cuda129",
+            WORKSPACE_PYTHON=sys.executable,
         )
     )
 
     assert result.returncode == 2
-    assert "conflicts with active profile translation_quality" in result.stderr
+    assert "conflicts with active runtime torch_cuda129" in result.stderr
 
 
 def test_jobs_env_binds_profile_after_unprofiled_initialization(tmp_path: Path) -> None:

@@ -1,8 +1,9 @@
 # Translation Quality
 
-This profile runs the WMT19 model-v2 decision producer. It pins the validated
-Bicleaner AI, TensorFlow, legacy Keras and Transformers closure and installs the
-complete Workspace job runtime.
+This profile runs the WMT19 model-v2 decision producer. The shared
+`torch_cuda129` runtime pins the validated Bicleaner AI, TensorFlow/TF-Keras
+2.21.0 and Transformers 4.57.3 closure and installs the complete Workspace job
+runtime.
 
 ```bash
 environments/profiles/translation_quality/install.sh /absolute/path/to/python

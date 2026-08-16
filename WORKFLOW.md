@@ -55,7 +55,8 @@ The chain is
 
 Install the selected profile once with
 `environments/profiles/<id>/install.sh`. The installer writes
-`<sys.prefix>/.workspace-environment.json` after verification. A profile-bound
+`<sys.prefix>/.workspace-environment.json` after verifying the profile's complete
+runtime. The manifest lists every compatible profile served by that prefix. A profile-bound
 workflow wrapper selects its required `WORKSPACE_PROFILE_ID`. At Fudan,
 `jobs/env.sh` resolves the matching installed runtime from the location-owned
 `envs/by-profile/<id>` symlink before Conda activation. An explicit runtime remains
@@ -68,8 +69,9 @@ jobs/wmt19/translation/qwen3.sh zh-en --device cuda:0
 ```
 
 `jobs/env.sh` validates the wrapper-selected profile before a job runs. It fails
-if the profile is unknown, the manifest is missing or malformed, its
-profile/status/kind differs, or the recorded Python executable is not active. A
-caller may pre-set `WORKSPACE_PROFILE_ID` only to the same value; a conflict fails
-before activation. `LOCATION` selects physical roots; it cannot substitute a
-dependency closure. A wrapper must not call `pip install` or bypass this check.
+if the profile is unknown, the manifest is missing or malformed, its runtime/kind
+differs, the profile is not listed, or the recorded Python executable is not
+active. Re-sourcing may select another listed profile from the same runtime;
+switching to a different runtime fails before activation. `LOCATION` selects
+physical roots; it cannot substitute a dependency closure. A wrapper must not
+call `pip install` or bypass this check.

@@ -20,7 +20,7 @@ Common environment:
 | `REPOS_ROOT` | Parent directory containing `workspace/`, `third_party`, and experiment repos. |
 | `LOCATION` | Resolved machine profile; when unset, `jobs/location.sh` follows the registry priority `us > hz > fudan`; currently only Fudan has concrete markers/profile defaults. |
 | `WORKSPACE_CONDA_ENV` | Explicit Conda runtime override. Local runs default to `py312`; profile-bound Fudan jobs normally resolve this from the location-owned profile index. |
-| `WORKSPACE_PROFILE_ID` | Optional for generic interactive work; profile-bound wrappers set their required value. Fudan resolves its runtime from this ID before Conda activation, then validates the matching manifest. |
+| `WORKSPACE_PROFILE_ID` | Optional for generic interactive work; profile-bound wrappers set their required capability. Fudan resolves its runtime from this ID before Conda activation, then validates that the runtime manifest lists it. |
 | `STATIC_HOME` | Resolved stable asset root. |
 | `DYNAMIC_HOME` | Resolved training/debug output root. |
 | `PYTHONPATH` | Prepends `workspace/src` and required `third_party` packages. |
@@ -53,7 +53,9 @@ validation, checkout fallback, and mirrors to the private location profile; curr
 define downstream-project helpers. Each downstream project composes this entry
 through its own `jobs/env.sh` and owns those launch defaults.
 Callers set overrides before the first source. Re-sourcing an initialized
-workspace environment is a no-op and does not reconfigure the active runtime.
+workspace environment does not reconfigure the active runtime, but it may switch
+to another profile listed by that runtime manifest. A different-runtime profile
+fails immediately.
 Do not put location-specific launch defaults in `scripts/`, and do not split
 ordinary job wrappers by location.
 
@@ -136,7 +138,9 @@ At Fudan the location profile selects the indexed runtime before Conda activatio
 the caller only supplies an explicit `WORKSPACE_PYTHON` or `WORKSPACE_CONDA_ENV`
 override for maintenance or an unpublished index. A pre-set profile ID must match the wrapper. The environment
 entry validates `<sys.prefix>/.workspace-environment.json` and fails on a missing
-manifest, another profile, another status/kind, or another Python executable.
+manifest, another runtime/kind, an unlisted profile, or another Python executable.
+Compatible profile IDs may share one prefix and one schema 2 manifest; schema 1
+single-profile manifests remain accepted for existing deployments.
 `LOCATION` selects roots, not package versions; installation belongs exclusively
 to `environments/profiles/<id>/install.sh`. The WMT19 stage mapping is
 `qwen_translation` for generated text, `translation_quality` for the model-v2

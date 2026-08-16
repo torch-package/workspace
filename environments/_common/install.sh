@@ -26,6 +26,7 @@ if [[ "$target_python" != /* || ! -x "$target_python" ]]; then
 fi
 
 status="$($target_python "$registry" "$profile_id" status)"
+runtime_id="$($target_python "$registry" "$profile_id" runtime)"
 kind="$($target_python "$registry" "$profile_id" kind)"
 python_spec="$($target_python "$registry" "$profile_id" python)"
 torch_index="$($target_python "$registry" "$profile_id" torch_index)"
@@ -39,7 +40,7 @@ if [[ "$status" == "legacy" ]]; then
   exit 2
 fi
 if [[ "$status" == "probe" && "$allow_probe" != "--allow-probe" ]]; then
-  echo "profile $profile_id is probe-only; pass --allow-probe to install its unresolved closure" >&2
+  echo "profile $profile_id is probe-only; pass --allow-probe to acknowledge its unresolved workload status" >&2
   exit 2
 fi
 
@@ -135,11 +136,14 @@ if [[ -s "$requirements_file" ]]; then
 fi
 export PIP_CONSTRAINT="$constraints_file"
 
-profile_installer="$environments_dir/$($target_python "$registry" "$profile_id" installer)"
+runtime_installer="$environments_dir/$($target_python "$registry" "$profile_id" runtime_installer)"
+WORKSPACE_RUNTIME_ID="$runtime_id" \
+WORKSPACE_RUNTIME_PYTHON="$target_python" \
+WORKSPACE_RUNTIME_REPOS_ROOT="$repos_root" \
 WORKSPACE_PROFILE_ID="$profile_id" \
 WORKSPACE_PROFILE_PYTHON="$target_python" \
 WORKSPACE_PROFILE_REPOS_ROOT="$repos_root" \
-  "$profile_installer"
+  "$runtime_installer"
 
 requirements="$($target_python - "$requirements_json" <<'PY'
 import json

@@ -94,15 +94,20 @@ def test_native_dependency_profiles_install_conda_requirements(
     assert call["requirements"] == ["ffmpeg==6.1.1"]
 
 
-def test_profile_without_native_dependencies_does_not_call_conda(tmp_path: Path) -> None:
+def test_runtime_without_native_dependencies_does_not_call_conda(tmp_path: Path) -> None:
     prefix = tmp_path / "prefix"
     target = _target_python(prefix)
     conda, log = _conda_executable(tmp_path)
+    source = tmp_path / "GLM-4-Voice" / "speech_tokenizer"
+    source.mkdir(parents=True)
+    (source / "modeling_whisper.py").touch()
+    environment = _environment(prefix, conda, log)
+    environment["GLM4_VOICE_SOURCE_ROOT"] = str(source.parent)
 
     subprocess.run(
-        [str(INSTALLER), "qwen_translation", str(target)],
+        [str(INSTALLER), "glm4", str(target)],
         check=True,
-        env=_environment(prefix, conda, log),
+        env=environment,
     )
 
     assert not log.exists()

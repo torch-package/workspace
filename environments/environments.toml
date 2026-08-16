@@ -1,90 +1,63 @@
-schema = 1
+schema = 2
 
-[[profiles]]
-id = "bicodec"
-name = "BiCodec tokenizer producer"
-status = "production"
-scope = "producer"
-kind = "workspace"
-python = ">=3.12,<3.13"
-cuda = "==12.4"
-torch = "==2.5.1+cu124"
-torchaudio = "==2.5.1+cu124"
-torchcodec = ""
-transformers = "==4.51.3"
-torch_index = "https://download.pytorch.org/whl/cu124"
-conda_requirements = []
-anytrain_extras = ["bicodec"]
-requirements = ["spark-tts @ git+https://github.com/rookiejune/Spark-TTS.git@44ddcbf8b382ce5a55a7d500f5e9266c05516bb0"]
-external_sources = ["spark-tts@44ddcbf8b382ce5a55a7d500f5e9266c05516bb0"]
-incompatible = ["s2s_bicodec", "glm4", "qwen_translation", "translation_quality", "stable_codec"]
-source_trees = []
-installer = "profiles/bicodec/install.sh"
-verifier = "_common/verify.py"
-
-[[profiles]]
-id = "s2s_bicodec"
-name = "Speech-to-speech BiCodec training runtime"
-status = "production"
-scope = "training"
+[[runtimes]]
+id = "torch_cuda129"
+name = "Shared PyTorch workspace runtime"
 kind = "workspace"
 python = ">=3.12,<3.13"
 cuda = "==12.9"
-torch = "==2.9.0+cu129"
-torchaudio = "==2.9.0+cu129"
-torchcodec = ""
+torch = "==2.9.1+cu129"
+torchaudio = "==2.9.1+cu129"
+torchcodec = ">=0.8,<0.9"
 transformers = "==4.57.3"
 torch_index = "https://download.pytorch.org/whl/cu129"
-conda_requirements = []
-anytrain_extras = ["bicodec"]
+conda_requirements = ["ffmpeg==6.1.1"]
+anytrain_extras = ["bicodec", "longcat", "qwen-tts", "speech", "translation"]
+anytrain_contracts = ["qwen_torch"]
 requirements = [
+  "accelerate==1.12.0",
+  "bicleaner-ai==3.6",
   "flash-attn==2.8.3",
   "hydra-core>=1.3,<1.4",
   "lightning>=2.0",
+  "longcat-audio-codec @ git+https://github.com/rookiejune/LongCat-Audio-Codec.git@f338c4fb346bbd040c942ccbe3928bd9a1cb81a0",
   "omegaconf>=2.3",
+  "openai-whisper==20250625",
   "peft>=0.17.1,<0.21",
   "psutil>=5.9",
+  "qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@022e286b98fbec7e1e916cb940cdf532cd9f488e",
   "spark-tts @ git+https://github.com/rookiejune/Spark-TTS.git@44ddcbf8b382ce5a55a7d500f5e9266c05516bb0",
   "tensorboard>=2.14",
+  "tensorflow==2.21.0",
+  "tf-keras==2.21.0",
   "tokenizers>=0.20",
 ]
-external_sources = [
-  "flash-attn==2.8.3",
-  "spark-tts@44ddcbf8b382ce5a55a7d500f5e9266c05516bb0",
-  "qwen3-0.6b@c1899de289a04d12100db370d81485cdf75e47ca",
-]
-incompatible = ["bicodec", "glm4", "moss_torch", "cosyvoice_vllm", "vllm_omni", "moss_vllm_omni", "stable_codec"]
 source_trees = []
-installer = "profiles/s2s_bicodec/install.sh"
+installer = "runtimes/torch_cuda129/install.sh"
 verifier = "_common/verify.py"
 
-[[profiles]]
-id = "longcat"
-name = "LongCat Audio Codec workspace runtime"
-status = "production"
-scope = "producer"
+[[runtimes]]
+id = "moss_torch_cuda129"
+name = "MOSS-TTS PyTorch runtime"
 kind = "workspace"
 python = ">=3.12,<3.13"
 cuda = "==12.9"
-torch = "==2.9.0+cu129"
-torchaudio = "==2.9.0+cu129"
+torch = "==2.9.1+cu129"
+torchaudio = "==2.9.1+cu129"
 torchcodec = ">=0.8,<0.9"
-transformers = ""
+transformers = "==5.0.0"
 torch_index = "https://download.pytorch.org/whl/cu129"
 conda_requirements = ["ffmpeg==6.1.1"]
-anytrain_extras = ["longcat"]
-requirements = ["longcat-audio-codec @ git+https://github.com/rookiejune/LongCat-Audio-Codec.git@f338c4fb346bbd040c942ccbe3928bd9a1cb81a0"]
-external_sources = ["longcat-audio-codec@f338c4fb346bbd040c942ccbe3928bd9a1cb81a0"]
-incompatible = ["stable_codec"]
+anytrain_extras = ["moss-tts"]
+anytrain_contracts = ["moss_torch"]
+requirements = []
 source_trees = []
-installer = "profiles/longcat/install.sh"
+installer = "runtimes/moss_torch_cuda129/install.sh"
 verifier = "_common/verify.py"
 
-[[profiles]]
-id = "glm4"
-name = "GLM-4 Voice tokenizer producer"
-status = "production"
-scope = "producer"
+[[runtimes]]
+id = "glm4_cuda124"
+name = "GLM-4 Voice tokenizer runtime"
 kind = "workspace"
 python = ">=3.12,<3.13"
 cuda = "==12.4"
@@ -95,111 +68,20 @@ transformers = "==4.44.1"
 torch_index = "https://download.pytorch.org/whl/cu124"
 conda_requirements = []
 anytrain_extras = []
+anytrain_contracts = []
 requirements = []
-external_sources = ["glm-4-voice@eb00ce9142e8d98b0ed7c57cd47e0d6d5dce9a1a"]
-incompatible = ["bicodec", "s2s_bicodec", "qwen_translation", "translation_quality", "stable_codec"]
-installer = "profiles/glm4/install.sh"
+installer = "runtimes/glm4_cuda124/install.sh"
 verifier = "_common/verify.py"
 
-[[profiles.source_trees]]
+[[runtimes.source_trees]]
 environment = "GLM4_VOICE_SOURCE_ROOT"
 marker = "speech_tokenizer/modeling_whisper.py"
 revision = "eb00ce9142e8d98b0ed7c57cd47e0d6d5dce9a1a"
 submodules = []
 
-[[profiles]]
-id = "qwen_translation"
-name = "Qwen3 translation producer"
-status = "production"
-scope = "producer"
-kind = "workspace"
-python = ">=3.12,<3.13"
-cuda = "==12.9"
-torch = "==2.9.0+cu129"
-torchaudio = "==2.9.0+cu129"
-torchcodec = ""
-transformers = "==4.57.3"
-torch_index = "https://download.pytorch.org/whl/cu129"
-conda_requirements = []
-anytrain_extras = ["translation"]
-requirements = ["accelerate==1.12.0"]
-external_sources = ["accelerate==1.12.0", "qwen3-0.6b@c1899de289a04d12100db370d81485cdf75e47ca"]
-incompatible = ["bicodec", "glm4", "moss_torch", "cosyvoice_vllm", "vllm_omni", "moss_vllm_omni", "stable_codec"]
-source_trees = []
-installer = "profiles/qwen_translation/install.sh"
-verifier = "_common/verify.py"
-
-[[profiles]]
-id = "translation_quality"
-name = "WMT19 model-v2 translation quality producer"
-status = "production"
-scope = "producer"
-kind = "workspace"
-python = ">=3.12,<3.13"
-cuda = "==12.9"
-torch = "==2.9.0+cu129"
-torchaudio = "==2.9.0+cu129"
-torchcodec = ""
-transformers = "==4.57.3"
-torch_index = "https://download.pytorch.org/whl/cu129"
-conda_requirements = []
-anytrain_extras = []
-requirements = ["bicleaner-ai==3.6", "tensorflow==2.20.0", "tf-keras==2.20.1"]
-external_sources = ["bicleaner-ai==3.6", "wmt19-bicleaner-en-zh@7bed823cb30402e331d3d653b3898bbc1b38a386"]
-incompatible = ["bicodec", "glm4", "moss_torch", "cosyvoice_vllm", "vllm_omni", "moss_vllm_omni", "stable_codec"]
-source_trees = []
-installer = "profiles/translation_quality/install.sh"
-verifier = "_common/verify.py"
-
-[[profiles]]
-id = "qwen_torch"
-name = "Qwen3-TTS PyTorch producer"
-status = "production"
-scope = "producer"
-kind = "workspace"
-python = ">=3.12,<3.13"
-cuda = "==12.9"
-torch = "==2.9.0+cu129"
-torchaudio = "==2.9.0+cu129"
-torchcodec = ""
-transformers = "==4.57.3"
-torch_index = "https://download.pytorch.org/whl/cu129"
-conda_requirements = []
-anytrain_extras = ["qwen-tts"]
-requirements = ["flash-attn==2.8.3", "qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@022e286b98fbec7e1e916cb940cdf532cd9f488e"]
-external_sources = ["flash-attn==2.8.3", "qwen-tts==0.1.1", "qwen3-tts@022e286b98fbec7e1e916cb940cdf532cd9f488e"]
-incompatible = ["moss_torch", "cosyvoice_vllm", "vllm_omni", "moss_vllm_omni", "stable_codec"]
-source_trees = []
-installer = "profiles/qwen_torch/install.sh"
-verifier = "_common/verify.py"
-
-[[profiles]]
-id = "moss_torch"
-name = "MOSS-TTS PyTorch producer"
-status = "production"
-scope = "producer"
-kind = "workspace"
-python = ">=3.12,<3.13"
-cuda = "==12.9"
-torch = "==2.9.0+cu129"
-torchaudio = "==2.9.0+cu129"
-torchcodec = ">=0.8,<0.9"
-transformers = "==5.0.0"
-torch_index = "https://download.pytorch.org/whl/cu129"
-conda_requirements = ["ffmpeg==6.1.1"]
-anytrain_extras = ["moss-tts"]
-requirements = []
-external_sources = []
-incompatible = ["s2s_bicodec", "qwen_torch", "qwen_translation", "translation_quality", "cosyvoice_vllm", "stable_codec"]
-source_trees = []
-installer = "profiles/moss_torch/install.sh"
-verifier = "_common/verify.py"
-
-[[profiles]]
-id = "cosyvoice_vllm"
-name = "CosyVoice vLLM producer"
-status = "production"
-scope = "producer"
+[[runtimes]]
+id = "cosyvoice_vllm_cuda128"
+name = "CosyVoice embedded vLLM runtime"
 kind = "workspace"
 python = ">=3.12,<3.13"
 cuda = "==12.8"
@@ -210,27 +92,24 @@ transformers = "==4.57.1"
 torch_index = "https://download.pytorch.org/whl/cu128"
 conda_requirements = []
 anytrain_extras = ["cosyvoice-vllm"]
+anytrain_contracts = ["cosyvoice_vllm"]
 requirements = ["vllm==0.11.0", "onnxruntime-gpu==1.20.2"]
-external_sources = ["cosyvoice@074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc", "vllm==0.11.0", "onnxruntime-gpu==1.20.2"]
-incompatible = ["s2s_bicodec", "qwen_torch", "qwen_translation", "translation_quality", "moss_torch", "vllm_omni", "moss_vllm_omni", "stable_codec"]
-installer = "profiles/cosyvoice_vllm/install.sh"
+installer = "runtimes/cosyvoice_vllm_cuda128/install.sh"
 verifier = "_common/verify.py"
 
-[[profiles.source_trees]]
+[[runtimes.source_trees]]
 environment = "COSYVOICE_SOURCE_ROOT"
 marker = "cosyvoice/cli/cosyvoice.py"
 revision = "074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc"
 
-[[profiles.source_trees.submodules]]
+[[runtimes.source_trees.submodules]]
 path = "third_party/Matcha-TTS"
 marker = "matcha"
 revision = "dd9105b34bf2be2230f4aa1e4769fb586a3c824e"
 
-[[profiles]]
-id = "vllm_omni"
-name = "vLLM-Omni Qwen3-TTS producer"
-status = "production"
-scope = "producer"
+[[runtimes]]
+id = "vllm_omni_cuda130"
+name = "vLLM-Omni 0.26 runtime"
 kind = "workspace"
 python = ">=3.12,<3.13"
 cuda = "==13.0"
@@ -241,63 +120,15 @@ transformers = "==5.15.0"
 torch_index = "https://download.pytorch.org/whl/cu130"
 conda_requirements = ["ffmpeg==6.1.1"]
 anytrain_extras = ["tts-vllm-omni"]
+anytrain_contracts = ["vllm_omni"]
 requirements = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
-external_sources = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
-incompatible = ["s2s_bicodec", "qwen_torch", "qwen_translation", "translation_quality", "cosyvoice_vllm", "stable_codec"]
 source_trees = []
-installer = "profiles/vllm_omni/install.sh"
+installer = "runtimes/vllm_omni_cuda130/install.sh"
 verifier = "_common/verify.py"
 
-[[profiles]]
-id = "moss_vllm_omni"
-name = "MOSS-TTS vLLM-Omni producer probe"
-status = "probe"
-scope = "producer"
-kind = "workspace"
-python = ">=3.12,<3.13"
-cuda = "==13.0"
-torch = "==2.11.0"
-torchaudio = "==2.11.0"
-torchcodec = ">=0.15,<0.16"
-transformers = "==5.15.0"
-torch_index = "https://download.pytorch.org/whl/cu130"
-conda_requirements = ["ffmpeg==6.1.1"]
-anytrain_extras = ["tts-vllm-omni"]
-requirements = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
-external_sources = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
-incompatible = ["s2s_bicodec", "qwen_torch", "qwen_translation", "translation_quality", "cosyvoice_vllm", "stable_codec"]
-source_trees = []
-installer = "profiles/moss_vllm_omni/install.sh"
-verifier = "_common/verify.py"
-blocker = "MOSS Audio Tokenizer currently loads only 1600/1606 weights in vLLM-Omni."
-
-[[profiles]]
-id = "speech_quality"
-name = "Whisper and UTMOS speech-quality sidecar"
-status = "production"
-scope = "sidecar"
-kind = "workspace"
-python = ">=3.12,<3.13"
-cuda = "==12.9"
-torch = "==2.9.0+cu129"
-torchaudio = "==2.9.0+cu129"
-torchcodec = ">=0.8,<0.9"
-transformers = ""
-torch_index = "https://download.pytorch.org/whl/cu129"
-conda_requirements = ["ffmpeg==6.1.1"]
-anytrain_extras = ["speech"]
-requirements = ["openai-whisper==20250625"]
-external_sources = ["openai-whisper==20250625", "tarepan-speechmos@ed25eacbfa42b99156c36ebec67a733b5dbb9b79"]
-incompatible = ["stable_codec"]
-source_trees = []
-installer = "profiles/speech_quality/install.sh"
-verifier = "_common/verify.py"
-
-[[profiles]]
-id = "stable_codec"
-name = "Stable Codec legacy sidecar"
-status = "legacy"
-scope = "sidecar"
+[[runtimes]]
+id = "stable_codec_cuda121"
+name = "Stable Codec legacy sidecar runtime"
 kind = "sidecar"
 python = ">=3.9,<3.10"
 cuda = "==12.1"
@@ -308,10 +139,118 @@ transformers = ""
 torch_index = "https://download.pytorch.org/whl/cu121"
 conda_requirements = []
 anytrain_extras = []
+anytrain_contracts = []
 requirements = ["stable-codec==0.1.2"]
-external_sources = ["stable-codec==0.1.2", "stable-audio-tools==0.0.17", "pypesq==1.2.4"]
-incompatible = ["bicodec", "s2s_bicodec", "longcat", "glm4", "qwen_translation", "translation_quality", "qwen_torch", "moss_torch", "cosyvoice_vllm", "vllm_omni", "moss_vllm_omni", "speech_quality"]
 source_trees = []
-installer = "profiles/stable_codec/install.sh"
+installer = "runtimes/stable_codec_cuda121/install.sh"
 verifier = "_common/verify.py"
+
+[[profiles]]
+id = "bicodec"
+name = "BiCodec tokenizer producer"
+status = "production"
+scope = "producer"
+runtime = "torch_cuda129"
+external_sources = ["spark-tts@44ddcbf8b382ce5a55a7d500f5e9266c05516bb0"]
+
+[[profiles]]
+id = "s2s_bicodec"
+name = "Speech-to-speech BiCodec training"
+status = "production"
+scope = "training"
+runtime = "torch_cuda129"
+external_sources = [
+  "flash-attn==2.8.3",
+  "spark-tts@44ddcbf8b382ce5a55a7d500f5e9266c05516bb0",
+  "qwen3-0.6b@c1899de289a04d12100db370d81485cdf75e47ca",
+]
+
+[[profiles]]
+id = "longcat"
+name = "LongCat Audio Codec producer"
+status = "production"
+scope = "producer"
+runtime = "torch_cuda129"
+external_sources = ["longcat-audio-codec@f338c4fb346bbd040c942ccbe3928bd9a1cb81a0"]
+
+[[profiles]]
+id = "glm4"
+name = "GLM-4 Voice tokenizer producer"
+status = "production"
+scope = "producer"
+runtime = "glm4_cuda124"
+external_sources = ["glm-4-voice@eb00ce9142e8d98b0ed7c57cd47e0d6d5dce9a1a"]
+
+[[profiles]]
+id = "qwen_translation"
+name = "Qwen3 translation producer"
+status = "production"
+scope = "producer"
+runtime = "torch_cuda129"
+external_sources = ["accelerate==1.12.0", "qwen3-0.6b@c1899de289a04d12100db370d81485cdf75e47ca"]
+
+[[profiles]]
+id = "translation_quality"
+name = "WMT19 model-v2 translation quality producer"
+status = "production"
+scope = "producer"
+runtime = "torch_cuda129"
+external_sources = ["bicleaner-ai==3.6", "wmt19-bicleaner-en-zh@7bed823cb30402e331d3d653b3898bbc1b38a386"]
+
+[[profiles]]
+id = "qwen_torch"
+name = "Qwen3-TTS PyTorch producer"
+status = "production"
+scope = "producer"
+runtime = "torch_cuda129"
+external_sources = ["flash-attn==2.8.3", "qwen-tts==0.1.1", "qwen3-tts@022e286b98fbec7e1e916cb940cdf532cd9f488e"]
+
+[[profiles]]
+id = "moss_torch"
+name = "MOSS-TTS PyTorch producer"
+status = "production"
+scope = "producer"
+runtime = "moss_torch_cuda129"
+external_sources = []
+
+[[profiles]]
+id = "cosyvoice_vllm"
+name = "CosyVoice vLLM producer"
+status = "production"
+scope = "producer"
+runtime = "cosyvoice_vllm_cuda128"
+external_sources = ["cosyvoice@074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc", "vllm==0.11.0", "onnxruntime-gpu==1.20.2"]
+
+[[profiles]]
+id = "vllm_omni"
+name = "vLLM-Omni Qwen3-TTS producer"
+status = "production"
+scope = "producer"
+runtime = "vllm_omni_cuda130"
+external_sources = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
+
+[[profiles]]
+id = "moss_vllm_omni"
+name = "MOSS-TTS vLLM-Omni producer probe"
+status = "probe"
+scope = "producer"
+runtime = "vllm_omni_cuda130"
+external_sources = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
+blocker = "MOSS Audio Tokenizer currently loads only 1600/1606 weights in vLLM-Omni."
+
+[[profiles]]
+id = "speech_quality"
+name = "Whisper and UTMOS speech-quality producer"
+status = "production"
+scope = "sidecar"
+runtime = "torch_cuda129"
+external_sources = ["openai-whisper==20250625", "tarepan-speechmos@ed25eacbfa42b99156c36ebec67a733b5dbb9b79"]
+
+[[profiles]]
+id = "stable_codec"
+name = "Stable Codec legacy sidecar"
+status = "legacy"
+scope = "sidecar"
+runtime = "stable_codec_cuda121"
+external_sources = ["stable-codec==0.1.2", "stable-audio-tools==0.0.17", "pypesq==1.2.4"]
 blocker = "The verified Python 3.9 closure cannot install current Python 3.12 workspace packages."

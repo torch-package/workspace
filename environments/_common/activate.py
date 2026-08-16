@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate that the active Python prefix carries one verified profile."""
+"""Validate that the active Python prefix supports a requested profile."""
 
 from __future__ import annotations
 
@@ -35,18 +35,47 @@ def validate(profile_id: str) -> dict[str, Any]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise TypeError(f"workspace environment manifest must contain an object: {path}")
-    expected = {
-        "schema": 1,
-        "profile": profile_id,
-        "status": profile["status"],
-        "kind": profile["kind"],
-    }
-    for field, value in expected.items():
-        if payload.get(field) != value:
+    schema = payload.get("schema")
+    if schema == 1:
+        expected = {
+            "profile": profile_id,
+            "status": profile["status"],
+            "kind": profile["kind"],
+        }
+        for field, value in expected.items():
+            if payload.get(field) != value:
+                raise RuntimeError(
+                    f"workspace environment manifest {field}={payload.get(field)!r} "
+                    f"does not match {value!r}: {path}"
+                )
+    elif schema == 2:
+        runtime_id = profile["runtime"]
+        if payload.get("runtime") != runtime_id:
             raise RuntimeError(
-                f"workspace environment manifest {field}={payload.get(field)!r} "
-                f"does not match {value!r}: {path}"
+                f"workspace environment manifest runtime={payload.get('runtime')!r} "
+                f"does not match {runtime_id!r} for profile {profile_id!r}: {path}"
             )
+        manifest_profiles = payload.get("profiles")
+        if not isinstance(manifest_profiles, list) or not all(
+            isinstance(item, str) and item for item in manifest_profiles
+        ):
+            raise RuntimeError(
+                f"workspace environment manifest profiles must be a string array: {path}"
+            )
+        if profile_id not in manifest_profiles:
+            raise RuntimeError(
+                f"workspace environment manifest runtime {runtime_id!r} does not list "
+                f"profile {profile_id!r}: {path}"
+            )
+        if payload.get("kind") != profile["kind"]:
+            raise RuntimeError(
+                f"workspace environment manifest kind={payload.get('kind')!r} "
+                f"does not match {profile['kind']!r}: {path}"
+            )
+    else:
+        raise RuntimeError(
+            f"workspace environment manifest schema={schema!r} is not supported: {path}"
+        )
     recorded_python = payload.get("python")
     if not isinstance(recorded_python, str) or not recorded_python:
         raise RuntimeError(f"workspace environment manifest has no Python path: {path}")
