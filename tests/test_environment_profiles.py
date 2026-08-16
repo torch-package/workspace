@@ -130,12 +130,14 @@ def test_registry_loader_validates_cross_profile_references() -> None:
         "s2s_bicodec",
         "longcat",
         "qwen_translation",
-        "translation_quality",
         "qwen_torch",
         "speech_quality",
     )
     assert runtimes["torch_cuda129"]["profiles"] == list(
         registry.profiles_for_runtime("torch_cuda129")
+    )
+    assert registry.profiles_for_runtime("translation_quality_cuda129") == (
+        "translation_quality",
     )
 
 
@@ -208,6 +210,10 @@ def test_conflicting_tts_closures_are_explicit() -> None:
     assert "hydra-core>=1.3,<1.4" in profiles["s2s_bicodec"]["requirements"]
     assert "flash-attn==2.8.3" in profiles["qwen_torch"]["requirements"]
     assert profiles["qwen_torch"]["runtime"] == "torch_cuda129"
+    assert profiles["translation_quality"]["runtime"] == (
+        "translation_quality_cuda129"
+    )
+    assert "translation_quality" in profiles["qwen_torch"]["incompatible"]
 
 
 def test_workflow_profiles_use_workspace_runtimes() -> None:
@@ -320,7 +326,6 @@ def test_registry_empty_package_group_stays_empty() -> None:
                 "torchcodec>=0.8,<0.9",
                 "transformers==4.57.3",
                 "flash-attn==2.8.3",
-                "tensorflow==2.21.0",
             },
         ),
         (
@@ -361,9 +366,9 @@ def test_registry_empty_package_group_stays_empty() -> None:
             {
                 "torch==2.9.1+cu129",
                 "torchaudio==2.9.1+cu129",
-                "torchcodec>=0.8,<0.9",
                 "transformers==4.57.3",
                 "bicleaner-ai==3.6",
+                "numpy>=1.26,<2",
                 "tensorflow==2.21.0",
                 "tf-keras==2.21.0",
             },
@@ -465,15 +470,21 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
         for call in calls
         if any(
             requirement in cast(list[str], call["requirements"])
-            for requirement in ("transformers==5.0.0", "torchcodec>=0.8,<0.9")
+            for requirement in (
+                "transformers==4.57.3",
+                "transformers==5.0.0",
+                "torchcodec>=0.8,<0.9",
+            )
         )
     ]
     assert len(runtime_calls) == 1
     assert "--index-url" not in cast(list[str], runtime_calls[0]["args"])
     assert "-c" in cast(list[str], runtime_calls[0]["args"])
-    assert "torchcodec>=0.8,<0.9" in cast(
-        list[str], runtime_calls[0]["requirements"]
-    )
+    runtime_requirements = cast(list[str], runtime_calls[0]["requirements"])
+    if profile_id == "translation_quality":
+        assert runtime_requirements == ["transformers==4.57.3"]
+    else:
+        assert "torchcodec>=0.8,<0.9" in runtime_requirements
     assert expected <= set(cast(list[str], runtime_calls[0]["constraints"]))
     downstream = [
         call
@@ -668,7 +679,7 @@ def test_activate_accepts_shared_runtime_for_each_listed_profile(
     monkeypatch.setattr(activate.sys, "executable", str(python))
 
     assert activate.validate(profile_id)["runtime"] == "torch_cuda129"
-    assert activate.validate("translation_quality")["runtime"] == "torch_cuda129"
+    assert activate.validate("speech_quality")["runtime"] == "torch_cuda129"
 
 
 def test_activate_accepts_schema_one_manifest(

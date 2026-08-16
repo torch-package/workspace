@@ -16,7 +16,6 @@ anytrain_extras = ["bicodec", "longcat", "qwen-tts", "speech", "translation"]
 anytrain_contracts = ["qwen_torch"]
 requirements = [
   "accelerate==1.12.0",
-  "bicleaner-ai==3.6",
   "flash-attn==2.8.3",
   "hydra-core>=1.3,<1.4",
   "lightning>=2.0",
@@ -28,12 +27,34 @@ requirements = [
   "qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@022e286b98fbec7e1e916cb940cdf532cd9f488e",
   "spark-tts @ git+https://github.com/rookiejune/Spark-TTS.git@44ddcbf8b382ce5a55a7d500f5e9266c05516bb0",
   "tensorboard>=2.14",
-  "tensorflow==2.21.0",
-  "tf-keras==2.21.0",
   "tokenizers>=0.20",
 ]
 source_trees = []
 installer = "runtimes/torch_cuda129/install.sh"
+verifier = "_common/verify.py"
+
+[[runtimes]]
+id = "translation_quality_cuda129"
+name = "WMT19 translation quality runtime"
+kind = "workspace"
+python = ">=3.12,<3.13"
+cuda = "==12.9"
+torch = "==2.9.1+cu129"
+torchaudio = "==2.9.1+cu129"
+torchcodec = ""
+transformers = "==4.57.3"
+torch_index = "https://download.pytorch.org/whl/cu129"
+conda_requirements = []
+anytrain_extras = []
+anytrain_contracts = []
+requirements = [
+  "bicleaner-ai==3.6",
+  "numpy>=1.26,<2",
+  "tensorflow==2.21.0",
+  "tf-keras==2.21.0",
+]
+source_trees = []
+installer = "runtimes/translation_quality_cuda129/install.sh"
 verifier = "_common/verify.py"
 
 [[runtimes]]
@@ -194,7 +215,7 @@ id = "translation_quality"
 name = "WMT19 model-v2 translation quality producer"
 status = "production"
 scope = "producer"
-runtime = "torch_cuda129"
+runtime = "translation_quality_cuda129"
 external_sources = ["bicleaner-ai==3.6", "wmt19-bicleaner-en-zh@7bed823cb30402e331d3d653b3898bbc1b38a386"]
 
 [[profiles]]

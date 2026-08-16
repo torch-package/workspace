@@ -21,7 +21,7 @@ genuinely conflicting closures remain separate runtimes.
 | `longcat` | production | producer | `torch_cuda129` | LongCat codec view production |
 | `glm4` | production | producer | `glm4_cuda124` | GLM-4 tokenizer producer; pinned Transformers 4.44.1 source |
 | `qwen_translation` | production | producer | `torch_cuda129` | Qwen3 WMT19 translation generation; Accelerate 1.12.0 |
-| `translation_quality` | production | producer | `torch_cuda129` | WMT19 model-v2 decisions with Bicleaner and TensorFlow 2.21 |
+| `translation_quality` | production | producer | `translation_quality_cuda129` | WMT19 model-v2 decisions with Bicleaner, NumPy 1.x and TensorFlow 2.21 |
 | `qwen_torch` | production | producer | `torch_cuda129` | Qwen3-TTS PyTorch, FlashAttention 2.8.3, Transformers 4.57.3 |
 | `moss_torch` | production | producer | `moss_torch_cuda129` | MOSS-TTS PyTorch, Transformers 5.0.0 |
 | `cosyvoice_vllm` | production | producer | `cosyvoice_vllm_cuda128` | CosyVoice embedded vLLM 0.11 |
@@ -33,7 +33,9 @@ genuinely conflicting closures remain separate runtimes.
 Versions follow “newest compatible and verified”, not newest distribution in
 isolation. For example, Qwen3-TTS fixes Transformers 4.57.3 and Accelerate 1.12.0,
 MOSS fixes Transformers 5.0.0, and vLLM-Omni owns the newer Transformers 5.15 /
-Torch 2.11 closure. These hard boundaries are why six runtimes remain.
+Torch 2.11 closure. Bicleaner requires NumPy below 2 while Spark-TTS requires
+NumPy 2.2.3 or newer, so translation quality remains a separate runtime. These
+hard boundaries are why seven runtimes remain.
 
 `workspace` runtimes install the local projects in dependency order:
 AnyDataset, AnyTrain with every extra declared by the runtime, Workspace, and the optional

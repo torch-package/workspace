@@ -25,7 +25,7 @@ Fudan 的可复用环境直接放在共享 `/mnt` 的 `envs/` 下；路径本身
 /mnt/<shared-root>/envs/
   by-profile/
     qwen_translation -> ../py312-cu129-torch/conda
-    translation_quality -> ../py312-cu129-torch/conda
+    translation_quality -> ../py312-cu129-translation-quality/conda
     qwen_torch -> ../py312-cu129-torch/conda
   py39-cu121/
     conda/
@@ -44,7 +44,9 @@ environment runtime ID。多个兼容 profile 可以指向同一 runtime：
 - `cu*`：用户态 CUDA runtime ABI，例如 `cu129`；不是服务器 driver 版本。
 - Torch、TensorFlow、Transformers 和业务包版本属于 runtime 内容，由环境 registry 记录，不进入默认目录名。
 - GPU 型号和 `sm*` 只记录兼容性验证结果，不作为环境分类维度。
-- 只有依赖确实冲突时才增加用途后缀，例如 `py312-cu129-moss-tts`；不为共享 runtime 中的每个 profile 重复创建 prefix。
+- 只有依赖确实冲突时才增加用途后缀，例如 `py312-cu129-moss-tts` 和
+  `py312-cu129-translation-quality`。Bicleaner 3.6 的 NumPy `<2` 与 Spark-TTS 的
+  NumPy `>=2.2.3` 是明确冲突；除此之外不为共享 runtime 中的每个 profile 重复创建 prefix。
 
 共享 prefix 或其明确记录的 overlay closure 必须完整位于共享 `/mnt`：Python、脚本 shebang、动态库和 CUDA 用户态依赖不能指向创建服务器的 `/home`。登记新环境前，至少在另一台兼容服务器验证 `sys.executable`、关键包版本、import 和真实 GPU 路径。
 

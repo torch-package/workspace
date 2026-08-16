@@ -783,7 +783,7 @@ def test_jobs_env_allows_switching_profiles_in_the_active_runtime(tmp_path: Path
             WORKSPACE_ROOT=str(root),
             WORKSPACE_ENV_INITIALIZED="1",
             WORKSPACE_PROFILE_ID="qwen_translation",
-            WORKSPACE_ACTIVE_PROFILE_ID="translation_quality",
+            WORKSPACE_ACTIVE_PROFILE_ID="speech_quality",
             WORKSPACE_PYTHON=str(python),
         ),
         output='printf "%s\n" "$WORKSPACE_ACTIVE_PROFILE_ID" "$WORKSPACE_ACTIVE_RUNTIME_ID"',
@@ -799,15 +799,15 @@ def test_jobs_env_rejects_requested_profile_from_a_different_runtime() -> None:
         _jobs_environment(
             WORKSPACE_ROOT=str(root),
             WORKSPACE_ENV_INITIALIZED="1",
-            WORKSPACE_PROFILE_ID="moss_torch",
+            WORKSPACE_PROFILE_ID="qwen_translation",
             WORKSPACE_ACTIVE_PROFILE_ID="translation_quality",
-            WORKSPACE_ACTIVE_RUNTIME_ID="torch_cuda129",
+            WORKSPACE_ACTIVE_RUNTIME_ID="translation_quality_cuda129",
             WORKSPACE_PYTHON=sys.executable,
         )
     )
 
     assert result.returncode == 2
-    assert "conflicts with active runtime torch_cuda129" in result.stderr
+    assert "conflicts with active runtime translation_quality_cuda129" in result.stderr
 
 
 def test_jobs_env_binds_profile_after_unprofiled_initialization(tmp_path: Path) -> None:
