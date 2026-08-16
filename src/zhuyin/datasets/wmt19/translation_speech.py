@@ -30,15 +30,13 @@ from anydataset.dataset import (
     MapStyleABC,
     NamespacedConcatDataset,
     SampleIdentity,
+    SelectionView,
 )
 from anydataset.dataset.speaker import SpeakerAssignment, SpeakerIdDataset
 from anydataset.filter import (
-    BoundFilterPipeline,
-    BoundSelection,
     DecisionSource,
     DecisionStatus,
     DecisionView,
-    FilterPipeline,
 )
 from anydataset.runtime import resolve_devices
 from anydataset.store import (
@@ -512,40 +510,17 @@ class WMT19TranslationSpeech:
             selected_input=binding.selected_input,
         )
 
-    def _selection_factory(self) -> BoundSelection | None:
-        pipelines: list[BoundFilterPipeline] = []
-        if not self._provider_binding().selected_input:
-            translation = self.source.resource._selection_factory()
-            if translation is not None:
-                pipelines.append(translation)
+    def _selection_factory(self) -> Callable[[], MapStyleABC] | None:
         if self.quality_filter:
-            pipelines.append(self._quality_selection_factory())
-        if not pipelines:
+            return _TranslationSpeechQualitySelectionFactory(self)
+        if self._provider_binding().selected_input:
             return None
-        return BoundSelection(
-            _TranslationSpeechFactory(self._without_filter()),
-            tuple(pipelines),
-        )
+        if self.source.resource.filter_revision is None:
+            return None
+        return _TranslationSpeechSelectionFactory(self)
 
-    def _token_selection_factory(self) -> BoundSelection | None:
+    def _token_selection_factory(self) -> Callable[[], MapStyleABC] | None:
         return self._selection_factory()
-
-    def _quality_selection_factory(self) -> BoundFilterPipeline:
-        complete = self._without_filter()
-        pipeline = FilterPipeline().append(
-            speech_quality_rule(),
-            labels=SPEECH_FILTER_LABELS,
-            metrics=SPEECH_FILTER_METRICS,
-        )
-        selected = pipeline.selection_factory(
-            _TranslationSpeechFactory(complete),
-            input_id=_speech_quality_input_id(complete),
-            max_new_samples=SPEECH_DECISION_SAMPLES,
-            source=DecisionSource.segment_catalog(_speech_segment_catalog_id(complete)),
-        )
-        if selected is None:
-            raise RuntimeError("translation speech quality selection pipeline is empty.")
-        return selected
 
     def quality_decisions(
         self,
@@ -896,12 +871,37 @@ class _TranslationSpeechFactory:
 
 
 @dataclass(frozen=True)
-class _TranslationSpeechQualityInputFactory:
+class _TranslationSpeechSelectionFactory:
     source: WMT19TranslationSpeech
 
     def __call__(self) -> MapStyleABC:
         complete = self.source._without_filter()
-        return _TranslationSpeechFactory(complete)()
+        speech: MapStyleABC | None = None
+        translation: SelectionView | None = None
+        universe: DatasetUniverse | None = None
+        try:
+            speech = _TranslationSpeechFactory(complete)()
+            universe = DatasetUniverse(speech)
+            speech = None
+            translation = _translation_selection(self.source.source)
+            selected = translation.project(universe)
+            translation = None
+            universe = None
+            return selected
+        finally:
+            _close(translation)
+            _close(universe)
+            _close(speech)
+
+
+@dataclass(frozen=True)
+class _TranslationSpeechQualityInputFactory:
+    source: WMT19TranslationSpeech
+
+    def __call__(self) -> MapStyleABC:
+        if self.source.source.resource.filter_revision is None:
+            return _TranslationSpeechFactory(self.source._without_filter())()
+        return _TranslationSpeechSelectionFactory(self.source)()
 
 
 @dataclass(frozen=True)
@@ -910,6 +910,14 @@ class _LiveTranslationSpeechQualityInputFactory:
 
     def __call__(self) -> MapStyleABC:
         return self.source._without_filter().open_live()
+
+
+@dataclass(frozen=True)
+class _TranslationSpeechQualitySelectionFactory:
+    source: WMT19TranslationSpeech
+
+    def __call__(self) -> MapStyleABC:
+        return _speech_quality_decisions(self.source).open()
 
 
 @dataclass(frozen=True)
@@ -955,6 +963,16 @@ def _translation_filter_decisions(
     )
 
 
+def _translation_selection(source: WMT19TranslationDirection) -> SelectionView:
+    if source.resource.filter_revision is Filter.MODEL_V2:
+        return _translation_filter_decisions(source).open()
+    selected = source.load()
+    if not isinstance(selected, SelectionView):
+        _close(selected)
+        raise TypeError("filtered translation branch must open a SelectionView.")
+    return selected
+
+
 def _unfiltered_translation(
     source: WMT19TranslationDirection,
 ) -> WMT19TranslationDirection:
@@ -996,9 +1014,9 @@ def _speech_quality_decisions(
 ) -> DecisionView:
     complete = source._without_filter()
     factory = (
-        _LiveTranslationSpeechQualityInputFactory(complete)
+        _LiveTranslationSpeechQualityInputFactory(source)
         if live
-        else _TranslationSpeechQualityInputFactory(complete)
+        else _TranslationSpeechQualityInputFactory(source)
     )
     return speech_quality_rule().bind(
         dataset_factory=factory,

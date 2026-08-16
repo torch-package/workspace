@@ -14,7 +14,7 @@ import torch
 from anydataset import FilterRule, Lang
 from anydataset.dataset import CostBatching, MapStyleABC, SampleIdentity
 from anydataset.dataset.speaker import speaker_for_index
-from anydataset.filter import BoundSelection, FilterDecision
+from anydataset.filter import FilterDecision
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import (
     MaterializedModalityBinding,
@@ -986,11 +986,13 @@ def test_quality_tokenizer_reuses_full_physical_input_identity(
     assert selected_factory.source.quality_filter is False
     assert raw_factory == selected_factory
     assert raw.selection_factory is None
-    assert isinstance(selected.selection_factory, BoundSelection)
-    assert len(selected.selection_factory.pipelines) == 1
+    assert isinstance(
+        selected.selection_factory,
+        translation_speech_module._TranslationSpeechQualitySelectionFactory,
+    )
 
 
-def test_quality_tokenizer_selection_factory_uses_shared_quality_contract(
+def test_quality_tokenizer_selection_factory_projects_generated_translation_decisions(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -998,36 +1000,46 @@ def test_quality_tokenizer_selection_factory_uses_shared_quality_contract(
         translations(
             root=tmp_path / "translation",
             split="train[:2]",
-            filter=None,
+            filter="model_v2",
         )
         .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen", root=tmp_path / "speech", qwen_lineage="cycle_v1")
         .quality()
     )
-    rule = FilterRule(
-        "test-shared-quality-selection",
-        _SourceTextFilterFactory(frozenset({"zh-0"}), metrics=True),
-        content_id="test-shared-quality-selection-v1",
+    expected = object()
+    opened: list[object] = []
+
+    class _TranslationSelection:
+        def project(self, universe: object) -> object:
+            assert isinstance(universe, translation_speech_module.DatasetUniverse)
+            opened.append(universe)
+            return expected
+
+        def close(self) -> None:
+            pytest.fail("projected translation selection ownership was not transferred")
+
+    class _Decisions:
+        def open(self) -> _TranslationSelection:
+            return _TranslationSelection()
+
+    monkeypatch.setattr(
+        translation_speech_module,
+        "_TranslationSpeechFactory",
+        lambda _source: lambda: _Pairs(),
     )
-    monkeypatch.setattr(translation_speech_module, "speech_quality_rule", lambda: rule)
-
-    binding = speech.tokenize("bicodec")._binding()
-    selection = binding.selection_factory
-    assert isinstance(selection, BoundSelection)
-    assert len(selection.pipelines) == 1
-    pipeline = selection.pipelines[0]
-
-    assert pipeline.pipeline.stages[0].rule is rule
-    assert pipeline.pipeline.stages[0].labels == tuple(
-        translation_speech_module.SPEECH_FILTER_LABELS
+    monkeypatch.setattr(
+        translation_speech_module,
+        "_translation_filter_decisions",
+        lambda _source: _Decisions(),
     )
-    assert pipeline.pipeline.stages[0].metrics
-    assert pipeline.input_id == speech.quality_input_id
-    assert pipeline.source is not None
-    assert pipeline.source.type == "segment-catalog"
+
+    result = translation_speech_module._TranslationSpeechQualityInputFactory(speech)()
+
+    assert result is expected
+    assert len(opened) == 1
 
 
-def test_speech_quality_reads_the_physical_speech_store_directly(
+def test_speech_quality_without_translation_filter_reads_physical_store_directly(
     tmp_path,
     monkeypatch,
 ) -> None:
