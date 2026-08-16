@@ -42,6 +42,8 @@ from zhuyin._model_factories import (
 type ProviderFactory = Callable[[str], Any]
 type Device = str | Sequence[str]
 
+_PROVIDER_STARTUP_TIMEOUT = 300.0
+
 
 class TokenizerView(Protocol):
     """Internal binding capability required by producer workflows."""
@@ -98,6 +100,7 @@ def audio_tokenizer_service(
                         provider_factory=provider_factory,
                         device=selected,
                         start_method="spawn",
+                        startup_timeout=_PROVIDER_STARTUP_TIMEOUT,
                     )
                 )
                 addresses[selected] = address
