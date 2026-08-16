@@ -12,16 +12,16 @@
 - min_vram_gb_per_gpu: 24
 - preferred_hosts: 145,144,121
 - estimated_hours: 2
-- monitor: Fudan 145 PID 724035 on physical GPU0; `wmt19-native-validation-production-145-gpu0-1b710e1.log`, source-speech status, and `nvidia-smi`
+- monitor: Fudan 145 PID 741443 on physical GPU0; `wmt19-native-validation-production-145-gpu0-df1a211.log`, source-speech status, and `nvidia-smi`
 - ready_gate: local direct-chain contract tests pass; Fudan WMT19 validation fixed read reports 3,981 pairs; publish the Workspace revision, then run a four-pair real-provider smoke with resume and fixed-read verification
 - output_root: `$STATIC_HOME/datasets/wmt19/speech/qwen/waveform/validation`
 - host: 145
 - cuda_visible_devices: 0
-- started_at: 2026-08-17T02:23:10+08:00
-- workspace_revision: `1b710e1`
+- started_at: 2026-08-17T02:31:03+08:00
+- workspace_revision: `df1a211`
 - anydataset_revision: `9a6dac0`
 - anytrain_revision: `204d05d`
-- observed: the real-provider smoke committed four native validation pairs, fixed `load()` decoded all eight 24 kHz source/target waveforms with the expected shared Vivian/Ryan pair-cycle speakers, and 210 one-second telemetry samples measured a 19,916 MiB GPU-memory peak. The production restart reported `resumed=4 | run=0/3977`, proving the committed prefix was not recomputed.
+- observed: the real-provider smoke committed four native validation pairs, fixed `load()` decoded all eight 24 kHz source/target waveforms with the expected shared Vivian/Ryan pair-cycle speakers, and 210 one-second telemetry samples measured a 19,916 MiB GPU-memory peak. The first restart reported `resumed=4`, committed a 64-pair fragment through row 68, and exited at its default bounded quantum. The revised full producer now reports `resumed=68 | run=0/3913` with `max_new_samples=3981`, proving committed rows are not recomputed and the remaining validation set is in one long-lived model session.
 - task: Monitor the resumed producer through 64-row durable commits and final publication of all 3,981 validation pairs.
 
 ## P1: WMT19 bidirectional Qwen translation
