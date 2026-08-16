@@ -40,6 +40,7 @@ from anydataset.filter import (
 )
 from anydataset.runtime import resolve_devices
 from anydataset.store import (
+    MaterializedModalityBinding,
     MaterializedSampleBinding,
     MaterializedViewAccess,
     MaterializedViewBinding,
@@ -362,6 +363,11 @@ class SpeechSynthesis:
             waveform_sample_rate=(
                 QWEN_SAMPLE_RATE if self.provider == _QWEN_PROVIDER else None
             ),
+            roles=(
+                frozenset({Role.SOURCE, Role.TARGET})
+                if self.provider == _QWEN_PROVIDER
+                else None
+            ),
         )
 
     def _binding(
@@ -369,7 +375,7 @@ class SpeechSynthesis:
         access: MaterializedViewAccess,
         *,
         provider_factory: SpeechProviderFactory | None = None,
-    ) -> MaterializedSampleBinding:
+    ) -> MaterializedModalityBinding | MaterializedSampleBinding:
         descriptor = (
             self._provider_factory()
             if provider_factory is None
@@ -381,21 +387,27 @@ class SpeechSynthesis:
             else None
         )
         dataset_factory = self._input_factory()
-        return MaterializedSampleBinding(
-            output_dir=self._output_dir(),
-            access=access,
-            dataset_factory=dataset_factory,
-            selection_factory=selection_factory,
-            staging_dir=self._staging_dir(),
-            split=self.source.split,
-            dataset_id=self.source.split,
-            input_id=self._input_id(),
-            provider_id=descriptor.provider_id,
-            output=descriptor.output,
-            provider_factory=provider_factory,
-            keep_schema=text_schema(),
-            schema=self._speech_schema(descriptor.output),
-        )
+        common = {
+            "output_dir": self._output_dir(),
+            "access": access,
+            "dataset_factory": dataset_factory,
+            "selection_factory": selection_factory,
+            "staging_dir": self._staging_dir(),
+            "split": self.source.split,
+            "dataset_id": self.source.split,
+            "input_id": self._input_id(),
+            "provider_id": descriptor.provider_id,
+            "output": descriptor.output,
+            "provider_factory": provider_factory,
+            "keep_schema": text_schema(),
+            "schema": self._speech_schema(descriptor.output),
+        }
+        if self.provider == _QWEN_PROVIDER:
+            return MaterializedModalityBinding(
+                roles=frozenset({Role.SOURCE, Role.TARGET}),
+                **common,
+            )
+        return MaterializedSampleBinding(**common)
 
     def _provider_factory(self) -> SpeechProviderFactory:
         if self.provider == _MOSS_PROVIDER:
@@ -598,6 +610,7 @@ class _SynthesisFactory:
     keep_schema: Schema
     schema: Schema
     waveform_sample_rate: int | None
+    roles: frozenset[Role] | None
 
     def __call__(self) -> MapStyleABC:
         dataset = self._binding().open()
@@ -617,20 +630,23 @@ class _SynthesisFactory:
     def segment_catalog_id(self) -> str | None:
         return self._binding().segment_catalog_id()
 
-    def _binding(self) -> MaterializedSampleBinding:
-        return MaterializedSampleBinding(
-            self.output_dir,
-            access=MaterializedViewAccess.READ,
-            dataset_factory=self.dataset_factory,
-            staging_dir=self.staging_dir,
-            split=self.split,
-            dataset_id=self.dataset_id,
-            keep_schema=self.keep_schema,
-            input_id=self.input_id,
-            provider_id=self.provider_factory.provider_id,
-            output=self.provider_factory.output,
-            schema=self.schema,
-        )
+    def _binding(self) -> MaterializedModalityBinding | MaterializedSampleBinding:
+        common = {
+            "output_dir": self.output_dir,
+            "access": MaterializedViewAccess.READ,
+            "dataset_factory": self.dataset_factory,
+            "staging_dir": self.staging_dir,
+            "split": self.split,
+            "dataset_id": self.dataset_id,
+            "keep_schema": self.keep_schema,
+            "input_id": self.input_id,
+            "provider_id": self.provider_factory.provider_id,
+            "output": self.provider_factory.output,
+            "schema": self.schema,
+        }
+        if self.roles is not None:
+            return MaterializedModalityBinding(roles=self.roles, **common)
+        return MaterializedSampleBinding(**common)
 
 
 @dataclass(frozen=True)

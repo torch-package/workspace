@@ -4,7 +4,11 @@ from pathlib import Path
 from typing import Any, cast
 
 from anydataset.dataset import MapStyleABC
-from anydataset.store import MaterializationStatus
+from anydataset.store import (
+    MaterializationStatus,
+    MaterializedModalityBinding,
+    MaterializedViewAccess,
+)
 from anydataset.types import AudioMeta, AudioView, Modality, Role, Sample, TextItem, TextView
 
 from scripts.wmt19.qwen_tts import source_speech as script
@@ -96,6 +100,16 @@ def test_qwen_source_speech_has_an_isolated_validation_contract(
         requirement = schema[role, Modality.AUDIO]
         assert requirement.views == frozenset({AudioView.FILE})
         assert requirement.meta == frozenset({AudioMeta.DURATION, AudioMeta.SPEAKER_ID})
+
+    write_binding = speech._binding(
+        MaterializedViewAccess.WRITE,
+        provider_factory=speech._provider_factory(),
+    )
+    read_binding = speech._complete_factory()._binding()
+    assert isinstance(write_binding, MaterializedModalityBinding)
+    assert isinstance(read_binding, MaterializedModalityBinding)
+    assert write_binding.roles == frozenset({Role.SOURCE, Role.TARGET})
+    assert read_binding.roles == frozenset({Role.SOURCE, Role.TARGET})
 
     tokenized = speech._tokenization_binding("bicodec")
     assert tokenized.output_dir == (
