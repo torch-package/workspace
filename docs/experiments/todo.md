@@ -83,16 +83,16 @@
 - min_vram_gb_per_gpu: 24
 - preferred_hosts: 144
 - estimated_hours: 700 for the currently visible prefix; increases with the live upstream selection
-- monitor: Fudan 144 PID 3746292 on physical GPU1; `qwen-tts/zh-en-cycle-v3.log`, translation-speech status, and `nvidia-smi`
+- monitor: Fudan 144 PID 3834585 on physical GPU1; `qwen-tts/zh-en-cycle-v3.log`, translation-speech status, and `nvidia-smi`
 - ready_gate: shared vllm_omni profile and canonical model artifact published; restart passed; result 018 verified replica scaling; results 019 and 020 verified generic batched payload and stable-identity reads through the filtered live input
 - output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/branches/zh-en`
 - host: 144
 - cuda_visible_devices: 1
-- started_at: 2026-08-16T17:44:31+08:00
+- started_at: 2026-08-16T18:16:37+08:00
 - workspace_revision: `8560b84`
 - anydataset_revision: `28fd755`
 - anytrain_revision: `ce9e81b`
-- observed: after the staging migration and capacity cleanup, the runner recovered 95,332 completed staging rows without recomputation. Its first verified post-clean window advanced staging to 95,524 and the dense public catalog from 94,770 to 94,962; provider work is currently about 0.5-0.6 pair/s on the single replica. The remaining staging/catalog difference is resumable completed work beyond holes in the dense prefix.
+- observed: after the staging migration and capacity cleanup, a controlled restart published the recovered dense prefix from 95,346 to 95,523 without recomputation. The new producer resumed 95,716 completed staging rows, then wrote its first 64-row fragment through staging row 95,780 and advanced the public catalog to 95,619. Provider work is about 0.6 pair/s; the remaining staging/catalog difference is resumable completed work beyond holes in the dense prefix.
 - task: Monitor sustained single-replica production and recurring upstream NFS failures; preserve both the staging completion set and public catalog watermark when restarting.
 
 ## P1: WMT19 en-zh Qwen translation speech
@@ -107,16 +107,16 @@
 - min_vram_gb_per_gpu: 24
 - preferred_hosts: 121
 - estimated_hours: 700 for the currently visible prefix; increases with the live upstream selection
-- monitor: Fudan 121 PID 2363335 on physical GPU2; `qwen-tts/en-zh-cycle-v3.log`, translation-speech status, and `nvidia-smi`
+- monitor: Fudan 121 PID 2490789 on physical GPU2; `qwen-tts/en-zh-cycle-v3.log`, translation-speech status, and `nvidia-smi`
 - ready_gate: shared vllm_omni profile and canonical model artifact published; filtered live-reader status and durable resume passed; results 019 and 020 verified the single-device direct path keeps payload and stable-identity reads batched
 - output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/branches/en-zh`
 - host: 121
 - cuda_visible_devices: 2
-- started_at: 2026-08-16T17:52:48+08:00
+- started_at: 2026-08-16T18:16:37+08:00
 - workspace_revision: `8560b84`
 - anydataset_revision: `28fd755`
 - anytrain_revision: `ce9e81b`
-- observed: the prior long runner stopped on ENOSPC at row 27,136 and a bounded smoke committed row 27,137. After capacity cleanup, the current follower resumed exactly there and committed the first 64-row fragment through row 27,201; its startup provider window is about 0.5 pair/s and continues to warm toward the earlier 0.69 pair/s hot rate.
+- observed: the prior long runner stopped on ENOSPC at row 27,136 and a bounded smoke committed row 27,137. After capacity cleanup, production advanced through 27,585; a controlled restart resumed exactly there, committed its first 64-row fragment through row 27,649, and continued through at least row 27,841. The hot provider remains about 0.6-0.7 pair/s.
 - task: Monitor sustained en-zh production and recurring upstream NFS failures; preserve the current durable watermark when restarting.
 
 ## P1: WMT19 bidirectional Qwen-speech BiCodec view
