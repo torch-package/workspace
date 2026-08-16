@@ -31,19 +31,20 @@
 - state: running
 - entry: `jobs/wmt19/translation/filter/model_v2.sh produce --branch zh-en --batch-size 512 --num-workers 0`
 - num_gpus: 1
-- gpu: shared 1xRTX-4090-24GB
+- gpu: shared 1xA100-PCIE-40GB
 - min_vram_gb_per_gpu: 6
-- preferred_hosts: 145
+- preferred_hosts: 121
 - estimated_hours: 240
-- monitor: Fudan 145 PID 3258419 on shared physical GPU7; `model-v2-filter/zh-en.log`, translation-filter status, and `nvidia-smi`
+- monitor: Fudan 121 PID 2367307 on shared physical GPU1; `model-v2-filter/zh-en.log`, translation-filter status, and `nvidia-smi`
 - ready_gate: translation `zh-en` committed prefix is readable; translation-quality profile GPU import passed; model-v2 batch 512 and zero workers peak at 5,014 MB; both directions use 9,932 MB together on a 24 GB card
 - output_root: `$ANYDATASET_HOME/cache/filters`
-- host: 145
-- cuda_visible_devices: 7
+- host: 121
+- cuda_visible_devices: 1
 - started_at: 2026-08-15T17:52:34+08:00
-- workspace_revision: `abfac71`
-- anydataset_revision: `ec790c7`
-- observed: restarted from the committed prefix after the unified read-path rollout; coverage advanced from at least 3,003,919 to 3,006,727 decisions while the upstream source remained live and unsealed.
+- resumed_at: 2026-08-16T18:01:28+08:00
+- workspace_revision: `8560b84`
+- anydataset_revision: `28fd755`
+- observed: resumed after the prior `/mnt/pami202` ENOSPC exit and publication of the verified `translation_quality` runtime index. Coverage advanced from 7,028,619 to 7,032,325 decisions in the first verified windows; the current source prefix is 7,181,155 and remains live and unsealed.
 - task: Follow the growing zh-en translation branch through source seal, then verify complete decision coverage and a fixed accepted read.
 
 ## P1: WMT19 en-zh online translation filter
@@ -54,19 +55,20 @@
 - state: running
 - entry: `jobs/wmt19/translation/filter/model_v2.sh produce --branch en-zh --batch-size 512 --num-workers 0`
 - num_gpus: 1
-- gpu: shared 1xRTX-4090-24GB
+- gpu: shared 1xA100-PCIE-40GB
 - min_vram_gb_per_gpu: 6
-- preferred_hosts: 145
+- preferred_hosts: 121
 - estimated_hours: 240
-- monitor: Fudan 145 PID 3258420 on shared physical GPU7; `model-v2-filter/en-zh.log`, translation-filter status, and `nvidia-smi`
+- monitor: Fudan 121 PID 2367399 on shared physical GPU1; `model-v2-filter/en-zh.log`, translation-filter status, and `nvidia-smi`
 - ready_gate: translation `en-zh` committed prefix is readable; translation-quality profile GPU import passed; model-v2 batch 512 and zero workers peak at 5,014 MB; both directions use 9,932 MB together on a 24 GB card
 - output_root: `$ANYDATASET_HOME/cache/filters`
-- host: 145
-- cuda_visible_devices: 7
+- host: 121
+- cuda_visible_devices: 1
 - started_at: 2026-08-15T17:52:34+08:00
-- workspace_revision: `abfac71`
-- anydataset_revision: `ec790c7`
-- observed: restarted from the committed prefix after the unified read-path rollout; coverage advanced from at least 3,322,099 to 3,324,372 decisions while the upstream source remained live and unsealed.
+- resumed_at: 2026-08-16T18:01:28+08:00
+- workspace_revision: `8560b84`
+- anydataset_revision: `28fd755`
+- observed: resumed after the prior `/mnt/pami202` ENOSPC exit and publication of the verified `translation_quality` runtime index. Coverage advanced from 7,245,173 to 7,248,443 decisions in the first verified windows; the current source prefix is 7,303,908 and remains live and unsealed.
 - task: Follow the growing en-zh translation branch through source seal, then verify complete decision coverage and a fixed accepted read.
 
 ## P1: WMT19 zh-en Qwen translation speech
@@ -75,23 +77,23 @@
 - priority: P1
 - rationale: Materialize filtered zh-en translation pairs as reusable Qwen speech while the model-v2 accepted selection continues to grow.
 - state: running
-- entry: `jobs/wmt19/qwen_tts/translation_speech.sh zh-en --qwen-lineage cycle_v3 --devices cuda:0 cuda:1 cuda:2 --batch-size 4 --fragment-samples 64 --num-workers 0 --write-workers 1 --write-prefetch 2`
-- num_gpus: 3
-- gpu: 3xRTX-4090-24GB
+- entry: `jobs/wmt19/qwen_tts/translation_speech.sh zh-en --qwen-lineage cycle_v3 --device cuda:0 --batch-size 4 --fragment-samples 64 --num-workers 0 --write-workers 1 --write-prefetch 2`
+- num_gpus: 1
+- gpu: 1xRTX-4090-24GB
 - min_vram_gb_per_gpu: 24
 - preferred_hosts: 144
 - estimated_hours: 700 for the currently visible prefix; increases with the live upstream selection
-- monitor: Fudan 144 PID 2811145 on physical GPUs 1,4,5; `qwen-tts/zh-en-cycle-v3.log`, translation-speech status, and `nvidia-smi`
+- monitor: Fudan 144 PID 3746292 on physical GPU1; `qwen-tts/zh-en-cycle-v3.log`, translation-speech status, and `nvidia-smi`
 - ready_gate: shared vllm_omni profile and canonical model artifact published; restart passed; result 018 verified replica scaling; results 019 and 020 verified generic batched payload and stable-identity reads through the filtered live input
 - output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/branches/zh-en`
 - host: 144
-- cuda_visible_devices: 1,4,5
-- started_at: 2026-08-16T01:35:17+08:00
-- workspace_revision: `5ff3633`
+- cuda_visible_devices: 1
+- started_at: 2026-08-16T17:44:31+08:00
+- workspace_revision: `8560b84`
 - anydataset_revision: `28fd755`
 - anytrain_revision: `ce9e81b`
-- observed: resumed at durable row 15,450 after deploying generic batched stable identity. A steady post-warmup window committed 946 pairs in 419 s (`2.26 pair/s`) while provider work advanced at `2.27 pair/s` aggregate. The read-only filtered-live probe resolved four stable IDs in 0.101 ms; result 020 records the matched measurement. Peak per-card board memory remains about 21.9 GiB.
-- task: Monitor sustained three-replica production and recurring upstream NFS failures; preserve the current durable watermark when restarting.
+- observed: after the staging migration and capacity cleanup, the runner recovered 95,332 completed staging rows without recomputation. Its first verified post-clean window advanced staging to 95,524 and the dense public catalog from 94,770 to 94,962; provider work is currently about 0.5-0.6 pair/s on the single replica. The remaining staging/catalog difference is resumable completed work beyond holes in the dense prefix.
+- task: Monitor sustained single-replica production and recurring upstream NFS failures; preserve both the staging completion set and public catalog watermark when restarting.
 
 ## P1: WMT19 en-zh Qwen translation speech
 
@@ -99,22 +101,22 @@
 - priority: P1
 - rationale: Materialize filtered en-zh translation pairs as reusable Qwen speech while the model-v2 accepted selection continues to grow.
 - state: running
-- entry: `jobs/wmt19/qwen_tts/translation_speech.sh en-zh --qwen-lineage cycle_v3 --devices cuda:0 --batch-size 4 --fragment-samples 64 --num-workers 0 --write-workers 1 --write-prefetch 2`
+- entry: `jobs/wmt19/qwen_tts/translation_speech.sh en-zh --qwen-lineage cycle_v3 --device cuda:0 --batch-size 4 --fragment-samples 64 --num-workers 0 --write-workers 1 --write-prefetch 2`
 - num_gpus: 1
-- gpu: 1xRTX-4090D-24GB
+- gpu: 1xA100-PCIE-40GB
 - min_vram_gb_per_gpu: 24
-- preferred_hosts: 145
+- preferred_hosts: 121
 - estimated_hours: 700 for the currently visible prefix; increases with the live upstream selection
-- monitor: Fudan 145 PID 2290705 on physical GPU3; `qwen-tts/en-zh-cycle-v3.log`, translation-speech status, and `nvidia-smi`
+- monitor: Fudan 121 PID 2363335 on physical GPU2; `qwen-tts/en-zh-cycle-v3.log`, translation-speech status, and `nvidia-smi`
 - ready_gate: shared vllm_omni profile and canonical model artifact published; filtered live-reader status and durable resume passed; results 019 and 020 verified the single-device direct path keeps payload and stable-identity reads batched
 - output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/branches/en-zh`
-- host: 145
-- cuda_visible_devices: 3
-- started_at: 2026-08-16T01:36:32+08:00
-- workspace_revision: `5ff3633`
+- host: 121
+- cuda_visible_devices: 2
+- started_at: 2026-08-16T17:52:48+08:00
+- workspace_revision: `8560b84`
 - anydataset_revision: `28fd755`
 - anytrain_revision: `ce9e81b`
-- observed: resumed at durable row 2,944 after deploying generic batched stable identity. Consecutive durable windows committed 256 pairs in 367 s (`0.698 pair/s`) versus about `0.39 pair/s` before the fix; hot provider work remained about `0.69 pair/s`. A read-only batch resolved four IDs in 0.101 ms without a source-cache write; result 020 records the evidence.
+- observed: the prior long runner stopped on ENOSPC at row 27,136 and a bounded smoke committed row 27,137. After capacity cleanup, the current follower resumed exactly there and committed the first 64-row fragment through row 27,201; its startup provider window is about 0.5 pair/s and continues to warm toward the earlier 0.69 pair/s hot rate.
 - task: Monitor sustained en-zh production and recurring upstream NFS failures; preserve the current durable watermark when restarting.
 
 ## P1: WMT19 bidirectional Qwen-speech BiCodec view
@@ -123,22 +125,22 @@
 - priority: P1
 - rationale: Materialize both growing translation-speech directions through one long-lived BiCodec provider so downstream training can consume aligned semantic/global tokens without duplicate model residency.
 - state: running
-- entry: `jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --devices cuda:0 cuda:1 --batch-size 24 --branch-samples 1024 --commit-samples 64`
-- num_gpus: 2
-- gpu: 2xRTX-4090-24GB
+- entry: `jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --device cuda:0 --batch-size 24 --branch-samples 1024 --commit-samples 64`
+- num_gpus: 1
+- gpu: 1xRTX-4090-24GB
 - min_vram_gb_per_gpu: 24
 - preferred_hosts: 144
 - estimated_hours: 240; catches up quickly, then follows the growing Qwen speech prefixes
-- monitor: Fudan 144 PID 3724665 on physical GPUs 1,4; `wmt19-translation-speech-tokenizers/qwen-bicodec-bidirectional-144.log`, per-branch tokenizer status, and `nvidia-smi`
+- monitor: Fudan 144 PID 3735615 on physical GPU4; `wmt19-translation-speech-tokenizers/qwen-bicodec-bidirectional-144-gpu4.log`, per-branch tokenizer status, and `nvidia-smi`
 - ready_gate: Workspace `8560b84`, AnyTrain `204d05d`, and the isolated `bicodec` profile are published; a real two-direction smoke committed row 1 in both stores after the shared padded-length device fix
 - output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/tokenizer/bicodec`
 - host: 144
-- cuda_visible_devices: 1,4
-- started_at: 2026-08-16T09:21:03+08:00
+- cuda_visible_devices: 4
+- started_at: 2026-08-16T17:32:41+08:00
 - workspace_revision: `8560b84`
 - anydataset_revision: `28fd755`
 - anytrain_revision: `204d05d`
-- observed: resumed both branches at row 1 and advanced zh-en past row 545. Two provider replicas sustain about 3.1 provider pair/s and 2.7 durable pair/s in the initial window. Long batches use resilient 24-to-12/6 splits after OOM and continue committing; peak board memory reached about 23.9/22.1 GiB.
+- observed: the single GPU4 follower advanced zh-en through row 3,073 and en-zh through at least row 2,337. The hot provider sustains about 4.3-5.3 pair/s; resilient 24-to-12/6 splits preserve progress after oversized-batch OOMs, with 64-row durable commits.
 - task: Monitor the two-direction follower through backlog catch-up, verify en-zh progress after the first 1,024-row branch quantum, and retain 64-row durable commits for resume.
 
 ## P1: WMT19 bidirectional Qwen-speech GLM4 view
@@ -158,11 +160,11 @@
 - output_root: `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/tokenizer/glm4`
 - host: 144
 - cuda_visible_devices: 5
-- started_at: 2026-08-16T09:21:19+08:00
+- started_at: 2026-08-16T17:21:19+08:00
 - workspace_revision: `8560b84`
 - anydataset_revision: `28fd755`
 - anytrain_revision: `204d05d`
-- observed: resumed both branches at row 1 and advanced zh-en past row 193 without OOM. The initial hot window sustains about 1.6 provider pair/s and 0.8-1.0 durable pair/s with about 6.4 GiB board memory.
+- observed: the GPU5 follower advanced zh-en through row 2,049 and en-zh through at least row 1,409 without OOM. The current hot provider sustains about 2.5 pair/s with about 6.4 GiB board memory and recurring 64-row commits.
 - task: Monitor the two-direction follower through backlog catch-up, verify en-zh progress after the first 1,024-row branch quantum, and retain 64-row durable commits for resume.
 
 ## P0: Common Voice LongCat first committed prefix
