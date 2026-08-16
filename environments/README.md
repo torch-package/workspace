@@ -57,9 +57,10 @@ When a profile declares `conda_requirements`, the target Python must belong to a
 Conda-managed prefix containing `conda-meta`. Before running pip, the common
 installer installs those exact native package versions into that prefix. It uses
 `WORKSPACE_CONDA_EXE` when set, otherwise `CONDA_EXE`, then `conda` from `PATH`.
-Every profile that installs `torchcodec>=0.8,<0.9` also installs
-`ffmpeg==6.1.1` this way so the TorchCodec runtime has its required native
-libraries.
+Every profile that installs TorchCodec also installs `ffmpeg==6.1.1` this way
+so the TorchCodec runtime has its required native libraries. CUDA 12.9 profiles
+currently use TorchCodec 0.8, while the Torch 2.11 vLLM-Omni profiles use
+TorchCodec 0.15.
 
 The common layer reads complete Torch/TorchAudio/TorchCodec/Transformers
 requirements and the CUDA wheel index from the registry, upgrades build tooling,

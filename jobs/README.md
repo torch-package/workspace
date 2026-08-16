@@ -335,5 +335,8 @@ coverage check, for example
 `python -m scripts.wmt19.translation_speech_tokenizer status --branch zh-en
 --provider qwen --tokenizer bicodec`. The views share the same
 translation-speech input identity and can be opened independently through
-`translation_speech(...).tokenize("bicodec").load()` and
-`translation_speech(...).tokenize("glm4").load()`.
+`translation_speech(...).tokenize("bicodec").open()` and
+`translation_speech(...).tokenize("glm4").open()`. Training should reopen this
+fixed committed snapshot at each epoch boundary. Consumers that must observe
+new commits within one long-lived reader use `open_live()`; `load()` remains a
+compatibility alias for `open()`.

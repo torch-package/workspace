@@ -60,13 +60,42 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
         if not isinstance(self.filters, FilterPipeline):
             raise TypeError("Tokenized view filters must be a FilterPipeline.")
 
-    def load(self) -> MapStyleABC:
+    def open(self) -> MapStyleABC:
         """Open the fixed committed token prefix visible for this epoch."""
 
         binding = self._binding()
         if not self.filters:
             return binding.open()
         return self.filters.open(dataset_factory=binding.open)
+
+    def load(self) -> MapStyleABC:
+        """Compatibility alias for :meth:`open`."""
+
+        return self.open()
+
+    def open_live(
+        self,
+        *,
+        timeout: float | None = None,
+        poll_interval: float = 0.1,
+    ) -> MapStyleABC:
+        """Open a reader that follows newly committed token segments."""
+
+        binding = self._binding()
+
+        def open_binding() -> MapStyleABC:
+            return binding.open_live(
+                timeout=timeout,
+                poll_interval=poll_interval,
+            )
+
+        if not self.filters:
+            return open_binding()
+        return self.filters.open_live(
+            dataset_factory=open_binding,
+            timeout=timeout,
+            poll_interval=poll_interval,
+        )
 
     def filter(
         self,

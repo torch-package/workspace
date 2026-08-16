@@ -146,6 +146,12 @@ def test_registry_builds_complete_package_requirements() -> None:
     assert registry.package_requirements(
         profiles["vllm_omni"], ("transformers",)
     ) == ["transformers==5.15.0"]
+    assert registry.package_requirements(
+        profiles["vllm_omni"], registry.RUNTIME_FIELDS
+    ) == [
+        "torchcodec>=0.15,<0.16",
+        "transformers==5.15.0",
+    ]
     assert registry.package_requirements(profiles["qwen_torch"])[-1] == (
         "qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@"
         "022e286b98fbec7e1e916cb940cdf532cd9f488e"
@@ -198,6 +204,9 @@ def test_torchcodec_profiles_pin_ffmpeg() -> None:
 
     for profile_id in ("longcat", "moss_torch", "speech_quality"):
         assert profiles[profile_id]["torchcodec"] == ">=0.8,<0.9"
+        assert profiles[profile_id]["conda_requirements"] == ["ffmpeg==6.1.1"]
+    for profile_id in ("vllm_omni", "moss_vllm_omni"):
+        assert profiles[profile_id]["torchcodec"] == ">=0.15,<0.16"
         assert profiles[profile_id]["conda_requirements"] == ["ffmpeg==6.1.1"]
 
 

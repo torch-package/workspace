@@ -34,7 +34,9 @@ Shell 任务只 source `jobs/env.sh`。它先推断 `LOCATION`，再选择/激�
 
 `CommonVoice` 以 `language + split` 表达一个逻辑 source；`filter()` 追加 decision selection，
 `quality()` 复用发布的无长度限制 speech-quality rule，`tokenize()` 派生对齐 token view。
-`quality_decisions()` 和 `TokenizedView.produce()` 是对应写入入口，`load()` 只读。
+`quality_decisions()` 和 `TokenizedView.produce()` 是对应写入入口。token view 的
+`open()` 固定当前 committed prefix，适合训练在每个 epoch 重开；`open_live()` 在同一 reader
+内追随新 commit，`load()` 是 `open()` 的兼容别名。
 
 ```python
 from zhuyin.datasets.common_voice import CommonVoice
@@ -42,7 +44,7 @@ from zhuyin.datasets.common_voice import CommonVoice
 source = CommonVoice(language="zh-CN", split="train")
 raw = source.load()
 source.quality_decisions().produce(device="cuda:0")
-tokens = source.quality().tokenize("longcat").load()
+tokens = source.quality().tokenize("longcat").open()
 status = source.quality().tokenize("longcat").status()
 ```
 

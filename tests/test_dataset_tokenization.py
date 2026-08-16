@@ -127,6 +127,7 @@ class _RecordingBinding:
     access: MaterializedViewAccess = MaterializedViewAccess.READ
     provider_factory: object = None
     opened: int = 0
+    live_calls: list[tuple[float | None, float]] = field(default_factory=list)
     status_calls: int = 0
     produce_calls: list[
         tuple[
@@ -140,6 +141,15 @@ class _RecordingBinding:
     def open(self) -> object:
         self.opened += 1
         return _OPENED
+
+    def open_live(
+        self,
+        *,
+        timeout: float | None = None,
+        poll_interval: float = 0.1,
+    ) -> object:
+        self.live_calls.append((timeout, poll_interval))
+        return _OPENED_LIVE
 
     def status(self) -> MaterializationStatus:
         self.status_calls += 1
@@ -174,6 +184,7 @@ class _RecordingSource:
 
 
 _OPENED = object()
+_OPENED_LIVE = object()
 
 
 def test_tokenized_view_delegates_shared_binding_and_execution_options(
@@ -244,6 +255,20 @@ def test_tokenized_view_load_and_status_do_not_resolve_devices(
     assert view.status().completed_samples == 4
     assert binding.opened == 1
     assert binding.status_calls == 1
+
+
+def test_tokenized_view_exposes_fixed_epoch_and_growing_readers() -> None:
+    binding = _RecordingBinding()
+    source = _RecordingSource(binding, [])
+    view = TokenizedView(source, "longcat")
+
+    assert view.open() is _OPENED
+    assert view.load() is _OPENED
+    assert view.open_live(timeout=3.0, poll_interval=0.25) is _OPENED_LIVE
+
+    assert source.requests == [("longcat", None)] * 3
+    assert binding.opened == 2
+    assert binding.live_calls == [(3.0, 0.25)]
 
 
 def test_tokenized_view_produce_freezes_auto_devices_once(

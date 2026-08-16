@@ -200,10 +200,10 @@ python = ">=3.12,<3.13"
 cuda = "==13.0"
 torch = "==2.11.0"
 torchaudio = "==2.11.0"
-torchcodec = ""
+torchcodec = ">=0.15,<0.16"
 transformers = "==5.15.0"
 torch_index = "https://download.pytorch.org/whl/cu130"
-conda_requirements = []
+conda_requirements = ["ffmpeg==6.1.1"]
 anytrain_extras = ["tts-vllm-omni"]
 requirements = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
 external_sources = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
@@ -222,10 +222,10 @@ python = ">=3.12,<3.13"
 cuda = "==13.0"
 torch = "==2.11.0"
 torchaudio = "==2.11.0"
-torchcodec = ""
+torchcodec = ">=0.15,<0.16"
 transformers = "==5.15.0"
 torch_index = "https://download.pytorch.org/whl/cu130"
-conda_requirements = []
+conda_requirements = ["ffmpeg==6.1.1"]
 anytrain_extras = ["tts-vllm-omni"]
 requirements = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
 external_sources = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
