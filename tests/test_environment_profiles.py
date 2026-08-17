@@ -179,8 +179,8 @@ def test_registry_builds_complete_package_requirements() -> None:
         "transformers==5.15.0",
     ]
     assert (
-        "qwen-tts @ https://github.com/QwenLM/Qwen3-TTS/archive/"
-        "022e286b98fbec7e1e916cb940cdf532cd9f488e.tar.gz#sha256="
+        "qwen-tts @ https://codeload.github.com/QwenLM/Qwen3-TTS/tar.gz/"
+        "022e286b98fbec7e1e916cb940cdf532cd9f488e#sha256="
         "c7129dc1399dac840ccd99ef62ebef82849378b9a5486f553b1264e59e1012e1"
     ) in registry.package_requirements(profiles["qwen_torch"])
     assert registry.package_requirements(profiles["cosyvoice_vllm"])[-2:] == [
@@ -508,7 +508,7 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
         if profile_id == "qwen_torch":
             assert all(
                 any(
-                    requirement.startswith("qwen-tts @ https://github.com/")
+                    requirement.startswith("qwen-tts @ https://codeload.github.com/")
                     for requirement in call["constraints"]
                 )
                 for call in downstream
