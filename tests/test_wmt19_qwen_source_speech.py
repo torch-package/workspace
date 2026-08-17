@@ -78,10 +78,12 @@ def test_qwen_source_speech_has_an_isolated_validation_contract(
     )
 
     assert speech._output_dir() == (
-        tmp_path / "datasets/wmt19/speech/qwen/waveform/validation"
+        tmp_path / "datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation"
     )
     assert speech._staging_dir() == (
-        tmp_path / "dynamic/anydataset/materialize/wmt19/speech/qwen/waveform/validation"
+        tmp_path
+        / "dynamic/anydataset/materialize/wmt19/text_to_speech/qwen/"
+        "cycle-v3/waveform/validation"
     )
     assert speech._provider_factory().provider_id.startswith(
         "qwen-wmt19-source-speech-v1:"
@@ -113,7 +115,13 @@ def test_qwen_source_speech_has_an_isolated_validation_contract(
 
     tokenized = speech._tokenization_binding("bicodec")
     assert tokenized.output_dir == (
-        tmp_path / "datasets/wmt19/speech/qwen/bicodec/validation"
+        tmp_path
+        / "datasets/wmt19/text_to_speech/qwen/cycle-v3/tokenizer/bicodec/validation"
+    )
+    assert tokenized.staging_dir == (
+        tmp_path
+        / "dynamic/anydataset/materialize/wmt19/text_to_speech/qwen/"
+        "cycle-v3/tokenizer/bicodec/validation"
     )
     assert tokenized.dataset_id == "validation"
 

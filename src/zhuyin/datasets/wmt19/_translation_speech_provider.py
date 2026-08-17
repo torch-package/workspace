@@ -211,7 +211,7 @@ class QwenBinding:
 
     @property
     def resource_dir(self) -> Path:
-        return self.qwen_resource.relative_dir
+        return self.qwen_resource.translation_dir
 
     @property
     def dataset_id(self) -> str:

@@ -22,6 +22,12 @@ SPEAKER_GRID_DEFAULT_OFFSET = 0
 SPEAKER_GRID_DEFAULT_LIMIT = 10_000
 SPEAKER_GRID_DEFAULT_VARIANT = "train_0_10000"
 QWEN_TTS_RESOURCE_DIR = Path("wmt19") / "qwen_tts"
+QWEN_NATIVE_SPEECH_RESOURCE_DIR = (
+    Path("wmt19") / "text_to_speech" / "qwen" / "cycle-v3"
+)
+QWEN_TRANSLATION_RESOURCE_DIR = (
+    Path("wmt19") / "machine_translation" / "qwen3-0.6b"
+)
 QWEN_TRANSLATION_SPEECH_LINEAGES = ("cycle_v1", "random_v2", "cycle_v2", "cycle_v3")
 DEFAULT_QWEN_TRANSLATION_SPEECH_LINEAGE = "cycle_v3"
 QWEN_TRANSLATION_SPEECH_LINEAGE_ENV = "WMT19_QWEN_SPEECH_LINEAGE"
@@ -53,10 +59,11 @@ class SpeakerGridRow:
 
 @dataclass(frozen=True)
 class TranslationSpeechResource:
-    """Logical identity and physical path for one Qwen speech lineage."""
+    """Translation ancestry and speech identity for one Qwen lineage."""
 
     lineage: str
-    relative_dir: Path
+    translation_dir: Path
+    speech_dir: Path
     dataset_id: str
     input_schema: str
     input_prefix: str
@@ -84,7 +91,8 @@ _TOKENIZER_RESOURCES = {
 _TRANSLATION_SPEECH_RESOURCES = {
     "cycle_v1": TranslationSpeechResource(
         lineage="cycle_v1",
-        relative_dir=QWEN_TTS_RESOURCE_DIR / "machine_translation" / "qwen3-0.6b",
+        translation_dir=QWEN_TRANSLATION_RESOURCE_DIR,
+        speech_dir=Path("text_to_speech") / "qwen" / "cycle-v1",
         dataset_id="wmt19-qwen-translation-speech-v1",
         input_schema="workspace-wmt19-translation-speech-input-v1",
         input_prefix="wmt19-translation-speech-v1",
@@ -97,9 +105,8 @@ _TRANSLATION_SPEECH_RESOURCES = {
     ),
     "random_v2": TranslationSpeechResource(
         lineage="random_v2",
-        relative_dir=(
-            QWEN_TTS_RESOURCE_DIR / "machine_translation" / "qwen3-0.6b-random-speaker-v1"
-        ),
+        translation_dir=QWEN_TRANSLATION_RESOURCE_DIR,
+        speech_dir=Path("text_to_speech") / "qwen" / "random-v2",
         dataset_id="wmt19-qwen-translation-speech-v2",
         input_schema="workspace-wmt19-translation-speech-input-v2",
         input_prefix="wmt19-translation-speech-v2",
@@ -112,11 +119,8 @@ _TRANSLATION_SPEECH_RESOURCES = {
     ),
     "cycle_v2": TranslationSpeechResource(
         lineage="cycle_v2",
-        relative_dir=(
-            QWEN_TTS_RESOURCE_DIR
-            / "machine_translation"
-            / "qwen3-0.6b-model-v2-selection-v1"
-        ),
+        translation_dir=QWEN_TRANSLATION_RESOURCE_DIR / "model-v2-selection-v1",
+        speech_dir=Path("text_to_speech") / "qwen" / "cycle-v2",
         dataset_id="wmt19-qwen-translation-speech-v3",
         input_schema="workspace-wmt19-translation-speech-input-v3",
         input_prefix="wmt19-translation-speech-v3",
@@ -129,11 +133,8 @@ _TRANSLATION_SPEECH_RESOURCES = {
     ),
     "cycle_v3": TranslationSpeechResource(
         lineage="cycle_v3",
-        relative_dir=(
-            QWEN_TTS_RESOURCE_DIR
-            / "machine_translation"
-            / "qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1"
-        ),
+        translation_dir=QWEN_TRANSLATION_RESOURCE_DIR / "model-v2-selection-v1",
+        speech_dir=Path("text_to_speech") / "qwen" / "cycle-v3",
         dataset_id="wmt19-qwen-translation-speech-v4",
         input_schema="workspace-wmt19-translation-speech-input-v4",
         input_prefix="wmt19-translation-speech-v4",

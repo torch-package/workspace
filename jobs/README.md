@@ -241,7 +241,7 @@ jobs/wmt19/qwen_tts/source_validation_speech.sh --device cuda:0
 ```
 
 It uses the `vllm_omni` profile and writes the canonical
-`$STATIC_HOME/datasets/wmt19/speech/qwen/waveform/validation` store.
+`$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation` store.
 
 WMT19 Qwen speaker-grid preparation expands each selected WMT19 sample into
 source/target roles across two Qwen speakers. The default wrapper writes

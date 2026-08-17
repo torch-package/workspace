@@ -710,7 +710,8 @@ def test_materialized_translation_speech_reports_configured_qwen_lineage(
     assert resolved["qwen_lineage"] == "cycle_v1"
     assert resolved["state"] == "generating"
     assert resolved["path"] == str(
-        tmp_path / "datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/branches/zh-en"
+        tmp_path / "datasets/wmt19/machine_translation/qwen3-0.6b/branches/zh-en/"
+        "text_to_speech/qwen/cycle-v1/waveform/train"
     )
 
 

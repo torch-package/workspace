@@ -14,14 +14,14 @@
 - estimated_hours: 2
 - monitor: Fudan 145 PID 741443 on physical GPU0; `wmt19-native-validation-production-145-gpu0-df1a211.log`, source-speech status, and `nvidia-smi`
 - ready_gate: local direct-chain contract tests pass; Fudan WMT19 validation fixed read reports 3,981 pairs; publish the Workspace revision, then run a four-pair real-provider smoke with resume and fixed-read verification
-- output_root: `$STATIC_HOME/datasets/wmt19/speech/qwen/waveform/validation`
+- output_root: `$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation`
 - host: 145
 - cuda_visible_devices: 0
 - started_at: 2026-08-17T02:31:03+08:00
 - workspace_revision: `df1a211`
 - anydataset_revision: `9a6dac0`
 - anytrain_revision: `204d05d`
-- observed: the real-provider smoke committed four native validation pairs, fixed `load()` decoded all eight 24 kHz source/target waveforms with the expected shared Vivian/Ryan pair-cycle speakers, and 210 one-second telemetry samples measured a 19,916 MiB GPU-memory peak. The first restart reported `resumed=4`, committed a 64-pair fragment through row 68, and exited at its default bounded quantum. The revised full producer now reports `resumed=68 | run=0/3913` with `max_new_samples=3981`, proving committed rows are not recomputed and the remaining validation set is in one long-lived model session.
+- observed: the real-provider smoke committed four native validation pairs, fixed `load()` decoded all eight 24 kHz source/target waveforms with the expected shared Vivian/Ryan pair-cycle speakers, and 210 one-second telemetry samples measured a 19,916 MiB GPU-memory peak. The first restart reported `resumed=4`, committed a 64-pair fragment through row 68, and exited at its default bounded quantum. The revised full producer reports `resumed=68` with `max_new_samples=3981`, proving committed rows are not recomputed. After the canonical static/dynamic leaf symlinks were added, old and new directory, catalog, and producer-lock inodes matched; PID 741443 stayed live and the committed watermark advanced through row 2,116.
 - task: Monitor the resumed producer through 64-row durable commits and final publication of all 3,981 validation pairs.
 
 ## P1: WMT19 bidirectional Qwen translation
@@ -109,7 +109,7 @@
 - estimated_hours: 350 for the currently visible prefix if sustained replica scaling holds; increases with the live upstream selection
 - monitor: Fudan 144 PID 495050 on physical GPU1,2; `qwen-tts/zh-en-cycle-v3.log`, per-worker materializer logs, translation-speech status, and `nvidia-smi`
 - ready_gate: shared vllm_omni profile and canonical model artifact published; fixed/live reader revisions published; restart resumed without loss; two independent provider replicas loaded and committed the first 64-row prefix
-- output_root: `$STATIC_HOME/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/branches/zh-en`
+- output_root: `$STATIC_HOME/datasets/wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1/branches/zh-en/text_to_speech/qwen/cycle-v3/waveform/train`
 - host: 144
 - cuda_visible_devices: 1,2
 - started_at: 2026-08-16T22:02:19+08:00
@@ -133,7 +133,7 @@
 - estimated_hours: 700 for the currently visible prefix; increases with the live upstream selection
 - monitor: Fudan 121 PID 3492774 on physical GPU2; `qwen-tts/en-zh-cycle-v3.log`, translation-speech status, and `nvidia-smi`
 - ready_gate: shared vllm_omni profile and canonical model artifact published; fixed/live reader revisions published; filtered live-reader status and durable resume passed; results 019 and 020 verified the single-device direct path keeps payload and stable-identity reads batched
-- output_root: `$STATIC_HOME/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/branches/en-zh`
+- output_root: `$STATIC_HOME/datasets/wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1/branches/en-zh/text_to_speech/qwen/cycle-v3/waveform/train`
 - host: 121
 - cuda_visible_devices: 2
 - started_at: 2026-08-16T21:35:07+08:00
@@ -205,7 +205,7 @@
 - estimated_hours: 240; catches up quickly, then follows the growing Qwen speech prefixes
 - monitor: Fudan 144 PID 3735615 on physical GPU4; `wmt19-translation-speech-tokenizers/qwen-bicodec-bidirectional-144-gpu4.log`, per-branch tokenizer status, and `nvidia-smi`
 - ready_gate: Workspace `8560b84`, AnyTrain `204d05d`, and the isolated `bicodec` profile are published; a real two-direction smoke committed row 1 in both stores after the shared padded-length device fix
-- output_root: `$STATIC_HOME/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/tokenizer/bicodec`
+- output_root: `$STATIC_HOME/datasets/wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1/branches/{direction}/text_to_speech/qwen/cycle-v3/tokenizer/bicodec/train`
 - host: 144
 - cuda_visible_devices: 4
 - started_at: 2026-08-16T17:32:41+08:00
@@ -229,7 +229,7 @@
 - estimated_hours: 240; catches up quickly, then follows the growing Qwen speech prefixes
 - monitor: Fudan 144 PID 3725063 on physical GPU5; `wmt19-translation-speech-tokenizers/qwen-glm4-bidirectional-144.log`, per-branch tokenizer status, and `nvidia-smi`
 - ready_gate: Workspace `8560b84`, AnyTrain `204d05d`, the isolated `glm4` profile, and the pinned source checkout are published; a real two-direction smoke committed row 1 in both stores after the shared padded-length device fix
-- output_root: `$STATIC_HOME/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/tokenizer/glm4`
+- output_root: `$STATIC_HOME/datasets/wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1/branches/{direction}/text_to_speech/qwen/cycle-v3/tokenizer/glm4/train`
 - host: 144
 - cuda_visible_devices: 5
 - started_at: 2026-08-16T17:21:19+08:00
@@ -238,6 +238,38 @@
 - anytrain_revision: `204d05d`
 - observed: the GPU5 follower advanced zh-en through row 2,049 and en-zh through at least row 1,409 without OOM. The current hot provider sustains about 2.5 pair/s with about 6.4 GiB board memory and recurring 64-row commits.
 - task: Monitor the two-direction follower through backlog catch-up, verify en-zh progress after the first 1,024-row branch quantum, and retain 64-row durable commits for resume.
+
+## P1: WMT19 bidirectional Qwen-speech LongCat view
+
+- id: workspace-wmt19-qwen-speech-longcat
+- priority: P1
+- rationale: Materialize both growing translation-speech directions through one LongCat provider so downstream training can consume canonical semantic/acoustic tokens.
+- state: running
+- entry: `jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh longcat --device cuda:0 --batch-size 4 --num-workers 8 --prefetch-factor 2 --branch-samples 1024 --commit-samples 64`
+- num_gpus: 1
+- gpu: shared 1xRTX-4090-24GB
+- min_vram_gb_per_gpu: 20
+- preferred_hosts: 144
+- estimated_hours: 18 for the currently visible prefixes; increases with the growing Qwen speech stores
+- monitor: Fudan 144 tmux pane PID 2718943 on physical GPU5; `wmt19-translation-speech-tokenizers/qwen-longcat-bidirectional-144-gpu5-a63dafb.log`, per-branch tokenizer status, and `nvidia-smi`
+- ready_gate: LongCat profile verifier passed on 144 and 145; the extended provider startup budget loaded the full codec and the single process committed both zh-en and en-zh while sharing the existing GLM4 process
+- output_root: `$STATIC_HOME/datasets/wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1/branches/{direction}/text_to_speech/qwen/cycle-v3/tokenizer/longcat/train`
+- host: 144
+- cuda_visible_devices: 5
+- started_at: 2026-08-17T01:04:32+08:00
+- workspace_revision: `a63dafb`
+- anydataset_revision: `9a6dac0`
+- anytrain_revision: `204d05d`
+- observed: the follower resumed the two-row smoke, committed zh-en through row 1,026, rotated to en-zh, and reached 320 consumer-visible rows there without OOM. Provider throughput stabilized near 2.6 sample/s; GPU5 briefly reached about 22.2 GiB during initial prefetch and settled near 16.2 GiB including the colocated GLM4 process.
+- task: Monitor sustained bidirectional backlog catch-up, 64-row durable commits, fair 1,024-row branch rotation, and the shared GPU5 memory margin.
+
+## P1: WMT19 Qwen translation-speech physical directory cleanup
+
+- state: waiting
+- blocked_by: `workspace-wmt19-qwen-translation-speech-zh-en`, `workspace-wmt19-qwen-translation-speech-en-zh`, `workspace-wmt19-qwen-speech-quality-zh-en`, `workspace-wmt19-qwen-speech-quality-en-zh`, `workspace-wmt19-qwen-speech-bicodec`, `workspace-wmt19-qwen-speech-glm4`, and `workspace-wmt19-qwen-speech-longcat` must finish and release all old-path file descriptors and producer locks.
+- scope: Canonical code now resolves lineage-first paths below each translation branch; exact static and dynamic leaves temporarily link to historical `wmt19/qwen_tts/machine_translation/...` stores while old-revision producers remain active.
+- observed: 17 static and 16 dynamic canonical leaves were linked without moving old stores; all targets resolve, and sampled waveform/tokenizer static and staging directory inodes match their historical paths.
+- task: After the blockers finish, verify no process or lock still uses the historical paths, move each physical store to its canonical lineage-first leaf, remove the transitional leaf symlink, and verify status/watermark continuity. Preserve unrelated Qwen speaker-grid paths and cross-NAS links.
 
 ## P0: Common Voice LongCat first committed prefix
 

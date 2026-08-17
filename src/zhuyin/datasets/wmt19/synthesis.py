@@ -5,10 +5,10 @@
 waveform synthesis and later tokenization each materialize their complete
 universe and apply selections only at the returned dataset boundary.
 
-New CosyVoice and Qwen stores use provider-neutral roots below
-``datasets/wmt19/speech/<provider>``. Explicit legacy ``provider="moss"``
-continues to address the existing ``datasets/wmt19/moss_tts`` stores without
-changing their identity or layout.
+CosyVoice stores use provider roots below ``datasets/wmt19/speech``. Native
+Qwen speech uses the versioned ``datasets/wmt19/text_to_speech/qwen/cycle-v3``
+lineage. Explicit legacy ``provider="moss"`` continues to address the existing
+``datasets/wmt19/moss_tts`` stores without changing their identity or layout.
 """
 
 from __future__ import annotations
@@ -79,6 +79,7 @@ from ._qwen_translation_speech import (
 from ._qwen_translation_speech import (
     DEFAULT_SAMPLE_RATE as QWEN_SAMPLE_RATE,
 )
+from ._qwen_tts_resource import QWEN_NATIVE_SPEECH_RESOURCE_DIR
 
 if TYPE_CHECKING:
     from anydataset.filter import FilterLabel
@@ -298,8 +299,7 @@ class SpeechSynthesis:
             dynamic_home()
             / "anydataset"
             / "materialize"
-            / self._resource_path()
-            / descriptor.preset,
+            / self._token_resource_path(descriptor.preset),
             self.source.split,
         )
         custom_output = root is not None or self.root is not None
@@ -467,9 +467,19 @@ class SpeechSynthesis:
         if root is not None:
             return Path(root).expanduser()
         return _split_path(
-            self._resource_root() / tokenizer,
+            self._token_resource_root(tokenizer),
             self.source.split,
         )
+
+    def _token_resource_root(self, tokenizer: str) -> Path:
+        if self.provider == _QWEN_PROVIDER:
+            return self._resource_root() / "tokenizer" / tokenizer
+        return self._resource_root() / tokenizer
+
+    def _token_resource_path(self, tokenizer: str) -> Path:
+        if self.provider == _QWEN_PROVIDER:
+            return self._resource_path() / "tokenizer" / tokenizer
+        return self._resource_path() / tokenizer
 
     def _resource_root(self) -> Path:
         if self.root is not None:
@@ -479,6 +489,8 @@ class SpeechSynthesis:
     def _resource_path(self) -> Path:
         if self.provider == _MOSS_PROVIDER:
             return _MOSS_RESOURCE_PATH
+        if self.provider == _QWEN_PROVIDER:
+            return QWEN_NATIVE_SPEECH_RESOURCE_DIR
         return _SPEECH_RESOURCE_PATH / self.provider
 
     def _waveform_input_id(self) -> str:

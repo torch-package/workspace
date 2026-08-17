@@ -117,6 +117,7 @@ DEFAULT_QWEN_COST_BATCHING = CostBatching(oldest_pending_policy="include")
 DEFAULT_PROVIDER = "cosyvoice3"
 QWEN_LINEAGES = QWEN_TRANSLATION_SPEECH_LINEAGES
 _TOKEN_INPUT_SCHEMA = "workspace-wmt19-translation-speech-token-input-v1"
+_WAVEFORM_VIEW = "waveform"
 QWEN_PROMPT_MODEL = _qwen_translation_speech.DEFAULT_MODEL
 QWEN_PROMPT_MODEL_REVISION = _qwen_translation_speech.DEFAULT_MODEL_REVISION
 
@@ -161,7 +162,7 @@ class WMT19TranslationSpeech:
         """Return this branch's independent canonical speech root."""
 
         if self.root is None:
-            base = self._default_root()
+            return datasets_home() / self._default_view_dir(_WAVEFORM_VIEW)
         else:
             base = Path(self.root).expanduser()
             if self.provider != _QWEN_PROVIDER:
@@ -327,10 +328,8 @@ class WMT19TranslationSpeech:
             dynamic_home()
             / "anydataset"
             / "materialize"
-            / self._resource_dir()
-            / _path_component(self.source.resource.split)
+            / self._default_view_dir("tokenizer", descriptor.preset)
         )
-        staging_base /= Path("tokenizer") / descriptor.preset / "branches" / self.source.branch_id
         complete = self._without_filter()
         roles = self._roles()
         return MaterializedViewBinding(
@@ -563,20 +562,33 @@ class WMT19TranslationSpeech:
                 dynamic_home()
                 / "anydataset"
                 / "materialize"
-                / self._resource_dir()
-                / _path_component(self.source.resource.split)
+                / self._default_view_dir(_WAVEFORM_VIEW)
             )
+            return base
         else:
             base = Path(self.staging_dir).expanduser()
             if self.provider != _QWEN_PROVIDER:
                 base /= self.provider
         return base / "branches" / self.source.branch_id
 
-    def _default_root(self) -> Path:
+    def _default_view_dir(self, *view: str) -> Path:
+        split = _path_component(self.source.resource.split)
+        if self.provider == _QWEN_PROVIDER:
+            resource = self._qwen_resource()
+            return (
+                resource.translation_dir
+                / "branches"
+                / self.source.branch_id
+                / resource.speech_dir
+                / Path(*view)
+                / split
+            )
         return (
-            datasets_home()
-            / self._resource_dir()
-            / _path_component(self.source.resource.split)
+            self._resource_dir()
+            / Path(*view)
+            / split
+            / "branches"
+            / self.source.branch_id
         )
 
     def _token_output_dir(
@@ -587,8 +599,10 @@ class WMT19TranslationSpeech:
     ) -> Path:
         if root is not None:
             return Path(root).expanduser()
-        base = self._default_root() if self.root is None else Path(self.root).expanduser()
-        if self.provider != _QWEN_PROVIDER and self.root is not None:
+        if self.root is None:
+            return datasets_home() / self._default_view_dir("tokenizer", tokenizer)
+        base = Path(self.root).expanduser()
+        if self.provider != _QWEN_PROVIDER:
             base /= self.provider
         return base / "tokenizer" / tokenizer / "branches" / self.source.branch_id
 

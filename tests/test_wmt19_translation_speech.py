@@ -1173,9 +1173,10 @@ def test_translation_speech_tokenizer_root_is_exact_and_path_isolated(
     assert binding.output_dir == output
     assert binding.staging_dir is not None
     staging_dir = Path(binding.staging_dir)
-    assert staging_dir.parent.name == "en-zh"
-    assert staging_dir.parent.parent.name == "branches"
-    assert staging_dir.parent.parent.parent.name == "glm4"
+    assert staging_dir.parent.name == "train--2"
+    assert staging_dir.parent.parent.name == "glm4"
+    assert staging_dir.parent.parent.parent.name == "tokenizer"
+    assert staging_dir.parent.parent.parent.parent.name == "cycle-v3"
     assert staging_dir.name.startswith("root-")
     assert binding.selection_factory is None
 
@@ -1309,7 +1310,7 @@ def test_spark_translation_speech_uses_v3_resource_and_reference_identity(
 
     assert first.output_dir == (
         tmp_path / "static/datasets/wmt19/spark_tts/machine_translation/"
-        "qwen3-0.6b-reference-v3/train/branches/zh-en"
+        "qwen3-0.6b-reference-v3/waveform/train/branches/zh-en"
     )
     assert first._dataset_id() == "wmt19-spark-translation-speech-v3"
     assert first._input_schema() == "workspace-wmt19-translation-spark-speech-input-v3"
@@ -1540,6 +1541,11 @@ def test_qwen_translation_speech_uses_canonical_lineage_default(
         "datasets_home",
         lambda: tmp_path / "datasets",
     )
+    monkeypatch.setattr(
+        translation_speech_module,
+        "dynamic_home",
+        lambda: tmp_path / "dynamic",
+    )
     speech = (
         translations(root=tmp_path / "translation", split="train", filter=None)
         .direction(source=Lang.ZH, target=Lang.EN)
@@ -1548,10 +1554,24 @@ def test_qwen_translation_speech_uses_canonical_lineage_default(
 
     assert speech._qwen_resource().lineage == "cycle_v3"
     assert speech.output_dir == (
-        tmp_path
-        / "datasets/wmt19/qwen_tts/machine_translation/"
-        "qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1/train/branches/zh-en"
+        tmp_path / "datasets/wmt19/machine_translation/qwen3-0.6b/"
+        "model-v2-selection-v1/branches/zh-en/"
+        "text_to_speech/qwen/cycle-v3/waveform/train"
     )
+    tokenized = speech.tokenize("bicodec")._binding()
+    assert tokenized.output_dir == (
+        tmp_path / "datasets/wmt19/machine_translation/qwen3-0.6b/"
+        "model-v2-selection-v1/branches/zh-en/"
+        "text_to_speech/qwen/cycle-v3/tokenizer/bicodec/train"
+    )
+    assert tokenized.staging_dir == (
+        tmp_path / "dynamic/anydataset/materialize/wmt19/machine_translation/"
+        "qwen3-0.6b/model-v2-selection-v1/branches/zh-en/"
+        "text_to_speech/qwen/cycle-v3/tokenizer/bicodec/train"
+    )
+    quality_tokenized = speech.quality().tokenize("bicodec")._binding()
+    assert quality_tokenized.output_dir == tokenized.output_dir
+    assert quality_tokenized.staging_dir == tokenized.staging_dir
     assert speech._dataset_id() == "wmt19-qwen-translation-speech-v4"
     assert speech._input_id().startswith("wmt19-translation-speech-v4:")
     input_factory = cast(Any, speech._input_factory())
@@ -2074,9 +2094,11 @@ def test_translation_speech_dataset_freezes_qwen_lineage(
         assert [speech.qwen_lineage for speech in opened] == ["cycle_v1", "cycle_v1"]
         assert all(speech.resolved_qwen_lineage == "cycle_v1" for speech in opened)
         assert all(
-            speech.output_dir.parent.parent
+            speech.output_dir
             == tmp_path
-            / "datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train"
+            / "datasets/wmt19/machine_translation/qwen3-0.6b/branches"
+            / speech.source.branch_id
+            / "text_to_speech/qwen/cycle-v1/waveform/train"
             for speech in opened
         )
         assert all(

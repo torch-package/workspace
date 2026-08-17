@@ -74,10 +74,18 @@ def test_translation_speech_publishes_selected_default_without_remapping_legacy(
     assert cycle_v3.dataset_id == "wmt19-qwen-translation-speech-v4"
     assert cycle_v3.engine == "vllm_omni"
     assert cycle_v3.batch_size == 4
+    assert cycle_v3.translation_dir == (
+        Path("wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1")
+    )
+    assert cycle_v3.speech_dir == Path("text_to_speech/qwen/cycle-v3")
     assert cycle_v1.selected_input is False
     assert cycle_v1.dataset_id == "wmt19-qwen-translation-speech-v1"
+    assert cycle_v1.translation_dir == Path("wmt19/machine_translation/qwen3-0.6b")
+    assert cycle_v1.speech_dir == Path("text_to_speech/qwen/cycle-v1")
     assert random_v2.selected_input is False
     assert random_v2.dataset_id == "wmt19-qwen-translation-speech-v2"
+    assert random_v2.translation_dir == cycle_v1.translation_dir
+    assert random_v2.speech_dir == Path("text_to_speech/qwen/random-v2")
 
 
 def test_manifest_parser_accepts_legacy_and_source_sample_ids(tmp_path: Path) -> None:

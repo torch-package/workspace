@@ -31,6 +31,24 @@ with selected_tokens.load() as dataset:
     sample = dataset[0]
 ```
 
+原生 WMT19 validation 可以直接使用当前 Qwen3-TTS vLLM-Omni backend，不经过 generated
+translation 或 translation-quality selection：
+
+```python
+validation = WMT19(split="validation").synthesize(
+    "qwen",
+    local_files_only=True,
+    max_concurrency=4,
+)
+validation.produce(device="cuda:0", batch_size=4, commit_samples=64)
+```
+
+该 split 固定为 3,981 条 WMT source/target pair。每条 pair 按稳定 index 在 `vivian` / `ryan`
+之间 cycle，source/target 使用同一 speaker，并原子写成一条 paired speech sample；它不是
+speaker-grid，也不会把 role 或 speaker 展成额外 dataset row。规范 waveform 路径是
+`$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation`，后续
+`.tokenize("bicodec")` / `.tokenize("glm4")` 继续保持相同 3,981-row lineage。
+
 这里的 transform 和 selection 是两层契约：
 
 - WMT 文本 filter 会扫描完整原生 WMT19 universe。
@@ -91,8 +109,9 @@ zero-shot 合成；
 target 再使用 pair-local 的 generated source waveform + source text。seed audio 通过
 `prompt_audio=...` 或 `COSYVOICE_PROMPT_AUDIO` 提供，缺失时在模型加载前明确失败。物理音频路径
 不进入 provider identity；调用方必须用稳定 `prompt_id` 描述音频内容，并在内容变化时更新它。
-Qwen-TTS 与 MOSS 不再是该链的默认 provider，但已有 store 和显式 provider 入口不会被删除或
-静默迁移。
+Qwen-TTS 与 MOSS 不是该链的默认 provider；显式 `provider="qwen"` 固定到当前
+Qwen3-TTS vLLM-Omni + Opus paired backend，MOSS 继续保留 legacy identity。已有 store 和显式
+provider 入口不会被删除或静默迁移。
 
 CosyVoice 上游没有端到端的 `list[str]` batch API。`load_vllm=True, max_concurrency=N`
 会并发提交最多 `N` 个上游标量请求，让 vLLM request queue 对 LLM 阶段做
@@ -232,14 +251,11 @@ waveform + source text；未显式传 `reference_audio` 时读取 `COSYVOICE_PRO
 text 与 source-owned WMT19 链一致。自定义 seed audio 必须给稳定 `reference_id`，它会进入
 provider/input identity，音频内容变化时也必须更新。Qwen 从 `speaker_ids` 中为每条 pair 确定性选择一个 speaker，
 source/target 使用同一 speaker。Qwen speech 的 lineage 是独立逻辑参数，不从 `root` 推断：
-`cycle_v1` 使用 cycle assignment、v1 dataset/input identity 和 `qwen3-0.6b` store；
-`random_v2` 使用带 seed 的 random assignment、v2 identity 和
-`qwen3-0.6b-random-speaker-v1` store；两者都是可显式读取/续跑的历史全量资源。
-`cycle_v2` 使用 cycle assignment、v3 identity 和
-`qwen3-0.6b-model-v2-selection-v1` store，并把 generated-translation model-v2
-`accept` selection 作为物理输入。`cycle_v3` 保持相同 selection 和 cycle assignment，使用
-vLLM-Omni、v4 identity 和独立的 `qwen3-0.6b-model-v2-selection-v1-vllm-omni-v1`
-store。当前 canonical 默认选择 `cycle_v3`；复现 PyTorch selected-input 任务或更旧任务时必须显式传
+`cycle_v1` 和 `random_v2` 都属于原始 `qwen3-0.6b` translation lineage，分别使用 cycle
+assignment/v1 identity 和 seeded random assignment/v2 identity。`cycle_v2` 和 `cycle_v3`
+都属于其 `model-v2-selection-v1` 子 lineage，并把 generated-translation model-v2 `accept`
+selection 作为物理输入；前者保留 PyTorch/v3 identity，后者使用 vLLM-Omni/v4 identity。当前
+canonical 默认选择 `cycle_v3`；复现 PyTorch selected-input 任务或更旧任务时必须显式传
 `qwen_lineage="cycle_v2"`、`qwen_lineage="cycle_v1"` 或 `qwen_lineage="random_v2"`。MOSS 不接受 speaker 参数：它先无 reference 生成 source，再只对
 target 使用 generated source reference。`en-zh` branch 的 source role 是 `Role.TARGET`、target
 role 是 `Role.SOURCE`，实现按 branch 契约解析角色，不假设固定方向。
@@ -247,6 +263,21 @@ role 是 `Role.SOURCE`，实现按 branch 契约解析角色，不假设固定�
 所有 provider 的 store、dataset identity 和 provider identity 独立。显式传入同一个 `root`
 时，Qwen 保持现有 `root/branches/...` 布局，reference-conditioned provider 使用
 `root/<provider>/branches/...`，不会写入同一个 canonical store。
+
+未显式传 `root` 时，Qwen translation-speech 先表达 translation lineage 和 branch，再表达
+TTS lineage 与物理 view：
+
+```text
+wmt19/machine_translation/qwen3-0.6b/
+  [model-v2-selection-v1/]
+  branches/<direction>/text_to_speech/qwen/<speech-lineage>/
+    waveform/<split>
+    tokenizer/<codec>/<split>
+```
+
+这样路径中的每一级都说明下一级对象从哪个逻辑对象派生；speech-quality 等 read-time selection
+不参与路径推导。非 Qwen provider 保持各自现有 resource/view 布局。显式
+`tokenize(root=...)` 仍表示精确 token store，不再追加上述目录层级。
 
 Hydra/外部 waveform 数据调用方使用 `zhuyin.datasets.wmt19:translation_speech_dataset`。该 factory 默认
 组合 CosyVoice3，在每次 `load()` 时捕获两个方向当前已提交的 waveform prefix，

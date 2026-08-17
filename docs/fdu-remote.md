@@ -48,6 +48,14 @@ Qwen-TTS 的规范逻辑入口是
 `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts` 实体；调用方只使用逻辑入口，不设置数据集专用
 root 环境变量。
 
+Qwen translation-speech 的规范逻辑布局是
+`wmt19/machine_translation/qwen3-0.6b/[translation-lineage]/branches/<direction>/`
+`text_to_speech/qwen/<speech-lineage>/{waveform,tokenizer/...}/<split>`。现有资产仍位于历史
+`wmt19/qwen_tts/machine_translation/...` 实体目录；规范路径只在精确 view/split leaf 建 symlink
+指向这些实体，dynamic materialization staging 使用同样的 leaf 映射。loader 和 job 只使用规范
+路径，不把历史布局实现成代码 fallback。producer 使用旧 revision 期间不要移动实体目录或反转
+symlink 方向。
+
 Fudan filter cache 的位置拓扑由 `zhuyin.env.filter_cache_roots()` 导出：
 
 ~~~text
@@ -451,6 +459,23 @@ FlashAttention2。
 AnyTrain `0517640` 已发布 `torch.cat` batch-shape 修复，使 UTMOS backend
 收到 `[B,T]`；生产 audit 必须使用该 revision 或更新版本。完整性能证据见
 [`013-wmt19-translation-speech-filter-performance.md`](experiments/results/013-wmt19-translation-speech-filter-performance.md)。
+
+## WMT19 Native Qwen Validation Speech
+
+原生 validation speech 不经过 `translations()`：`WMT19(split="validation")` 在当前 pinned
+revision 上实读为 3,981 条 pair，Vivian/Ryan 按 pair index cycle，两个 role 使用同一 speaker。
+生产入口固定到当前 Qwen3-TTS vLLM-Omni backend：
+
+~~~bash
+CUDA_VISIBLE_DEVICES=6 \
+jobs/wmt19/qwen_tts/source_validation_speech.sh --device cuda:0
+~~~
+
+输出是 `$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation`。该 backend 按现有
+cycle-v3 production 证据需要一张具有完整 24 GB headroom 的卡；不要把它投到只剩约 20 GB 的
+4090，也不要与 121 上已有 24--30 GB resident process 叠加。按约 0.6 pair/s 估算，3,981 pair
+约需 1.8--2 小时，首次运行先用 `--max-new-samples 4` 验证真实 resume、显存和 fixed read，再续跑
+全量。
 
 ## Qwen-TTS WMT19 Speaker-Grid Job
 
