@@ -18,6 +18,7 @@ ENVIRONMENTS = ROOT / "environments"
 REQUIRED_PROFILES = {
     "bicodec",
     "dac",
+    "dac_training",
     "s2s_bicodec",
     "longcat",
     "glm4",
@@ -141,7 +142,10 @@ def test_registry_loader_validates_cross_profile_references() -> None:
     assert registry.profiles_for_runtime("translation_quality_cuda129") == (
         "translation_quality",
     )
-    assert registry.profiles_for_runtime("dac_cuda129") == ("dac",)
+    assert registry.profiles_for_runtime("dac_cuda129") == (
+        "dac",
+        "dac_training",
+    )
 
 
 def test_workspace_huggingface_dependencies_do_not_enable_audio_extra() -> None:
@@ -219,9 +223,15 @@ def test_conflicting_tts_closures_are_explicit() -> None:
     assert profiles["dac"]["scope"] == "producer"
     assert profiles["dac"]["runtime"] == "dac_cuda129"
     assert "dac" in profiles["dac"]["anytrain_extras"]
+    assert "flow" in profiles["dac"]["anytrain_extras"]
+    assert profiles["dac"]["transformers"] == "==4.57.3"
+    assert "hydra-core>=1.3,<1.4" in profiles["dac"]["requirements"]
     assert "descript-audio-codec==1.0.0" in profiles["dac"]["requirements"]
     assert "protobuf>=3.9.2,<3.20" in profiles["dac"]["requirements"]
     assert "qwen_torch" in profiles["dac"]["incompatible"]
+    assert profiles["dac_training"]["scope"] == "training"
+    assert profiles["dac_training"]["runtime"] == "dac_cuda129"
+    assert "dac_training" not in profiles["dac"]["incompatible"]
     assert "s2s_bicodec" not in profiles["bicodec"]["incompatible"]
     assert profiles["s2s_bicodec"]["torch"] == "==2.9.1+cu129"
     assert profiles["s2s_bicodec"]["transformers"] == "==4.57.3"
@@ -245,8 +255,8 @@ def test_workflow_profiles_use_workspace_runtimes() -> None:
     assert profiles["translation_quality"]["kind"] == "workspace"
     assert {
         "bicleaner-ai==3.6",
-        "tensorflow==2.21.0",
-        "tf-keras==2.21.0",
+        "tensorflow==2.20.0",
+        "tf-keras==2.20.1",
     } <= set(profiles["translation_quality"]["requirements"])
     assert profiles["glm4"]["kind"] == "workspace"
     assert profiles["speech_quality"]["kind"] == "workspace"
@@ -368,7 +378,9 @@ def test_registry_empty_package_group_stays_empty() -> None:
                 "torch==2.9.1+cu129",
                 "torchaudio==2.9.1+cu129",
                 "torchcodec>=0.8,<0.9",
+                "transformers==4.57.3",
                 "descript-audio-codec==1.0.0",
+                "hydra-core>=1.3,<1.4",
                 "protobuf>=3.9.2,<3.20",
                 "tensorboard>=2.14,<2.21",
             },
@@ -400,8 +412,8 @@ def test_registry_empty_package_group_stays_empty() -> None:
                 "transformers==4.57.3",
                 "bicleaner-ai==3.6",
                 "numpy>=1.26,<2",
-                "tensorflow==2.21.0",
-                "tf-keras==2.21.0",
+                "tensorflow==2.20.0",
+                "tf-keras==2.20.1",
             },
         ),
         (

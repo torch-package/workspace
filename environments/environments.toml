@@ -42,13 +42,14 @@ cuda = "==12.9"
 torch = "==2.9.1+cu129"
 torchaudio = "==2.9.1+cu129"
 torchcodec = ">=0.8,<0.9"
-transformers = ""
+transformers = "==4.57.3"
 torch_index = "https://download.pytorch.org/whl/cu129"
 conda_requirements = ["ffmpeg==6.1.1"]
-anytrain_extras = ["dac"]
+anytrain_extras = ["dac", "flow"]
 anytrain_contracts = []
 requirements = [
   "descript-audio-codec==1.0.0",
+  "hydra-core>=1.3,<1.4",
   "protobuf>=3.9.2,<3.20",
   "tensorboard>=2.14,<2.21",
 ]
@@ -73,8 +74,8 @@ anytrain_contracts = []
 requirements = [
   "bicleaner-ai==3.6",
   "numpy>=1.26,<2",
-  "tensorflow==2.21.0",
-  "tf-keras==2.21.0",
+  "tensorflow==2.20.0",
+  "tf-keras==2.20.1",
 ]
 source_trees = []
 installer = "runtimes/translation_quality_cuda129/install.sh"
@@ -202,6 +203,14 @@ id = "dac"
 name = "Descript Audio Codec tokenizer producer"
 status = "production"
 scope = "producer"
+runtime = "dac_cuda129"
+external_sources = ["descript-audio-codec==1.0.0", "dac-44khz-8kbps@0.0.1"]
+
+[[profiles]]
+id = "dac_training"
+name = "DAC representation training"
+status = "production"
+scope = "training"
 runtime = "dac_cuda129"
 external_sources = ["descript-audio-codec==1.0.0", "dac-44khz-8kbps@0.0.1"]
 

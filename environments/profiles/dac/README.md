@@ -1,8 +1,9 @@
 # DAC
 
 Production producer profile for the pinned Descript Audio Codec integration.
-It uses AnyTrain's `dac` extra on the isolated `dac_cuda129` runtime and
-publishes the default 44.1 kHz / 8 kbps nine-codebook view. The current
+It uses the isolated `dac_cuda129` runtime and publishes the default 44.1 kHz /
+8 kbps nine-codebook view. The same verified prefix also serves the compatible
+`dac_training` profile. The current
 `descript-audiotools==0.7.2` release requires `protobuf<3.20`, while Qwen-TTS's
 ONNX Runtime requires `protobuf>=4.25.8`, so DAC cannot share `torch_cuda129`.
 

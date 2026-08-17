@@ -18,11 +18,12 @@ genuinely conflicting closures remain separate runtimes.
 | --- | --- | --- | --- | --- |
 | `bicodec` | production | producer | `torch_cuda129` | BiCodec tokenizer views |
 | `dac` | production | producer | `dac_cuda129` | DAC 44.1 kHz / 8 kbps tokenizer views; checkpoint must be pre-populated |
+| `dac_training` | production | training | `dac_cuda129` | DAC representation training with Hydra and AnyTrain flow support |
 | `s2s_bicodec` | production | training | `torch_cuda129` | Qwen3 S2S training over materialized GLM4/BiCodec codes |
 | `longcat` | production | producer | `torch_cuda129` | LongCat codec view production |
 | `glm4` | production | producer | `glm4_cuda124` | GLM-4 tokenizer producer; pinned Transformers 4.44.1 source |
 | `qwen_translation` | production | producer | `torch_cuda129` | Qwen3 WMT19 translation generation; Accelerate 1.12.0 |
-| `translation_quality` | production | producer | `translation_quality_cuda129` | WMT19 model-v2 decisions with Bicleaner, NumPy 1.x and TensorFlow 2.21 |
+| `translation_quality` | production | producer | `translation_quality_cuda129` | WMT19 model-v2 decisions with Bicleaner, NumPy 1.x and TensorFlow 2.20 |
 | `qwen_torch` | production | producer | `torch_cuda129` | Qwen3-TTS PyTorch, FlashAttention 2.8.3, Transformers 4.57.3 |
 | `moss_torch` | production | producer | `moss_torch_cuda129` | MOSS-TTS PyTorch, Transformers 5.0.0 |
 | `cosyvoice_vllm` | production | producer | `cosyvoice_vllm_cuda128` | CosyVoice embedded vLLM 0.11 |
