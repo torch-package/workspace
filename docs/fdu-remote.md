@@ -118,6 +118,9 @@ job 明确失败；不要把它临时指向下表中的历史 combined instance�
 | `py312-cu124` | historical `bicodec` instance | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda` | `121` A100、`144` RTX 4090、`145` RTX 4090 D |
 | `py312-cu128-cosyvoice-vllm` | `cosyvoice_vllm` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu128-cosyvoice-vllm/conda` | `145` RTX 4090 D real provider smoke and concurrency sweep |
 | `py312-cu130-vllm-omni` | `vllm_omni`; `moss_vllm_omni` remains probe | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu130-vllm-omni/conda` | `121` A100 MOSS stage probe、`144` RTX 4090 Qwen3-TTS sweep |
+| `py312-cu129-torch` | `bicodec`, `s2s_bicodec`, `longcat`, `qwen_translation`, `qwen_torch`, `speech_quality` | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu129-torch/conda` | `144` RTX 4090、`145` RTX 4090 D |
+| `py312-cu129-translation-quality` | `translation_quality` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-translation-quality/conda` | `145` RTX 4090 D real Bicleaner inference |
+| `py312-cu129-dac` | `dac`, `dac_training` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-dac/conda` | `144`/`145` activation、`145` RTX 4090 D producer/training-consumer smoke |
 | `py312-cu129` | `qwen_torch`, `longcat`, `speech_quality` historical combined instance | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129/venv` | `125` RTX 3090、`144` RTX 4090 |
 | `py312-cu129-qwen-torch` | `qwen_torch` | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu129-qwen-torch/venv` | `144` RTX 4090 real FlashAttention2 kernel and translation-speech production smoke |
 | `py312-cu129-moss-tts` | `moss_torch` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda` | `121` A100、`144` RTX 4090 import smoke |
@@ -125,14 +128,27 @@ job 明确失败；不要把它临时指向下表中的历史 combined instance�
 额外的明确隔离入口包括 `py39-cu121-stable-train` 和
 `py312-cu124-bicodec-glm4-debug`。
 
-上面的 inventory 包含历史 combined instance。设置 `WORKSPACE_PROFILE_ID` 的 workflow job
-现在要求 active prefix 带有完全匹配的 `.workspace-environment.json`；一个 combined
-`py312-cu129` prefix 不能同时声明 `qwen_torch`、`longcat` 和 `speech_quality`。启动
-profile-bound job 前必须为所选 profile 重新安装或发布独立带 manifest 的 prefix。尤其
-`qwen_translation` 和 `translation_quality` 是独立 production profile，而 `glm4` 和
-`speech_quality` 现在是 Workspace runtime，不是 sidecar。
+2026-08-17 已完成 runtime/profile 两层部署。`bicodec`、`s2s_bicodec`、`longcat`、
+`qwen_translation`、`qwen_torch` 和 `speech_quality` 的 `by-profile` 索引已原子切到同一个
+`torch_cuda129` schema 2 prefix；`translation_quality` 已切到独立
+`translation_quality_cuda129` prefix；`dac` 和 `dac_training` 已切到独立
+`dac_cuda129` prefix。三组索引均在 144 和 145 通过真实 `jobs/env.sh` 激活校验。
 
-The isolated `qwen_torch` prefix was published on 2026-08-15 through
+共享 prefix 使用 Python 3.12.13、Torch/TorchAudio 2.9.1+cu129、TorchCodec 0.8.1、
+Transformers 4.57.3、NumPy 2.5.2、FlashAttention 2.8.3、Qwen-TTS 0.1.1、
+LongCat 0.1.0 和 Spark-TTS 0.1.0。144/145 均通过真实 FlashAttention2 bf16 kernel；144
+完成 Qwen-TTS、BiCodec、LongCat 和 Whisper/UTMOS CUDA smoke，145 也完成共享 prefix
+import/kernel 检查。VCTK speech-quality smoke 的 UTMOS 为 3.895851，Whisper WER 为 0，
+峰值 reserved memory 9.156 GiB。
+
+DAC 不能并入共享 prefix：最新 `descript-audiotools==0.7.2` 要求 `protobuf<3.20`，而
+Qwen-TTS 的 ONNX Runtime 要求 `protobuf>=4.25.8`。独立 `dac_cuda129` prefix 固定
+Protobuf 3.19.6，并通过 manifest、`pip check` 和 145 encode/decode。AnyTrain `96ed604`
+使通用 frame-rate helper 接受上游 `np.int64(512)` hop length；Workspace 公共 provider
+产出 `[87, 9]` 码流，audio-representation-generator 训练消费者产出
+`[1, 87, 1024]` 特征。`dac` 和 `dac_training` 的 `by-profile` 索引已原子发布。
+
+The schema 1 `qwen_torch` prefix was published on 2026-08-15 through
 `by-profile/qwen_torch`, which points directly to the prefix above. Its verified
 closure contains Python 3.12, Torch 2.9.0+cu129, Transformers 4.57.3,
 Accelerate 1.12.0, Qwen-TTS 0.1.1 at the registry revision, and
@@ -224,17 +240,17 @@ Transformers 4.51.3 的版本，并已在 A100、RTX 4090 上交叉验证；Tran
 
 ### WMT19 Translation Filter
 
-WMT19 generated-translation `model_v2` decision 使用隔离的
-`translation_quality` profile。它将 Bicleaner、TensorFlow、legacy Keras 和
-Torch/Transformers closure 一起 pin；不要假设历史的通用 `py312-cu129` instance 带有该
-profile 所需的 manifest 或依赖 identity。active prefix 必须同时作为 Python runtime 和
-profile identity。发布 `by-profile/translation_quality` 后 wrapper 会自动选择它；下面的显式导出
-只用于索引发布前或维护：
+WMT19 generated-translation `model_v2` decision 使用 `translation_quality` capability。
+当前 Fudan 部署是独立的 schema 2 `translation_quality_cuda129` prefix；Bicleaner 3.6
+要求 NumPy `<2` 和 TensorFlow `<2.21`，不能与要求 NumPy `>=2.2.3` 的 Spark-TTS 合并。
+验证闭包固定 NumPy 1.26.4、TensorFlow 2.20.0、TF-Keras 2.20.1、Torch/TorchAudio
+2.9.1+cu129 和 Transformers 4.57.3。`by-profile/translation_quality` 已自动选择该 prefix；
+下面的显式导出只用于维护：
 
 ```bash
 export WORKSPACE_PROFILE_ID=translation_quality
 export WORKSPACE_SKIP_CONDA_ACTIVATE=1
-export WORKSPACE_PYTHON=/mnt/<shared-root>/envs/py312-cu129-translation-quality/venv/bin/python
+export WORKSPACE_PYTHON=/mnt/<shared-root>/envs/py312-cu129-translation-quality/conda/bin/python
 export WORKSPACE_ENV_HOME=/mnt/<shared-root>/envs/py312-cu129-translation-quality
 export TF_USE_LEGACY_KERAS=1
 ```
@@ -243,7 +259,11 @@ The historical `py312-cu129` overlay carried Python 3.12.12, TensorFlow 2.20.0,
 Bicleaner AI 3.6, `tf_keras 2.20.1`, Transformers 4.57.3 and the Bicleaner
 checkpoint cache. On 2026-08-06 it completed real Bicleaner GPU inference on
 `125` RTX 3090 and exposed Torch and TensorFlow GPUs on `144`. That observation
-does not make the combined overlay a current profile-bound runtime.
+does not make the historical combined overlay the verified
+`translation_quality_cuda129` runtime. The schema 2 prefix completed real
+Bicleaner inference on `145`: the pinned model returned score `0.681004` for a
+small bilingual pair, TensorFlow peak memory was 2.474 GiB, and both TensorFlow
+and Torch exposed the RTX 4090 D.
 
 For a newly installed `translation_quality` prefix, export `LOCATION=fudan`,
 `WORKSPACE_PROFILE_ID=translation_quality`, `WORKSPACE_SKIP_CONDA_ACTIVATE=1`,
