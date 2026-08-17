@@ -14,7 +14,7 @@ if [[ -n "${WMT19_TRANSLATION_STAGING_DIR:-}" ]]; then
   arguments+=(--staging-dir "$WMT19_TRANSLATION_STAGING_DIR")
 fi
 
-wall_timeout="${WMT19_TRANSLATION_PROBE_WALL_TIMEOUT:-90}"
+wall_timeout="${WMT19_TRANSLATION_PROBE_WALL_TIMEOUT:-120}"
 if [[ ! "$wall_timeout" =~ ^[1-9][0-9]*$ ]]; then
   echo "WMT19_TRANSLATION_PROBE_WALL_TIMEOUT must be a positive integer: $wall_timeout" >&2
   exit 2
