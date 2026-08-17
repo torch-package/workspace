@@ -143,6 +143,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     read.add_argument("--samples", type=positive_int, default=2)
     read.add_argument("--timeout", type=positive_float, default=3600.0)
     read.add_argument("--poll-interval", type=positive_float, default=30.0)
+    read.add_argument(
+        "--raw",
+        action="store_true",
+        help="read committed translation rows without model-v2 decisions",
+    )
 
     args = parser.parse_args(argv)
     if args.command == "produce" and not _valid_device(args.device):
@@ -270,14 +275,19 @@ def _read(
     readers: dict[str, LiveMapStyleABC] = {}
     try:
         for branch, direction in directions.items():
-            readers[branch] = _decisions(direction).open_live(
+            reader = direction.open_live if args.raw else _decisions(direction).open_live
+            readers[branch] = reader(
                 timeout=args.timeout,
                 poll_interval=min(args.poll_interval, 1.0),
             )
         initial = {branch: len(reader) for branch, reader in readers.items()}
         print(
             json.dumps(
-                {"event": "opened", "initial_samples": initial},
+                {
+                    "event": "opened",
+                    "initial_samples": initial,
+                    "raw": args.raw,
+                },
                 sort_keys=True,
             ),
             flush=True,

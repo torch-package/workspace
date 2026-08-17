@@ -20,7 +20,7 @@ ModelNFS: datastore.eng-zoom.local
 ModelNFSPath: /users/yin.zhu
 ModelLocalMount: /model
 LaunchScriptInNFSPath: workspace/jobs/wmt19/translation/probe.sh
-LaunchScriptPara: /usr/bin/env LOCATION=us WORKSPACE_PROFILE_ID=qwen_translation WMT19_TRANSLATION_PROBE_WALL_TIMEOUT=120 ANYDATASET_HOME=/share5_video/users/yin.zhu/anydataset /repos/workspace/jobs/wmt19/translation/probe.sh --branch both --samples 2 --timeout 10 --poll-interval 2
+LaunchScriptPara: /usr/bin/env LOCATION=us WORKSPACE_PROFILE_ID=qwen_translation WMT19_TRANSLATION_PROBE_WALL_TIMEOUT=120 ANYDATASET_HOME=/share5_video/users/yin.zhu/anydataset /repos/workspace/jobs/wmt19/translation/probe.sh --branch both --samples 2 --timeout 10 --poll-interval 2 --raw
 WorkingDir: /repos/workspace
 TrainingData:
   - NFS: datastore.eng-zoom.local
