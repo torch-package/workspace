@@ -22,6 +22,10 @@ STATUSES = frozenset({"production", "probe", "legacy"})
 SCOPES = frozenset({"producer", "training", "sidecar"})
 KINDS = frozenset({"workspace", "sidecar"})
 GIT_REQUIREMENT = re.compile(r"^[A-Za-z0-9_.-]+ @ git\+https://.+@[0-9a-f]{40}$")
+ARCHIVE_REQUIREMENT = re.compile(
+    r"^[A-Za-z0-9_.-]+ @ https://codeload\.github\.com/[^/\s]+/[^/\s]+/tar\.gz/"
+    r"[0-9a-f]{40}#sha256=[0-9a-f]{64}$"
+)
 GIT_REVISION = re.compile(r"^[0-9a-f]{40}$")
 CONDA_REQUIREMENT = re.compile(r"^[A-Za-z0-9_.-]+==[A-Za-z0-9_.+-]+$")
 PACKAGE_FIELDS = ("torch", "torchaudio", "torchcodec", "transformers")
@@ -222,10 +226,16 @@ def _validate_profile(
 
 def _validate_requirements(runtime_id: str, requirements: list[str]) -> None:
     for requirement in requirements:
-        if " @ git+" in requirement and GIT_REQUIREMENT.fullmatch(requirement) is None:
+        if " @ " not in requirement:
+            continue
+        if " @ git+" in requirement:
+            valid = GIT_REQUIREMENT.fullmatch(requirement) is not None
+        else:
+            valid = ARCHIVE_REQUIREMENT.fullmatch(requirement) is not None
+        if not valid:
             raise ValueError(
-                f"runtime {runtime_id!r} Git requirement must use HTTPS and a 40-character revision: "
-                f"{requirement}"
+                f"runtime {runtime_id!r} direct requirement must use a pinned HTTPS Git "
+                f"revision or codeload archive with SHA-256: {requirement}"
             )
 
 

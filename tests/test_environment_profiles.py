@@ -11,6 +11,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[1]
 ENVIRONMENTS = ROOT / "environments"
@@ -187,6 +188,16 @@ def test_registry_builds_complete_package_requirements() -> None:
         "vllm==0.11.0",
         "onnxruntime-gpu==1.20.2",
     ]
+
+
+def test_registry_rejects_unpinned_direct_archives() -> None:
+    registry = cast(Any, _registry_module())
+
+    with pytest.raises(ValueError, match="codeload archive with SHA-256"):
+        registry._validate_requirements(
+            "test",
+            ["package @ https://codeload.github.com/owner/repo/tar.gz/main"],
+        )
 
 
 def test_conflicting_tts_closures_are_explicit() -> None:
@@ -557,6 +568,34 @@ def test_cosyvoice_verifier_checks_parent_gitlink_and_submodule_head(
     observed_head = "1" * 40
     with pytest.raises(RuntimeError, match="submodule.*revision"):
         verify._verify_source_tree("cosyvoice_vllm", source)
+
+
+def test_verifier_checks_archive_revision_and_sha256(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    verify = cast(Any, _verify_module(monkeypatch))
+    revision = "1" * 40
+    sha256 = "2" * 64
+    requirement = Requirement(
+        "package @ https://codeload.github.com/owner/repo/tar.gz/"
+        f"{revision}#sha256={sha256}"
+    )
+    payload = {
+        "archive_info": {"hashes": {"sha256": sha256}},
+        "url": f"https://github.com/owner/repo/archive/{revision}.tar.gz",
+    }
+    distribution = SimpleNamespace(read_text=lambda _name: json.dumps(payload))
+    monkeypatch.setattr(verify, "_check", lambda _name, _specifier: "1.0.0")
+    monkeypatch.setattr(
+        verify.importlib.metadata,
+        "distribution",
+        lambda _name: distribution,
+    )
+
+    assert verify._check_requirement(requirement) == "1.0.0"
+    payload["archive_info"] = {"hashes": {"sha256": "3" * 64}}
+    with pytest.raises(RuntimeError, match="archive SHA-256"):
+        verify._check_requirement(requirement)
 
 
 def test_qwen_translation_verifier_checks_pinned_accelerate(
