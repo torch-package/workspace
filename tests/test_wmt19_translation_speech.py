@@ -947,6 +947,8 @@ def test_translation_speech_tokenizer_views_share_one_aligned_input(
     assert bicodec.dataset_id == glm4.dataset_id == ("wmt19-qwen-translation-speech-v4:zh-en")
     assert bicodec.output is AudioView.BICODEC
     assert glm4.output is AudioView.GLM4
+    assert bicodec.identity_ignore_keys == frozenset()
+    assert glm4.identity_ignore_keys == frozenset()
     assert bicodec.selection_factory is None
     assert glm4.selection_factory is None
     assert cast(Any, bicodec.dataset_factory).source.source.resource.filter_revision is None
@@ -1262,6 +1264,7 @@ def test_translation_speech_switches_all_supported_backends(tmp_path) -> None:
     )
     assert isinstance(qwen_binding, MaterializedModalityBinding)
     assert qwen_binding.roles == frozenset({Role.SOURCE, Role.TARGET})
+    assert qwen_binding.identity_ignore_keys == frozenset({"dataset_id"})
     moss_provider = moss._provider()
     assert isinstance(moss_provider, MossProviderFactory)
     assert moss_provider.reference_seconds == 3.0
@@ -1269,6 +1272,7 @@ def test_translation_speech_switches_all_supported_backends(tmp_path) -> None:
     assert moss_provider.target_role is Role.TARGET
     binding = moss._binding(MaterializedViewAccess.READ, provider=moss_provider)
     assert isinstance(binding, MaterializedSampleBinding)
+    assert binding.identity_ignore_keys == frozenset()
     for role in (Role.SOURCE, Role.TARGET):
         requirement = binding.schema[role, Modality.AUDIO]
         assert requirement.meta == frozenset({AudioMeta.DURATION})

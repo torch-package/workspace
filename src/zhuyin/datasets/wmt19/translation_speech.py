@@ -119,6 +119,7 @@ DEFAULT_PROVIDER = "cosyvoice3"
 QWEN_LINEAGES = QWEN_TRANSLATION_SPEECH_LINEAGES
 _TOKEN_INPUT_SCHEMA = "workspace-wmt19-translation-speech-token-input-v1"
 _WAVEFORM_VIEW = "waveform"
+_QWEN_READER_IDENTITY_IGNORE_KEYS = frozenset({"dataset_id"})
 QWEN_PROMPT_MODEL = _qwen_translation_speech.DEFAULT_MODEL
 QWEN_PROMPT_MODEL_REVISION = _qwen_translation_speech.DEFAULT_MODEL_REVISION
 
@@ -483,6 +484,11 @@ class WMT19TranslationSpeech:
             "provider_id": provider_id,
             "output": output,
             "provider_factory": provider_factory,
+            "identity_ignore_keys": (
+                _QWEN_READER_IDENTITY_IGNORE_KEYS
+                if access is MaterializedViewAccess.READ and binding.is_qwen
+                else frozenset()
+            ),
         }
         if not binding.is_qwen:
             return MaterializedSampleBinding(
@@ -586,13 +592,7 @@ class WMT19TranslationSpeech:
                 / Path(*view)
                 / split
             )
-        return (
-            self._resource_dir()
-            / Path(*view)
-            / split
-            / "branches"
-            / self.source.branch_id
-        )
+        return self._resource_dir() / Path(*view) / split / "branches" / self.source.branch_id
 
     def _token_output_dir(
         self,
@@ -1081,6 +1081,11 @@ def _speech_segment_catalog_id(source: WMT19TranslationSpeech) -> str:
         provider=complete._canonical_provider(),
     )
     catalog_id = binding.segment_catalog_id()
+    if catalog_id is None and binding.identity_ignore_keys:
+        catalog_id = replace(
+            binding,
+            identity_ignore_keys=frozenset(),
+        ).segment_catalog_id()
     if catalog_id is None:
         raise RuntimeError("translation speech waveform catalog identity is incomplete.")
     return catalog_id

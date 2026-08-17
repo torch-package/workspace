@@ -73,6 +73,13 @@ wmt19/machine_translation/qwen3-0.6b/
 显式 root 只改变物理位置，不选择 lineage。旧 lineage 必须显式传 `qwen_lineage=` 或
 `--qwen-lineage`；进程环境不改变 lineage。
 
+Qwen waveform 的 READ binding 对历史 catalog 的 `dataset_id` 名称差异使用显式
+`identity_ignore_keys=frozenset({"dataset_id"})`。这只允许已经由 canonical 路径绑定证明的旧
+store 被读取；
+reader、universe 和 speech-quality decision 仍采用磁盘 catalog 的真实完整 identity/hash，其他
+provenance 字段和 schema 继续严格校验。WRITE binding 不忽略任何字段，不能借此向旧 identity
+追加数据。
+
 ## Speaker Grid
 
 speaker grid 与 translation speech 共享 pinned Qwen/Opus 基础 composition，但输入、row shape、
