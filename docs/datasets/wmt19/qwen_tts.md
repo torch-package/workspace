@@ -1,24 +1,89 @@
-# Qwen TTS Speech
+# WMT19 Qwen TTS
 
-逐模块审查中已经确认的 ownership、provider composition 和实施顺序见
-[`speech_architecture_cleanup.md`](speech_architecture_cleanup.md)。
+本文覆盖三个互不替代的资源族：
 
-Qwen TTS speech 由四层独立能力组合：
+1. generated translation 派生的 Qwen `cycle_v3` paired speech，这是当前训练生产主线；
+2. 原生 WMT19 validation 派生的 paired speech；
+3. 原生 WMT19 text × speaker 展开的独立 speaker grid。
 
-1. `anydataset.dataset` 给任意 map-style canonical dataset 的一个或多个 text item 增加
-   `TextView.SPEAKERS`。
-2. `scripts.wmt19.qwen_tts.speaker_grid` 固定 WMT19 source/target rows、speaker 轴和
-   pinned Qwen/Opus provider，并由 `ModalityMaterializer` 增量发布正式 store。
-3. `scripts.wmt19.qwen_tts.tokenizer` 从 prepared waveform store 物化完整 grid 的
-   tokenizer audio view。
-4. `zhuyin.datasets.wmt19.qwen_speaker_grid()` 用同一个 grid 接口读取 waveform 或 tokenizer store；
-   物理路径和 manifest helper 留在 workspace 私有资源模块。
+当前契约以本文、[`../wmt19.md`](../wmt19.md) 和 [`../../../WORKFLOW.md`](../../../WORKFLOW.md)
+为准。[`speech_architecture_cleanup.md`](speech_architecture_cleanup.md) 是历史重构记录，不定义当前
+lineage 或默认值。
 
-通用 speaker 条件、assignment、flat speaker grid 和 `SpeechGridView` 契约属于
-`anydataset`，见
-[`third_party/anydataset/docs/module_cleanup.md`](../../../../third_party/anydataset/docs/module_cleanup.md#speaker-production-versus-speech-grid-consumption)。
+## Current Translation-Speech Mainline
+
+Qwen translation speech 的当前默认 lineage 是逻辑名 `cycle_v3`，物理目录名为 `cycle-v3`。
+它读取 generated-translation model-v2 `accept` selection，使用 vLLM-Omni、concurrency 4、pair
+batch 4 和 `gpu_memory_utilization=0.45`。生产配置不设置性能 benchmark 使用的
+`max_new_tokens` 上限。
+
+```python
+from anydataset import Lang
+from zhuyin.datasets.wmt19 import translations
+
+speech = (
+    translations()
+    .direction(source=Lang.ZH, target=Lang.EN)
+    .synthesize("qwen")  # qwen_lineage defaults to cycle_v3
+)
+waveforms = speech.load()
+quality_waveforms = speech.quality().load()
+quality_bicodec = speech.quality().tokenize("bicodec").load()
+```
+
+完整生产顺序是 translation、translation quality、waveform、speech-quality decisions、tokenizer。
+各行表示独立 job；`follow` 和 tokenizer producer 可以在上游增长期间常驻：
+
+```bash
+jobs/wmt19/translation/qwen3.sh zh-en --device cuda:0
+jobs/wmt19/translation/filter/model_v2.sh produce --branch zh-en --device cuda:0
+jobs/wmt19/qwen_tts/translation_speech.sh zh-en --device cuda:0
+jobs/wmt19/translation/speech/audit.sh follow --branch zh-en \
+  --provider qwen --qwen-lineage cycle_v3 --device cuda:0
+jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --device cuda:0
+```
+
+`follow` 会持续发布共享 speech-quality decision 并生成 follower summary；`audit --samples N`
+用于固定前缀验收，二者都不是只读检查。`.quality()` 只投影 decision 中的 `accept` rows。
+tokenizer producer 始终物化完整 waveform universe，
+`.quality().tokenize(...)` 复用同一 tokenizer store，再按稳定 `sample_id` 投影 selection。
+
+规范自动路径是：
+
+```text
+wmt19/machine_translation/qwen3-0.6b/
+  model-v2-selection-v1/
+  branches/<direction>/text_to_speech/qwen/cycle-v3/
+    waveform/<split>
+    tokenizer/<codec>/<split>
+```
+
+每个方向拥有独立的 committed prefix、producer lock 和恢复状态。多设备列表表示每张卡一个完整
+模型 replica；vLLM-Omni `deploy_config` 只负责单个模型实例内部的 stage placement，两者不能
+互相推断。
+
+| Lineage | Translation input | Engine | Status |
+| --- | --- | --- | --- |
+| `cycle_v3` | model-v2 `accept` | vLLM-Omni | current default |
+| `cycle_v2` | model-v2 `accept` | PyTorch | explicit rollback |
+| `cycle_v1` | full generated-translation universe | PyTorch | historical read/reproduction |
+| `random_v2` | full generated-translation universe | PyTorch | historical read/reproduction |
+
+显式 root 只改变物理位置，不选择 lineage。旧 lineage 必须显式传 `qwen_lineage=`、
+`--qwen-lineage` 或 `WMT19_QWEN_SPEECH_LINEAGE`；新任务不应设置全局 legacy lineage。
 
 ## Speaker Grid
+
+speaker grid 与 translation speech 共享 pinned Qwen/Opus 基础 composition，但输入、row shape、
+manifest、dataset identity 和生产 job 都独立。它由以下四层组合：
+
+1. `anydataset.dataset` 为一个或多个 text item 增加 `TextView.SPEAKERS`；
+2. `scripts.wmt19.qwen_tts.speaker_grid` 固定 WMT19 rows、speaker 轴和 provider；
+3. `scripts.wmt19.qwen_tts.tokenizer` 物化完整 grid 的 tokenizer view；
+4. `zhuyin.datasets.wmt19.qwen_speaker_grid()` 读取 waveform 或 tokenizer store。
+
+通用 speaker assignment、flat grid 和 `SpeechGridView` 属于 `anydataset`；workspace 只持有 WMT19
+具体资源与 manifest 契约。
 
 正式入口使用 typed `status` / `produce` 子命令。默认物化 source/target 两个 role 与
 vivian/ryan 两个 speaker；source sample id、role、speaker 和 pinned provider 一起进入 identity：
@@ -61,7 +126,7 @@ WMT19 speaker-grid prepare 入口和正式 job 拥有 source selection、样本�
 音频格式和并行参数。WMT19 源数据过滤发生在生成侧：默认 `--source-filter default`，直接使用
 原生 WMT19 的公开 filter policy；需要审计完整 raw source 时显式传 `--raw-source`。本文只依赖最终输出
 是带 `speaker_grid_manifest.jsonl` 的 flat audio store；运行默认和 benchmark 分别以
-`jobs/wmt19/qwen_tts/speaker_grid/waveform.sh` 与 [`docs/fdu-remote.md`](../fdu-remote.md) 为准。
+`jobs/wmt19/qwen_tts/speaker_grid/waveform.sh` 与 [`docs/fdu-remote.md`](../../fdu-remote.md) 为准。
 
 默认 variant 和 manifest 文件名由内部 WMT19 Qwen resource contract 统一持有。显式 `root`
 表示一个标准 store；没有显式 root 时，waveform 使用
@@ -77,69 +142,7 @@ output contract。waveform 与派生 tokenizer/BPE job 共用这个 v2 variant�
 与 v1 或另一个 v2 发布共用物理目录。只有 v2 资产通过验收并显式更新
 loader default 后，普通 `speaker_grid()` 读取才会切换。
 
-## Translation Speech
-
-机器翻译语音和 speaker grid 使用同一个 Qwen/Opus provider composition，但拥有独立的
-pair store。默认 `cycle_v3` 读取 model-v2 `accept` selection，使用 vLLM-Omni、并发 4、
-pair batch 4 和 `gpu_memory_utilization=0.45`。生产配置不设置 `max_new_tokens`，长语音不会
-因为性能 benchmark 的 256-token 上限被截断。
-
-`cycle_v3` 的真实 production-path probe 已完成两次 4-pair fragment，并从 row 4 正确续跑到
-row 8。`cycle_v2` 保留同一 selected-input 语义下的 PyTorch rollback store；`cycle_v1` 和 `random_v2`
-保留历史 full-universe store。每个 lineage 固定物理路径、dataset/provider identity 和所需
-runtime profile；切换引擎会进入新的 versioned sibling store，不会向旧 store 混写。
-
-每个 lineage 的自动路径按上游派生关系组织，speech-quality 等 read-time selection 不参与路径推导：
-
-```text
-wmt19/machine_translation/qwen3-0.6b/
-  [model-v2-selection-v1/]
-  branches/<direction>/text_to_speech/qwen/<speech-lineage>/
-    waveform/<split>
-    tokenizer/<codec>/<split>
-```
-
-`cycle-v1`/`random-v2` 直接挂在基础 translation lineage；`cycle-v2`/`cycle-v3` 挂在
-`model-v2-selection-v1` lineage。显式 `root` 仍是调用方管理的标准 store root，不追加这套默认
-lineage 层级。
-
-多设备列表由 AnyDataset 启动一张卡一个完整模型的 replica，vLLM-Omni `deploy_config` 只负责一个
-模型实例内部的 stage placement，两者不互相推断。
-
-## Native Validation Speech
-
-训练链的 Qwen translation-speech 以 generated translation 为文本输入；validation 则直接使用
-WMT19 自带的 3,981 条 `zh/en` pair：
-
-```bash
-jobs/wmt19/qwen_tts/source_validation_speech.sh --device cuda:0
-```
-
-该 job 调用 `scripts.wmt19.qwen_tts.source_speech`，固定 `split=validation`、Vivian/Ryan cycle
-assignment 和当前 vLLM-Omni paired provider。每条 pair 的 source/target 共享 speaker，物理输出为
-一条包含两个 role 的 Opus sample；它不读取 `translations()`、model-v2 translation decisions 或
-translation-speech branch。规范输出是：
-
-```text
-$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation
-```
-
-读路径通过 `WMT19(split="validation").synthesize("qwen").load()` 解码为 waveform；tokenizer
-siblings 使用 `text_to_speech/qwen/cycle-v3/tokenizer/<codec>/validation`，继续保持同一 paired
-sample identity。自定义 speaker
-集合会改变 input identity，必须同时使用隔离的显式 `root`，不能写入规范 validation store。
-
-## Fudan Production Notes
-
-本文只记录 Qwen TTS grid 的数据契约和 loader 边界。复旦远程操作、具体 host/GPU 选择、
-大 store 路径、batch/worker benchmark、监控命令和长跑注意事项统一维护在
-[`docs/fdu-remote.md`](../fdu-remote.md)，避免同一批实验结论在多个文档里分叉。
-
-这些记录属于 workspace 的 WMT19/Qwen-TTS runbook，不属于 anydataset 的通用 API。只有
-materializer 的批量 OOM fallback、resume 和 worker 语义本身才适合未来下沉到
-`third_party/anydataset` 文档。
-
-## Grid Loader
+### Grid Loader
 
 物化 store 的物理样本仍是 flat audio cell。对 WMT19 默认设置来说，10,000 条
 source sample × 2 个 text row（role metadata 为 source/target）× 2 个 speaker
@@ -240,7 +243,7 @@ Smoke 入口会生成 2 条文本 × 2 个 speaker，写入 default-role manifes
 jobs/qwen_tts/speaker_grid/smoke.sh
 ```
 
-## Tokenizer Views
+### Tokenizer Views
 
 tokenizer 是同一逻辑 speaker grid 的另一个 audio view，不是独立 fixed-speaker dataset。物化入口
 遍历完整 flat grid，不接受 source、text 或 speaker 过滤；输出 store 复制并校验同一份
@@ -336,3 +339,37 @@ tokenizer、stream、codebook 或实际 vocabulary 任一不匹配都会在加�
 staging 原子发布，已有目录只允许严格验证后复用，不执行覆盖或删除。训练/解析顺序是 raw
 semantic IDs → semantic BPE → BiCodec stream packing；外层 structured grammar 仍是
 `bicodec-v1`。
+
+## Native Validation Speech
+
+训练链的 Qwen translation-speech 以 generated translation 为文本输入；validation 则直接使用
+WMT19 自带的 3,981 条 `zh/en` pair：
+
+```bash
+jobs/wmt19/qwen_tts/source_validation_speech.sh --device cuda:0
+```
+
+该 job 调用 `scripts.wmt19.qwen_tts.source_speech`，固定 `split=validation`、Vivian/Ryan cycle
+assignment 和当前 vLLM-Omni paired provider。每条 pair 的 source/target 共享 speaker，物理输出为
+一条包含两个 role 的 Opus sample；它不读取 `translations()`、model-v2 translation decisions 或
+translation-speech branch。规范输出是：
+
+```text
+$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation
+```
+
+读路径通过 `WMT19(split="validation").synthesize("qwen").load()` 解码为 waveform；tokenizer
+siblings 使用 `text_to_speech/qwen/cycle-v3/tokenizer/<codec>/validation`，继续保持相同 paired
+sample identity。自定义 speaker 集合会改变 input identity，必须同时使用隔离的显式 `root`，
+不能写入规范 validation store。
+
+## Operational Boundaries
+
+本文只记录 Qwen TTS 的数据契约、公开入口和当前 lineage。复旦远程操作、具体 host/GPU、
+大 store 路径、batch/worker benchmark、监控命令和长跑注意事项统一维护在
+[`../../fdu-remote.md`](../../fdu-remote.md)，资产当前状态维护在
+[`../../fdu-assets.md`](../../fdu-assets.md)，避免同一批运行事实在多个文档里分叉。
+
+这些运行记录属于 workspace 的 WMT19/Qwen-TTS runbook，不属于 anydataset 的通用 API。只有
+materializer 的批量 OOM fallback、resume 和 worker 语义本身才适合下沉到
+`third_party/anydataset` 文档。

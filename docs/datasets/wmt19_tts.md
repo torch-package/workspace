@@ -1,4 +1,9 @@
-# WMT19 speech views
+# WMT19 source-owned speech views
+
+本文只描述从原生 `WMT19` 直接派生的 source-owned speech 视图，不描述当前
+translation-to-speech 生产主线。当前主线是 generated translation model-v2 `accept` 派生的
+Qwen `cycle_v3`，见 [`wmt19.md`](wmt19.md) 和
+[`wmt19/qwen_tts.md`](wmt19/qwen_tts.md)。
 
 WMT19 的 speech 资源只通过 source-owned 动态链访问：
 

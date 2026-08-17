@@ -7,7 +7,7 @@ jobs_require_profile "jobs/wmt19/translation/speech/audit.sh" speech_quality
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 if [[ $# -lt 1 ]]; then
-  echo "usage: jobs/wmt19/translation/speech/audit.sh {status|audit} [resource options...]" >&2
+  echo "usage: jobs/wmt19/translation/speech/audit.sh {status|audit|follow} [resource options...]" >&2
   exit 2
 fi
 

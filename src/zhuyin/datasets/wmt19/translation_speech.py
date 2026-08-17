@@ -545,9 +545,7 @@ class WMT19TranslationSpeech:
             **binding.input_identity(),
         }
         if binding.selected_input:
-            payload["translation"]["selection_id"] = _translation_selection_id(
-                self.source
-            )
+            payload["translation"]["selection_id"] = _translation_selection_id(self.source)
         encoded = json.dumps(
             payload,
             ensure_ascii=True,
@@ -953,9 +951,7 @@ class _LiveTranslationBranchFactory:
 def _translation_filter_stage() -> Stage:
     resolved = policy(Filter.MODEL_V2)
     if len(resolved.stages) != 1:
-        raise RuntimeError(
-            "translation speech requires one model-v2 translation stage."
-        )
+        raise RuntimeError("translation speech requires one model-v2 translation stage.")
     return resolved.stages[0]
 
 
@@ -966,9 +962,7 @@ def _translation_filter_decisions(
 ) -> DecisionView:
     complete = _unfiltered_translation(source)
     factory = (
-        _LiveTranslationBranchFactory(complete)
-        if live
-        else _TranslationBranchFactory(complete)
+        _LiveTranslationBranchFactory(complete) if live else _TranslationBranchFactory(complete)
     )
     return _translation_filter_stage().bind(
         dataset_factory=factory,
@@ -1137,9 +1131,7 @@ def _selected_materialization_status(
     if selected > decisions.completed_samples:
         raise RuntimeError("selected decision count exceeds published decision coverage.")
     if source.sealed and decisions.total_samples != source.completed_samples:
-        raise RuntimeError(
-            "sealed selection decision universe does not match source coverage."
-        )
+        raise RuntimeError("sealed selection decision universe does not match source coverage.")
     sealed = source.sealed and decisions.completed_samples == decisions.total_samples
     return MaterializationStatus(
         output_dir=source.output_dir,

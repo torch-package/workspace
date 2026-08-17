@@ -464,6 +464,20 @@ commit_samples=64
 device=cuda:0
 ~~~
 
+Growing Qwen `cycle_v3` waveform branches use the long-lived follower with these
+execution defaults:
+
+```bash
+jobs/wmt19/translation/speech/audit.sh follow --branch zh-en \
+  --provider qwen --qwen-lineage cycle_v3 \
+  --device cuda:0 --batch-size 16 --num-workers 1 --write-workers 1
+```
+
+`audit --samples N` remains the bounded prefix command used by already-running
+task cards and one-off acceptance checks. `follow` and `audit` publish the same
+decision identity, so switching execution policy does not create another filter
+generation.
+
 2026-08-11 使用最新 Workspace `fbbff80`、AnyDataset `8782e1e` 和 AnyTrain
 `5e5b61d` 的 batching 路径，对同一 32 pair / 726.0 秒有效音频做 matched sweep：
 batch-8 为 1.814 pair/s、41.15 音频秒/s，batch-16 为 2.450 pair/s、55.59

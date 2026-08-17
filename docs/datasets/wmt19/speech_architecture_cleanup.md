@@ -1,4 +1,17 @@
-# WMT19 Speech Architecture Cleanup
+# Historical: WMT19 Speech Architecture Cleanup
+
+> Status: archived implementation record. This document preserves the migration
+> reasoning and the names that existed during the 2026-08-12 cleanup. It does not
+> define current defaults, production commands, lineage selection, or asset status.
+> Use [`../wmt19.md`](../wmt19.md), [`qwen_tts.md`](qwen_tts.md),
+> [`../../../WORKFLOW.md`](../../../WORKFLOW.md), and
+> [`../../../jobs/README.md`](../../../jobs/README.md) for the current contract.
+
+The current Qwen translation-speech mainline is `cycle_v3`. It consumes model-v2
+translation `accept`, uses vLLM-Omni, follows growing waveform branches to publish
+reusable speech-quality decisions through `translation_speech_audit.py`, and applies them through `.quality()` at the
+read boundary. References below to a `cycle_v1` default or a prefix-only experimental
+audit describe an earlier repository state.
 
 本文记录 WMT19 speech 模块逐项审查后已经确认并实现的边界和实施顺序。下文使用旧路径作标题时
 表示迁移前审查对象；当前路径和仍需 GPU 验收的工作分别以 Implementation Status、Target Layout
@@ -795,18 +808,17 @@ synthesize_target_batch(texts, *, source_texts, source_audio)
   不可由生产 CLI 改写；两个 branch 的 decision universe 不碰撞；read 在第二个 open、wait 或 sample summary
   失败时关闭全部已打开 reader；`auto` 与显式 device 校验一致。
 
-### `scripts/wmt19/translation_speech_audit.py`
+### Historical migration of `scripts/wmt19/translation_speech_audit.py`
 
-- 迁移前入口实际是限定 `cycle_v1`、先应用 model-v2 translation selection、再对前 N 条运行 Whisper/UTMOS
-  的实验审计，不是可供资源链消费的 published speech filter。当前模块、job、test 和 docs 已使用
-  audit 命名；内部仍可使用 AnyDataset
-  `FilterRule` 获得 batching、resumable metrics cache 和 label summary，但不得把 prefix cache 宣称为正式
-  speech decision generation。
-- 当前资源层已经通过 `translation_speech_resource("cycle_v1")` 和
-  `source.synthesize("qwen", qwen_lineage="cycle_v1")` 正式公开 exact v1 lineage，canonical 默认也已是
-  `cycle_v1`。脚本中继承 `WMT19TranslationSpeech`、覆盖 `_resource_dir()`/`_dataset_id()`/
-  `_input_factory()`/`_input_id()` 的 `_CycleV1Speech` 已经过期，应全部删除；审计直接消费公开资源入口，
-  不再访问 `_branch()`、`_roles()`、`_speaker_ids()` 等私有实现。
+- 迁移前入口只审计 `cycle_v1` 的固定前缀；当时尚未形成可供资源链消费的 published speech
+  decision contract。这是本节后续设计判断的历史前提，不是当前行为。
+- 当前入口按 provider/lineage 重建公开 speech resource，并调用资源自己的
+  `quality_decisions().produce(...)`。`follow` 追随 growing waveform，`audit` 验收固定前缀；二者
+  发布同一可复用 decision，`.quality()` 消费同一 decision selection。
+- 当前 Qwen 默认 lineage 是 `cycle_v3`。`cycle_v1` 只能显式选择，`cycle_v2` 是显式 rollback，
+  `random_v2` 是历史 lineage。脚本不通过 root 或 location 推断 lineage。
+- 迁移中删除 `_CycleV1Speech` 私有子类的结论仍然成立：audit 直接消费公开资源，不访问
+  `_branch()`、`_roles()`、`_speaker_ids()` 等私有实现。
 - `_TranslationBranchFactory`/`_translation_decisions()` 改用上一节确认的 private translated-quality policy
   binding，不再直接取 `filter_rule(MODEL_V2)`。speech projection 继续按 stable sample id 把 translation
   selection rebase 到一一派生 waveform universe，并在任一 open/project 失败时关闭 decisions 和 speech。
