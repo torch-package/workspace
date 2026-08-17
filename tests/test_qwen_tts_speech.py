@@ -34,6 +34,13 @@ def test_wmt19_tts_family_modules_expose_semantic_entrances() -> None:
         loader.SpeakerGridTokenizer("longcat")
         is loader.SpeakerGridTokenizer.LONGCAT
     )
+    assert loader.SpeakerGridTokenizer("dac") is loader.SpeakerGridTokenizer.DAC
+    assert tuple(tokenizer.value for tokenizer in loader.SpeakerGridTokenizer) == (
+        "bicodec",
+        "dac",
+        "glm4",
+        "longcat",
+    )
     assert loader.qwen_speaker_grid.__name__ == "qwen_speaker_grid"
     assert isinstance(loader.qwen_speaker_grid(), loader.QwenSpeakerGrid)
     assert not hasattr(loader, "speaker_grid_grid")

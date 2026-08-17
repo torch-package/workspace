@@ -17,6 +17,7 @@ genuinely conflicting closures remain separate runtimes.
 | ID | Status | Scope | Runtime | Boundary |
 | --- | --- | --- | --- | --- |
 | `bicodec` | production | producer | `torch_cuda129` | BiCodec tokenizer views |
+| `dac` | production | producer | `dac_cuda129` | DAC 44.1 kHz / 8 kbps tokenizer views; checkpoint must be pre-populated |
 | `s2s_bicodec` | production | training | `torch_cuda129` | Qwen3 S2S training over materialized GLM4/BiCodec codes |
 | `longcat` | production | producer | `torch_cuda129` | LongCat codec view production |
 | `glm4` | production | producer | `glm4_cuda124` | GLM-4 tokenizer producer; pinned Transformers 4.44.1 source |
@@ -34,8 +35,10 @@ Versions follow “newest compatible and verified”, not newest distribution in
 isolation. For example, Qwen3-TTS fixes Transformers 4.57.3 and Accelerate 1.12.0,
 MOSS fixes Transformers 5.0.0, and vLLM-Omni owns the newer Transformers 5.15 /
 Torch 2.11 closure. Bicleaner requires NumPy below 2 while Spark-TTS requires
-NumPy 2.2.3 or newer, so translation quality remains a separate runtime. These
-hard boundaries are why seven runtimes remain.
+NumPy 2.2.3 or newer, so translation quality remains a separate runtime. DAC's
+latest AudioTools dependency requires Protobuf below 3.20 while Qwen-TTS's ONNX
+Runtime requires Protobuf 4.25.8 or newer, so DAC is also isolated. These hard
+boundaries are why eight runtimes remain.
 
 `workspace` runtimes install the local projects in dependency order:
 AnyDataset, AnyTrain with every extra declared by the runtime, Workspace, and the optional

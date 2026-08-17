@@ -137,6 +137,32 @@ class ArtifactAudioTokenizerFactory:
         return code_spec, identity
 
 
+@dataclass(frozen=True)
+class RegistryAudioTokenizerFactory:
+    """Load a pinned backend whose assets are owned by the AnyTrain registry."""
+
+    descriptor: PinnedAudioTokenizerFactory
+
+    @property
+    def preset(self) -> str:
+        return self.descriptor.preset
+
+    @property
+    def provider_id(self) -> str:
+        return self.descriptor.provider_id
+
+    @property
+    def output(self) -> AudioView:
+        return self.descriptor.output
+
+    @property
+    def spec(self) -> AudioTokenizerSpec:
+        return self.descriptor.spec
+
+    def __call__(self, device: str) -> AudioTokenizerProvider:
+        return self.descriptor(device)
+
+
 def artifact_audio_tokenizer_factory(
     descriptor: PinnedAudioTokenizerFactory,
 ) -> ArtifactAudioTokenizerFactory:
@@ -154,6 +180,16 @@ def artifact_audio_tokenizer_factory(
             f"unsupported workspace audio tokenizer {descriptor.preset!r}."
         ) from exc
     return ArtifactAudioTokenizerFactory(descriptor, artifact)
+
+
+def audio_tokenizer_runtime_factory(
+    descriptor: PinnedAudioTokenizerFactory,
+) -> ArtifactAudioTokenizerFactory | RegistryAudioTokenizerFactory:
+    """Bind a descriptor to the workspace or registry-owned asset loader."""
+
+    if descriptor.preset == "dac":
+        return RegistryAudioTokenizerFactory(descriptor)
+    return artifact_audio_tokenizer_factory(descriptor)
 
 
 def _longcat_runtime_dir(source: Path, artifact: Artifact) -> Path:
@@ -186,4 +222,9 @@ def _longcat_runtime_dir(source: Path, artifact: Artifact) -> Path:
     return root
 
 
-__all__ = ["ArtifactAudioTokenizerFactory", "artifact_audio_tokenizer_factory"]
+__all__ = [
+    "ArtifactAudioTokenizerFactory",
+    "RegistryAudioTokenizerFactory",
+    "artifact_audio_tokenizer_factory",
+    "audio_tokenizer_runtime_factory",
+]

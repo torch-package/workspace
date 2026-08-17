@@ -3,7 +3,7 @@ set -euo pipefail
 
 JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 if [[ $# -lt 1 ]]; then
-  echo "usage: jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh {bicodec|glm4|longcat} [producer options...]" >&2
+  echo "usage: jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh {bicodec|dac|glm4|longcat} [producer options...]" >&2
   exit 2
 fi
 
@@ -12,7 +12,7 @@ shift
 
 source "${JOB_DIR%/jobs/*}/jobs/_args.sh"
 case "$tokenizer" in
-  bicodec|glm4|longcat) ;;
+  bicodec|dac|glm4|longcat) ;;
   *)
     echo "jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh: unsupported tokenizer $tokenizer" >&2
     exit 2

@@ -246,7 +246,9 @@ def tokenizer_config(
     resolved_write_workers = _non_negative_int(write_workers, name="write_workers")
     resolved_batch_size = (
         1
-        if batch_size is None and resolved_tokenizer is SpeakerGridTokenizer.LONGCAT
+        if batch_size is None
+        and resolved_tokenizer
+        in {SpeakerGridTokenizer.DAC, SpeakerGridTokenizer.LONGCAT}
         else 8
         if batch_size is None
         else _positive_int(batch_size, name="batch_size")

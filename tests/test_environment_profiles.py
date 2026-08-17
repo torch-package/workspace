@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ENVIRONMENTS = ROOT / "environments"
 REQUIRED_PROFILES = {
     "bicodec",
+    "dac",
     "s2s_bicodec",
     "longcat",
     "glm4",
@@ -140,6 +141,7 @@ def test_registry_loader_validates_cross_profile_references() -> None:
     assert registry.profiles_for_runtime("translation_quality_cuda129") == (
         "translation_quality",
     )
+    assert registry.profiles_for_runtime("dac_cuda129") == ("dac",)
 
 
 def test_workspace_huggingface_dependencies_do_not_enable_audio_extra() -> None:
@@ -214,6 +216,12 @@ def test_conflicting_tts_closures_are_explicit() -> None:
     assert profiles["bicodec"]["torch"] == "==2.9.1+cu129"
     assert profiles["bicodec"]["transformers"] == "==4.57.3"
     assert profiles["bicodec"]["scope"] == "producer"
+    assert profiles["dac"]["scope"] == "producer"
+    assert profiles["dac"]["runtime"] == "dac_cuda129"
+    assert "dac" in profiles["dac"]["anytrain_extras"]
+    assert "descript-audio-codec==1.0.0" in profiles["dac"]["requirements"]
+    assert "protobuf>=3.9.2,<3.20" in profiles["dac"]["requirements"]
+    assert "qwen_torch" in profiles["dac"]["incompatible"]
     assert "s2s_bicodec" not in profiles["bicodec"]["incompatible"]
     assert profiles["s2s_bicodec"]["torch"] == "==2.9.1+cu129"
     assert profiles["s2s_bicodec"]["transformers"] == "==4.57.3"
@@ -248,7 +256,7 @@ def test_workflow_profiles_use_workspace_runtimes() -> None:
 def test_torchcodec_profiles_pin_ffmpeg() -> None:
     profiles = cast(Any, _registry_module()).load_profiles()
 
-    for profile_id in ("longcat", "moss_torch", "speech_quality"):
+    for profile_id in ("dac", "longcat", "moss_torch", "speech_quality"):
         assert profiles[profile_id]["torchcodec"] == ">=0.8,<0.9"
         assert profiles[profile_id]["conda_requirements"] == ["ffmpeg==6.1.1"]
     for profile_id in ("vllm_omni", "moss_vllm_omni"):
@@ -352,6 +360,17 @@ def test_registry_empty_package_group_stays_empty() -> None:
                 "peft>=0.17.1,<0.21",
                 "psutil>=5.9",
                 "tensorboard>=2.14",
+            },
+        ),
+        (
+            "dac",
+            {
+                "torch==2.9.1+cu129",
+                "torchaudio==2.9.1+cu129",
+                "torchcodec>=0.8,<0.9",
+                "descript-audio-codec==1.0.0",
+                "protobuf>=3.9.2,<3.20",
+                "tensorboard>=2.14,<2.21",
             },
         ),
         (

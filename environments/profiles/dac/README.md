@@ -1,0 +1,17 @@
+# DAC
+
+Production producer profile for the pinned Descript Audio Codec integration.
+It uses AnyTrain's `dac` extra on the isolated `dac_cuda129` runtime and
+publishes the default 44.1 kHz / 8 kbps nine-codebook view. The current
+`descript-audiotools==0.7.2` release requires `protobuf<3.20`, while Qwen-TTS's
+ONNX Runtime requires `protobuf>=4.25.8`, so DAC cannot share `torch_cuda129`.
+
+The pinned upstream checkpoint is
+`$ANYTRAIN_HOME/dac/weights_44khz_8kbps_0.0.1.pth`. AnyTrain does not publish
+SHA-256 metadata for this checkpoint yet, so the producer requires that file to
+be pre-populated from a separately verified source. A missing checkpoint fails
+explicitly; the workspace profile does not enable the unsafe download path.
+
+```bash
+environments/profiles/dac/install.sh /absolute/path/to/python
+```

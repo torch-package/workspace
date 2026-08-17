@@ -91,10 +91,10 @@ $STATIC_HOME/datasets/wmt19/moss_tts/longcat/train
 明确使用 `waveform` 与 tokenizer 名作为 sibling view。`synthesize(root=...)` 的 `root` 是已选
 provider 的资源族目录；`tokenize(root=...)` 仍表示该 token view 的精确 canonical store。
 
-filter 不进入 transform path、TTS provider identity 或 LongCat provider identity，因此改变
+filter 不进入 transform path、TTS provider identity 或 audio-tokenizer provider identity，因此改变
 source/speech selection 不会复制 waveform/token store。CosyVoice `provider_id` 描述 AnyTrain
 backend、模型版本、生成参数、seed prompt identity 和 AnyDataset paired-reference adapter；LongCat
-复用与 Common Voice 相同的全局 AnyTrain tokenizer descriptor。WMT token view 使用可静态推导的
+与 DAC 都复用 Common Voice 使用的全局 AnyTrain tokenizer descriptor。WMT token view 使用可静态推导的
 显式 `input_id`：它由 pinned WMT source `Spec.id`、TTS provider semantic identity 和
 paired-waveform recipe contract 组成，
 不需要打开 WMT 数据，也不受 selection、物理 root 或执行 device 影响。waveform/token store
@@ -288,16 +288,21 @@ Hydra/外部 waveform 数据调用方使用 `zhuyin.datasets.wmt19:translation_s
 speech = translation_speech(split="train", source="zh", target="en")
 bicodec = speech.tokenize("bicodec")
 glm4 = speech.tokenize("glm4")
+dac = speech.tokenize("dac")
 
 bicodec.produce(device="cuda:0", batch_size=24)
 glm4.produce(device="cuda:1", batch_size=16)
+dac.produce(device="cuda:2", batch_size=1)
 training_data = bicodec.load()
 ```
 
-两个 view 的 input identity 相同，provider identity 分开；训练侧可以按 sample id 对齐后合并
+三个 view 的 input identity 相同，provider identity 分开；训练侧可以按 sample id 对齐后合并
 source 的 GLM4 semantic 与 BiCodec global，以及 target 的 BiCodec semantic/global。它只是两个原子 speech
 branch 的训练便捷组合，不注册为额外资产；资产注册只覆盖带 `split/source/target` identity 的
 `translation()` 和 `translation_speech()`。
+
+DAC view 使用 44.1 kHz / 8 kbps 的 9 路 `rvq_0...rvq_8` frame-code contract；checkpoint
+预置与安全下载约束和 Common Voice 相同。
 
 `translation_speech(...)` 原子资产入口显式选择 Qwen，observer 因而报告环境入口解析出的
 `qwen_lineage`；它不跟随 provider-neutral collection 的 CosyVoice3 默认值。

@@ -256,15 +256,16 @@ python -m scripts.wmt19.qwen_tts.tokenizer \
 ```
 
 同一参数把 `produce` 换成 `status` 即可只读检查 coverage 和 provenance，不加载 tokenizer。
-`produce` 默认设备为 `auto`；LongCat 默认 batch 1，BiCodec/GLM4 默认 batch 8。input/output root
+`produce` 默认设备为 `auto`；DAC/LongCat 默认 batch 1，BiCodec/GLM4 默认 batch 8。input/output root
 必须是非嵌套的独立 store。workflow 在写入前固定 source grid manifest contract，完成后校验
 store 与原 manifest 一致；不完整 staging 缺少 recovery contract 或 ready store 指向不同 source
 都会明确失败。
 
-正式 LongCat、BiCodec 和 GLM4 job 使用同一入口：
+正式 LongCat、BiCodec、DAC 和 GLM4 job 使用同一入口：
 
 ```text
 jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
+jobs/wmt19/qwen_tts/speaker_grid/dac.sh
 jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
 jobs/wmt19/qwen_tts/speaker_grid/glm4.sh
 ```
@@ -304,7 +305,8 @@ codes 伪装成 waveform，因此 tokenizer consumer 直接遍历 manifest-valid
 `AudioItem.tokenizer_codes(...)` 读取对应 codec contract。
 
 LongCat 每个 cell 保留 canonical `semantic` / `acoustic` frame-code payload；BiCodec 每个 cell
-保留独立的 `semantic` / `global` payload，固定 global unit 不广播到 semantic frame。需要完整
+保留独立的 `semantic` / `global` payload，固定 global unit 不广播到 semantic frame；DAC 每个
+cell 保留 `[frame, 9]` 的 `rvq_0...rvq_8` frame-code tensor。需要完整
 source/target 或同 speaker 配对时，训练采样器按 `grid.row_specs`、`grid.speaker_ids` 和
 manifest-validated flat cell 顺序组合，不再维护第二套 paired dataset。
 

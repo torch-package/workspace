@@ -34,6 +34,29 @@ installer = "runtimes/torch_cuda129/install.sh"
 verifier = "_common/verify.py"
 
 [[runtimes]]
+id = "dac_cuda129"
+name = "Descript Audio Codec workspace runtime"
+kind = "workspace"
+python = ">=3.12,<3.13"
+cuda = "==12.9"
+torch = "==2.9.1+cu129"
+torchaudio = "==2.9.1+cu129"
+torchcodec = ">=0.8,<0.9"
+transformers = ""
+torch_index = "https://download.pytorch.org/whl/cu129"
+conda_requirements = ["ffmpeg==6.1.1"]
+anytrain_extras = ["dac"]
+anytrain_contracts = []
+requirements = [
+  "descript-audio-codec==1.0.0",
+  "protobuf>=3.9.2,<3.20",
+  "tensorboard>=2.14,<2.21",
+]
+source_trees = []
+installer = "runtimes/dac_cuda129/install.sh"
+verifier = "_common/verify.py"
+
+[[runtimes]]
 id = "translation_quality_cuda129"
 name = "WMT19 translation quality runtime"
 kind = "workspace"
@@ -173,6 +196,14 @@ status = "production"
 scope = "producer"
 runtime = "torch_cuda129"
 external_sources = ["spark-tts@44ddcbf8b382ce5a55a7d500f5e9266c05516bb0"]
+
+[[profiles]]
+id = "dac"
+name = "Descript Audio Codec tokenizer producer"
+status = "production"
+scope = "producer"
+runtime = "dac_cuda129"
+external_sources = ["descript-audio-codec==1.0.0", "dac-44khz-8kbps@0.0.1"]
 
 [[profiles]]
 id = "s2s_bicodec"

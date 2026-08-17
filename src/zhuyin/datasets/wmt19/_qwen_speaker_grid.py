@@ -42,6 +42,7 @@ class SpeakerGridTokenizer(StrEnum):
     """Audio-tokenizer view stored over a Qwen TTS speaker grid."""
 
     BICODEC = auto()
+    DAC = auto()
     GLM4 = auto()
     LONGCAT = auto()
 
@@ -111,7 +112,7 @@ def qwen_speaker_grid(
     """Select one prepared Qwen TTS speaker grid.
 
     tokenizer=None selects the waveform store. Passing "longcat", "bicodec",
-    or "glm4" selects the corresponding token-view sibling store while preserving
+    "dac", or "glm4" selects the corresponding token-view sibling store while preserving
     the same source × text × speaker grid contract. Call .load() to open it.
     """
 

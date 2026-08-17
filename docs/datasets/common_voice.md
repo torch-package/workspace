@@ -81,7 +81,12 @@ identity，因此 producer 和 reader 不会落入不同 decision cache。
 token universe，并继续只在读取边界投影；source speech filter 也遵循相同规则。两个 filter
 pipeline 即使选择不同的 accept 集，也会复用同一个完整 token universe。
 
-workspace 只允许已经验收的 `bicodec`、`glm4` 和 `longcat` binding。静态 structured stream
+`CommonVoice(...).tokenize("dac")` 使用默认 44.1 kHz / 8 kbps DAC contract：
+`AudioView.DAC` 是 shape 为 `[frame, 9]` 的 frame-code tensor，列名依次是
+`rvq_0...rvq_8`，每路 vocabulary 为 1024。它与 LongCat 使用相同的 materialized-view
+lifecycle，但拥有独立 provider identity、canonical store 和 staging root。
+
+workspace 只允许已经验收的 `bicodec`、`dac`、`glm4` 和 `longcat` binding。静态 structured stream
 spec、provider adaptation 和 lazy model factory 来自 AnyDataset；workspace 只固定 artifact、revision、
 implementation identity 与发布 allowlist。filter pipeline 和 materialized-view lifecycle 同样由
 AnyDataset 提供，资源层只保留 Common Voice 的 path、schema 和 input identity。
@@ -115,7 +120,8 @@ consumer 和 producer 只通过相同物理 root 下的 committed state 通信�
 增量物化和 sealed store 两条读取路径返回相同 schema：
 
 - default audio：所选 binding 对应的 `AudioView.BICODEC`、`AudioView.GLM4` 或
-  `AudioView.LONGCAT`，以及 `AudioMeta.DURATION`、`AudioMeta.SPEAKER_ID` 和
+  `AudioView.LONGCAT`；DAC 对应 `AudioView.DAC`。所有 view 都保留
+  `AudioMeta.DURATION`、`AudioMeta.SPEAKER_ID` 和
   `AudioMeta.LABELS`；
 - default text：`TextView.TEXT` 和 `TextMeta.LANG`；
 - source 的 `FILE` / `WAVEFORM` 不进入 tokenized view。
@@ -156,6 +162,11 @@ schema:   semantic_acoustic
 provider factory 只有在 `produce` 真正需要生成时才 lazy import AnyTrain、核验 registry
 identity 和静态 audio spec，再加载模型。ready store 和 `status` 路径都不加载 tokenizer。
 
+DAC 固定到官方 `44khz` / `8kbps` / `0.0.1` checkpoint。AnyTrain 当前没有发布该文件的
+SHA-256 metadata，因此 workspace 不启用 unsafe download。生产前必须把已独立校验的 checkpoint
+预置为 `$ANYTRAIN_HOME/dac/weights_44khz_8kbps_0.0.1.pth`；文件缺失时 producer 明确失败。
+`environments/profiles/dac/install.sh` 只安装固定的 runtime 依赖，不下载模型文件。
+
 BiCodec/GLM4 的 length-aware batching cost 通过独立 sidecar 生成，再显式传给 producer：
 
 ```bash
@@ -182,6 +193,9 @@ python -m scripts.common_voice.tokenizer_view status longcat --language en
 python -m scripts.common_voice.tokenizer_view produce longcat \
   --language en \
   --devices cuda:0 cuda:1 cuda:2 cuda:3 cuda:4 cuda:5
+python -m scripts.common_voice.tokenizer_view status dac --language en
+python -m scripts.common_voice.tokenizer_view produce dac \
+  --language en --device cuda:0
 ```
 
 `status` 是只读操作。未过滤 `produce` 对完整 source universe 工作；过滤 `produce` 只对固定

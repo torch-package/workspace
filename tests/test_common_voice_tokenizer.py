@@ -29,6 +29,7 @@ from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
 from zhuyin.datasets.common_voice import CommonVoice
 
 LONGCAT = audio_tokenizer_binding("longcat")
+DAC = audio_tokenizer_binding("dac")
 
 
 class _FakeMaterializer:
@@ -196,6 +197,44 @@ def test_tokenize_builds_native_materializer_contract_lazily(
     )
     assert dataset_factory.language == "en"
     assert dataset_factory.sample_rate == LONGCAT.spec.sample_rate == 16_000
+
+
+def test_dac_tokenize_uses_standard_store_and_frame_view_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    static_home = tmp_path / "static"
+    dynamic_home = tmp_path / "dynamic"
+    source_root = _corpus(tmp_path / "source", language="en", split="train")
+    monkeypatch.setenv("STATIC_HOME", str(static_home))
+    monkeypatch.setenv("DYNAMIC_HOME", str(dynamic_home))
+    monkeypatch.setattr("anydataset.store.binding.ViewMaterializer", _FakeMaterializer)
+
+    opened = CommonVoice(root=source_root).tokenize("dac").load()
+
+    assert opened is _OPENED
+    materializer = _FakeMaterializer.instances[0]
+    assert materializer.output_dir == (
+        static_home / "datasets/common_voice_tokenized/dac/en/train"
+    )
+    assert materializer.kwargs["staging_dir"] == (
+        dynamic_home / "anydataset/materialize/common_voice_tokenized/dac/en/train"
+    )
+    assert materializer.kwargs["provider_id"] == DAC.provider_id
+    assert materializer.kwargs["output"] is AudioView.DAC
+    assert materializer.kwargs["schema"][(Role.DEFAULT, Modality.AUDIO)] == AudioReq(
+        views=frozenset({AudioView.DAC}),
+        meta=frozenset(
+            {
+                AudioMeta.DURATION,
+                AudioMeta.SPEAKER_ID,
+                AudioMeta.LABELS,
+            }
+        ),
+    )
+    assert materializer.open_kwargs is not None
+    dataset_factory = materializer.open_kwargs["dataset_factory"]
+    assert dataset_factory.sample_rate == DAC.spec.sample_rate == 44_100
 
 
 def test_custom_tokenizer_roots_use_isolated_staging_slots(

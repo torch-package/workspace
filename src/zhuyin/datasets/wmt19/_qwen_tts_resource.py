@@ -86,7 +86,7 @@ _TOKENIZER_RESOURCES = {
         relative_dir=Path("speaker_grid") / "tokenizer" / name,
         audio_view=AudioView(name),
     )
-    for name in ("bicodec", "glm4", "longcat")
+    for name in ("bicodec", "dac", "glm4", "longcat")
 }
 _TRANSLATION_SPEECH_RESOURCES = {
     "cycle_v1": TranslationSpeechResource(

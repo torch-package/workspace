@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ._audio_tokenizer_bindings import audio_tokenizer_binding
-from ._audio_tokenizer_runtime import artifact_audio_tokenizer_factory
+from ._audio_tokenizer_runtime import audio_tokenizer_runtime_factory
 
 type ProviderFactory = Callable[[str], Any]
 
@@ -173,9 +173,9 @@ def _qwen_text(value: object) -> str:
 
 
 def audio_tokenizer_factory(name: str) -> ProviderFactory:
-    """Return the artifact-backed factory for one approved tokenizer."""
+    """Return the runtime factory for one approved tokenizer."""
 
-    return artifact_audio_tokenizer_factory(audio_tokenizer_binding(name))
+    return audio_tokenizer_runtime_factory(audio_tokenizer_binding(name))
 
 
 def audio_bpe() -> type[Any]:
