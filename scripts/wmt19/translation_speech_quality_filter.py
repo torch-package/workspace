@@ -121,23 +121,31 @@ def produce(args: argparse.Namespace) -> dict[str, object]:
         )
         requested = 0
         after = before
-        if before is not None:
+        while before is not None:
             available = min(
                 speech_status.completed_samples,
                 before.total_samples,
             ) - before.completed_samples
-            if available > 0:
-                requested = available
-                after = decisions.produce(
-                    device=args.device,
-                    batch_size=args.batch_size,
-                    num_workers=args.num_workers,
-                    prefetch_factor=args.prefetch_factor,
-                    commit_samples=min(args.commit_samples, requested),
-                    max_shard_samples=args.max_shard_samples,
-                    write_workers=args.write_workers,
-                    write_prefetch=args.write_prefetch,
+            if available <= 0:
+                break
+            previous = before
+            requested += available
+            after = decisions.produce(
+                device=args.device,
+                batch_size=args.batch_size,
+                num_workers=args.num_workers,
+                prefetch_factor=args.prefetch_factor,
+                commit_samples=min(args.commit_samples, available),
+                max_shard_samples=args.max_shard_samples,
+                write_workers=args.write_workers,
+                write_prefetch=args.write_prefetch,
+            )
+            if after.completed_samples <= previous.completed_samples:
+                raise RuntimeError(
+                    "speech-quality filtering made no progress: "
+                    f"completed_samples stayed at {previous.completed_samples}."
                 )
+            before = after
 
         event = {
             "branch": args.branch,
