@@ -14,8 +14,23 @@ if [[ -n "${WMT19_TRANSLATION_STAGING_DIR:-}" ]]; then
   arguments+=(--staging-dir "$WMT19_TRANSLATION_STAGING_DIR")
 fi
 
+wall_timeout="${WMT19_TRANSLATION_PROBE_WALL_TIMEOUT:-90}"
+if [[ ! "$wall_timeout" =~ ^[1-9][0-9]*$ ]]; then
+  echo "WMT19_TRANSLATION_PROBE_WALL_TIMEOUT must be a positive integer: $wall_timeout" >&2
+  exit 2
+fi
+
 cd "$WORKSPACE_ROOT"
 
-exec "$WORKSPACE_PYTHON" -m scripts.wmt19.translation_api_probe \
-  ${arguments[@]+"${arguments[@]}"} \
-  "$@"
+# The Python reader's timeout starts only after the store has opened. Guard the
+# whole process because a blocked NFS catalog read can otherwise remain in D
+# state before Python can enforce that timeout.
+command=("$WORKSPACE_PYTHON" -m scripts.wmt19.translation_filter read)
+if (( ${#arguments[@]} )); then
+  command+=("${arguments[@]}")
+fi
+command+=("$@")
+if command -v timeout >/dev/null 2>&1; then
+  exec timeout --signal=TERM --kill-after=10s "${wall_timeout}s" "${command[@]}"
+fi
+exec "${command[@]}"
