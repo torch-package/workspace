@@ -357,12 +357,12 @@ def test_default_output_uses_versioned_full_contract_variant(
     assert first.output_dir.name != resource.SPEAKER_GRID_DEFAULT_VARIANT
 
 
-def test_waveform_job_preserves_root_override_and_real_entry() -> None:
+def test_waveform_job_uses_resource_root_and_real_entry() -> None:
     job = Path("jobs/wmt19/qwen_tts/speaker_grid/waveform.sh")
     content = job.read_text(encoding="utf-8")
 
     assert job.stat().st_mode & 0o111
-    assert 'arguments+=(--output-dir "$QWEN_TTS_SPEAKER_GRID_ROOT")' in content
+    assert "QWEN_TTS_" not in content
     assert "-m scripts.wmt19.qwen_tts.speaker_grid produce" in content
     assert '"$@"' in content
 

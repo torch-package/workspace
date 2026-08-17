@@ -33,7 +33,7 @@ consumer defaults, and every loader call must name its lineage explicitly.
 | Asset | Path | Status | Promotion gate |
 |---|---|---|---|
 | Dynamic WMT19 producer outputs | `$DYNAMIC_HOME/debug/wmt19_dynamic_view_performance/` | isolated benchmark stores and reports | never adopt by path alone; advance the source-owned `produce()` contract |
-| WMT19 Qwen random-v2 translation speech | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/branches/{direction}/text_to_speech/qwen/random-v2/waveform/train` | legacy growing waveform plus `zh-en` BiCodec/GLM4 tokenizer jobs | select only with `qwen_lineage="random_v2"` or `WMT19_QWEN_SPEECH_LINEAGE=random_v2` |
+| WMT19 Qwen random-v2 translation speech | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/branches/{direction}/text_to_speech/qwen/random-v2/waveform/train` | legacy growing waveform plus `zh-en` BiCodec/GLM4 tokenizer jobs | select only with `qwen_lineage="random_v2"` |
 
 ## Scratch And Cache
 
@@ -47,7 +47,7 @@ consumer defaults, and every loader call must name its lineage explicitly.
 |---|---|---|---|
 | WMT19 MOSS waveform view | `$STATIC_HOME/datasets/wmt19/moss_tts/waveform/<split>` | source-owned speech view | produce with `WMT19(...).synthesize("moss").produce(...)` |
 | WMT19 LongCat token view | `$STATIC_HOME/datasets/wmt19/moss_tts/longcat/<split>` | aligned source-owned token view | produce after waveform with `.tokenize("longcat").produce(...)` |
-| Qwen-TTS speaker grid v2 family | `$STATIC_HOME/datasets/wmt19/qwen_tts/speaker_grid/{waveform,tokenizer/<name>}/train_0_10000_v2_<digest>` | new production identity binds source filter, roles, speakers, provider and output | produce waveform first, then tokenizer/BPE siblings with the shared `QWEN_TTS_SPEAKER_GRID_VARIANT`; verify each manifest before changing loader defaults |
+| Qwen-TTS speaker grid v2 family | `$STATIC_HOME/datasets/wmt19/qwen_tts/speaker_grid/{waveform,tokenizer/<name>}/train_0_10000_v2_<digest>` | new production identity binds source filter, roles, speakers, provider and output | produce waveform first, then tokenizer/BPE siblings with the shared `--variant`; verify each manifest before changing loader defaults |
 | Qwen-TTS GLM4 tokenizer grid v2 | `$STATIC_HOME/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/glm4/train_0_10000_v2_<digest>` | new tokenizer resource over the matching v2 waveform | produce with `jobs/wmt19/qwen_tts/speaker_grid/glm4.sh`, then verify the manifest |
 | WMT19 native Qwen validation speech | `$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation` | 3,981 paired source/target validation samples without generated translation; production is active through the old physical store | run `jobs/wmt19/qwen_tts/source_validation_speech.sh`, then verify sealed fixed read |
 

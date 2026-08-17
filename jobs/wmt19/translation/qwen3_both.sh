@@ -6,19 +6,10 @@ source "${JOB_DIR%/jobs/*}/jobs/_args.sh"
 jobs_require_profile "jobs/wmt19/translation/qwen3_both.sh" qwen_translation
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
-root_args=()
-if [[ -n "${WMT19_TRANSLATION_ROOT:-}" ]]; then
-  root_args+=(--root "$WMT19_TRANSLATION_ROOT")
-fi
-if [[ -n "${WMT19_TRANSLATION_STAGING_DIR:-}" ]]; then
-  root_args+=(--staging-dir "$WMT19_TRANSLATION_STAGING_DIR")
-fi
-
 run_branch() {
   local branch="$1"
   shift
   "$WORKSPACE_PYTHON" -m scripts.wmt19.translation produce \
-    "${root_args[@]}" \
     --branch "$branch" \
     --split validation \
     --device cuda:0 \

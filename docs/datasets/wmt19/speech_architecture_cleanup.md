@@ -1137,8 +1137,8 @@ synthesize_target_batch(texts, *, source_texts, source_audio)
 
 - 所有 `relative_path` 使用同一个明确基准；不能让同名字段分别相对 datasets home 和
   `wmt19/qwen_tts`。
-- `WMT19_QWEN_SPEECH_LINEAGE` 在逻辑 view 构造时解析一次。同一个 frozen view 的 lineage、
-  dataset id 和 input identity 不能随进程环境变化。
+- Qwen lineage 由逻辑 view 的显式参数选择；默认固定为 `cycle_v3`。进程环境不能改变 lineage、
+  dataset id 或 input identity。
 - speaker-grid registry 同时绑定 logical name、relative path 和 `AudioView`，作为唯一映射来源。
 - `speaker_grid_manifest.jsonl` 包含 WMT19 `source_index + Role` 语义，不原样下沉 AnyDataset。
   loader 应先返回 workspace-owned manifest contract，再在 AnyDataset 边界适配。

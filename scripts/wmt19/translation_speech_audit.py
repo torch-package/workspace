@@ -38,7 +38,7 @@ from scripts.wmt19.translation_speech import (
     resource_value,
     translation_speech_config,
 )
-from zhuyin.datasets.wmt19 import wmt19
+from zhuyin.datasets.speech_quality import SpeechQualityProfile
 from zhuyin.datasets.wmt19.translation import DIRECTIONS, WMT19TranslationDirection
 from zhuyin.env import context, dynamic_home
 
@@ -50,6 +50,7 @@ DEFAULT_BATCH_SIZE = 16
 DEFAULT_NUM_WORKERS = 1
 DEFAULT_COMMIT_SAMPLES = 64
 DEFAULT_MAX_SHARD_SAMPLES = 1_000
+QUALITY_PROFILE = SpeechQualityProfile.GENERATED
 
 _BRANCHES = tuple(item.branch_id for item in DIRECTIONS)
 
@@ -223,10 +224,7 @@ def _resource_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def config_from_args(args: argparse.Namespace) -> Config:
-    template = replace(
-        translation_speech_config(args),
-        translation_filter=wmt19.Filter.MODEL_V2,
-    )
+    template = translation_speech_config(args)
     resource = AuditResourceConfig(
         resources=tuple(
             replace(template, branch=branch) for branch in _selected_branches(args.branch)
@@ -330,7 +328,7 @@ def _status(
 def audit(config: AuditConfig) -> dict[str, object]:
     factories = config.resource.factories()
     options = config.options
-    quality = speech_quality_report_contract()
+    quality = speech_quality_report_contract(QUALITY_PROFILE)
     root = options.reports_dir or dynamic_home() / "debug" / "wmt19-translation-speech-audit-v1"
     devices = resolve_devices(options.device)
     report: dict[str, object] = {}
@@ -398,7 +396,7 @@ def follow(
     factories = config.resource.factories()
     options = config.options
     policy = config.follow
-    quality = speech_quality_report_contract()
+    quality = speech_quality_report_contract(QUALITY_PROFILE)
     devices = resolve_devices(options.device)
     decisions = {branch: _audit_decisions(factory) for branch, factory in factories.items()}
     recent: deque[Mapping[str, object]] = deque(maxlen=policy.recent_events)
@@ -573,7 +571,7 @@ def _resource_set_id(values: Sequence[str]) -> str:
 def _audit_decisions(
     factory: SpeechDatasetFactory,
 ) -> DecisionView:
-    return factory.speech().quality_decisions()
+    return factory.speech().quality_decisions(QUALITY_PROFILE)
 
 
 def _budget_status(status: DecisionStatus, requested: int) -> dict[str, object]:

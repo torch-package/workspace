@@ -13,13 +13,6 @@ fi
 
 command="$1"
 shift
-arguments=()
-if [[ -n "${WMT19_TRANSLATION_ROOT:-}" ]]; then
-  arguments+=(--root "$WMT19_TRANSLATION_ROOT")
-fi
-if [[ -n "${WMT19_TRANSLATION_STAGING_DIR:-}" ]]; then
-  arguments+=(--staging-dir "$WMT19_TRANSLATION_STAGING_DIR")
-fi
 
 cd "$WORKSPACE_ROOT"
 
@@ -30,7 +23,6 @@ umask 0002
 
 if [[ "$command" != "produce" ]]; then
   exec "$WORKSPACE_PYTHON" -m scripts.wmt19.translation_filter "$command" \
-    ${arguments[@]+"${arguments[@]}"} \
     "$@"
 fi
 
@@ -47,7 +39,6 @@ fi
 
 for ((attempt = 1; attempt <= attempts; attempt++)); do
   if "$WORKSPACE_PYTHON" -m scripts.wmt19.translation_filter "$command" \
-    ${arguments[@]+"${arguments[@]}"} \
     "$@"; then
     exit 0
   else

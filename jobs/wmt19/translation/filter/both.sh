@@ -15,20 +15,12 @@ log_stage "wrapper_start argc=$#"
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 log_stage "environment_ready python=${WORKSPACE_PYTHON} root=${WORKSPACE_ROOT} profile=${WORKSPACE_PROFILE_ID}"
 
-root_args=()
-if [[ -n "${WMT19_TRANSLATION_ROOT:-}" ]]; then
-  root_args+=(--root "$WMT19_TRANSLATION_ROOT")
-fi
-if [[ -n "${WMT19_TRANSLATION_STAGING_DIR:-}" ]]; then
-  root_args+=(--staging-dir "$WMT19_TRANSLATION_STAGING_DIR")
-fi
-
 run_branch() {
   local branch="$1"
   shift
   log_stage "branch=${branch} before_python_exec args=$#"
   "$WORKSPACE_PYTHON" -m scripts.wmt19.translation_filter \
-    produce "${root_args[@]}" \
+    produce \
     --branch "$branch" \
     --device cuda:0 \
     "$@"

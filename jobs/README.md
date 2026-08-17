@@ -249,13 +249,13 @@ batch 16 as the production headroom point. The reader itself remained about
 samples; it does not duplicate the GPU predicate.
 
 Both `audit` and `follow` publish the same reusable speech-quality decision view over the physical
-speech store. `.quality()` adds only this rule; translation quality belongs to the
+speech store. `.quality("generated")` adds only this reusable profile; translation quality belongs to the
 upstream selected speech resource. Every tokenizer follows that physical speech
 universe and writes one shared full-universe store. A quality-bound tokenizer
 projects speech-quality `accept` rows from the shared store by stable `sample_id`;
 the filter does not change tokenizer path or input identity. The library form is
 `translations().direction(source=..., target=...).synthesize(PROVIDER)` followed
-by `.quality().tokenize("longcat")` (or `bicodec`/`glm4`).
+by `.quality("generated").tokenize("longcat")` (or `bicodec`/`glm4`).
 
 ## Qwen Validation And Speaker Grid
 
@@ -299,8 +299,8 @@ role/speaker manifest. The Qwen resource always resolves its default below
 is private to WMT19 Qwen and owns the default store suffixes, versioned semantic variant,
 and manifest filenames. The wrapper writes under
 `$STATIC_HOME/datasets/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000_v2_<digest>`
-unless `QWEN_TTS_SPEAKER_GRID_ROOT` explicitly selects an isolated standard store. The production
-wrapper defaults are tuned for Fudan A100 40GB runs; keep the concrete
+using the resource-owned default. The production wrapper defaults are tuned for Fudan A100 40GB
+runs; keep the concrete
 GPU/batch benchmark notes in [`docs/fdu-remote.md`](../docs/fdu-remote.md):
 
 ```bash
@@ -310,21 +310,17 @@ jobs/wmt19/qwen_tts/speaker_grid/waveform.sh
 This launcher owns the grid's split, source policy, bounds, roles, speakers,
 and output/staging roots. Passing those semantic axes again on the command line
 is an error; execution options such as device, batching, and worker counts are
-still forwarded. Its default bounds are 0/10,000; only this launcher interprets
-`QWEN_TTS_SPEAKER_GRID_OFFSET` and `QWEN_TTS_SPEAKER_GRID_LIMIT`, and rejects the
-removed short aliases.
+still forwarded. Its fixed bounds are 0/10,000. Use the Python entry directly for an
+isolated grid with different semantic axes.
 
 The derived LongCat, BiCodec, and GLM4 stores preserve the complete flat grid and copy
 the same role/speaker manifest. They are loaded through the same row/column/full
 grid interface as waveform; only the selected `AudioView` changes:
 
-`QWEN_TTS_SPEAKER_GRID_ROOT` is the exact waveform root and is forwarded as each
-tokenizer job's input. Exact derived roots use
-`QWEN_TTS_SPEAKER_GRID_LONGCAT_ROOT`, `QWEN_TTS_SPEAKER_GRID_BICODEC_ROOT`, or
-`QWEN_TTS_SPEAKER_GRID_GLM4_ROOT`; the BiCodec root is also forwarded to the BPE
-job. With no exact roots, every stage resolves the shared semantic variant.
-The tokenizer and BPE CLIs own the published default variant. Set
-`QWEN_TTS_SPEAKER_GRID_VARIANT` only when deliberately consuming a non-default grid.
+Every stage resolves the shared semantic variant by default. For a deliberate isolated
+store, pass `--input-root`, `--output-root`, and `--variant` directly to a tokenizer
+wrapper; pass `--root` and `--variant` directly to the BPE wrapper. The tokenizer and BPE
+CLIs own the published default variant.
 
 ```bash
 jobs/wmt19/qwen_tts/speaker_grid/longcat.sh

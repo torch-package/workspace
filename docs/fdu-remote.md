@@ -518,20 +518,18 @@ cycle-v3 production 证据需要一张具有完整 24 GB headroom 的卡；不�
 ~~~bash
 LOCATION=fudan \
 CUDA_VISIBLE_DEVICES=3 \
-QWEN_TTS_BATCH_SIZE=32 \
-QWEN_TTS_NUM_WORKERS=4 \
-QWEN_TTS_WRITE_WORKERS=2 \
-QWEN_TTS_WRITE_PREFETCH=4 \
-QWEN_TTS_COMMIT_SAMPLES=64 \
 jobs/wmt19/qwen_tts/speaker_grid/waveform.sh \
-  --device cuda:0
+  --device cuda:0 \
+  --batch-size 32 \
+  --num-workers 4 \
+  --write-workers 2 \
+  --write-prefetch 4 \
+  --fragment-samples 64
 ~~~
 
-新生产不显式设置 `QWEN_TTS_SPEAKER_GRID_ROOT`；wrapper 按 source filter、role、speaker、
-provider 和 output contract 选择 `train_0_10000_v2_<digest>`。batch、worker 和 host 等执行参数
-不进入目录 identity。需要把精确 waveform root 传给 tokenizer job 时才设置
-`QWEN_TTS_SPEAKER_GRID_ROOT`；tokenizer 的精确输出另用
-`QWEN_TTS_SPEAKER_GRID_{LONGCAT,BICODEC,GLM4}_ROOT`。
+新生产不传显式 root；wrapper 按 source filter、role、speaker、provider 和 output contract 选择
+`train_0_10000_v2_<digest>`。batch、worker 和 host 等执行参数不进入目录 identity。需要消费精确
+waveform root 时，直接向 tokenizer wrapper 传 `--input-root`；精确输出传 `--output-root`。
 
 默认规模是 10,000 条 WMT19 source sample。source/target × vivian/ryan 后会生成
 40,000 条 flat audio。正式输出使用 Ogg/Opus file view，默认压缩级别 0.8；如只追求写入速度，

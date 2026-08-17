@@ -19,11 +19,11 @@ exec "$WORKSPACE_PYTHON" -m scripts.wmt19.qwen_tts.source_speech produce \
   --split validation \
   --speaker-id vivian \
   --speaker-id ryan \
-  --max-concurrency "${QWEN_TTS_SOURCE_VALIDATION_MAX_CONCURRENCY:-4}" \
-  --batch-size "${QWEN_TTS_SOURCE_VALIDATION_BATCH_SIZE:-4}" \
-  --max-new-samples "${QWEN_TTS_SOURCE_VALIDATION_MAX_NEW_SAMPLES:-3981}" \
-  --fragment-samples "${QWEN_TTS_SOURCE_VALIDATION_COMMIT_SAMPLES:-64}" \
-  --num-workers "${QWEN_TTS_SOURCE_VALIDATION_NUM_WORKERS:-0}" \
-  --write-workers "${QWEN_TTS_SOURCE_VALIDATION_WRITE_WORKERS:-1}" \
-  --write-prefetch "${QWEN_TTS_SOURCE_VALIDATION_WRITE_PREFETCH:-2}" \
+  --max-concurrency 4 \
+  --batch-size 4 \
+  --max-new-samples 3981 \
+  --fragment-samples 64 \
+  --num-workers 0 \
+  --write-workers 1 \
+  --write-prefetch 2 \
   "$@"

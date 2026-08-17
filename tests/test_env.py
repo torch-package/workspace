@@ -39,14 +39,6 @@ def _jobs_environment(**overrides: str) -> dict[str, str]:
         "US_WORKSPACE_ENV_ROOT",
         "CONDA_DEFAULT_ENV",
         "HF_ENDPOINT",
-        "QWEN_TTS_LIMIT",
-        "QWEN_TTS_OFFSET",
-        "QWEN_TTS_SPEAKER_GRID_LIMIT",
-        "QWEN_TTS_SPEAKER_GRID_OFFSET",
-        "QWEN_TTS_SPEAKER_GRID_VARIANT",
-        "QWEN_TTS_SPEAKER_A",
-        "QWEN_TTS_SPEAKER_B",
-        "WMT19_QWEN_SPEECH_LINEAGE",
     ):
         environment.pop(name, None)
     environment.update(overrides)
@@ -499,12 +491,8 @@ def test_jobs_env_delegates_fudan_details_to_location_profile() -> None:
     ):
         assert detail not in source
         assert detail in profile
-    for project_default in (
-        "QWEN_TTS_SPEAKER_GRID",
-        "WMT19_QWEN_SPEECH_LINEAGE",
-    ):
-        assert project_default not in source
-        assert project_default not in profile
+    assert "QWEN_TTS_SPEAKER_GRID" not in source
+    assert "QWEN_TTS_SPEAKER_GRID" not in profile
 
 
 def test_jobs_env_resolves_location_before_conda_activation() -> None:

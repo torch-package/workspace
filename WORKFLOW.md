@@ -16,7 +16,7 @@ raw WMT19
   -> Qwen cycle_v3 paired waveform with vLLM-Omni
   -> speech-quality decisions
   -> full-universe tokenizer views
-  -> .quality() read-time projection
+  -> .quality("generated") read-time projection
 ```
 
 Run each direction independently through translation, translation quality, and
@@ -73,7 +73,8 @@ speech resource as the speech producer and tokenizer jobs. Its generic default r
 `cosyvoice3`, so the Qwen mainline always passes
 `--provider qwen --qwen-lineage cycle_v3`. Provider identity arguments must match
 the waveform producer. Speech-quality
-decisions are bound directly to that physical waveform universe. `quality()` does
+decisions use the reusable `generated` profile and bind directly to that physical waveform
+universe. `quality("generated")` does
 not add or change translation filtering. `follow` waits for newly committed waveform
 segments until the source is sealed; `--once` or `--max-new-samples` gives it an
 explicit bounded policy. `audit --samples N` ensures and summarizes a fixed prefix,
@@ -82,11 +83,11 @@ identity. Physical production advances in stable windows of up to 1,000 rows, so
 later invocations reuse the same growing selection.
 Tokenizer production always follows the configured provider's complete physical
 waveform universe. Speech-quality and any later filter remain parallel decision
-views: `.quality().tokenize(...)` opens the same tokenizer path and input identity,
+views: `.quality("generated").tokenize(...)` opens the same tokenizer path and input identity,
 then `selection_factory` projects accepted rows by stable `sample_id`. Distinct
 filter policies therefore reuse one codec store without copying or recomputing it.
 The mainline chain is
-`translations().direction(...).synthesize("qwen").quality().tokenize(...)`.
+`translations().direction(...).synthesize("qwen").quality("generated").tokenize(...)`.
 Provider-neutral `jobs/wmt19/translation/speech/{produce,tokenize}.sh` wrappers
 remain available for explicit CosyVoice, MOSS, or Spark workflows, but they do not
 define the Qwen production default.

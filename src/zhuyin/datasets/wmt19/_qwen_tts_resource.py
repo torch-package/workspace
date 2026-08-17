@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from os import PathLike, environ
+from os import PathLike
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -30,7 +30,6 @@ QWEN_TRANSLATION_RESOURCE_DIR = (
 )
 QWEN_TRANSLATION_SPEECH_LINEAGES = ("cycle_v1", "random_v2", "cycle_v2", "cycle_v3")
 DEFAULT_QWEN_TRANSLATION_SPEECH_LINEAGE = "cycle_v3"
-QWEN_TRANSLATION_SPEECH_LINEAGE_ENV = "WMT19_QWEN_SPEECH_LINEAGE"
 SPEAKER_GRID_V2_PROVIDER_ID = qwen_speech_provider_id(
     prefix="qwen-tts-speaker-grid-opus-v2",
     adapter="workspace-wmt19-qwen-speaker-grid-v2",
@@ -216,7 +215,7 @@ def translation_speech_resource(
 ) -> TranslationSpeechResource:
     """Resolve one Qwen speech lineage without inspecting a physical root."""
 
-    selected = _default_translation_speech_lineage() if lineage is None else lineage
+    selected = DEFAULT_QWEN_TRANSLATION_SPEECH_LINEAGE if lineage is None else lineage
     if not isinstance(selected, str):
         raise TypeError("Qwen translation speech lineage must be a string or None.")
     try:
@@ -227,15 +226,6 @@ def translation_speech_resource(
             f"unsupported Qwen translation speech lineage {selected!r}; "
             f"expected one of: {expected}."
         ) from error
-
-
-def _default_translation_speech_lineage() -> str:
-    selected = environ.get(QWEN_TRANSLATION_SPEECH_LINEAGE_ENV)
-    if selected is None:
-        return DEFAULT_QWEN_TRANSLATION_SPEECH_LINEAGE
-    if not selected:
-        raise ValueError(f"{QWEN_TRANSLATION_SPEECH_LINEAGE_ENV} must not be empty.")
-    return selected
 
 
 def speaker_grid_datasets_root() -> Path:

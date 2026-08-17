@@ -217,7 +217,7 @@
 
 - id: workspace-wmt19-qwen-speech-quality-zh-en
 - priority: P1
-- rationale: Publish the current cycle-v3 zh-en speech-quality decision prefix so downstream quality-bound waveform and tokenizer readers can consume verified rows.
+- rationale: Publish the length-bounded cycle-v3 zh-en speech-quality decision prefix so downstream training excludes pathological stretched speech.
 - state: running
 - entry: `jobs/wmt19/translation/speech/audit.sh audit --branch zh-en --provider qwen --qwen-lineage cycle_v3 --samples 96099 --device cuda:0 --batch-size 16 --num-workers 1 --write-workers 1`
 - num_gpus: 1
@@ -225,23 +225,23 @@
 - min_vram_gb_per_gpu: 24
 - preferred_hosts: 121
 - estimated_hours: 12
-- monitor: Fudan 121 PID 3560254 on shared physical GPU0; `wmt19-translation-speech-quality/zh-en-cycle-v3-20260816.log`, speech-audit status, and `nvidia-smi`
-- ready_gate: cycle-v3 speech prefix 96,099 is readable; the v3 decision cache is empty; the production speech_quality runtime and by-profile symlink validate; result 013 established batch 16, one reader, one writer, and 16.26 GB reserved memory on an RTX 4090 D
+- monitor: Fudan 121 PID 1445899 on physical GPU0; `wmt19-translation-speech-quality-v1/zh-en-cycle-v3-e51d90c.log`, speech-audit status, and `nvidia-smi`
+- ready_gate: result 022 verifies the dedicated 60-second/1.0-second-per-text-unit rule, independent cache identity, stable-ID rejection, and selection open; result 013 establishes batch 16, one reader, one writer, and 16.26 GB reserved memory on an RTX 4090 D
 - output_root: `$ANYDATASET_HOME/cache/filters`
 - host: 121
 - cuda_visible_devices: 0
-- started_at: 2026-08-16T21:51:21+08:00
-- workspace_revision: `9b57944`
-- anydataset_revision: `9a6dac0`
-- anytrain_revision: `204d05d`
-- observed: the production launch reuses the result 016 offline Whisper and UTMOS caches explicitly. The durable status read reached 520 decisions (394 accept, 126 reject) while the fixed 96,099-row budget remained readable; the audit process uses 23,468 MiB on GPU0 and leaves about 5.6 GB on the shared 40 GB card.
-- task: Monitor the fixed 96,099-row audit through completion, then verify the final report and quality-bound selection read.
+- started_at: 2026-08-17T18:53:58+08:00
+- workspace_revision: `1c08efd`
+- anydataset_revision: `24ad146`
+- anytrain_revision: `c2ffa07`
+- observed: the old unbounded-rule process exited and its decisions cannot satisfy the new identity. The Fudan smoke committed 8/96,099 new-rule decisions (7 accept, 1 reject), opened the selection, and rejected stable sample `spec:879e8ef5593c90d4:51343` for both source duration bounds. The full v1 audit then committed its first two 64-row windows; the hot window reached about 2.2 pair/s and GPU0 used about 18.1 GB.
+- task: Monitor the fixed 96,099-row v1 audit through complete coverage, then verify final counts and the quality-bound selection before resuming downstream training from the retained checkpoints.
 
 ## P1: WMT19 en-zh Qwen speech-quality audit
 
 - id: workspace-wmt19-qwen-speech-quality-en-zh
 - priority: P1
-- rationale: Publish the current cycle-v3 en-zh speech-quality decision prefix so downstream quality-bound waveform and tokenizer readers can consume verified rows.
+- rationale: Publish the length-bounded cycle-v3 en-zh speech-quality decision prefix so downstream training uses the same dedicated quality contract as zh-en.
 - state: running
 - entry: `jobs/wmt19/translation/speech/audit.sh audit --branch en-zh --provider qwen --qwen-lineage cycle_v3 --samples 28545 --device cuda:0 --batch-size 16 --num-workers 1 --write-workers 1`
 - num_gpus: 1
@@ -249,17 +249,17 @@
 - min_vram_gb_per_gpu: 20
 - preferred_hosts: 121
 - estimated_hours: 4
-- monitor: Fudan 121 PID 3545294 on shared physical GPU1; `wmt19-translation-speech-quality/en-zh-cycle-v3-20260816.log`, speech-audit status, and `nvidia-smi`
-- ready_gate: cycle-v3 speech prefix 28,545 is readable; the v3 decision cache is empty; the production speech_quality runtime and by-profile symlink validate; result 013 established batch 16, one reader, one writer, and 16.26 GB reserved memory on an RTX 4090 D
+- monitor: Fudan 121 PID 1445900 on physical GPU1; `wmt19-translation-speech-quality-v1/en-zh-cycle-v3-e51d90c.log`, speech-audit status, and `nvidia-smi`
+- ready_gate: result 022 verifies the dedicated rule and production runtime on zh-en; en-zh resolves the same rule/evaluator identity and has a readable 68,865-row waveform prefix; result 013 establishes the production execution defaults
 - output_root: `$ANYDATASET_HOME/cache/filters`
 - host: 121
 - cuda_visible_devices: 1
-- started_at: 2026-08-16T21:48:39+08:00
-- workspace_revision: `9b57944`
-- anydataset_revision: `9a6dac0`
-- anytrain_revision: `204d05d`
-- observed: the production launch reuses the result 016 offline Whisper and UTMOS caches explicitly. The first durable status read published 320 decisions (250 accept, 70 reject); hot 64-row windows sustain about 2.2 pair/s and shared GPU1 retains about 12.7 GB.
-- task: Monitor the fixed 28,545-row audit through completion, then verify the final report and quality-bound selection read.
+- started_at: 2026-08-17T18:53:58+08:00
+- workspace_revision: `1c08efd`
+- anydataset_revision: `24ad146`
+- anytrain_revision: `c2ffa07`
+- observed: the old unbounded-rule process exited and its decisions cannot satisfy the new identity. Read-only status initially confirmed 0/28,545 decisions in the dedicated v1 generation while the physical speech selection remained ready. The full audit then committed its first two 64-row windows at about 2.2 pair/s; GPU1 used about 28.2 GB including two colocated translation-quality processes.
+- task: Monitor the fixed 28,545-row v1 audit through complete coverage, then verify final counts and the quality-bound selection.
 
 ## P1: WMT19 bidirectional Qwen-speech BiCodec view
 

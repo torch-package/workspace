@@ -743,9 +743,10 @@ def test_longcat_job_calls_tokenizer_entry_and_preserves_arguments() -> None:
     script = Path("jobs/common_voice/tokenizer/longcat.sh").read_text(encoding="utf-8")
 
     assert "-m scripts.common_voice.tokenizer_view produce longcat" in script
-    assert 'COMMON_VOICE_LONGCAT_BATCH_SIZE:-8' in script
-    assert 'COMMON_VOICE_LONGCAT_NUM_WORKERS:-8' in script
-    assert 'COMMON_VOICE_LONGCAT_PREFETCH_FACTOR:-2' in script
+    assert "--batch-size 8" in script
+    assert "--num-workers 8" in script
+    assert "--prefetch-factor 2" in script
+    assert "COMMON_VOICE_LONGCAT_" not in script
     assert '"$@"' in script
 
 

@@ -5,9 +5,9 @@ set -Eeuo pipefail
 # be mixed with the vLLM-Omni runtime because qwen-tts pins transformers 4.57.3.
 umask 000
 
-base_python="${QWEN_TTS_BASE_PYTHON:-/share5_video/users/yin.zhu/envs/py312/bin/python}"
-target_env="${QWEN_TTS_ENV:-/share5_video/users/yin.zhu/envs/py312-qwen-tts}"
-anytrain_root="${QWEN_TTS_ANYTRAIN_ROOT:-/repos/third_party/anytrain}"
+base_python="${WORKSPACE_QWEN_BASE_PYTHON:-/share5_video/users/yin.zhu/envs/py312/bin/python}"
+target_env="${WORKSPACE_QWEN_TARGET_ENV:-/share5_video/users/yin.zhu/envs/py312-qwen-tts}"
+anytrain_root="${WORKSPACE_QWEN_ANYTRAIN_ROOT:-/repos/third_party/anytrain}"
 
 if [[ ! -x "$base_python" ]]; then
   echo "base Python is not executable: $base_python" >&2

@@ -17,19 +17,12 @@ from zhuyin._model_factories import (
 from zhuyin._model_factories import (
     qwen_translation_factory as _qwen_translation_factory,
 )
+from zhuyin.datasets.speech_quality import SpeechQualityProfile
+from zhuyin.datasets.speech_quality import evaluator_identity as _evaluator_identity
+from zhuyin.datasets.speech_quality import evaluator_payload as _evaluator_payload
+from zhuyin.datasets.speech_quality import profile_payload as _profile_payload
+from zhuyin.datasets.speech_quality import rule_payload as _rule_payload
 from zhuyin.datasets.wmt19._cosyvoice import DEFAULT_PROMPT_ID
-from zhuyin.datasets.wmt19._translation_speech_quality import (
-    evaluator_identity as _evaluator_identity,
-)
-from zhuyin.datasets.wmt19._translation_speech_quality import (
-    evaluator_payload as _evaluator_payload,
-)
-from zhuyin.datasets.wmt19._translation_speech_quality import (
-    profile_payload as _profile_payload,
-)
-from zhuyin.datasets.wmt19._translation_speech_quality import (
-    rule_payload as _rule_payload,
-)
 
 
 @dataclass(frozen=True)
@@ -42,14 +35,16 @@ class SpeechQualityReportContract:
     rule: dict[str, object]
 
 
-def speech_quality_report_contract() -> SpeechQualityReportContract:
+def speech_quality_report_contract(
+    profile: SpeechQualityProfile | str,
+) -> SpeechQualityReportContract:
     """Resolve the published speech-quality report contract without a model."""
 
     return SpeechQualityReportContract(
         evaluator_identity=_evaluator_identity(),
         evaluator=_evaluator_payload(),
-        profile=_profile_payload(),
-        rule=_rule_payload(),
+        profile=_profile_payload(profile),
+        rule=_rule_payload(profile),
     )
 
 

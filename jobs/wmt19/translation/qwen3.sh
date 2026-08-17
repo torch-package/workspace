@@ -14,15 +14,7 @@ fi
 branch="$1"
 shift
 
-arguments=(--branch "$branch")
-if [[ -n "${WMT19_TRANSLATION_ROOT:-}" ]]; then
-  arguments+=(--root "$WMT19_TRANSLATION_ROOT")
-fi
-if [[ -n "${WMT19_TRANSLATION_STAGING_DIR:-}" ]]; then
-  arguments+=(--staging-dir "$WMT19_TRANSLATION_STAGING_DIR")
-fi
-
 cd "$WORKSPACE_ROOT"
 exec "$WORKSPACE_PYTHON" -m scripts.wmt19.translation produce \
-  "${arguments[@]}" \
+  --branch "$branch" \
   "$@"
