@@ -17,6 +17,9 @@ from zhuyin.datasets._speech_quality import (
 )
 from zhuyin.datasets.common_voice import CommonVoice, dataset_root
 from zhuyin.datasets.wmt19._translation_speech_quality import (
+    profile_payload as wmt_profile_payload,
+)
+from zhuyin.datasets.wmt19._translation_speech_quality import (
     speech_quality_rule as wmt_speech_quality_rule,
 )
 from zhuyin.env import context
@@ -177,8 +180,10 @@ def test_common_voice_quality_reuses_unbounded_shared_speech_rule() -> None:
     assert len(source.filters.stages) == 1
     stage = source.filters.stages[0]
     assert stage.rule == speech_quality_rule()
-    assert stage.rule == wmt_speech_quality_rule()
+    assert stage.rule != wmt_speech_quality_rule()
     assert stage.labels == SPEECH_FILTER_LABELS
     assert stage.metrics is SPEECH_FILTER_METRICS
     assert profile_payload()["max_duration_seconds"] is None
     assert profile_payload()["max_seconds_per_text_unit"] is None
+    assert wmt_profile_payload()["max_duration_seconds"] == 60.0
+    assert wmt_profile_payload()["max_seconds_per_text_unit"] == 1.0

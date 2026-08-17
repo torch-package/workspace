@@ -87,13 +87,15 @@ quality_tokens = speech.quality().tokenize("bicodec").load()
 ```
 
 WMT19 translation-to-speech 的当前生产主线固定为：Qwen3 translation、model-v2 translation
-selection、Qwen `cycle_v3` waveform、speech-quality decisions，再到共享 tokenizer view。
+selection、Qwen `cycle_v3` waveform、WMT19 专属 speech-quality decisions，再到共享 tokenizer view。
 `synthesize("qwen")` 默认解析为 `cycle_v3`；旧 lineage 必须显式传 `qwen_lineage=`。
 
 transform 与 selection 分开：`cycle_v3` waveform 的物理输入已经是 model-v2 translation
 `accept` selection；speech-quality job 再为完整 waveform universe 发布 decision。
 `.quality()` 只在读取边界选择 speech-quality `accept`，不会改写 translation selection，也不会
 创建另一份 waveform 或 tokenizer store。
+WMT19 规则在共享 CHRF、UTMOS 和 peak-amplitude 检查之上，拒绝任一音频 role 超过 60 秒或
+`seconds-per-text-unit` 超过 1.0 的样本；它与 Common Voice 的无长度限制规则拥有不同 identity。
 
 ```bash
 # Follow the growing cycle_v3 waveform branch and publish quality decisions.

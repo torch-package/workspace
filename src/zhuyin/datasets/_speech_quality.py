@@ -1,4 +1,4 @@
-"""Published speech-quality rule shared by speech dataset resources."""
+"""Shared evaluator factory and published Common Voice speech-quality rule."""
 
 from __future__ import annotations
 
@@ -52,6 +52,9 @@ _CONTENT_ID = "speech-quality-v2:" + hashlib.sha256(
 class SpeechQualityFactory:
     """Construct the pinned evaluator only inside a quality worker."""
 
+    max_duration_seconds: float | None = None
+    max_seconds_per_text_unit: float | None = None
+
     def __call__(self) -> SpeechQuality:
         from anydataset.quality.speech import SpeechQuality, SpeechQualityProfile
         from anytrain.evaluator.speech import (
@@ -68,12 +71,12 @@ class SpeechQualityFactory:
             )
         config = SpeechEvaluatorConfig()
         profile = SpeechQualityProfile(
-            max_duration_seconds=None,
-            max_seconds_per_text_unit=None,
+            max_duration_seconds=self.max_duration_seconds,
+            max_seconds_per_text_unit=self.max_seconds_per_text_unit,
         )
         if config.semantic_id() != _EVALUATOR_ID:
             raise RuntimeError("AnyTrain speech evaluator no longer matches the published rule.")
-        if _profile_payload(profile) != _PROFILE_PAYLOAD:
+        if _profile_payload(profile) != self.profile_payload():
             raise RuntimeError("AnyDataset speech thresholds no longer match the published rule.")
         evaluator = config.evaluator(
             SpeechEvaluatorLoadOptions(
@@ -87,9 +90,17 @@ class SpeechQualityFactory:
         )
         return SpeechQuality(profile=profile, evaluator=evaluator)
 
+    def profile_payload(self) -> dict[str, float | None]:
+        """Return the pinned base profile with this factory's length limits."""
+
+        payload = dict(_PROFILE_PAYLOAD)
+        payload["max_duration_seconds"] = self.max_duration_seconds
+        payload["max_seconds_per_text_unit"] = self.max_seconds_per_text_unit
+        return payload
+
 
 def speech_quality_rule() -> FilterRule:
-    """Return the immutable published rule shared by speech resources."""
+    """Return the immutable published unbounded speech-quality rule."""
 
     return FilterRule(
         SPEECH_FILTER_NAME,
@@ -131,7 +142,7 @@ def evaluator_identity() -> str:
 
 
 def profile_payload() -> dict[str, float | None]:
-    """Return the immutable thresholds used by the published rule."""
+    """Return the immutable thresholds used by the unbounded rule."""
 
     return dict(_PROFILE_PAYLOAD)
 

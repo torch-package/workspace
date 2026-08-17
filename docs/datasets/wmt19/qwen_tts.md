@@ -43,7 +43,7 @@ jobs/wmt19/translation/speech/audit.sh follow --branch zh-en \
 jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --device cuda:0
 ```
 
-`follow` 会持续发布共享 speech-quality decision 并生成 follower summary；`audit --samples N`
+`follow` 会持续发布 WMT19 专属 speech-quality decision 并生成 follower summary；`audit --samples N`
 用于固定前缀验收，二者都不是只读检查。`.quality()` 只投影 decision 中的 `accept` rows。
 tokenizer producer 始终物化完整 waveform universe，
 `.quality().tokenize(...)` 复用同一 tokenizer store，再按稳定 `sample_id` 投影 selection。

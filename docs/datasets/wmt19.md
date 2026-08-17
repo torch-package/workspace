@@ -378,9 +378,10 @@ jobs/wmt19/translation/speech/audit.sh audit --branch zh-en \
 `follow --once` 只处理当前可见窗口后退出；`--max-new-samples N` 为本次 follower 设置总增量预算。
 这些执行参数不进入 decision identity。
 
-`.quality()` 只追加共享 speech-quality selection，不隐式改写 translation resource 的 filter。
-该规则对每个 audio role 检查 CHRF、UTMOS 和 peak amplitude，但不限制 duration 或
-seconds-per-text-unit。quality decision 直接扫描物理 speech store。`tokenize(...)` 始终物化该
+`.quality()` 只追加 WMT19 translation-speech 专属 selection，不隐式改写 translation resource 的
+filter。该规则对每个 audio role 检查 CHRF、UTMOS 和 peak amplitude，并拒绝 duration 超过
+60 秒或 seconds-per-text-unit 超过 1.0 的样本。它与 Common Voice 的无长度限制规则拥有独立
+identity 和 decision cache。quality decision 直接扫描物理 speech store。`tokenize(...)` 始终物化该
 speech lineage 的完整 waveform universe；`.quality().tokenize(...)` 复用同一个 tokenizer 目录、
 `dataset_id` 和 `input_id`，仅通过 `selection_factory` 在读取时投影 accept rows。不同 quality rule
 或 label selection 因此不复制 token store，也不重新执行 codec。

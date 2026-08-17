@@ -54,6 +54,8 @@ from zhuyin.datasets.wmt19._translation_speech_quality import (
     SpeechQualityFactory,
     evaluator_identity,
     evaluator_payload,
+    profile_payload,
+    rule_payload,
 )
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_SPEAKER_SEED,
@@ -1100,10 +1102,35 @@ def test_published_speech_quality_decisions_own_rule_and_input_identity(
     assert decisions.input_id == speech.quality_input_id
     assert decisions.input_id is not None
     assert decisions.rule == translation_speech_module.speech_quality_rule()
-    assert decisions.rule.factory == SpeechQualityFactory()
+    assert decisions.rule.factory == SpeechQualityFactory(
+        max_duration_seconds=60.0,
+        max_seconds_per_text_unit=1.0,
+    )
     assert decisions.labels == ("accept",)
     assert decisions.metrics is True
     assert decisions.max_new_samples == translation_speech_module.SPEECH_DECISION_SAMPLES
+
+
+def test_published_speech_quality_rule_has_wmt19_length_limits() -> None:
+    rule = translation_speech_module.speech_quality_rule()
+
+    assert isinstance(rule.factory, SpeechQualityFactory)
+    assert rule.name == "workspace_wmt19_translation_speech_quality_v1"
+    assert rule.rule_id == "workspace_wmt19_translation_speech_quality"
+    assert rule.version == "1"
+    assert rule.content_id is not None
+    assert rule.content_id.startswith("wmt19-translation-speech-quality-v1:")
+    assert profile_payload()["max_duration_seconds"] == 60.0
+    assert profile_payload()["max_seconds_per_text_unit"] == 1.0
+    assert rule.factory.profile_payload() == profile_payload()
+    assert rule_payload() == {
+        "content_id": rule.content_id,
+        "labels": ("accept",),
+        "metrics": True,
+        "name": rule.name,
+        "rule_id": rule.rule_id,
+        "version": rule.version,
+    }
 
 
 def test_speech_quality_input_identity_includes_provider_contract(tmp_path) -> None:
