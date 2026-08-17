@@ -207,6 +207,20 @@ def test_cosyvoice_factory_requires_vllm_for_concurrent_batching() -> None:
         CosyVoiceProviderFactory(max_concurrency=2)
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_cosyvoice_factory_rejects_non_finite_positive_floats(value: float) -> None:
+    with pytest.raises(ValueError, match="finite and positive"):
+        CosyVoiceProviderFactory(reference_seconds=value)
+    with pytest.raises(ValueError, match="finite and positive"):
+        CosyVoiceProviderFactory(speed=value)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_wmt19_synthesis_rejects_non_finite_reference_seconds(value: float) -> None:
+    with pytest.raises(ValueError, match="finite and positive"):
+        WMT19().synthesize("moss", reference_seconds=value)
+
+
 def test_source_synthesis_defaults_batch_size_to_cosyvoice_concurrency() -> None:
     concurrent = WMT19().synthesize(
         "cosyvoice3",

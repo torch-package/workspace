@@ -58,6 +58,34 @@ def test_write_json_cleans_sibling_temporary_file_when_replace_fails(
     assert tuple(tmp_path.iterdir()) == (output,)
 
 
+def test_write_jsonl_is_canonical_strict_and_atomic(tmp_path: Path) -> None:
+    output = tmp_path / "reports" / "rows.jsonl"
+
+    _io.write_jsonl(output, ({"z": "cat", "a": 2}, {"value": "\u8bed\u97f3"}))
+
+    assert output.read_text(encoding="utf-8") == (
+        '{"a":2,"z":"cat"}\n{"value":"\u8bed\u97f3"}\n'
+    )
+
+    with pytest.raises(ValueError, match="JSON compliant"):
+        _io.write_jsonl(output, ({"loss": float("inf")},))
+
+    assert output.read_text(encoding="utf-8") == (
+        '{"a":2,"z":"cat"}\n{"value":"\u8bed\u97f3"}\n'
+    )
+
+
+def test_write_bytes_is_atomic_and_strict(tmp_path: Path) -> None:
+    output = tmp_path / "sidecars" / "manifest.jsonl"
+
+    _io.write_bytes(output, b'{"sample_id":"a"}\n')
+
+    assert output.read_bytes() == b'{"sample_id":"a"}\n'
+    with pytest.raises(TypeError, match="must be bytes"):
+        _io.write_bytes(output, bytearray(b"changed"))  # type: ignore[arg-type]
+    assert output.read_bytes() == b'{"sample_id":"a"}\n'
+
+
 def test_materialization_status_owns_its_stable_report_contract(
     tmp_path: Path,
 ) -> None:

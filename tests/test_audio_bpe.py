@@ -111,6 +111,27 @@ def test_artifact_refuses_legacy_metadata_without_guessing(tmp_path: Path) -> No
         artifact.validate_manifest(artifact_dir)
 
 
+def test_artifact_manifest_rejects_boolean_schema_version(tmp_path: Path) -> None:
+    artifact = Artifact(requested_vocab_size=100)
+    trainer = CodecBPETrainerSpec(vocab_size=100)
+    artifact_dir = artifact.path(root=tmp_path)
+    artifact_dir.mkdir(parents=True)
+    (artifact_dir / STATE_FILE).write_text("{}", encoding="utf-8")
+    artifact.write_manifest(
+        artifact_dir,
+        actual_vocab_size=101,
+        source={"kind": "test"},
+        trainer=trainer,
+    )
+    manifest_path = artifact_dir / MANIFEST_FILE
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["schema_version"] = True
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(TypeError, match="schema_version must be an integer"):
+        artifact.validate_manifest(artifact_dir)
+
+
 def test_construct_and_path_do_not_import_anytrain(tmp_path: Path) -> None:
     code = """
 import json

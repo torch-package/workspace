@@ -34,15 +34,27 @@ stash 或人工处理，不要静默覆盖。rsync 只适合非 repo 的临时�
 
 ## Storage
 
+复旦的文件内容可以物理分布在不同共享盘，但开发和运行契约中逻辑上只有一个规范共享盘。
+跨盘放置统一通过规范逻辑路径下的文件系统软链接实现；loader、script 和 job 只使用逻辑路径，
+不得枚举多个 `/mnt/pami*` 根、按物理盘分支或增加多根 fallback。本文出现的具体挂载路径只记录
+维护者可见的物理部署，不构成新的对外路径契约。
+
 Fudan dataset publication status lives in `docs/fdu-assets.md`. Treat that file
 as the asset registry before changing loader defaults, publishing selections, or
 promoting staging stores into canonical roots.
 
-Qwen-TTS 大 store 默认放到容量更大的 /mnt/pami201：
+Qwen-TTS 的规范逻辑入口是
+`/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts`。Fudan 当前将该入口软链接到容量更大的
+`/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts` 实体；调用方只使用逻辑入口，不设置数据集专用
+root 环境变量。
 
-~~~bash
-export QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets
-~~~
+Qwen translation-speech 的规范逻辑布局是
+`wmt19/machine_translation/qwen3-0.6b/[translation-lineage]/branches/<direction>/`
+`text_to_speech/qwen/<speech-lineage>/{waveform,tokenizer/...}/<split>`。现有资产仍位于历史
+`wmt19/qwen_tts/machine_translation/...` 实体目录；规范路径只在精确 view/split leaf 建 symlink
+指向这些实体，dynamic materialization staging 使用同样的 leaf 映射。loader 和 job 只使用规范
+路径，不把历史布局实现成代码 fallback。producer 使用旧 revision 期间不要移动实体目录或反转
+symlink 方向。
 
 Fudan filter cache 的位置拓扑由 `zhuyin.env.filter_cache_roots()` 导出：
 
@@ -56,8 +68,8 @@ Fudan filter cache 的位置拓扑由 `zhuyin.env.filter_cache_roots()` 导出�
 
 WMT19 MOSS 动态视图按 `docs/datasets/wmt19.md` 发布到
 `$STATIC_HOME/datasets/wmt19/moss_tts/{waveform,longcat}/<split>`；不要使用已删除 loader 的
-`wmt19_tts/{base,longcat,...}` 目录。/mnt/pami202 容量紧张，只适合代码 checkout、日志和
-debug 输出；不要把正式 Qwen-TTS audio store 写到 /mnt/pami202。
+`wmt19_tts/{base,longcat,...}` 目录。正式 Qwen-TTS audio store 的实体放在 pami201，但必须经由
+上述 pami202 逻辑入口访问；不要让 loader、script 或 job 直接依赖实体路径。
 
 ## Host Scheduling Notes
 
@@ -107,6 +119,7 @@ job 明确失败；不要把它临时指向下表中的历史 combined instance�
 | `py312-cu128-cosyvoice-vllm` | `cosyvoice_vllm` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu128-cosyvoice-vllm/conda` | `145` RTX 4090 D real provider smoke and concurrency sweep |
 | `py312-cu130-vllm-omni` | `vllm_omni`; `moss_vllm_omni` remains probe | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu130-vllm-omni/conda` | `121` A100 MOSS stage probe、`144` RTX 4090 Qwen3-TTS sweep |
 | `py312-cu129` | `qwen_torch`, `longcat`, `speech_quality` historical combined instance | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129/venv` | `125` RTX 3090、`144` RTX 4090 |
+| `py312-cu129-qwen-torch` | `qwen_torch` | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu129-qwen-torch/venv` | `144` RTX 4090 real FlashAttention2 kernel and translation-speech production smoke |
 | `py312-cu129-moss-tts` | `moss_torch` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda` | `121` A100、`144` RTX 4090 import smoke |
 
 额外的明确隔离入口包括 `py39-cu121-stable-train` 和
@@ -118,6 +131,87 @@ job 明确失败；不要把它临时指向下表中的历史 combined instance�
 profile-bound job 前必须为所选 profile 重新安装或发布独立带 manifest 的 prefix。尤其
 `qwen_translation` 和 `translation_quality` 是独立 production profile，而 `glm4` 和
 `speech_quality` 现在是 Workspace runtime，不是 sidecar。
+
+The isolated `qwen_torch` prefix was published on 2026-08-15 through
+`by-profile/qwen_torch`, which points directly to the prefix above. Its verified
+closure contains Python 3.12, Torch 2.9.0+cu129, Transformers 4.57.3,
+Accelerate 1.12.0, Qwen-TTS 0.1.1 at the registry revision, and
+FlashAttention 2.8.3. The matching official cp312/Torch 2.9/CUDA 12 wheel is
+retained under the family `wheels/` directory with SHA256
+`4e2f9e39313266b1544b68138b15b91ee6221eccf14f7902b7c6620351340810`;
+its filename is normalized to the wheel metadata version so current pip accepts
+it through `PIP_FIND_LINKS`. Installation and verifier output is appended to
+`/mnt/pami202/zhuyin/dynamic/logs/workspace/environments/qwen_torch-install.log`.
+
+The canonical Qwen checkpoint artifact is
+`/mnt/pami202/zhuyin/models/qwen3-tts-customvoice/0c0e3051f131929182e2c023b9537f8b1c68adfe`.
+It was published atomically from the existing Hub cache through Workspace's
+artifact API and carries the matching ready manifest. On `144`, a real
+FlashAttention2 bf16 kernel passed before the `cycle_v2` translation-speech
+producer committed an 8-row smoke and then a 64-row production fragment. Batch
+8 used about 11.9 GB in the Qwen process and remained live while a colocated
+WHAM workload brought board memory as high as 23.35 GB. This is evidence for a
+shared-card starting point, not permission to increase batch size without a new
+headroom measurement.
+
+The default selected-input Qwen lineage is `cycle_v3`, backed by the shared
+`vllm_omni` profile and its published `by-profile/vllm_omni` index. Its production
+start point is concurrency 4, pair batch 4, and `gpu_memory_utilization=0.45`;
+it deliberately leaves `max_new_tokens` unset. On `144 / GPU1`, the real
+production-path probe committed two 4-pair fragments, decoded all 16 Opus files,
+and resumed from row 4 to row 8. The provider stages took 7.77 and 6.60 seconds;
+the full first process paid a 233-second cold engine warmup, while the cached
+stage-0 engine initialized in 20.49 seconds. The PyTorch `cycle_v2` lineage
+remains bound to `qwen_torch` and its existing store as an explicit rollback.
+Job wrappers resolve the lineage-to-profile mapping before
+`jobs/env.sh`, so switching engines never activates one environment and then
+tries to repair it in process.
+
+The canonical `cycle_v3` runner started on `144 / GPU1` with pair batch 4 and
+64-pair fragments. It published 72 durable rows, sustained about 0.7 pair/s,
+and sampled 22,304 MiB board memory during generation. The former `cycle_v2`
+runner stopped with 584 durable rows and released GPU5 and its producer lock.
+The detached vLLM log is
+`$DYNAMIC_HOME/logs/anydataset/wmt19-machine-translation-qwen3-0.6b-train/qwen-tts/zh-en-cycle-v3.log`.
+
+A matched 64-pair replica probe on physical GPU0/GPU2 measured `1.1866 pair/s`
+of hot provider capacity versus `0.6221 pair/s` on one GPU (`1.9075x`, 95.4%
+scaling efficiency). Each worker remained an independent `world_size=1`,
+`tensor_parallel_size=1` model and peaked at 21,100/20,960 MiB. Including model
+load, spawn, shutdown, and commit, the short-run wall throughput improved only
+`1.3418x`; use replicas for long-lived producers rather than short bounded
+processes. The complete measurement and evidence paths are in
+[`018-wmt19-qwen-vllm-replica-scaling.md`](experiments/results/018-wmt19-qwen-vllm-replica-scaling.md).
+
+The first canonical PID later exited at 264 rows on an upstream NFS stale file
+handle, not a vLLM or OOM failure. PID `3750122` resumed the same store on GPU1
+and advanced past 456 durable rows. The job remains fail-fast; a detached
+process does not provide automatic crash restart.
+
+### Filtered Live Reader
+
+The translation-speech input filter is an index projection over the same map-style
+dataset contract; it does not have a separate WMT19 reader. Fixed `load()` and
+growing `open_live()` differ only in whether the committed metadata prefix can
+advance. Both must preserve `__getitems__` batching through selection remapping,
+DataLoader adaptation, and the direct `num_workers=0` materializer path.
+
+On 2026-08-15, the filtered Qwen producers exposed a generic batching regression:
+the accepted selections already contained millions of rows, but reader batches
+took about 9-10.7 seconds for four pairs and left vLLM waiting. AnyDataset
+`aea974d`, `2b84c1f`, `a77b595`, and `8c15fa0` respectively reuse the live
+selection prefix, avoid positive batch length refreshes, preserve batched map
+reads through the runtime adapter, and batch the single-device direct path.
+After rollout, both directions read subsequent four-pair batches in 0.05-0.06
+seconds while the provider remained about 0.7 pair/s. The producer is therefore
+provider-bound; increasing reader workers is not the current throughput lever.
+The matched progression and validation are recorded in
+[`019-wmt19-live-selection-reader-performance.md`](experiments/results/019-wmt19-live-selection-reader-performance.md).
+
+The CUDA 13 wheels report distribution versions `torch==2.11.0` and
+`torchaudio==2.11.0`; `torch.__version__` includes the runtime suffix
+`2.11.0+cu130`. The environment registry checks the distribution versions and
+checks CUDA `13.0` separately.
 
 WMT19 动态链的 MOSS backend 使用该隔离 Transformers 5.0.0 runtime。
 环境变更前后的 `pip freeze`、安装日志和导入验证记录保存在 family 的
@@ -366,6 +460,23 @@ AnyTrain `0517640` 已发布 `torch.cat` batch-shape 修复，使 UTMOS backend
 收到 `[B,T]`；生产 audit 必须使用该 revision 或更新版本。完整性能证据见
 [`013-wmt19-translation-speech-filter-performance.md`](experiments/results/013-wmt19-translation-speech-filter-performance.md)。
 
+## WMT19 Native Qwen Validation Speech
+
+原生 validation speech 不经过 `translations()`：`WMT19(split="validation")` 在当前 pinned
+revision 上实读为 3,981 条 pair，Vivian/Ryan 按 pair index cycle，两个 role 使用同一 speaker。
+生产入口固定到当前 Qwen3-TTS vLLM-Omni backend：
+
+~~~bash
+CUDA_VISIBLE_DEVICES=6 \
+jobs/wmt19/qwen_tts/source_validation_speech.sh --device cuda:0
+~~~
+
+输出是 `$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation`。该 backend 按现有
+cycle-v3 production 证据需要一张具有完整 24 GB headroom 的卡；不要把它投到只剩约 20 GB 的
+4090，也不要与 121 上已有 24--30 GB resident process 叠加。按约 0.6 pair/s 估算，3,981 pair
+约需 1.8--2 小时，首次运行先用 `--max-new-samples 4` 验证真实 resume、显存和 fixed read，再续跑
+全量。
+
 ## Qwen-TTS WMT19 Speaker-Grid Job
 
 生产入口：
@@ -373,7 +484,6 @@ AnyTrain `0517640` 已发布 `torch.cat` batch-shape 修复，使 UTMOS backend
 ~~~bash
 LOCATION=fudan \
 CUDA_VISIBLE_DEVICES=3 \
-QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets \
 QWEN_TTS_BATCH_SIZE=32 \
 QWEN_TTS_NUM_WORKERS=4 \
 QWEN_TTS_WRITE_WORKERS=2 \
@@ -487,7 +597,7 @@ audio_format=opus
 不得作为新 v2 发布路径：
 
 ~~~text
-/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume
+/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume
 ~~~
 
 materializer 会校验 resume metadata；不匹配时会把旧 resume quarantine 成
@@ -511,7 +621,7 @@ materializer 会校验 resume metadata；不匹配时会把旧 resume quarantine
 ssh -o IPQoS=none -o BatchMode=yes -o ConnectTimeout=30 121 'bash -lc '\''
 pgrep -af "scripts.wmt19.qwen_tts.speaker_grid|speaker_grid/waveform.sh" || true
 tail -100 /mnt/pami202/zhuyin/dynamic/debug/qwen_tts_jobs/*.log
-wc -l /mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume/fragments/.completed-indexes.jsonl 2>/dev/null || true
+wc -l /mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume/fragments/.completed-indexes.jsonl 2>/dev/null || true
 nvidia-smi -i 3
 '\'''
 ~~~

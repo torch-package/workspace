@@ -94,6 +94,10 @@ def test_translation_speech_provider_identity_marks_opus_v2() -> None:
     assert provider_module.DEFAULT_OPUS_ENCODER.sample_rate == 48_000
     assert provider_module.DEFAULT_OPUS_ENCODER.bit_rate == 64_000
     assert provider_module.DEFAULT_OPUS_ENCODER.vbr == "on"
+    assert provider_module.OMNI_PROVIDER_ID.startswith(
+        "qwen-translation-speech-v3:"
+    )
+    assert provider_module.OMNI_PROVIDER_ID != provider_module.DEFAULT_PROVIDER_ID
 
 
 def test_qwen_factory_composes_shared_waveform_file_provider(monkeypatch) -> None:
@@ -128,3 +132,37 @@ def test_qwen_factory_composes_shared_waveform_file_provider(monkeypatch) -> Non
     assert provider.encoder is provider_module.DEFAULT_OPUS_ENCODER
     assert calls[0][0] == ("qwen",)
     assert calls[0][1]["local_files_only"] is True
+
+
+def test_qwen_omni_factory_uses_production_engine_defaults(monkeypatch) -> None:
+    calls = []
+
+    class FakeTTS:
+        @staticmethod
+        def supported_speakers() -> tuple[str, ...]:
+            return ("vivian",)
+
+    class FakeQwenProvider:
+        def __init__(self, *args, **kwargs) -> None:
+            calls.append((args, kwargs))
+            self.tts = FakeTTS()
+
+        def __call__(self, value):
+            return value
+
+    monkeypatch.setattr(
+        type(provider_module.QWEN_TTS),
+        "ensure",
+        lambda _self, **_kwargs: "qwen",
+    )
+    monkeypatch.setattr(provider_module, "QwenTTSProvider", FakeQwenProvider)
+
+    provider = provider_module.QwenOmniSpeechProviderFactory(("vivian",))("cuda:0")
+
+    assert isinstance(provider, WaveformToFileProvider)
+    assert provider.encoder is provider_module.DEFAULT_OPUS_ENCODER
+    kwargs = calls[0][1]
+    assert kwargs["inference"].transformer_engine.value == "vllm_omni"
+    assert kwargs["inference"].max_concurrency == 4
+    assert kwargs["omni_kwargs"] == {"gpu_memory_utilization": 0.45}
+    assert kwargs["runtime_kwargs"] == {}

@@ -676,10 +676,15 @@ def test_materialized_translation_speech_reports_configured_qwen_lineage(
     from anydataset.store import MaterializationStatus
 
     from zhuyin.assets import builtin_materialized_asset_catalog
+    from zhuyin.datasets.wmt19 import translation_speech as translation_speech_module
     from zhuyin.datasets.wmt19.translation_speech import WMT19TranslationSpeech
 
     monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "cycle_v1")
-    monkeypatch.setenv("QWEN_TTS_DATASETS_HOME", str(tmp_path / "datasets"))
+    monkeypatch.setattr(
+        translation_speech_module,
+        "datasets_home",
+        lambda: tmp_path / "datasets",
+    )
     registered = next(
         asset
         for asset in builtin_materialized_asset_catalog().assets()
@@ -705,7 +710,8 @@ def test_materialized_translation_speech_reports_configured_qwen_lineage(
     assert resolved["qwen_lineage"] == "cycle_v1"
     assert resolved["state"] == "generating"
     assert resolved["path"] == str(
-        tmp_path / "datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/branches/zh-en"
+        tmp_path / "datasets/wmt19/machine_translation/qwen3-0.6b/branches/zh-en/"
+        "text_to_speech/qwen/cycle-v1/waveform/train"
     )
 
 

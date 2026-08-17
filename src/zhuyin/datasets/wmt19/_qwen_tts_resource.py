@@ -22,8 +22,14 @@ SPEAKER_GRID_DEFAULT_OFFSET = 0
 SPEAKER_GRID_DEFAULT_LIMIT = 10_000
 SPEAKER_GRID_DEFAULT_VARIANT = "train_0_10000"
 QWEN_TTS_RESOURCE_DIR = Path("wmt19") / "qwen_tts"
-QWEN_TRANSLATION_SPEECH_LINEAGES = ("cycle_v1", "random_v2", "cycle_v2")
-DEFAULT_QWEN_TRANSLATION_SPEECH_LINEAGE = "cycle_v2"
+QWEN_NATIVE_SPEECH_RESOURCE_DIR = (
+    Path("wmt19") / "text_to_speech" / "qwen" / "cycle-v3"
+)
+QWEN_TRANSLATION_RESOURCE_DIR = (
+    Path("wmt19") / "machine_translation" / "qwen3-0.6b"
+)
+QWEN_TRANSLATION_SPEECH_LINEAGES = ("cycle_v1", "random_v2", "cycle_v2", "cycle_v3")
+DEFAULT_QWEN_TRANSLATION_SPEECH_LINEAGE = "cycle_v3"
 QWEN_TRANSLATION_SPEECH_LINEAGE_ENV = "WMT19_QWEN_SPEECH_LINEAGE"
 SPEAKER_GRID_V2_PROVIDER_ID = qwen_speech_provider_id(
     prefix="qwen-tts-speaker-grid-opus-v2",
@@ -53,10 +59,11 @@ class SpeakerGridRow:
 
 @dataclass(frozen=True)
 class TranslationSpeechResource:
-    """Logical identity and physical path for one Qwen speech lineage."""
+    """Translation ancestry and speech identity for one Qwen lineage."""
 
     lineage: str
-    relative_dir: Path
+    translation_dir: Path
+    speech_dir: Path
     dataset_id: str
     input_schema: str
     input_prefix: str
@@ -64,6 +71,8 @@ class TranslationSpeechResource:
     speaker_identity_mode: str
     speaker_seeded: bool
     selected_input: bool
+    engine: Literal["torch", "vllm_omni"]
+    batch_size: int
 
 
 _WAVEFORM_RESOURCE = SpeakerGridResource(
@@ -82,7 +91,8 @@ _TOKENIZER_RESOURCES = {
 _TRANSLATION_SPEECH_RESOURCES = {
     "cycle_v1": TranslationSpeechResource(
         lineage="cycle_v1",
-        relative_dir=QWEN_TTS_RESOURCE_DIR / "machine_translation" / "qwen3-0.6b",
+        translation_dir=QWEN_TRANSLATION_RESOURCE_DIR,
+        speech_dir=Path("text_to_speech") / "qwen" / "cycle-v1",
         dataset_id="wmt19-qwen-translation-speech-v1",
         input_schema="workspace-wmt19-translation-speech-input-v1",
         input_prefix="wmt19-translation-speech-v1",
@@ -90,12 +100,13 @@ _TRANSLATION_SPEECH_RESOURCES = {
         speaker_identity_mode="pair-cycle",
         speaker_seeded=False,
         selected_input=False,
+        engine="torch",
+        batch_size=32,
     ),
     "random_v2": TranslationSpeechResource(
         lineage="random_v2",
-        relative_dir=(
-            QWEN_TTS_RESOURCE_DIR / "machine_translation" / "qwen3-0.6b-random-speaker-v1"
-        ),
+        translation_dir=QWEN_TRANSLATION_RESOURCE_DIR,
+        speech_dir=Path("text_to_speech") / "qwen" / "random-v2",
         dataset_id="wmt19-qwen-translation-speech-v2",
         input_schema="workspace-wmt19-translation-speech-input-v2",
         input_prefix="wmt19-translation-speech-v2",
@@ -103,14 +114,13 @@ _TRANSLATION_SPEECH_RESOURCES = {
         speaker_identity_mode="pair-random-v1",
         speaker_seeded=True,
         selected_input=False,
+        engine="torch",
+        batch_size=32,
     ),
     "cycle_v2": TranslationSpeechResource(
         lineage="cycle_v2",
-        relative_dir=(
-            QWEN_TTS_RESOURCE_DIR
-            / "machine_translation"
-            / "qwen3-0.6b-model-v2-selection-v1"
-        ),
+        translation_dir=QWEN_TRANSLATION_RESOURCE_DIR / "model-v2-selection-v1",
+        speech_dir=Path("text_to_speech") / "qwen" / "cycle-v2",
         dataset_id="wmt19-qwen-translation-speech-v3",
         input_schema="workspace-wmt19-translation-speech-input-v3",
         input_prefix="wmt19-translation-speech-v3",
@@ -118,6 +128,22 @@ _TRANSLATION_SPEECH_RESOURCES = {
         speaker_identity_mode="pair-cycle",
         speaker_seeded=False,
         selected_input=True,
+        engine="torch",
+        batch_size=32,
+    ),
+    "cycle_v3": TranslationSpeechResource(
+        lineage="cycle_v3",
+        translation_dir=QWEN_TRANSLATION_RESOURCE_DIR / "model-v2-selection-v1",
+        speech_dir=Path("text_to_speech") / "qwen" / "cycle-v3",
+        dataset_id="wmt19-qwen-translation-speech-v4",
+        input_schema="workspace-wmt19-translation-speech-input-v4",
+        input_prefix="wmt19-translation-speech-v4",
+        speaker_mode="cycle",
+        speaker_identity_mode="pair-cycle",
+        speaker_seeded=False,
+        selected_input=True,
+        engine="vllm_omni",
+        batch_size=4,
     ),
 }
 
@@ -185,17 +211,6 @@ def published_speaker_grid_variant(
     return f"{base}_v2_{digest[:12]}"
 
 
-def qwen_tts_datasets_home() -> Path:
-    """Resolve the datasets home shared by Qwen translation and speech assets."""
-
-    configured = environ.get("QWEN_TTS_DATASETS_HOME")
-    if configured is not None:
-        if not configured:
-            raise ValueError("QWEN_TTS_DATASETS_HOME must not be empty when set.")
-        return Path(configured).expanduser()
-    return datasets_home()
-
-
 def translation_speech_resource(
     lineage: str | None = None,
 ) -> TranslationSpeechResource:
@@ -226,7 +241,7 @@ def _default_translation_speech_lineage() -> str:
 def speaker_grid_datasets_root() -> Path:
     """Resolve the canonical ``wmt19/qwen_tts`` datasets root."""
 
-    return qwen_tts_datasets_home() / QWEN_TTS_RESOURCE_DIR
+    return datasets_home() / QWEN_TTS_RESOURCE_DIR
 
 
 def speaker_grid_root(
@@ -463,7 +478,6 @@ __all__ = [
     "published_speaker_grid_variant",
     "speaker_grid_datasets_root",
     "speaker_grid_manifest_path",
-    "qwen_tts_datasets_home",
     "speaker_grid_resource",
     "speaker_grid_root",
     "speaker_grid_summary_manifest_path",

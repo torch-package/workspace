@@ -55,7 +55,9 @@ It does not choose visible GPUs or
 define downstream-project helpers. Each downstream project composes this entry
 through its own `jobs/env.sh` and owns those launch defaults.
 Callers set overrides before the first source. Re-sourcing an initialized
-workspace environment is a no-op and does not reconfigure the active runtime.
+workspace environment does not reconfigure the active runtime, but it may switch
+to another profile listed by that runtime manifest. A different-runtime profile
+fails immediately.
 Do not put location-specific launch defaults in `scripts/`, and do not split
 ordinary job wrappers by location.
 
@@ -73,6 +75,7 @@ jobs/wmt19/qwen_tts/speaker_grid/bpe.sh
 jobs/wmt19/qwen_tts/speaker_grid/longcat.sh
 jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
 jobs/wmt19/qwen_tts/speaker_grid/glm4.sh
+jobs/wmt19/qwen_tts/source_validation_speech.sh
 jobs/wmt19/qwen_tts/translation_speech.sh
 jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh
 jobs/wmt19/filter/model_v1.sh
@@ -139,7 +142,9 @@ At Fudan the location profile selects the indexed runtime before Conda activatio
 the caller only supplies an explicit `WORKSPACE_PYTHON` or `WORKSPACE_CONDA_ENV`
 override for maintenance or an unpublished index. A pre-set profile ID must match the wrapper. The environment
 entry validates `<sys.prefix>/.workspace-environment.json` and fails on a missing
-manifest, another profile, another status/kind, or another Python executable.
+manifest, another runtime/kind, an unlisted profile, or another Python executable.
+Compatible profile IDs may share one prefix and one schema 2 manifest; schema 1
+single-profile manifests remain accepted for existing deployments.
 `LOCATION` selects roots, not package versions; installation belongs exclusively
 to `environments/profiles/<id>/install.sh`. The WMT19 stage mapping is
 `qwen_translation` for generated text, `translation_quality` for the model-v2
@@ -203,9 +208,10 @@ samples; it does not duplicate the GPU predicate.
 
 The audit publishes a reusable speech-quality decision view over the physical
 speech store. `.quality()` adds only this rule; translation quality belongs to the
-upstream selected speech resource. A quality-bound tokenizer uses speech-quality
-`accept` rows as its physical input and writes a versioned sibling store whose
-input identity includes the selection. The library form is
+upstream selected speech resource. Every tokenizer follows that physical speech
+universe and writes one shared full-universe store. A quality-bound tokenizer
+projects speech-quality `accept` rows from the shared store by stable `sample_id`;
+the filter does not change tokenizer path or input identity. The library form is
 `translations().direction(source=..., target=...).synthesize(PROVIDER)` followed
 by `.quality().tokenize("longcat")` (or `bicodec`/`glm4`).
 
@@ -228,17 +234,28 @@ jobs/qwen_tts/speaker_grid/smoke.sh --devices cuda:0 cuda:1
 The explicit list starts one isolated full-model replica per GPU; omit it to
 use the GPUs already exposed to the job through the default `auto` request.
 
+Native WMT19 Qwen validation speech skips generated translation and materializes the
+3,981 official validation pairs directly. The launcher fixes the split and the shared
+Vivian/Ryan pair-cycle assignment; device and bounded execution options remain submit-time
+arguments:
+
+```bash
+jobs/wmt19/qwen_tts/source_validation_speech.sh --device cuda:0
+```
+
+It uses the `vllm_omni` profile and writes the canonical
+`$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation` store.
+
 WMT19 Qwen speaker-grid preparation expands each selected WMT19 sample into
 source/target roles across two Qwen speakers. The default wrapper writes
 10,000 WMT19 samples as 40,000 flat generated-audio rows in Ogg/Opus plus a
-role/speaker manifest. The Qwen resource falls back to `$STATIC_HOME/datasets`.
-Fudan production that belongs on the larger pami201 store must set
-`QWEN_TTS_DATASETS_HOME=/mnt/pami201/zhuyin/datasets` before the first environment
-source; this resource-specific path is not part of shared `jobs/env.sh`. The Qwen speaker-grid resource contract
-is private to WMT19 Qwen and owns the default store suffixes,
-versioned semantic variant, and manifest filenames. The wrapper writes under
-`$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000_v2_<digest>`
-unless `QWEN_TTS_SPEAKER_GRID_ROOT` overrides it. The production
+role/speaker manifest. The Qwen resource always resolves its default below
+`$STATIC_HOME/datasets`; Fudan exposes the larger physical store through the canonical
+`$STATIC_HOME/datasets/wmt19/qwen_tts` symlink. The Qwen speaker-grid resource contract
+is private to WMT19 Qwen and owns the default store suffixes, versioned semantic variant,
+and manifest filenames. The wrapper writes under
+`$STATIC_HOME/datasets/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000_v2_<digest>`
+unless `QWEN_TTS_SPEAKER_GRID_ROOT` explicitly selects an isolated standard store. The production
 wrapper defaults are tuned for Fudan A100 40GB runs; keep the concrete
 GPU/batch benchmark notes in [`docs/fdu-remote.md`](../docs/fdu-remote.md):
 
@@ -290,12 +307,18 @@ Pass `--devices cuda:0 cuda:1` to run one isolated full-model replica per GPU;
 AnyDataset shards samples across those workers while each model runtime sees
 `RANK=0` and `WORLD_SIZE=1`. This replica mode is separate from a vLLM-Omni
 `deploy_config`, which places one model instance across multiple visible GPUs.
+The default Qwen `cycle_v3` lineage uses this replica contract with vLLM-Omni concurrency 4,
+`gpu_memory_utilization=0.45`, and pair batch 4. It does not set
+`max_new_tokens`, so production does not truncate speech to the benchmark limit.
 
 Pass `--provider cosyvoice2` for CosyVoice2. The retained
 `jobs/wmt19/qwen_tts/translation_speech.sh` wrapper always passes
 `--provider qwen`; the resource contract owns the canonical selected-input
-`cycle_v2`. Set `WMT19_QWEN_SPEECH_LINEAGE=cycle_v1` or `random_v2` explicitly
-when resuming an older full-universe store. A root override never selects a lineage implicitly. CosyVoice concurrency submits scalar upstream requests in parallel
+`cycle_v3` vLLM-Omni lineage. Select `cycle_v2` for the retained PyTorch
+selected-input store, or select `cycle_v1` / `random_v2` for older full-universe stores. The wrapper
+resolves this lineage and its required profile
+before sourcing `jobs/env.sh`; there is no cross-environment runtime fallback.
+A root override never selects a lineage implicitly. CosyVoice concurrency submits scalar upstream requests in parallel
 so vLLM can dynamically batch the LLM stage; Flow/HiFT decoding remains
 per-request. Source and target are two separate concurrent phases. When
 `--batch-size` is omitted, it follows `--max-concurrency`; explicit batch size
@@ -308,24 +331,32 @@ Both retained Qwen wrappers reject a caller-supplied `--provider`; use the
 provider-neutral wrappers when provider selection is required.
 
 Translation-speech tokenizer views are separate canonical siblings of each
-branch's waveform store. An unqualified producer follows the physical speech
-store; a quality-bound producer follows only the speech-quality `accept`
-selection and writes a distinct versioned path. Each bounded producer call keeps
-the tokenizer provider alive for its duration:
+branch's waveform store. The Qwen launcher follows both physical speech branches
+through one long-lived tokenizer provider while preserving independent stores,
+producer locks, and resume watermarks. It does not add a speech-quality gate;
+the Qwen speech stores already inherit the generated-translation selection:
 
 ```bash
 jobs/wmt19/translation/speech/tokenize.sh zh-en longcat \
   --provider cosyvoice3 --device cuda:0
-jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh zh-en bicodec \
+jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec \
   --device cuda:0 --batch-size 24
-jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh zh-en glm4 \
+jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh glm4 \
   --device cuda:1 --batch-size 16
 ```
+
+The multi-branch follower visits each branch in bounded `--branch-samples`
+quanta, so an older backlog in one direction cannot starve the other. Multiple
+visible devices create independent full-model provider replicas; this is data
+parallel materialization, not DDP.
 
 The wrappers above are producer launchers. Use the real CLI for a read-only
 coverage check, for example
 `python -m scripts.wmt19.translation_speech_tokenizer status --branch zh-en
 --provider qwen --tokenizer bicodec`. The views share the same
 translation-speech input identity and can be opened independently through
-`translation_speech(...).tokenize("bicodec").load()` and
-`translation_speech(...).tokenize("glm4").load()`.
+`translation_speech(...).tokenize("bicodec").open()` and
+`translation_speech(...).tokenize("glm4").open()`. Training should reopen this
+fixed committed snapshot at each epoch boundary. Consumers that must observe
+new commits within one long-lived reader use `open_live()`; `load()` remains a
+compatibility alias for `open()`.

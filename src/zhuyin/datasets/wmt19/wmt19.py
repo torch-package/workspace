@@ -11,14 +11,15 @@ a predicate or produces a missing decision catalog.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from anydataset import AnyDataset, FilterRule, Lang, Preset, Spec
-from anydataset.filter import FilterPipeline, FilterStage
+from anydataset.filter import DecisionSource, FilterPipeline, FilterStage
+from anydataset.presets import WMT19 as WMT19Dataset
 
 from ._cosyvoice import DEFAULT_PROMPT_ID, DEFAULT_PROMPT_TEXT
 from ._filter_policy import (
@@ -35,7 +36,12 @@ from ._quality import MODEL_FILTER_RULE, MODEL_V2_FILTER_RULE
 
 if TYPE_CHECKING:
     from anydataset.dataset import MapStyleABC
-    from anydataset.filter import BoundFilterPipeline, DecisionView, FilterLabel
+    from anydataset.filter import (
+        BoundFilterPipeline,
+        DecisionView,
+        FilterFactory,
+        FilterLabel,
+    )
 
     from .synthesis import SpeechSynthesis
 
@@ -126,14 +132,37 @@ class WMT19:
     def load(self) -> MapStyleABC:
         """Open the native text universe with committed decision selections."""
 
-        factory = self._selection_factory()
+        factory = self.selection()
         return self._dataset_factory()() if factory is None else factory()
+
+    def selection(self) -> BoundFilterPipeline | None:
+        """Bind committed decisions without opening the physical source."""
+
+        return self._selection_factory()
+
+    def decisions(
+        self,
+        value: Filter | str = Filter.DEFAULT,
+        *,
+        max_new_samples: int = DEFAULT_DECISION_SAMPLES,
+        factories: Mapping[str, FilterFactory] | None = None,
+    ) -> tuple[DecisionView, ...]:
+        """Bind every stage of one published policy to this source."""
+
+        _filtered_languages(self.source_lang, self.target_lang)
+        return policy(value).decisions(
+            dataset_factory=self._dataset_factory(),
+            input_id=self.spec.id,
+            max_new_samples=max_new_samples,
+            factories=factories,
+        )
 
     def synthesize(
         self,
         provider: str = "cosyvoice3",
         *,
         root: str | PathLike[str] | None = None,
+        speaker_ids: Sequence[str] | None = None,
         reference_seconds: float | None = None,
         model: str | None = None,
         revision: str | None = None,
@@ -152,9 +181,10 @@ class WMT19:
     ) -> SpeechSynthesis:
         """Derive a paired source/target waveform universe.
 
-        CosyVoice2/3 use one fixed seed prompt for source speech, then use the
-        generated source waveform and source text as the pair-local target
-        prompt. ``prompt_audio`` may also be supplied through
+        Qwen assigns one deterministic speaker to both native WMT roles and uses
+        the pinned vLLM-Omni/Opus backend. CosyVoice2/3 use one fixed seed prompt
+        for source speech, then use the generated source waveform and source text
+        as the pair-local target prompt. ``prompt_audio`` may also be supplied through
         ``COSYVOICE_PROMPT_AUDIO`` when the provider is CosyVoice. Explicit
         ``provider="moss"`` keeps the legacy store and provider contract.
         """
@@ -165,6 +195,7 @@ class WMT19:
             source=self,
             provider=provider,
             root=root,
+            speaker_ids=None if speaker_ids is None else tuple(speaker_ids),
             reference_seconds=reference_seconds,
             model=model,
             revision=revision,
@@ -192,10 +223,18 @@ class WMT19:
         )
 
     def _selection_factory(self) -> BoundFilterPipeline | None:
-        return FilterPipeline(self.filters).selection_factory(
+        pipeline = FilterPipeline(self.filters)
+        if not pipeline:
+            return None
+        return pipeline.selection_factory(
             self._dataset_factory(),
             input_id=self.spec.id,
             max_new_samples=DEFAULT_DECISION_SAMPLES,
+            source=DecisionSource.dataset(
+                WMT19Dataset,
+                catalog_id=self.spec.id,
+                spec=self.spec,
+            ),
         )
 
 
@@ -309,11 +348,8 @@ def decisions(
         revision=revision,
         load_options=tuple(load_options.items()),
     )
-    _filtered_languages(source_lang, target_lang)
-    dataset_factory = resource._dataset_factory()
-    return policy(filter).decisions(
-        dataset_factory=dataset_factory,
-        input_id=resource.spec.id,
+    return resource.decisions(
+        filter,
         max_new_samples=max_new_samples,
     )
 

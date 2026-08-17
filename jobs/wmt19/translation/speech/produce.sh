@@ -12,33 +12,33 @@ fi
 branch="$1"
 shift
 
-provider="cosyvoice3"
-provider_value_expected=0
-for argument in "$@"; do
-  if [[ "$provider_value_expected" == 1 ]]; then
-    provider="$argument"
-    provider_value_expected=0
-  elif [[ "$argument" == --provider ]]; then
-    provider_value_expected=1
-  elif [[ "$argument" == --provider=* ]]; then
-    provider="${argument#*=}"
-  fi
-done
-if [[ "$provider_value_expected" == 1 ]]; then
-  echo "jobs/wmt19/translation/speech/produce.sh: --provider requires a value" >&2
-  exit 2
-fi
+launcher="jobs/wmt19/translation/speech/produce.sh"
+provider="$(jobs_option_value "$launcher" --provider cosyvoice3 "$@")"
 case "$provider" in
   cosyvoice2|cosyvoice3) profile=cosyvoice_vllm ;;
-  qwen) profile=qwen_torch ;;
+  qwen)
+    qwen_lineage="$(jobs_option_value \
+      "$launcher" \
+      --qwen-lineage \
+      "${WMT19_QWEN_SPEECH_LINEAGE:-cycle_v3}" \
+      "$@")"
+    case "$qwen_lineage" in
+      cycle_v3) profile=vllm_omni ;;
+      cycle_v1|random_v2|cycle_v2) profile=qwen_torch ;;
+      *)
+        echo "$launcher: unsupported Qwen lineage $qwen_lineage" >&2
+        exit 2
+        ;;
+    esac
+    ;;
   moss) profile=moss_torch ;;
   spark) profile=bicodec ;;
   *)
-    echo "jobs/wmt19/translation/speech/produce.sh: unsupported provider $provider" >&2
+    echo "$launcher: unsupported provider $provider" >&2
     exit 2
     ;;
 esac
-jobs_require_profile "jobs/wmt19/translation/speech/produce.sh" "$profile"
+jobs_require_profile "$launcher" "$profile"
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
 arguments=(

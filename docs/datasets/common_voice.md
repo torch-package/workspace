@@ -53,18 +53,18 @@ Common Voice 的 `client_id` 已由 anydataset preset 收进 default audio 的
 ## Filter and tokenizer views
 
 每一层 `filter()` 的 decision producer 都扫描完整 source universe；连续调用会按声明顺序追加
-committed stage，并以 ordered intersection 形成下游输入。`tokenize()` 对未过滤 source 保留原有
-完整物理 store；对已过滤 source 则把这个 intersection 直接作为 materializer 的
-`dataset_factory`，只生成可见样本。`selection_factory` 只用于现有物理 store 上的 reader
-projection，不承担 producer 输入筛选。
+committed stage，并以 ordered intersection 形成下游逻辑视图。`tokenize()` 始终把完整 source
+universe 作为 materializer 的 `dataset_factory`；所有过滤组合共享同一个物理 token store、
+`dataset_id` 和 `input_id`。`selection_factory` 在 `open()` / `open_live()` 时按稳定 `sample_id`
+把各自的 decision intersection 投影到 token universe。
 
 ```python
 from zhuyin.datasets.common_voice import CommonVoice
 
 source = CommonVoice(root="/data/common_voice", language="en", split="train")
 source.quality_decisions().produce(device="cuda:0")
+source.tokenize("longcat").produce(max_new_samples=1024, commit_samples=256)
 tokens = source.quality().tokenize("longcat")
-tokens.produce(max_new_samples=1024, commit_samples=256)
 token_rule.bind(dataset_factory=source.tokenize("longcat").load).produce(device="cpu")
 with tokens.filter(token_rule).load() as dataset:
     sample = dataset[0]
@@ -78,8 +78,8 @@ identity，因此 producer 和 reader 不会落入不同 decision cache。
 
 `CommonVoice(...).tokenize("longcat")` 使用 AnyTrain 的 native LongCat contract：
 `AudioView.LONGCAT` 的值是包含 `semantic` 和 `acoustic` 的 mapping。末端 token filter 扫描完整
-token universe，并继续只在读取边界投影；source speech filter 则已经是 tokenizer 的物理输入，
-其 selection identity 会进入 token store 的路径、dataset ID 和 input ID。
+token universe，并继续只在读取边界投影；source speech filter 也遵循相同规则。两个 filter
+pipeline 即使选择不同的 accept 集，也会复用同一个完整 token universe。
 
 workspace 只允许已经验收的 `bicodec`、`glm4` 和 `longcat` binding。静态 structured stream
 spec、provider adaptation 和 lazy model factory 来自 AnyDataset；workspace 只固定 artifact、revision、
@@ -98,7 +98,9 @@ AnyDataset 提供，资源层只保留 Common Voice 的 path、schema 和 input 
 
 `status()` 是可选的只读覆盖检查。每次 `produce(max_new_samples=...)` 最多处理指定数量的新样本，
 每累计 `commit_samples` 个连续结果便增加新 reader 可见的覆盖；完整生产任务在脚本或调度器中
-显式重复调用。filter 同样为输入 committed prefix 产生一一对应的 decision；未完成的 decision
+显式重复调用。即使从过滤后的 `TokenizedView` 调用，`produce()` 和 `status()` 仍描述共享的完整
+物理 token store；filter 只影响 `open()` / `open_live()` 的返回行。filter 同样为输入 committed
+prefix 产生一一对应的 decision；未完成的 decision
 后缀是 unresolved，不会隐式执行 predicate。默认选择 `accept`，其他标签由
 `DecisionView.select(...)` 在读取边界选择。
 
@@ -125,22 +127,22 @@ consumer 和 producer 只通过相同物理 root 下的 committed state 通信�
 ```text
 canonical: $STATIC_HOME/datasets/common_voice_tokenized/<tokenizer>/<language>/<split>
 staging:   $DYNAMIC_HOME/anydataset/materialize/common_voice_tokenized/<tokenizer>/<language>/<split>
-
-filtered canonical: .../<tokenizer>/<language>/<split>/selection/<selection-id-prefix>
-filtered staging:   .../<tokenizer>/<language>/<split>/selection/<selection-id-prefix>
 ```
 
 `CommonVoice(root=...)` 的 `root` 只选择 raw source；`.tokenize("longcat", root=...)` 的
 `root` 指向一个精确的 canonical token store。自定义 canonical root 会在上述 dynamic staging
 根下使用由 canonical 路径派生的隔离子槽，避免多个显式 store 共享活动 fragments；路径哈希
-只参与物理隔离，不进入 source、provider 或 transform identity。未过滤资源继续以逻辑 split
-作为 `dataset_id`；过滤资源使用 versioned selection 后缀，绝不会静默复用历史全量 token store。
+只参与物理隔离，不进入 source、provider 或 transform identity。过滤与未过滤资源都使用逻辑
+split 作为 `dataset_id`，并共享完整 source 的 token `input_id`。filter pipeline identity 只标识
+decision selection；它不进入 token materializer provenance。
 
 Common Voice `input_id` 由 source schema revision、corpus version、split 和有序 language
-selection 计算，不含绝对路径；同一份 corpus 移动到另一个目录仍得到相同 identity。过滤 token
-input ID 在该 source identity 上按 stage 顺序折叠 rule identity 与 labels。ready
-路径会构造一次轻量 source spec 来计算并校验 identity，但不会读取 sample，也不会加载
-LongCat。因而 source metadata/spec 必须仍可解析。
+selection 计算，不含绝对路径；同一份 corpus 移动到另一个目录仍得到相同 identity。ready 路径会
+构造一次轻量 source spec 来计算 token identity 和 decision source contract，但不会读取 sample，
+也不会加载 LongCat。因而 source metadata/spec 必须仍可解析。
+
+需要先加载 source、随后构造派生 identity 的 workflow 应先调用 `CommonVoice.freeze()`；返回对象会
+固定当前发现的 `cv-corpus-*` 目录，避免运行期间新增 corpus version 造成 source/identity 漂移。
 
 tokenizer `provider_id` 是全局 AnyTrain backend 与 AnyDataset adapter provenance，不写入 sample，
 也不包含 dataset、filter、sample、device、cache 或物理路径。当前 `longcat` 固定到：

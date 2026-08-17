@@ -4,12 +4,12 @@ from builtins import __import__ as builtins_import
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from anydataset import FilterRule
 from anydataset.dataset import MapStyleABC, SampleIdentity
-from anydataset.filter import FilterDecision
+from anydataset.filter import BoundFilterPipeline, FilterDecision
 from anydataset.provider import PinnedAudioTokenizerFactory
 from anydataset.store import MaterializationStatus
 from anydataset.types import (
@@ -136,6 +136,7 @@ def test_tokenize_builds_native_materializer_contract_lazily(
 ) -> None:
     static_home = tmp_path / "static"
     dynamic_home = tmp_path / "dynamic"
+    source_root = _corpus(tmp_path / "source", language="en", split="train")
     monkeypatch.setenv("STATIC_HOME", str(static_home))
     monkeypatch.setenv("DYNAMIC_HOME", str(dynamic_home))
     monkeypatch.setattr("anydataset.store.binding.ViewMaterializer", _FakeMaterializer)
@@ -145,7 +146,7 @@ def test_tokenize_builds_native_materializer_contract_lazily(
         lambda _self: pytest.fail("source factory must stay lazy"),
     )
 
-    opened = CommonVoice().tokenize("longcat").load()
+    opened = CommonVoice(root=source_root).tokenize("longcat").load()
 
     assert opened is _OPENED
     materializer = _FakeMaterializer.instances[0]
@@ -160,7 +161,10 @@ def test_tokenize_builds_native_materializer_contract_lazily(
     assert materializer.kwargs["provider_id"] == LONGCAT.provider_id
     assert "common_voice" not in LONGCAT.provider_id
     assert materializer.kwargs["output"] is AudioView.LONGCAT
-    assert materializer.kwargs["input_id_factory"] is common_voice_module._input_id
+    assert materializer.kwargs["input_id"] == common_voice_module._input_id(
+        _IdentitySource()
+    )
+    assert materializer.kwargs["input_id_factory"] is None
     assert materializer.kwargs["keep_schema"] == {
         (Role.DEFAULT, Modality.TEXT): TextReq(
             views=frozenset({TextView.TEXT}),
@@ -187,6 +191,9 @@ def test_tokenize_builds_native_materializer_contract_lazily(
     assert materializer.open_kwargs["selection_factory"] is None
     dataset_factory = materializer.open_kwargs["dataset_factory"]
     assert isinstance(dataset_factory, common_voice_module._CommonVoiceFactory)
+    assert dataset_factory.root == (
+        source_root / "cv-corpus-24.0-2025-12-05"
+    )
     assert dataset_factory.language == "en"
     assert dataset_factory.sample_rate == LONGCAT.spec.sample_rate == 16_000
 
@@ -196,11 +203,16 @@ def test_custom_tokenizer_roots_use_isolated_staging_slots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     dynamic_home = tmp_path / "dynamic"
+    source_root = _corpus(tmp_path / "source", language="en", split="train")
     monkeypatch.setenv("DYNAMIC_HOME", str(dynamic_home))
     monkeypatch.setattr("anydataset.store.binding.ViewMaterializer", _FakeMaterializer)
 
-    CommonVoice().tokenize("longcat", root=tmp_path / "first").load()
-    CommonVoice().tokenize("longcat", root=tmp_path / "second").load()
+    CommonVoice(root=source_root).tokenize(
+        "longcat", root=tmp_path / "first"
+    ).load()
+    CommonVoice(root=source_root).tokenize(
+        "longcat", root=tmp_path / "second"
+    ).load()
 
     first, second = _FakeMaterializer.instances
     first_staging = first.kwargs["staging_dir"]
@@ -238,42 +250,57 @@ def test_common_voice_input_identity_rejects_multiple_languages() -> None:
         common_voice_module._input_id(source)
 
 
-def test_filter_selection_owns_distinct_physical_tokenization_identity(
+def test_filter_selections_share_physical_tokenization_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
     monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    source_root = _corpus(tmp_path / "source", language="en", split="train")
     rule = FilterRule(
-        "quality",
+        "first-quality",
         lambda: lambda _sample: True,
         version="v1",
-        content_id="quality-v1",
+        content_id="first-quality-v1",
     )
-    raw = CommonVoice(root=tmp_path / "source")
-    filtered = raw.filter(rule, labels=True)
+    other_rule = FilterRule(
+        "second-quality",
+        lambda: lambda _sample: False,
+        version="v1",
+        content_id="second-quality-v1",
+    )
+    raw = CommonVoice(root=source_root)
+    first = raw.filter(rule, labels=True)
+    second = raw.filter(other_rule, labels=True)
 
     raw_binding = raw._tokenization_binding("longcat")
-    filtered_binding = filtered._tokenization_binding("longcat")
+    first_binding = first._tokenization_binding("longcat")
+    second_binding = second._tokenization_binding("longcat")
 
-    assert filtered_binding.output_dir != raw_binding.output_dir
-    assert isinstance(filtered_binding.output_dir, Path)
-    assert filtered_binding.output_dir.parent.name == "selection"
-    assert filtered_binding.staging_dir != raw_binding.staging_dir
-    assert filtered_binding.provider_id == raw_binding.provider_id
-    assert raw_binding.dataset_id == "train"
-    assert filtered_binding.dataset_id is not None
-    assert filtered_binding.dataset_id.startswith("train:selection:")
-    assert isinstance(
-        filtered_binding.input_id_factory,
-        common_voice_module._CommonVoiceSelectionInputId,
+    assert first_binding.output_dir == second_binding.output_dir == raw_binding.output_dir
+    assert first_binding.staging_dir == second_binding.staging_dir == raw_binding.staging_dir
+    assert first_binding.provider_id == second_binding.provider_id == raw_binding.provider_id
+    assert (
+        first_binding.dataset_id
+        == second_binding.dataset_id
+        == raw_binding.dataset_id
+        == "train"
     )
-    assert isinstance(
-        filtered_binding.dataset_factory,
-        common_voice_module._CommonVoiceSelectionFactory,
-    )
+    raw_input_id = raw_binding.input_id
+    assert raw_input_id is not None
+    assert raw_input_id == common_voice_module._input_id(_IdentitySource())
+    assert first_binding.input_id == second_binding.input_id == raw_input_id
+    assert raw_binding.input_id_factory is None
+    assert first_binding.input_id_factory is None
+    assert second_binding.input_id_factory is None
+    assert first_binding.dataset_factory == second_binding.dataset_factory
+    assert first_binding.dataset_factory == raw_binding.dataset_factory
     assert raw_binding.selection_factory is None
-    assert filtered_binding.selection_factory is None
+    assert isinstance(first_binding.selection_factory, BoundFilterPipeline)
+    assert isinstance(second_binding.selection_factory, BoundFilterPipeline)
+    assert first_binding.selection_factory.pipeline == first.filters
+    assert second_binding.selection_factory.pipeline == second.filters
+    assert first_binding.selection_factory != second_binding.selection_factory
 
 
 def test_filter_appends_committed_stages_in_declaration_order() -> None:
@@ -303,8 +330,10 @@ def test_filter_appends_committed_stages_in_declaration_order() -> None:
 
 
 def test_quality_decisions_bind_the_same_concrete_source_identity(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    source_root = _corpus(tmp_path / "source", language="en", split="train")
     dataset = _IdentitySource()
     monkeypatch.setattr(
         common_voice_module._CommonVoiceFactory,
@@ -312,19 +341,78 @@ def test_quality_decisions_bind_the_same_concrete_source_identity(
         lambda _self: dataset,
     )
 
-    decisions = CommonVoice().quality_decisions()
+    decisions = CommonVoice(root=source_root).quality_decisions()
 
     assert decisions.input_id == common_voice_module._input_id(dataset)
+    assert cast(Any, decisions.dataset_factory).root == (
+        source_root / "cv-corpus-24.0-2025-12-05"
+    )
     assert decisions.rule == CommonVoice().quality().filters.stages[0].rule
     assert decisions.labels == ("accept",)
     assert decisions.metrics is True
     assert decisions.max_new_samples == common_voice_module._DECISION_SAMPLES
 
 
-def test_quality_decisions_open_for_load_and_physical_token_input(
+def test_common_voice_freeze_keeps_source_identity_when_newer_corpus_appears(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    source_root = tmp_path / "source"
+    _corpus(source_root, language="en", split="train")
+    source = CommonVoice(root=source_root)
+    before = source.tokenize("longcat").input_id
+    frozen = source.freeze()
+
+    newer = source_root / "cv-corpus-25.0-2026-01-01" / "en"
+    (newer / "clips").mkdir(parents=True)
+    (newer / "train.tsv").write_text(
+        "client_id\tpath\tsentence_id\tsentence\tsentence_domain\t"
+        "up_votes\tdown_votes\tage\tgender\taccents\tvariant\tlocale\tsegment\n",
+        encoding="utf-8",
+    )
+
+    assert source.tokenize("longcat").input_id != before
+    assert frozen.root == source_root / "cv-corpus-24.0-2025-12-05"
+    assert frozen.tokenize("longcat").input_id == before
+    dataset = cast(Any, frozen.load())
+    try:
+        assert dataset.spec.version == "24.0-2025-12-05"
+    finally:
+        dataset.close()
+
+
+def test_quality_decisions_freeze_factory_when_newer_corpus_appears(
+    tmp_path: Path,
+) -> None:
+    source_root = tmp_path / "source"
+    _corpus(source_root, language="en", split="train")
+    source = CommonVoice(root=source_root)
+    decisions = source.quality_decisions()
+
+    newer = source_root / "cv-corpus-25.0-2026-01-01" / "en"
+    (newer / "clips").mkdir(parents=True)
+    (newer / "train.tsv").write_text(
+        "client_id\tpath\tsentence_id\tsentence\tsentence_domain\t"
+        "up_votes\tdown_votes\tage\tgender\taccents\tvariant\tlocale\tsegment\n",
+        encoding="utf-8",
+    )
+
+    assert source.quality_decisions().input_id != decisions.input_id
+    dataset = cast(Any, decisions.dataset_factory())
+    try:
+        assert dataset.spec.version == "24.0-2025-12-05"
+        assert common_voice_module._input_id(dataset) == decisions.input_id
+    finally:
+        dataset.close()
+
+
+def test_quality_decisions_project_the_full_physical_token_input(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_root = _corpus(tmp_path / "source", language="en", split="train")
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
     monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
     monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
@@ -340,24 +428,35 @@ def test_quality_decisions_open_for_load_and_physical_token_input(
         content_id="test-common-voice-quality-v1",
     )
     monkeypatch.setattr(common_voice_module, "speech_quality_rule", lambda: rule)
-    source = CommonVoice().quality()
+    source = CommonVoice(root=source_root).quality()
 
-    status = CommonVoice().quality_decisions().produce(
+    status = CommonVoice(root=source_root).quality_decisions().produce(
         device="cpu",
         batch_size=1,
         commit_samples=2,
         write_workers=0,
     )
     selected = source.load()
-    token_input = source._tokenization_binding("longcat").dataset_factory()
+    binding = source._tokenization_binding("longcat")
+    token_input = binding.dataset_factory()
+    selection_factory = binding.selection_factory
+    assert selection_factory is not None
+    token_selection = selection_factory()
     try:
         assert status.completed_samples == status.total_samples == 2
-        assert len(selected) == len(token_input) == 2
+        assert len(selected) == len(token_selection) == len(token_input) == 2
         assert isinstance(selected, SampleIdentity)
+        assert isinstance(token_selection, SampleIdentity)
         assert isinstance(token_input, SampleIdentity)
-        assert selected.sample_id(1) == token_input.sample_id(1) == "identity-1"
+        assert (
+            selected.sample_id(1)
+            == token_selection.sample_id(1)
+            == token_input.sample_id(1)
+            == "identity-1"
+        )
     finally:
         common_voice_module._close(selected)
+        common_voice_module._close(token_selection)
         common_voice_module._close(token_input)
 
 
@@ -372,9 +471,10 @@ def test_status_and_produce_use_tokenized_view_contract(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    source_root = _corpus(tmp_path / "source", language="en", split="train")
     monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
     monkeypatch.setattr("anydataset.store.binding.ViewMaterializer", _FakeMaterializer)
-    view = CommonVoice(root=tmp_path / "source").tokenize(
+    view = CommonVoice(root=source_root).tokenize(
         "longcat",
         root=tmp_path / "canonical",
     )
@@ -402,7 +502,7 @@ def test_status_and_produce_use_tokenized_view_contract(
     assert output.sealed
 
 
-def test_status_does_not_import_anytrain_or_construct_provider(
+def test_status_uses_real_read_binding_without_source_or_provider_load(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -417,9 +517,16 @@ def test_status_does_not_import_anytrain_or_construct_provider(
             pytest.fail("Common Voice status must not import AnyTrain")
         return builtins_import(name, globals, locals, fromlist, level)
 
-    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    source_root = _corpus(tmp_path / "source", language="en", split="train")
+    dynamic_home = tmp_path / "dynamic"
+    canonical = tmp_path / "canonical"
+    monkeypatch.setenv("DYNAMIC_HOME", str(dynamic_home))
     monkeypatch.setattr("builtins.__import__", guarded_import)
-    monkeypatch.setattr("anydataset.store.binding.ViewMaterializer", _FakeMaterializer)
+    monkeypatch.setattr(
+        common_voice_module._CommonVoiceFactory,
+        "__call__",
+        lambda _self: pytest.fail("Common Voice status must not load the source"),
+    )
     monkeypatch.setattr(
         PinnedAudioTokenizerFactory,
         "__call__",
@@ -428,12 +535,14 @@ def test_status_does_not_import_anytrain_or_construct_provider(
         ),
     )
 
-    status = CommonVoice(root=tmp_path / "source").tokenize(
+    status = CommonVoice(root=source_root).tokenize(
         "longcat",
-        root=tmp_path / "canonical",
+        root=canonical,
     ).status()
 
-    assert status.completed_samples == 3
+    assert status == MaterializationStatus(canonical, None, 0, False)
+    assert not canonical.exists()
+    assert not dynamic_home.exists()
 
 
 def test_tokenizer_view_cli_forwards_multiple_devices(
@@ -467,6 +576,81 @@ def test_tokenizer_view_cli_forwards_multiple_devices(
     assert view.produce_kwargs["device"] == ("cuda:0", "cuda:1")
     assert view.produce_kwargs["max_new_samples"] == 10
     assert view.status_calls == 0
+
+
+def test_tokenizer_view_costs_pin_one_source_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_root = _corpus(tmp_path / "source", language="en", split="train")
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    observed_roots: list[Path] = []
+
+    def load_costs(
+        _path: Path,
+        *,
+        source: CommonVoice,
+        tokenizer: str,
+    ) -> tuple[int, ...]:
+        assert tokenizer == "bicodec"
+        assert source.root is not None
+        observed_roots.append(Path(source.root))
+        return (7,)
+
+    monkeypatch.setattr(workflow, "load_cost_sidecar", load_costs)
+    config = workflow.config_from_args(
+        workflow.parse_args(
+            [
+                "produce",
+                "bicodec",
+                "--source-root",
+                str(source_root),
+                "--costs-file",
+                str(tmp_path / "costs.json"),
+            ]
+        )
+    )
+    pinned_root = source_root / "cv-corpus-24.0-2025-12-05"
+
+    newer = source_root / "cv-corpus-25.0-2026-01-01" / "en"
+    (newer / "clips").mkdir(parents=True)
+    (newer / "train.tsv").write_text(
+        "client_id\tpath\tsentence_id\tsentence\tsentence_domain\t"
+        "up_votes\tdown_votes\tage\tgender\taccents\tvariant\tlocale\tsegment\n",
+        encoding="utf-8",
+    )
+
+    assert observed_roots == [pinned_root]
+    assert config.source_root == pinned_root
+    assert config.costs == (7,)
+    assert cast(Any, config.view()).input_id == CommonVoice(
+        root=pinned_root
+    ).tokenize("bicodec").input_id
+    assert cast(Any, config.view()).input_id != CommonVoice(
+        root=source_root
+    ).tokenize("bicodec").input_id
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("--max-new-samples", "0"),
+        ("--max-shard-samples", "0"),
+        ("--batch-size", "0"),
+        ("--commit-samples", "-1"),
+        ("--max-batch-memory", "0"),
+        ("--num-workers", "-1"),
+        ("--prefetch-factor", "0"),
+        ("--write-workers", "-1"),
+        ("--write-prefetch", "0"),
+    ],
+)
+def test_tokenizer_view_cli_rejects_invalid_numeric_options(
+    arguments: tuple[str, str],
+) -> None:
+    with pytest.raises(SystemExit):
+        workflow.parse_args(["produce", "longcat", *arguments])
 
 
 def test_tokenizer_view_cli_defaults_to_auto_device() -> None:

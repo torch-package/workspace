@@ -1,28 +1,30 @@
 # Fudan Asset Registry
 
-Last audited: 2026-08-11.
+Last audited: 2026-08-17.
 
 This registry separates assets used by current workspace loaders from staging and scratch outputs.
 Consumer defaults should point only at **Published** assets.
+Paths in this registry are canonical logical paths; filesystem symlinks own any cross-NAS placement.
 
 ## Published
 
 | Asset | Path | Status | Consumer contract |
 |---|---|---|---|
 | LongCat BPE | `/mnt/pami202/zhuyin/bpe/longcat` | `vocab_1k`, `vocab_10k`, `vocab_100k` artifacts present | `zhuyin.tokenizers.Artifact(...).load()` |
-| Qwen-TTS speaker grid v1 | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000` | ready, manifest present | current `qwen_speaker_grid()` waveform read default |
-| Qwen-TTS BiCodec tokenizer grid v1 | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/bicodec/train_0_10000` | ready, `semantic/global`, manifest present | current `qwen_speaker_grid(tokenizer="bicodec")` read default |
-| Qwen-TTS LongCat tokenizer grid v1 | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/longcat/train_0_10000` | ready, manifest present | current `qwen_speaker_grid(tokenizer="longcat")` read default |
-| WMT19 Qwen cycle-v1 translation speech | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train` | published growing prefixes for `zh-en` and `en-zh`; Fudan default | `translations(...).direction(source=..., target=...).synthesize("qwen")` with `LOCATION=fudan` |
-| WMT19 Qwen cycle-v1 BiCodec `zh-en` | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/tokenizer/bicodec/branches/zh-en` | 3,521 committed aligned pairs | `synthesize("qwen").tokenize("bicodec").load()` |
-| WMT19 Qwen cycle-v1 GLM4 `zh-en` | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train/tokenizer/glm4/branches/zh-en` | 3,521 committed aligned pairs | `synthesize("qwen").tokenize("glm4").load()` |
+| Qwen-TTS speaker grid v1 | `/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000` | ready, manifest present | current `qwen_speaker_grid()` waveform read default |
+| Qwen-TTS BiCodec tokenizer grid v1 | `/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/bicodec/train_0_10000` | ready, `semantic/global`, manifest present | current `qwen_speaker_grid(tokenizer="bicodec")` read default |
+| Qwen-TTS LongCat tokenizer grid v1 | `/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/longcat/train_0_10000` | ready, manifest present | current `qwen_speaker_grid(tokenizer="longcat")` read default |
+| WMT19 Qwen cycle-v1 translation speech | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/branches/{direction}/text_to_speech/qwen/cycle-v1/waveform/train` | published legacy growing prefixes for `zh-en` and `en-zh`; canonical leaves link to old physical stores | explicit `qwen_lineage="cycle_v1"` |
+| WMT19 Qwen cycle-v3 translation speech | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1/branches/{direction}/text_to_speech/qwen/cycle-v3/waveform/train` | published growing prefixes; vLLM-Omni production remains active through old physical stores | default `translations(...).direction(source=..., target=...).synthesize("qwen")` |
+| WMT19 Qwen cycle-v1 BiCodec `zh-en` | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/branches/zh-en/text_to_speech/qwen/cycle-v1/tokenizer/bicodec/train` | 3,521 committed aligned pairs | `synthesize("qwen").tokenize("bicodec").load()` |
+| WMT19 Qwen cycle-v1 GLM4 `zh-en` | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/branches/zh-en/text_to_speech/qwen/cycle-v1/tokenizer/glm4/train` | 3,521 committed aligned pairs | `synthesize("qwen").tokenize("glm4").load()` |
 
 ## Staging
 
 | Asset | Path | Status | Promotion gate |
 |---|---|---|---|
 | Dynamic WMT19 producer outputs | `$DYNAMIC_HOME/debug/wmt19_dynamic_view_performance/` | isolated benchmark stores and reports | never adopt by path alone; advance the source-owned `produce()` contract |
-| WMT19 Qwen random-v2 translation speech | `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b-random-speaker-v1/train` | legacy growing waveform plus `zh-en` BiCodec/GLM4 tokenizer jobs | select only with `qwen_lineage="random_v2"` or `WMT19_QWEN_SPEECH_LINEAGE=random_v2` |
+| WMT19 Qwen random-v2 translation speech | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/branches/{direction}/text_to_speech/qwen/random-v2/waveform/train` | legacy growing waveform plus `zh-en` BiCodec/GLM4 tokenizer jobs | select only with `qwen_lineage="random_v2"` or `WMT19_QWEN_SPEECH_LINEAGE=random_v2` |
 
 ## Scratch And Cache
 
@@ -36,8 +38,9 @@ Consumer defaults should point only at **Published** assets.
 |---|---|---|---|
 | WMT19 MOSS waveform view | `$STATIC_HOME/datasets/wmt19/moss_tts/waveform/<split>` | source-owned speech view | produce with `WMT19(...).synthesize("moss").produce(...)` |
 | WMT19 LongCat token view | `$STATIC_HOME/datasets/wmt19/moss_tts/longcat/<split>` | aligned source-owned token view | produce after waveform with `.tokenize("longcat").produce(...)` |
-| Qwen-TTS speaker grid v2 family | `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/speaker_grid/{waveform,tokenizer/<name>}/train_0_10000_v2_<digest>` | new production identity binds source filter, roles, speakers, provider and output | produce waveform first, then tokenizer/BPE siblings with the shared `QWEN_TTS_SPEAKER_GRID_VARIANT`; verify each manifest before changing loader defaults |
-| Qwen-TTS GLM4 tokenizer grid v2 | `$QWEN_TTS_DATASETS_HOME/wmt19/qwen_tts/speaker_grid/tokenizer/glm4/train_0_10000_v2_<digest>` | new tokenizer resource over the matching v2 waveform | produce with `jobs/wmt19/qwen_tts/speaker_grid/glm4.sh`, then verify the manifest |
+| Qwen-TTS speaker grid v2 family | `$STATIC_HOME/datasets/wmt19/qwen_tts/speaker_grid/{waveform,tokenizer/<name>}/train_0_10000_v2_<digest>` | new production identity binds source filter, roles, speakers, provider and output | produce waveform first, then tokenizer/BPE siblings with the shared `QWEN_TTS_SPEAKER_GRID_VARIANT`; verify each manifest before changing loader defaults |
+| Qwen-TTS GLM4 tokenizer grid v2 | `$STATIC_HOME/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/glm4/train_0_10000_v2_<digest>` | new tokenizer resource over the matching v2 waveform | produce with `jobs/wmt19/qwen_tts/speaker_grid/glm4.sh`, then verify the manifest |
+| WMT19 native Qwen validation speech | `$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation` | 3,981 paired source/target validation samples without generated translation; production is active through the old physical store | run `jobs/wmt19/qwen_tts/source_validation_speech.sh`, then verify sealed fixed read |
 
 ## Promotion Rules
 
@@ -49,7 +52,8 @@ Consumer defaults should point only at **Published** assets.
 - Historical `/mnt/pami202/zhuyin/datasets/wmt19_tts/{base,longcat,...}` data may remain on disk,
   but workspace no longer registers, probes, builds or reads it.
 - Qwen translation-speech lineage is a logical identity independent of `LOCATION`. The resource
-  default is selected-input `cycle_v2`; `cycle_v1` and `random_v2` remain explicit legacy choices.
+  default is selected-input vLLM-Omni `cycle_v3`; PyTorch `cycle_v2`, `cycle_v1`, and `random_v2`
+  remain explicit rollback or legacy choices.
   Shared environment setup does not choose a lineage, and a physical `root` override never changes it.
 - The former flat Qwen-TTS roots were moved into the canonical `wmt19/qwen_tts/speaker_grid`
   hierarchy. The legacy BiCodec `semantic/acoustic` root is retained as the hidden

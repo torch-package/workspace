@@ -123,6 +123,18 @@ class _PairProvider:
 
 
 @dataclass
+class _FailingPairProvider(_PairProvider):
+    fail_on: int
+
+    def __call__(self, sample: Sample) -> Sample:
+        value = _sample_value(sample)
+        if value == self.fail_on:
+            self.calls.append(value)
+            raise RuntimeError(f"synthesis failed for sample {value}")
+        return super().__call__(sample)
+
+
+@dataclass
 class _TokenizerProvider:
     calls: list[int]
 
@@ -378,6 +390,7 @@ def test_source_and_post_synthesis_filters_each_scan_the_complete_universe(
         "__call__",
         lambda _self: _TextDataset(4),
     )
+    monkeypatch.setattr(wmt19_module, "WMT19Dataset", _TextDataset)
     provider_calls: list[int] = []
     monkeypatch.setattr(
         synthesis_module.MossProviderFactory,
@@ -505,6 +518,89 @@ def test_tokenization_processes_both_waveforms_preserves_lineage_and_ready_is_la
         ready.close()
 
 
+def test_synthesis_failure_preserves_committed_prefix_and_resumes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    monkeypatch.setattr(
+        wmt19_module._DatasetFactory,
+        "__call__",
+        lambda _self: _TextDataset(3),
+    )
+    failed_calls: list[int] = []
+    monkeypatch.setattr(
+        synthesis_module.MossProviderFactory,
+        "__call__",
+        lambda _self, _device: _FailingPairProvider(failed_calls, fail_on=1),
+    )
+    speech = wmt19_module.WMT19().synthesize("moss", root=tmp_path / "moss")
+
+    with pytest.raises(RuntimeError, match="synthesis failed for sample 1"):
+        speech.produce(
+            max_new_samples=3,
+            batch_size=1,
+            commit_samples=1,
+            write_workers=0,
+        )
+
+    failed = speech.status()
+    assert failed.completed_samples == 1
+    assert failed.expected_samples is None
+    assert not failed.sealed
+    assert failed_calls == [0, 1]
+    partial = cast(Any, speech.load())
+    try:
+        assert len(partial) == 1
+        assert partial.sample_id(0) == "wmt19-test-0"
+        source_waveform, source_rate = _waveform(partial, 0, Role.SOURCE)
+        target_waveform, target_rate = _waveform(partial, 0, Role.TARGET)
+        assert source_rate == target_rate == 4
+        torch.testing.assert_close(source_waveform, torch.zeros(1, 4))
+        torch.testing.assert_close(target_waveform, torch.full((1, 4), 10.0))
+    finally:
+        partial.close()
+
+    resumed_calls: list[int] = []
+    monkeypatch.setattr(
+        synthesis_module.MossProviderFactory,
+        "__call__",
+        lambda _self, _device: _PairProvider(resumed_calls),
+    )
+    resumed = speech.produce(
+        max_new_samples=3,
+        batch_size=1,
+        commit_samples=1,
+        write_workers=0,
+    )
+
+    assert resumed.completed_samples == resumed.expected_samples == 3
+    assert resumed.sealed
+    assert resumed_calls == [1, 2]
+    dataset = cast(Any, speech.load())
+    try:
+        assert [dataset.sample_id(index) for index in range(len(dataset))] == [
+            "wmt19-test-0",
+            "wmt19-test-1",
+            "wmt19-test-2",
+        ]
+        for index in range(3):
+            source_waveform, source_rate = _waveform(dataset, index, Role.SOURCE)
+            target_waveform, target_rate = _waveform(dataset, index, Role.TARGET)
+            assert source_rate == target_rate == 4
+            torch.testing.assert_close(
+                source_waveform,
+                torch.full((1, 4), float(index)),
+            )
+            torch.testing.assert_close(
+                target_waveform,
+                torch.full((1, 4), float(index + 10)),
+            )
+    finally:
+        dataset.close()
+
+
 def test_complete_filtered_chain_materializes_every_stage_before_returning_intersection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -516,6 +612,7 @@ def test_complete_filtered_chain_materializes_every_stage_before_returning_inter
         "__call__",
         lambda _self: _TextDataset(4),
     )
+    monkeypatch.setattr(wmt19_module, "WMT19Dataset", _TextDataset)
     synthesis_calls: list[int] = []
     token_calls: list[int] = []
     monkeypatch.setattr(
@@ -591,6 +688,7 @@ def test_token_filter_scans_complete_token_universe_and_only_changes_returned_se
         "__call__",
         lambda _self: _TextDataset(4),
     )
+    monkeypatch.setattr(wmt19_module, "WMT19Dataset", _TextDataset)
     synthesis_calls: list[int] = []
     token_calls: list[int] = []
     monkeypatch.setattr(
@@ -680,3 +778,12 @@ def _text_pair(value: int) -> Sample:
 def _sample_value(sample: Sample) -> int:
     item = cast(TextItem, sample[Role.SOURCE, Modality.TEXT])
     return int(cast(str, item.views[TextView.TEXT]).rsplit("-", 1)[-1])
+
+
+def _waveform(
+    dataset: Any,
+    index: int,
+    role: Role,
+) -> tuple[torch.Tensor, int]:
+    audio = cast(AudioItem, dataset[index][role, Modality.AUDIO])
+    return cast(tuple[torch.Tensor, int], audio.views[AudioView.WAVEFORM])

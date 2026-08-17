@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import math
 import os
 import shutil
 import subprocess
@@ -128,10 +129,8 @@ class GpuTelemetry:
         command: str = "nvidia-smi",
         poll_timeout: float = 15.0,
     ) -> None:
-        if sample_interval < 0:
-            raise ValueError("GPU telemetry sample_interval must be non-negative.")
-        if poll_timeout <= 0:
-            raise ValueError("GPU telemetry poll_timeout must be positive.")
+        _finite_interval("sample_interval", sample_interval, allow_zero=True)
+        _finite_interval("poll_timeout", poll_timeout, allow_zero=False)
         self._reports_dir = reports_dir
         self._name = _safe_name(name)
         self._sample_interval = sample_interval
@@ -144,6 +143,7 @@ class GpuTelemetry:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        self._io_lock = threading.Lock()
         self._aggregate = _Aggregate()
         self._errors: deque[str] = deque(maxlen=5)
         self._visible, self._mask_error = _visible_devices(
@@ -160,74 +160,94 @@ class GpuTelemetry:
         return self
 
     def __exit__(self, _type: object, _value: object, _traceback: object) -> None:
-        self.stop()
+        try:
+            self.stop()
+        except Exception as error:  # pragma: no cover - final observer safeguard
+            self._record_failure(f"GPU telemetry stop failed: {error}")
 
     def start(self) -> None:
-        if self._state != "new":
-            raise RuntimeError("GPU telemetry cannot be started more than once.")
-        self._state = "running"
-        self._started_at = time.time()
+        with self._lock:
+            if self._state != "new":
+                raise RuntimeError("GPU telemetry cannot be started more than once.")
+            self._state = "running"
+            self._started_at = time.time()
         if self._sample_interval == 0:
             self._finish_unavailable("disabled")
             return
         if self._mask_error is not None:
-            self._record_error(self._mask_error)
+            self._record_failure(self._mask_error)
             self._finish_unavailable(self._mask_error)
             return
 
-        binary = shutil.which(self._command)
+        try:
+            binary = shutil.which(self._command)
+        except Exception as error:
+            reason = f"GPU telemetry command lookup failed: {error}"
+            self._record_failure(reason, unavailable=True)
+            self._finish_unavailable(reason)
+            return
         if binary is None:
             self._finish_unavailable(f"{self._command} not found")
             return
 
         self._binary = binary
-        self._reports_dir.mkdir(parents=True, exist_ok=True)
-        self._csv_path = self._reports_dir / f"gpu_{self._name}.csv"
-        self._file = self._csv_path.open("w", encoding="utf-8", newline="")
-        self._writer = csv.DictWriter(self._file, fieldnames=_CSV_FIELDS)
-        self._writer.writeheader()
-        self._file.flush()
+        if not self._open_csv():
+            self._finish_unavailable(self._reason or "GPU telemetry CSV unavailable")
+            return
 
         if not self._poll_once():
             self._finish_unavailable(self._reason or "initial GPU poll failed")
             self._close_file()
             return
 
-        self._available = True
-        self._thread = threading.Thread(
+        with self._lock:
+            self._available = True
+        thread = threading.Thread(
             target=self._poll_loop,
             name=f"workspace-{self._name}-gpu-telemetry",
             daemon=True,
         )
-        self._thread.start()
+        try:
+            thread.start()
+        except Exception as error:
+            reason = f"GPU telemetry thread failed to start: {error}"
+            self._record_failure(reason, unavailable=True)
+            self._stop.set()
+            self._finish_stop()
+            return
+        self._thread = thread
 
     def stop(self) -> None:
-        if self._state == "new":
-            return
-        if self._state == "stopped":
-            return
+        with self._lock:
+            if self._state in {"new", "stopped"}:
+                return
+            self._state = "stopping"
         self._stop.set()
         thread = self._thread
         if thread is not None:
-            thread.join(timeout=self._poll_timeout + 1.0)
+            try:
+                thread.join(timeout=self._poll_timeout + 1.0)
+            except Exception as error:
+                self._record_failure(f"GPU telemetry thread join failed: {error}")
             if thread.is_alive():
                 message = "GPU telemetry poll did not stop before timeout"
-                self._record_error(message)
-                self._reason = message
-                self._ended_at = time.time()
-                self._state = "stopped"
+                self._record_failure(message)
                 return
-        self._ended_at = time.time()
-        self._close_file()
-        self._state = "stopped"
+        self._finish_stop()
 
     def summary(self) -> dict[str, object]:
         with self._lock:
             aggregate = _aggregate_copy(self._aggregate)
             errors = list(self._errors)
+            available = self._available
+            reason = self._reason
+            started_at = self._started_at
+            ended_at = self._ended_at
+            final = self._state == "stopped"
         summary: dict[str, object] = {
-            "available": self._available,
-            "reason": self._reason,
+            "available": available,
+            "reason": reason,
+            "final": final,
             "sample_interval_seconds": self._sample_interval,
             "csv_path": None if self._csv_path is None else str(self._csv_path),
             "visible_devices": (
@@ -236,12 +256,12 @@ class GpuTelemetry:
                 else sorted(self._visible, key=_device_sort_key)
             ),
             "samples": aggregate.samples,
-            "started_at": _timestamp(self._started_at),
-            "ended_at": _timestamp(self._ended_at),
+            "started_at": _timestamp(started_at),
+            "ended_at": _timestamp(ended_at),
             "duration_seconds": (
                 None
-                if self._started_at is None or self._ended_at is None
-                else self._ended_at - self._started_at
+                if started_at is None or ended_at is None
+                else ended_at - started_at
             ),
         }
         if errors:
@@ -253,15 +273,20 @@ class GpuTelemetry:
     def _poll_loop(self) -> None:
         try:
             while not self._stop.wait(self._sample_interval):
-                self._poll_once()
+                try:
+                    self._poll_once()
+                except Exception as error:  # pragma: no cover - observer safeguard
+                    self._record_failure(
+                        f"GPU telemetry poll failed unexpectedly: {error}",
+                        unavailable=True,
+                    )
+                    self._stop.set()
         finally:
-            if self._stop.is_set():
-                self._ended_at = time.time()
-                self._close_file()
+            self._finish_stop()
 
     def _poll_once(self) -> bool:
         if self._binary is None:
-            self._reason = f"{self._command} not found"
+            self._set_reason(f"{self._command} not found")
             return False
         try:
             completed = subprocess.run(
@@ -275,48 +300,126 @@ class GpuTelemetry:
                 text=True,
                 timeout=self._poll_timeout,
             )
-        except (OSError, subprocess.TimeoutExpired) as error:
-            self._record_error(str(error))
-            self._reason = str(error)
+        except Exception as error:
+            self._record_failure(str(error))
             return False
         if completed.returncode != 0:
             reason = completed.stderr.strip() or completed.stdout.strip()
-            self._record_error(reason)
-            self._reason = f"{self._command} failed: {reason}"
+            self._record_failure(f"{self._command} failed: {reason}")
             return False
 
-        rows = _filter_visible_rows(_parse_rows(completed.stdout), self._visible)
+        try:
+            rows = _filter_visible_rows(_parse_rows(completed.stdout), self._visible)
+        except Exception as error:
+            self._record_failure(f"GPU telemetry output parsing failed: {error}")
+            return False
         if not rows:
-            self._reason = f"{self._command} returned no visible GPU rows"
-            self._record_error(self._reason)
+            self._record_failure(f"{self._command} returned no visible GPU rows")
             return False
 
         sample_time = time.time()
-        with self._lock:
-            for row in rows:
-                self._aggregate.add(row)
-                if self._writer is not None:
+        stream: TextIO | None = None
+        failure: Exception | None = None
+        with self._io_lock:
+            try:
+                if self._writer is None or self._file is None:
+                    raise RuntimeError("GPU telemetry CSV writer is unavailable")
+                for row in rows:
                     self._writer.writerow(_csv_row(sample_time, row))
-            if self._file is not None:
                 self._file.flush()
+            except Exception as error:
+                failure = error
+                stream = self._file
+                self._file = None
+                self._writer = None
+        if failure is None:
+            with self._lock:
+                for row in rows:
+                    self._aggregate.add(row)
+        if failure is not None:
+            self._record_failure(
+                f"GPU telemetry CSV write failed: {failure}",
+                unavailable=True,
+            )
+            self._stop.set()
+            self._close_stream(stream)
+            return False
         return True
 
     def _finish_unavailable(self, reason: str) -> None:
-        self._reason = reason
-        self._ended_at = self._started_at
-        self._state = "stopped"
+        with self._lock:
+            self._available = False
+            self._reason = reason
+            self._ended_at = self._started_at
+            self._state = "stopped"
 
-    def _record_error(self, message: str) -> None:
+    def _record_failure(self, message: str, *, unavailable: bool = False) -> None:
         with self._lock:
             self._errors.append(message or "unknown error")
+            self._reason = message or "unknown error"
+            if unavailable:
+                self._available = False
+
+    def _set_reason(self, reason: str) -> None:
+        with self._lock:
+            self._reason = reason
+
+    def _open_csv(self) -> bool:
+        path = self._reports_dir / f"gpu_{self._name}.csv"
+        self._csv_path = path
+        stream: TextIO | None = None
+        try:
+            self._reports_dir.mkdir(parents=True, exist_ok=True)
+            stream = path.open("w", encoding="utf-8", newline="")
+            writer: csv.DictWriter[str] = csv.DictWriter(
+                stream,
+                fieldnames=_CSV_FIELDS,
+            )
+            writer.writeheader()
+            stream.flush()
+        except Exception as error:
+            self._record_failure(
+                f"GPU telemetry CSV initialization failed: {error}",
+                unavailable=True,
+            )
+            self._close_stream(stream)
+            return False
+        with self._io_lock:
+            self._file = stream
+            self._writer = writer
+        return True
 
     def _close_file(self) -> None:
+        with self._io_lock:
+            stream = self._file
+            self._file = None
+            self._writer = None
+        self._close_stream(stream)
+
+    def _close_stream(self, stream: TextIO | None) -> None:
+        if stream is None:
+            return
+        try:
+            stream.flush()
+        except Exception as error:
+            self._record_failure(
+                f"GPU telemetry CSV flush failed: {error}",
+                unavailable=True,
+            )
+        try:
+            stream.close()
+        except Exception as error:
+            self._record_failure(
+                f"GPU telemetry CSV close failed: {error}",
+                unavailable=True,
+            )
+
+    def _finish_stop(self) -> None:
+        self._close_file()
         with self._lock:
-            if self._file is not None:
-                self._file.flush()
-                self._file.close()
-                self._file = None
-                self._writer = None
+            if self._ended_at is None:
+                self._ended_at = time.time()
+            self._state = "stopped"
 
 
 @contextmanager
@@ -446,9 +549,10 @@ def _float(value: str) -> float | None:
     if not value or value.upper() == "N/A":
         return None
     try:
-        return float(value)
+        parsed = float(value)
     except ValueError:
         return None
+    return parsed if math.isfinite(parsed) else None
 
 
 def _visible_devices(
@@ -519,6 +623,14 @@ def _timestamp(value: float | None) -> str | None:
     if value is None:
         return None
     return datetime.fromtimestamp(value, UTC).isoformat()
+
+
+def _finite_interval(name: str, value: float, *, allow_zero: bool) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"GPU telemetry {name} must be numeric.")
+    if not math.isfinite(value) or value < 0 or (not allow_zero and value == 0):
+        requirement = "non-negative" if allow_zero else "positive"
+        raise ValueError(f"GPU telemetry {name} must be finite and {requirement}.")
 
 
 __all__ = ["GpuTelemetry", "gpu_monitor", "summarize_gpu_csv"]

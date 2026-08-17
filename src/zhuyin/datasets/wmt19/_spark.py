@@ -16,6 +16,7 @@ import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from math import isfinite
 from os import PathLike
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, cast
@@ -272,8 +273,8 @@ def _positive_float(name: str, value: float | None) -> None:
         return
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"Spark {name} must be numeric when set.")
-    if value <= 0:
-        raise ValueError(f"Spark {name} must be positive when set.")
+    if not isfinite(value) or value <= 0:
+        raise ValueError(f"Spark {name} must be finite and positive when set.")
 
 
 __all__ = [

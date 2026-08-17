@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify one installed environment against its registry profile."""
+"""Verify one installed runtime and write its supported profile manifest."""
 
 from __future__ import annotations
 
@@ -30,15 +30,6 @@ PACKAGE_FIELDS = {
     "torchcodec": "torchcodec",
     "transformers": "transformers",
 }
-ANYTRAIN_CONTRACTS = {
-    "qwen_torch": "qwen_torch",
-    "moss_torch": "moss_torch",
-    "cosyvoice_vllm": "cosyvoice_vllm",
-    "vllm_omni": "vllm_omni",
-    "moss_vllm_omni": "vllm_omni",
-}
-
-
 def _version(distribution: str) -> str:
     try:
         return importlib.metadata.version(distribution)
@@ -83,6 +74,7 @@ def verify(profile_id: str) -> dict[str, Any]:
     if profile is None:
         raise ValueError(f"unknown environment profile: {profile_id}")
 
+    runtime_id = profile["runtime"]
     versions: dict[str, str] = {}
     versions["python"] = platform.python_version()
     if Version(versions["python"]) not in SpecifierSet(profile["python"]):
@@ -104,11 +96,11 @@ def verify(profile_id: str) -> dict[str, Any]:
     for raw_requirement in profile["requirements"]:
         requirement = Requirement(raw_requirement)
         versions[requirement.name] = _check_requirement(requirement)
-    contract_id = ANYTRAIN_CONTRACTS.get(profile_id)
-    if contract_id is not None:
+    if profile["anytrain_contracts"]:
         from anytrain.tts.environments import environment_contract
 
-        environment_contract(contract_id).validate()
+        for contract_id in profile["anytrain_contracts"]:
+            environment_contract(contract_id).validate()
 
     import torch
 
@@ -117,13 +109,14 @@ def verify(profile_id: str) -> dict[str, Any]:
         raise RuntimeError(f"Torch CUDA {cuda!r} does not satisfy {profile['cuda']}")
     versions["cuda"] = cuda
 
-    sources = [_verify_source_tree(profile_id, source) for source in profile["source_trees"]]
+    sources = [_verify_source_tree(runtime_id, source) for source in profile["source_trees"]]
 
     subprocess.run([sys.executable, "-m", "pip", "check"], check=True)
     report: dict[str, Any] = {
-        "schema": 1,
-        "profile": profile_id,
-        "status": profile["status"],
+        "schema": 2,
+        "runtime": runtime_id,
+        "profiles": profile["profiles"],
+        "requested_profile": profile_id,
         "kind": profile["kind"],
         "verified_at": datetime.now(UTC).isoformat(),
         "python": str(Path(sys.executable).resolve()),
@@ -149,20 +142,20 @@ def _conda_version(prefix: Path, name: str) -> str:
     return matches[0]
 
 
-def _verify_source_tree(profile_id: str, source: dict[str, Any]) -> dict[str, Any]:
+def _verify_source_tree(runtime_id: str, source: dict[str, Any]) -> dict[str, Any]:
     import os
 
     variable = source["environment"]
     raw_root = os.environ.get(variable)
     if raw_root is None:
-        raise RuntimeError(f"{profile_id} verification requires {variable}")
+        raise RuntimeError(f"{runtime_id} verification requires {variable}")
     root = Path(raw_root).resolve()
     _verify_marker(root, source["marker"], label=variable)
     revision = _git_revision(root, label=variable)
     expected = source["revision"]
     if revision != expected:
         raise RuntimeError(
-            f"{profile_id} source revision {revision!r} does not match {expected!r}"
+            f"{runtime_id} source revision {revision!r} does not match {expected!r}"
         )
 
     submodules: list[dict[str, str]] = []
@@ -174,13 +167,13 @@ def _verify_source_tree(profile_id: str, source: dict[str, Any]) -> dict[str, An
         expected = submodule["revision"]
         if gitlink != expected:
             raise RuntimeError(
-                f"{profile_id} source submodule {submodule['path']!r} gitlink "
+                f"{runtime_id} source submodule {submodule['path']!r} gitlink "
                 f"{gitlink!r} does not match {expected!r}"
             )
         observed = _git_revision(path, label=label)
         if observed != expected:
             raise RuntimeError(
-                f"{profile_id} source submodule {submodule['path']!r} revision "
+                f"{runtime_id} source submodule {submodule['path']!r} revision "
                 f"{observed!r} does not match {expected!r}"
             )
         submodules.append(

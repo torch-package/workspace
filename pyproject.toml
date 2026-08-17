@@ -33,3 +33,4 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "../third_party/anydataset/src"]
+markers = ["gpu: tests that require an available GPU and explicit opt-in"]

@@ -1,9 +1,9 @@
 # BiCodec
 
-Production runtime for publishing and consuming BiCodec views. The profile
-pins the verified Torch 2.5 / CUDA 12.4 line and installs AnyTrain's `bicodec`
-extra, including the pinned Spark-TTS fork. Do not combine it with the GLM-4
-producer: GLM-4 requires Transformers 4.44.1, below the BiCodec constraints.
+Production capability for publishing BiCodec tokenizer views. It uses the shared
+`torch_cuda129` runtime with Torch 2.9.1, Transformers 4.57.3 and AnyTrain's
+`bicodec` extra, including the pinned Spark-TTS fork. The same verified prefix
+also supports the `s2s_bicodec` training capability.
 
 ```bash
 environments/profiles/bicodec/install.sh /absolute/path/to/python

@@ -232,7 +232,7 @@ def test_produce_uses_new_identity_and_publishes_snapshot_manifest(
     monkeypatch.setattr(script, "_binding", binding)
     monkeypatch.setattr(script.WMT19TextFactory, "__call__", lambda _self: source)
     monkeypatch.setattr(script, "resolve_devices", resolve_devices)
-    monkeypatch.setattr(script, "QwenSpeechProviderFactory", AlternateFactory)
+    monkeypatch.setattr(script, "qwen_speech_provider", AlternateFactory)
     config = _config(tmp_path / "grid", command="produce")
 
     summary = script.run(config)
@@ -272,27 +272,43 @@ def test_produce_uses_new_identity_and_publishes_snapshot_manifest(
 def test_legacy_ready_store_is_explicitly_read_only(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "legacy"
     root.mkdir()
-    (root / ".ready").touch()
-    closed = False
-
-    class FakeStore:
-        manifest = SimpleNamespace(provenance={"provider_id": script.LEGACY_PROVIDER_ID})
-
-        def close(self) -> None:
-            nonlocal closed
-            closed = True
-
-    fake = SimpleNamespace(dataset=FakeStore())
+    fake = SimpleNamespace(provenance={"provider_id": script.LEGACY_PROVIDER_ID})
     monkeypatch.setattr(
-        script.AnyDataset,
-        "from_store",
+        script,
+        "inspect_store",
         lambda *_args, **_kwargs: fake,
     )
 
     with pytest.raises(RuntimeError, match="read-only"):
         script._reject_legacy_produce(root)
 
-    assert closed
+
+
+def test_incomplete_store_does_not_trigger_legacy_rejection(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "partial"
+    root.mkdir()
+
+    script._reject_legacy_produce(root)
+
+
+def test_invalid_ready_store_error_is_not_hidden(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "invalid"
+    root.mkdir()
+    monkeypatch.setattr(
+        script,
+        "inspect_store",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            ValueError("sample manifest row count does not match")
+        ),
+    )
+
+    with pytest.raises(ValueError, match="sample manifest row count"):
+        script._reject_legacy_produce(root)
 
 
 def test_status_cli_has_no_execution_options(tmp_path: Path) -> None:

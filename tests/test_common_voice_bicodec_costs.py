@@ -12,6 +12,7 @@ from scripts.common_voice.bicodec_costs import (
     CostSidecar,
     build_costs,
     migrate_legacy_costs,
+    parse_args,
     read_costs,
     validate_costs,
     write_costs,
@@ -158,4 +159,36 @@ def test_cost_sidecar_rejects_unsupported_tokenizer_and_invalid_costs(
             (0,),
             tokenizer="bicodec",
             source_id="source",
+        )
+
+
+@pytest.mark.parametrize("schema_version", (True, 1.0, "1"))
+def test_cost_sidecar_rejects_non_integer_schema_version(
+    schema_version: object,
+) -> None:
+    value = CostSidecar(
+        tokenizer="bicodec",
+        source_id="source",
+        rows_id="rows",
+        sample_count=1,
+        estimator_id="estimator",
+        costs=(1,),
+    ).to_dict()
+    value["schema_version"] = schema_version
+
+    with pytest.raises(TypeError, match="schema_version must be an integer"):
+        CostSidecar.from_dict(value)
+
+
+def test_cost_sidecar_cli_rejects_non_positive_progress_interval(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(
+            [
+                "--root",
+                str(tmp_path),
+                "--output",
+                str(tmp_path / "costs.json"),
+                "--progress-every",
+                "0",
+            ]
         )

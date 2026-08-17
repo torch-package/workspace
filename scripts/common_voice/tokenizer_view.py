@@ -8,18 +8,38 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import Any, Protocol
 
 from anydataset.store import MaterializationStatus
 
+from scripts._argparse import non_negative_int, positive_int
 from scripts.common_voice.bicodec_costs import load_costs as load_cost_sidecar
 from zhuyin.datasets.common_voice import DEFAULT_LANGUAGE, CommonVoice
 
-if TYPE_CHECKING:
-    from zhuyin.datasets._tokenization import TokenizedView
+
+class CommonVoiceTokenizerView(Protocol):
+    """Workflow-facing behavior of a deferred Common Voice token view."""
+
+    def status(self) -> MaterializationStatus: ...
+
+    def produce(
+        self,
+        *,
+        device: str | Sequence[str],
+        max_new_samples: int | None,
+        max_shard_samples: int,
+        batch_size: int,
+        commit_samples: int | None,
+        costs: Sequence[int] | Callable[[Any], int] | None,
+        max_batch_memory: int | None,
+        num_workers: int,
+        prefetch_factor: int | None,
+        write_workers: int,
+        write_prefetch: int | None,
+    ) -> MaterializationStatus: ...
 
 
 @dataclass(frozen=True)
@@ -44,7 +64,7 @@ class TokenizerViewConfig:
     write_workers: int = 1
     write_prefetch: int | None = None
 
-    def view(self) -> TokenizedView[CommonVoice]:
+    def view(self) -> CommonVoiceTokenizerView:
         """Return the deferred tokenizer view without loading source or model."""
 
         return CommonVoice(
@@ -103,11 +123,15 @@ def config_from_args(args: argparse.Namespace) -> TokenizerViewConfig:
         language=args.language,
         split=args.split,
     )
+    costs_file = getattr(args, "costs_file", None)
+    if costs_file is not None:
+        source = source.freeze()
+    source_root = None if source.root is None else Path(source.root)
     return TokenizerViewConfig(
         command=args.command,
         tokenizer=args.tokenizer,
         root=args.root,
-        source_root=args.source_root,
+        source_root=source_root,
         language=args.language,
         split=args.split,
         devices=tuple(devices) if devices is not None else (device or "auto"),
@@ -116,7 +140,7 @@ def config_from_args(args: argparse.Namespace) -> TokenizerViewConfig:
         batch_size=getattr(args, "batch_size", 1),
         commit_samples=getattr(args, "commit_samples", None),
         costs=_load_costs(
-            getattr(args, "costs_file", None),
+            costs_file,
             source=source,
             tokenizer=args.tokenizer,
         ),
@@ -148,20 +172,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     device_group = produce_parser.add_mutually_exclusive_group()
     device_group.add_argument("--device")
     device_group.add_argument("--devices", nargs="+")
-    produce_parser.add_argument("--max-new-samples", type=int)
-    produce_parser.add_argument("--max-shard-samples", type=int, default=100_000)
-    produce_parser.add_argument("--batch-size", type=int, default=1)
-    produce_parser.add_argument("--commit-samples", type=int)
+    produce_parser.add_argument("--max-new-samples", type=positive_int)
+    produce_parser.add_argument("--max-shard-samples", type=positive_int, default=100_000)
+    produce_parser.add_argument("--batch-size", type=positive_int, default=1)
+    produce_parser.add_argument("--commit-samples", type=positive_int)
     produce_parser.add_argument(
         "--costs-file",
         type=Path,
         help="versioned Common Voice planning-cost sidecar",
     )
-    produce_parser.add_argument("--max-batch-memory", type=int)
-    produce_parser.add_argument("--num-workers", type=int, default=0)
-    produce_parser.add_argument("--prefetch-factor", type=int)
-    produce_parser.add_argument("--write-workers", type=int, default=1)
-    produce_parser.add_argument("--write-prefetch", type=int)
+    produce_parser.add_argument("--max-batch-memory", type=positive_int)
+    produce_parser.add_argument("--num-workers", type=non_negative_int, default=0)
+    produce_parser.add_argument("--prefetch-factor", type=positive_int)
+    produce_parser.add_argument("--write-workers", type=non_negative_int, default=1)
+    produce_parser.add_argument("--write-prefetch", type=positive_int)
     return parser.parse_args(argv)
 
 

@@ -24,7 +24,9 @@ Fudan 的可复用环境直接放在共享 `/mnt` 的 `envs/` 下；路径本身
 ```text
 /mnt/<shared-root>/envs/
   by-profile/
-    qwen_translation -> ../py312-cu129-qwen-translation/conda
+    qwen_translation -> ../py312-cu129-torch/conda
+    translation_quality -> ../py312-cu129-translation-quality/conda
+    qwen_torch -> ../py312-cu129-torch/conda
   py39-cu121/
     conda/
   py312-cu124/
@@ -36,13 +38,15 @@ Fudan 的可复用环境直接放在共享 `/mnt` 的 `envs/` 下；路径本身
 ```
 
 共享环境目录按 Python 和 CUDA runtime 分类，Python 在前、CUDA 在后；具体内容必须关联一个
-environment profile ID：
+environment runtime ID。多个兼容 profile 可以指向同一 runtime：
 
 - `py*`：Python minor 版本，例如 `py312`。
 - `cu*`：用户态 CUDA runtime ABI，例如 `cu129`；不是服务器 driver 版本。
-- Torch、TensorFlow、Transformers 和业务包版本属于 profile 内容，由环境 registry 记录，不进入默认目录名。
+- Torch、TensorFlow、Transformers 和业务包版本属于 runtime 内容，由环境 registry 记录，不进入默认目录名。
 - GPU 型号和 `sm*` 只记录兼容性验证结果，不作为环境分类维度。
-- 只有依赖确实冲突时才增加用途后缀，例如 `py312-cu129-moss-tts`。
+- 只有依赖确实冲突时才增加用途后缀，例如 `py312-cu129-moss-tts` 和
+  `py312-cu129-translation-quality`。Bicleaner 3.6 的 NumPy `<2` 与 Spark-TTS 的
+  NumPy `>=2.2.3` 是明确冲突；除此之外不为共享 runtime 中的每个 profile 重复创建 prefix。
 
 共享 prefix 或其明确记录的 overlay closure 必须完整位于共享 `/mnt`：Python、脚本 shebang、动态库和 CUDA 用户态依赖不能指向创建服务器的 `/home`。登记新环境前，至少在另一台兼容服务器验证 `sys.executable`、关键包版本、import 和真实 GPU 路径。
 
@@ -71,7 +75,7 @@ LOCATION / WORKSPACE_PROFILE_ID
 激活前 fail-fast。索引只表达部署位置；依赖闭包仍以 registry 和 prefix manifest 为准。
 
 - `LOCATION` 描述 location profile，不描述某台服务器。
-- 所有 override 必须在首次 source `jobs/env.sh` 前设置；同一 shell 后续重复 source 是 no-op，不用于重新配置已经建立的 runtime。
+- 所有 runtime/path override 必须在首次 source `jobs/env.sh` 前设置。同一 shell 后续重复 source 不重新配置 runtime；允许把 `WORKSPACE_PROFILE_ID` 切到当前 manifest 列出的同 runtime profile。
 - 显式 `LOCATION=fudan` 表示提交到 Fudan 共享 runtime，必须满足上述共享 prefix 契约；显式设置的本地 `STATIC_HOME` 或 `DYNAMIC_HOME` 不会把它降级成本地 runtime。
 - 未显式设置 `LOCATION` 时，`DYNAMIC_HOME` 位于 `/mnt` 或检测到共享环境目录才启用 Fudan 共享 runtime。没有这些物理证据时使用本地 `py312`，即使逻辑 location 最终回退为当前唯一已实现的 `fudan` profile。
 - profile-bound Fudan job 默认不需要传 `WORKSPACE_CONDA_ENV` 或 `WORKSPACE_PYTHON`。维护、迁移和
@@ -80,9 +84,10 @@ LOCATION / WORKSPACE_PROFILE_ID
 - 没有 `WORKSPACE_PROFILE_ID` 的 Fudan 通用交互式任务无法查索引，仍必须显式选择 runtime。
 - `WORKSPACE_ENV_HOME` 是 runtime family 的 cache home；未显式设置时从共享 Conda/venv runtime 路径推导，本地短名环境则使用 `$DYNAMIC_HOME/envs/$WORKSPACE_CONDA_ENV`。
 - `WORKSPACE_PROFILE_ID` 对通用交互式使用可选，但 profile-bound workflow job 必须设置。Python
-  激活后，`jobs/env.sh` 会将 `<sys.prefix>/.workspace-environment.json` 与 registry 比对；profile、
-  status、kind 或 Python executable 不同都会 fail-fast。必须在第一次 `source jobs/env.sh` 前设置，
-  不要让一个 prefix 冒充多个冲突 profile，也不要在 wrapper 中修补依赖。
+  激活后，`jobs/env.sh` 会将 `<sys.prefix>/.workspace-environment.json` 与 registry 比对；schema 2
+  manifest 的 runtime、supported profiles、kind 或 Python executable 不同都会 fail-fast。schema 1
+  单 profile manifest 仍用于兼容已发布旧 prefix。同一 prefix 只能声明同 runtime profile，不能冒充
+  冲突 runtime，也不要在 wrapper 中修补依赖。
 - `HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE`、`ANYTRAIN_HOME` 和 `TORCH_HOME` 默认从 `WORKSPACE_ENV_HOME` 派生。
 - `MODELS_HOME` 是 workspace 已发布、不可变 model artifact 的可选根；未设置时为
   `$STATIC_HOME/models`。Hub 下载 cache 仍属于 `HF_HOME`，不能把 `HF_HOME` 当作 ready artifact
@@ -102,17 +107,18 @@ LOCATION / WORKSPACE_PROFILE_ID
 
 - 新建或维护环境时，先从 `environments.toml` 选择 profile，再调用对应
   `environments/profiles/<id>/install.sh /absolute/path/to/python`。`LOCATION` 只决定 prefix 所在位置，
-  不能改变 profile 中的依赖版本。
-- verifier 成功并完成跨机器验证后，location maintainer 才把 `by-profile/<id>` 发布或原子切换到
-  该精确 prefix。不能把索引指向缺少匹配 manifest 的历史 combined runtime。
+  不能改变 runtime 中的依赖版本；该入口安装的是 profile 引用的完整 runtime closure。
+- verifier 成功并完成跨机器验证后，location maintainer 才把该 runtime 的各个
+  `by-profile/<id>` 发布或原子切换到同一精确 prefix。不能把索引指向缺少匹配 manifest 的历史
+  combined runtime。
 - WMT19 workflow 使用 `qwen_translation` 生成翻译、`translation_quality` 生成 model-v2 decision、
   `speech_quality` 执行 fixed-prefix speech audit，使用 `longcat`/`bicodec`/`glm4` 生成 tokenizer view；
   speech producer 使用 provider profile `cosyvoice_vllm` 或 `qwen_torch`。完整阶段矩阵和当前
   audit/tokenizer 边界见 [`../WORKFLOW.md`](../WORKFLOW.md)。
-- 安装器完成后必须通过 `pip check` 和 profile verifier，并保留 prefix 根下的
+- 安装器完成后必须通过 `pip check`、runtime 中声明的全部 AnyTrain contract 和 verifier，并保留 prefix 根下的
   `.workspace-environment.json`；安装后在另一台兼容服务器验证真实 import/GPU 路径。
-- 缺少普通依赖也不能原地改变 profile 核心闭包；先更新 registry、installer、verifier 和说明，再重跑安装。
-- 如果依赖冲突，新建独立 profile 和带用途后缀的 runtime family；不能在 job wrapper 中临时安装或覆盖。
+- 缺少普通依赖也不能原地改变 runtime 核心闭包；先更新 registry、installer、verifier 和说明，再重跑安装。
+- 如果依赖冲突，新建独立 runtime 并让对应 profile 引用它；不能在 job wrapper 中临时安装或覆盖。
 - job wrapper 不自动 `pip install`，也不静默降级依赖。
 - 临时验证可以 fork debug 环境；稳定后再登记为可复用 family。
 - 删除旧环境前确认没有活跃 job 或文档引用。

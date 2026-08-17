@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 from pathlib import Path
 
@@ -149,6 +150,76 @@ def test_publish_and_load_select_complete_source_rectangle(tmp_path: Path) -> No
     assert tuple(row.source_index for row in selected.row_specs) == (10, 10)
 
 
+def test_grid_selection_publish_propagates_parent_fsync_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _write_grid_store(tmp_path / "grid", durations=(1.0,) * 8)
+    raw = qwen_speaker_grid(root=root).load()
+    output = artifact.selection_dir(root, _REVISION, "train")
+    real_fsync = workflow._fsync_directory
+
+    def fail_parent_fsync(path: Path) -> None:
+        if path == output.parent:
+            raise OSError("selection parent fsync failed")
+        real_fsync(path)
+
+    monkeypatch.setattr(workflow, "_fsync_directory", fail_parent_fsync)
+
+    with pytest.raises(OSError, match="selection parent fsync failed"):
+        workflow.publish_max_duration_selection(
+            root,
+            raw,
+            revision=_REVISION,
+            split="train",
+            max_duration_seconds=10.0,
+        )
+
+    assert output.is_dir()
+
+
+@pytest.mark.parametrize("conflict_errno", (errno.EEXIST, errno.ENOTEMPTY))
+def test_publish_directory_recognizes_platform_directory_conflicts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    conflict_errno: int,
+) -> None:
+    staged = tmp_path / "staged"
+    output = tmp_path / "published"
+    staged.mkdir()
+    output.mkdir()
+
+    def conflict(_self: Path, _target: Path) -> Path:
+        raise OSError(conflict_errno, "simulated directory publish conflict")
+
+    monkeypatch.setattr(Path, "rename", conflict)
+
+    with pytest.raises(workflow._PublishConflict):
+        workflow._publish_directory(staged, output)
+
+
+@pytest.mark.parametrize("failure_errno", (errno.EACCES, errno.EXDEV))
+def test_publish_directory_propagates_non_conflict_rename_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_errno: int,
+) -> None:
+    staged = tmp_path / "staged"
+    output = tmp_path / "published"
+    staged.mkdir()
+    output.mkdir()
+
+    def fail(_self: Path, _target: Path) -> Path:
+        raise OSError(failure_errno, "simulated directory rename failure")
+
+    monkeypatch.setattr(Path, "rename", fail)
+
+    with pytest.raises(OSError) as raised:
+        workflow._publish_directory(staged, output)
+
+    assert raised.value.errno == failure_errno
+
+
 def test_grid_filter_none_is_noop_and_missing_revision_fails(tmp_path: Path) -> None:
     root = _write_grid_store(tmp_path / "grid", durations=(1.0,) * 8)
 
@@ -190,6 +261,19 @@ def test_grid_selection_cli_has_no_tokenizer_publish_mode() -> None:
                 "10",
                 "--tokenizer",
                 "longcat",
+            ]
+        )
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf"])
+def test_grid_selection_cli_rejects_invalid_max_duration(value: str) -> None:
+    with pytest.raises(SystemExit):
+        workflow.parse_args(
+            [
+                "--revision",
+                _REVISION,
+                "--max-duration-seconds",
+                value,
             ]
         )
 
@@ -300,6 +384,60 @@ def test_grid_selection_repeated_attach_verifies_identical_content(tmp_path: Pat
     )
 
     assert second == first
+
+
+def test_grid_selection_attach_propagates_parent_fsync_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waveform = _write_grid_store(tmp_path / "waveform-grid", durations=(1.0,) * 8)
+    raw = qwen_speaker_grid(root=waveform).load()
+    workflow.publish_max_duration_selection(
+        waveform,
+        raw,
+        revision=_REVISION,
+        split="train",
+        max_duration_seconds=10.0,
+    )
+    manifest, _sources, _audit = artifact.read(
+        waveform,
+        revision=_REVISION,
+        split="train",
+    )
+    tokenizer = _write_grid_store(
+        tmp_path / "tokenizer-grid",
+        durations=(1.0,) * 8,
+        audio_view=AudioView.LONGCAT,
+        provenance={
+            "input_id": manifest["store"]["universe_id"],
+            "provider_id": "longcat",
+            "output_id": "longcat",
+        },
+    )
+    target_grid = qwen_speaker_grid(
+        root=tokenizer,
+        tokenizer=SpeakerGridTokenizer.LONGCAT,
+    ).load()
+    output = artifact.selection_dir(tokenizer, _REVISION, "train")
+    real_fsync = workflow._fsync_directory
+
+    def fail_parent_fsync(path: Path) -> None:
+        if path == output.parent:
+            raise OSError("attachment parent fsync failed")
+        real_fsync(path)
+
+    monkeypatch.setattr(workflow, "_fsync_directory", fail_parent_fsync)
+
+    with pytest.raises(OSError, match="attachment parent fsync failed"):
+        workflow.attach(
+            waveform,
+            tokenizer,
+            target_grid,
+            revision=_REVISION,
+            split="train",
+        )
+
+    assert output.is_dir()
 
 
 def test_grid_selection_rejects_non_child_tokenizer_store(tmp_path: Path) -> None:

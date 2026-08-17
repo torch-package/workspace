@@ -19,7 +19,7 @@ from anytrain.translation.qwen import QwenTranslationLoadOptions
 
 from scripts._argparse import non_negative_int, positive_int
 from scripts._io import write_json
-from zhuyin._model_factories import (
+from scripts.wmt19._workspace import (
     qwen_translation_estimator,
     qwen_translation_factory,
 )
@@ -140,7 +140,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         write_workers=args.write_workers,
     )
     branch = source.branch(args.branch)
-    before = branch.status()
+    before = branch.production_status()
     if before.expected_samples is None:
         raise RuntimeError("WMT19 translation source has no fixed sample count.")
     max_new_samples = _new_sample_limit(

@@ -11,9 +11,40 @@ if [[ "${WORKSPACE_ENV_INITIALIZED:-}" == 1 ]]; then
           return "$status" 2>/dev/null || exit "$status"
         }
       export WORKSPACE_ACTIVE_PROFILE_ID="$WORKSPACE_PROFILE_ID"
+      export WORKSPACE_ACTIVE_RUNTIME_ID="$(
+        "$WORKSPACE_PYTHON" \
+          "$WORKSPACE_ROOT/environments/_common/registry.py" \
+          "$WORKSPACE_PROFILE_ID" runtime
+      )"
     elif [[ "$WORKSPACE_PROFILE_ID" != "$WORKSPACE_ACTIVE_PROFILE_ID" ]]; then
-      echo "WORKSPACE_PROFILE_ID=$WORKSPACE_PROFILE_ID conflicts with active profile $WORKSPACE_ACTIVE_PROFILE_ID" >&2
-      return 2 2>/dev/null || exit 2
+      requested_runtime_id="$(
+        "$WORKSPACE_PYTHON" \
+          "$WORKSPACE_ROOT/environments/_common/registry.py" \
+          "$WORKSPACE_PROFILE_ID" runtime
+      )" || {
+        status=$?
+        return "$status" 2>/dev/null || exit "$status"
+      }
+      active_runtime_id="${WORKSPACE_ACTIVE_RUNTIME_ID:-$(
+        "$WORKSPACE_PYTHON" \
+          "$WORKSPACE_ROOT/environments/_common/registry.py" \
+          "$WORKSPACE_ACTIVE_PROFILE_ID" runtime
+      )}" || {
+        status=$?
+        return "$status" 2>/dev/null || exit "$status"
+      }
+      if [[ "$requested_runtime_id" != "$active_runtime_id" ]]; then
+        echo "WORKSPACE_PROFILE_ID=$WORKSPACE_PROFILE_ID uses runtime $requested_runtime_id, which conflicts with active runtime $active_runtime_id for profile $WORKSPACE_ACTIVE_PROFILE_ID" >&2
+        return 2 2>/dev/null || exit 2
+      fi
+      "$WORKSPACE_PYTHON" \
+        "$WORKSPACE_ROOT/environments/_common/activate.py" \
+        "$WORKSPACE_PROFILE_ID" || {
+          status=$?
+          return "$status" 2>/dev/null || exit "$status"
+        }
+      export WORKSPACE_ACTIVE_PROFILE_ID="$WORKSPACE_PROFILE_ID"
+      export WORKSPACE_ACTIVE_RUNTIME_ID="$requested_runtime_id"
     fi
   fi
   return 0 2>/dev/null || exit 0
@@ -91,6 +122,13 @@ if [[ -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
 fi
 
 export WORKSPACE_PYTHON="${WORKSPACE_PYTHON:-${WORKSPACE_RUNTIME_PYTHON:-python}}"
+if [[ -n "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" && "$WORKSPACE_PYTHON" == */* ]]; then
+  workspace_runtime_bin="${WORKSPACE_PYTHON%/*}"
+  case ":${PATH:-}:" in
+    *":$workspace_runtime_bin:"*) ;;
+    *) export PATH="$workspace_runtime_bin${PATH:+:$PATH}" ;;
+  esac
+fi
 
 workspace_export_pythonpath() {
   WORKSPACE_PYTHONPATH="$WORKSPACE_ROOT/src:$REPOS_ROOT/third_party/anydataset/src:$REPOS_ROOT/third_party/anytrain/src"
@@ -130,6 +168,11 @@ if [[ -n "${WORKSPACE_PROFILE_ID:-}" ]]; then
     "$WORKSPACE_ROOT/environments/_common/activate.py" \
     "$WORKSPACE_PROFILE_ID"
   export WORKSPACE_ACTIVE_PROFILE_ID="$WORKSPACE_PROFILE_ID"
+  export WORKSPACE_ACTIVE_RUNTIME_ID="$(
+    "$WORKSPACE_PYTHON" \
+      "$WORKSPACE_ROOT/environments/_common/registry.py" \
+      "$WORKSPACE_PROFILE_ID" runtime
+  )"
 fi
 
 export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"

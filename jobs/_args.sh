@@ -35,3 +35,27 @@ jobs_require_profile() {
   fi
   export WORKSPACE_PROFILE_ID="$profile"
 }
+
+jobs_option_value() {
+  local launcher="$1"
+  local option="$2"
+  local value="$3"
+  shift 3
+
+  local argument expecting=0
+  for argument in "$@"; do
+    if [[ "$expecting" == 1 ]]; then
+      value="$argument"
+      expecting=0
+    elif [[ "$argument" == "$option" ]]; then
+      expecting=1
+    elif [[ "$argument" == "$option="* ]]; then
+      value="${argument#*=}"
+    fi
+  done
+  if [[ "$expecting" == 1 ]]; then
+    echo "$launcher: $option requires a value" >&2
+    return 2
+  fi
+  printf '%s\n' "$value"
+}

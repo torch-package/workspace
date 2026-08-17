@@ -14,7 +14,9 @@
 
 ## 对外接口
 
-- 所有入口都应当有可用默认值，主路径和缓存位置优先用环境变量覆盖。
+- 所有入口都应当有可用默认值。数据集默认路径统一从 `datasets_home()` 下的逻辑入口解析，
+  不为单个数据集增加专用 root 环境变量；显式 `root` 只用于标准 store、测试和隔离生产。
+  runtime 与 cache 仍按 `docs/dev-env.md` 的共享环境契约解析。
 - 外部可见模块最多到第二级，不做顶层聚合导出。
 
 ```python
@@ -39,9 +41,9 @@ from zhuyin import WMT19
 
 - `src/` 存加载入口和轻量适配逻辑，只负责提供已经处理好的具体逻辑对象、路径解析和稳定返回契约。
 - `src/zhuyin/datasets/` 存数据集相关入口；新增数据集按对象或任务建子模块。
-- `scripts/` 提供可复用的构建、过滤、格式转换和模型推理 workflow。目录和命名应尽量与 `src/zhuyin/datasets/` 的资源族对称；例如 WMT19 动态视图 workflow 放在 `scripts/wmt19_tts/`，Qwen TTS speaker-grid 相关 workflow 放在 `scripts/qwen_tts/`。无法对应单一 `src` 资源族的跨资源 store 维护、schema/metadata 迁移和兼容修补逻辑，统一放进单独的 `scripts/anydataset_store/` 模块，不散落在资源族入口里。脚本应可传参、模块化并复用 `src` 入口拿到具体对象，不写 location 专属路径、镜像或 GPU 选择逻辑。
+- `scripts/` 提供可复用的构建、过滤、格式转换和模型推理 workflow。目录和命名应尽量与 `src/zhuyin/datasets/` 的资源族对称；例如 WMT19 动态视图 workflow 放在 `scripts/wmt19_tts/`，独立 Qwen TTS smoke workflow 放在 `scripts/qwen_tts/`，WMT19 派生的 Qwen TTS speaker-grid、tokenizer 和 BPE workflow 放在 `scripts/wmt19/qwen_tts/`。无法对应单一 `src` 资源族的跨资源 store 维护、schema/metadata 迁移和兼容修补逻辑，统一放进单独的 `scripts/anydataset_store/` 模块，不散落在资源族入口里。脚本应可传参、模块化并复用 `src` 入口拿到具体对象，不写 location 专属路径、镜像或 GPU 选择逻辑。
 - `jobs/` 存 location-neutral 可提交任务，按逻辑对象、处理阶段和运行变体组织，不镜像 Python 脚本名；location 只定义路径 prefix；`jobs/env.sh` 是唯一共享环境入口，根据 `LOCATION` 激活环境、定义缓存、镜像和 workspace-owned 资源默认值；GPU 分配由调度器或提交命令负责，训练 launcher 和项目专属模型路径由具体项目持有；shell wrapper 从任意目录深度定位并 source 该入口，只调用一个真实 Python 入口，命令末尾保留 `"$@"`。
-- 下游 wrapper 和交互式调用只 source 本项目的 `jobs/env.sh`，由项目 env 组合 `workspace/jobs/env.sh`；不得同时 source 两层 env、location 脚本或其他环境入口。环境、缓存和资源根等物理路径只通过环境变量 override，并由 env 入口自动推断其余路径，不在下游 wrapper 中硬编码或拼接 location 专属路径。
+- 下游 wrapper 和交互式调用只 source 本项目的 `jobs/env.sh`，由项目 env 组合 `workspace/jobs/env.sh`；不得同时 source 两层 env、location 脚本或其他环境入口。环境和缓存的物理路径由 env 入口统一解析；数据集只使用 `datasets_home()` 下的逻辑路径或公开 API 的显式 `root`，不在 wrapper 中增加数据集专用环境变量、硬编码 location 路径或拼接物理挂载。
 - `notebooks/` 存交互式调试，目录和命名尽量与 `src/` 对称。
     1. 不要通过sys.path.insert加载包，而是应该在环境里安装。
 - 大文件、中间输出和临时检查结果不要放进该目录；调试输出统一放到顶层 `debug/`。

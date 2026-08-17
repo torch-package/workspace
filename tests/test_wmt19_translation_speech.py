@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import sys
 import wave
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Literal, cast
 
 import pytest
@@ -43,8 +45,8 @@ from zhuyin.datasets.wmt19._qwen_translation_speech import (
     DEFAULT_PROVIDER_ID as QWEN_PROVIDER_ID,
 )
 from zhuyin.datasets.wmt19._qwen_translation_speech import (
+    QwenOmniSpeechProviderFactory,
     QwenSpeechPromptCost,
-    QwenSpeechProviderFactory,
     _QwenPromptEstimator,
 )
 from zhuyin.datasets.wmt19._spark import SparkProviderFactory
@@ -545,7 +547,7 @@ def test_selected_speech_identity_does_not_move_translation_decision_binding(
     assert translation_speech_module._translation_filter_decisions(source).input_id is None
 
 
-def test_quality_gated_longcat_physically_materializes_only_accepted_samples(
+def test_quality_gated_longcat_projects_shared_full_token_store(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -670,10 +672,12 @@ def test_quality_gated_longcat_physically_materializes_only_accepted_samples(
         commit_samples=1,
         write_workers=0,
     )
-    assert quality_token_status.completed_samples == 1
+    assert quality_token_status.completed_samples == 2
     assert quality_token_status.sealed
-    assert quality_tokens._binding().output_dir != physical._binding().output_dir
-    assert quality_tokens._binding().input_id != physical._binding().input_id
+    assert quality_tokens._binding().output_dir == physical._binding().output_dir
+    assert quality_tokens._binding().staging_dir == physical._binding().staging_dir
+    assert quality_tokens._binding().dataset_id == physical._binding().dataset_id
+    assert quality_tokens._binding().input_id == physical._binding().input_id
 
     selected = quality_tokens.load()
     try:
@@ -745,7 +749,7 @@ def test_translation_speech_revalidates_bound_provider_before_use(
         .synthesize("qwen", root=tmp_path / "speech")
     )
     canonical = speech._canonical_provider()
-    assert isinstance(canonical, QwenSpeechProviderFactory)
+    assert isinstance(canonical, QwenOmniSpeechProviderFactory)
     bound = replace(canonical, cache_dir=tmp_path / "cache")
     speech = speech.bind(bound)
 
@@ -759,6 +763,17 @@ def test_translation_speech_revalidates_bound_provider_before_use(
     )
     with pytest.raises(ValueError, match="canonical provider contract"):
         speech._provider()
+
+
+def test_cycle_v3_selects_the_vllm_omni_provider(tmp_path) -> None:
+    speech = (
+        translations(root=tmp_path / "translation", split="train[:2]", filter=None)
+        .direction(source=Lang.ZH, target=Lang.EN)
+        .synthesize("qwen", root=tmp_path / "speech", qwen_lineage="cycle_v3")
+    )
+
+    assert isinstance(speech._canonical_provider(), QwenOmniSpeechProviderFactory)
+    assert speech._batch_size(None) == 4
 
 
 def test_translation_directions_have_independent_speech_roots(
@@ -793,7 +808,7 @@ def test_translation_directions_have_independent_speech_roots(
     assert zh_en.output_dir != en_zh.output_dir
 
 
-def test_quality_token_input_keeps_growing_after_decisions_catch_up(
+def test_quality_token_projection_keeps_growing_after_decisions_catch_up(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -928,7 +943,7 @@ def test_translation_speech_tokenizer_views_share_one_aligned_input(
     assert bicodec.output_dir == (tmp_path / "speech/tokenizer/bicodec/branches/zh-en")
     assert glm4.output_dir == tmp_path / "speech/tokenizer/glm4/branches/zh-en"
     assert bicodec.input_id == glm4.input_id
-    assert bicodec.dataset_id == glm4.dataset_id == ("wmt19-qwen-translation-speech-v3:zh-en")
+    assert bicodec.dataset_id == glm4.dataset_id == ("wmt19-qwen-translation-speech-v4:zh-en")
     assert bicodec.output is AudioView.BICODEC
     assert glm4.output is AudioView.GLM4
     assert bicodec.selection_factory is None
@@ -940,7 +955,7 @@ def test_translation_speech_tokenizer_views_share_one_aligned_input(
         assert glm4.schema[role, Modality.AUDIO].views == frozenset({AudioView.GLM4})
 
 
-def test_quality_tokenizer_uses_selected_physical_input_identity(
+def test_quality_tokenizer_reuses_full_physical_input_identity(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -961,17 +976,23 @@ def test_quality_tokenizer_uses_selected_physical_input_identity(
 
     assert quality.source.resource.filter_revision is None
     assert quality.quality_filter is True
-    assert raw.input_id != selected.input_id
-    assert raw.dataset_id != selected.dataset_id
-    assert raw.output_dir != selected.output_dir
+    assert raw.input_id == selected.input_id
+    assert raw.dataset_id == selected.dataset_id
+    assert raw.output_dir == selected.output_dir
+    assert raw.staging_dir == selected.staging_dir
     raw_factory = cast(Any, raw.dataset_factory)
     selected_factory = cast(Any, selected.dataset_factory)
     assert raw_factory.source.quality_filter is False
     assert selected_factory.source.quality_filter is False
-    assert selected.selection_factory is None
+    assert raw_factory == selected_factory
+    assert raw.selection_factory is None
+    assert isinstance(
+        selected.selection_factory,
+        translation_speech_module._TranslationSpeechQualitySelectionFactory,
+    )
 
 
-def test_quality_tokenizer_dataset_factory_reads_the_shared_quality_decisions(
+def test_quality_tokenizer_selection_factory_projects_generated_translation_decisions(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -979,33 +1000,46 @@ def test_quality_tokenizer_dataset_factory_reads_the_shared_quality_decisions(
         translations(
             root=tmp_path / "translation",
             split="train[:2]",
-            filter=None,
+            filter="model_v2",
         )
         .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen", root=tmp_path / "speech", qwen_lineage="cycle_v1")
         .quality()
     )
     expected = object()
+    opened: list[object] = []
 
-    class _Decisions:
-        def open_live(self) -> object:
+    class _TranslationSelection:
+        def project_prefix(self, universe: object) -> object:
+            assert isinstance(universe, translation_speech_module.DatasetUniverse)
+            opened.append(universe)
             return expected
 
-    def decisions(_source: object, *, live: bool = False) -> _Decisions:
-        assert live
-        return _Decisions()
+        def close(self) -> None:
+            pytest.fail("projected translation selection ownership was not transferred")
+
+    class _Decisions:
+        def open(self) -> _TranslationSelection:
+            return _TranslationSelection()
 
     monkeypatch.setattr(
         translation_speech_module,
-        "_speech_quality_decisions",
-        decisions,
+        "_TranslationSpeechFactory",
+        lambda _source: lambda: _Pairs(),
     )
-    dataset_factory = speech.tokenize("bicodec")._binding().dataset_factory
+    monkeypatch.setattr(
+        translation_speech_module,
+        "_translation_filter_decisions",
+        lambda _source: _Decisions(),
+    )
 
-    assert dataset_factory() is expected
+    result = translation_speech_module._TranslationSpeechQualityInputFactory(speech)()
+
+    assert result is expected
+    assert len(opened) == 1
 
 
-def test_speech_quality_reads_the_physical_speech_store_directly(
+def test_speech_quality_without_translation_filter_reads_physical_store_directly(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -1139,9 +1173,10 @@ def test_translation_speech_tokenizer_root_is_exact_and_path_isolated(
     assert binding.output_dir == output
     assert binding.staging_dir is not None
     staging_dir = Path(binding.staging_dir)
-    assert staging_dir.parent.name == "en-zh"
-    assert staging_dir.parent.parent.name == "branches"
-    assert staging_dir.parent.parent.parent.name == "glm4"
+    assert staging_dir.parent.name == "train--2"
+    assert staging_dir.parent.parent.name == "glm4"
+    assert staging_dir.parent.parent.parent.name == "tokenizer"
+    assert staging_dir.parent.parent.parent.parent.name == "cycle-v3"
     assert staging_dir.name.startswith("root-")
     assert binding.selection_factory is None
 
@@ -1275,7 +1310,7 @@ def test_spark_translation_speech_uses_v3_resource_and_reference_identity(
 
     assert first.output_dir == (
         tmp_path / "static/datasets/wmt19/spark_tts/machine_translation/"
-        "qwen3-0.6b-reference-v3/train/branches/zh-en"
+        "qwen3-0.6b-reference-v3/waveform/train/branches/zh-en"
     )
     assert first._dataset_id() == "wmt19-spark-translation-speech-v3"
     assert first._input_schema() == "workspace-wmt19-translation-spark-speech-input-v3"
@@ -1447,6 +1482,23 @@ def test_translation_speech_rejects_backend_specific_option_mixing(tmp_path) -> 
         resource.synthesize("qwen", load_vllm=True)
 
 
+@pytest.mark.parametrize("provider", ["moss", "cosyvoice3"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_translation_speech_rejects_non_finite_reference_seconds(
+    tmp_path: Path,
+    provider: str,
+    value: float,
+) -> None:
+    resource = translations(
+        root=tmp_path / "translation",
+        split="train[:2]",
+        filter=None,
+    ).direction(source=Lang.ZH, target=Lang.EN)
+
+    with pytest.raises(ValueError, match="finite and positive"):
+        resource.synthesize(provider, reference_seconds=value)
+
+
 def test_translation_speech_seed_changes_input_identity(tmp_path) -> None:
     resource = translations(
         root=tmp_path / "translation",
@@ -1484,21 +1536,44 @@ def test_qwen_translation_speech_uses_canonical_lineage_default(
 ) -> None:
     monkeypatch.delenv("LOCATION", raising=False)
     monkeypatch.delenv("WMT19_QWEN_SPEECH_LINEAGE", raising=False)
-    monkeypatch.setenv("QWEN_TTS_DATASETS_HOME", str(tmp_path / "datasets"))
+    monkeypatch.setattr(
+        translation_speech_module,
+        "datasets_home",
+        lambda: tmp_path / "datasets",
+    )
+    monkeypatch.setattr(
+        translation_speech_module,
+        "dynamic_home",
+        lambda: tmp_path / "dynamic",
+    )
     speech = (
         translations(root=tmp_path / "translation", split="train", filter=None)
         .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen")
     )
 
-    assert speech._qwen_resource().lineage == "cycle_v2"
+    assert speech._qwen_resource().lineage == "cycle_v3"
     assert speech.output_dir == (
-        tmp_path
-        / "datasets/wmt19/qwen_tts/machine_translation/"
-        "qwen3-0.6b-model-v2-selection-v1/train/branches/zh-en"
+        tmp_path / "datasets/wmt19/machine_translation/qwen3-0.6b/"
+        "model-v2-selection-v1/branches/zh-en/"
+        "text_to_speech/qwen/cycle-v3/waveform/train"
     )
-    assert speech._dataset_id() == "wmt19-qwen-translation-speech-v3"
-    assert speech._input_id().startswith("wmt19-translation-speech-v3:")
+    tokenized = speech.tokenize("bicodec")._binding()
+    assert tokenized.output_dir == (
+        tmp_path / "datasets/wmt19/machine_translation/qwen3-0.6b/"
+        "model-v2-selection-v1/branches/zh-en/"
+        "text_to_speech/qwen/cycle-v3/tokenizer/bicodec/train"
+    )
+    assert tokenized.staging_dir == (
+        tmp_path / "dynamic/anydataset/materialize/wmt19/machine_translation/"
+        "qwen3-0.6b/model-v2-selection-v1/branches/zh-en/"
+        "text_to_speech/qwen/cycle-v3/tokenizer/bicodec/train"
+    )
+    quality_tokenized = speech.quality().tokenize("bicodec")._binding()
+    assert quality_tokenized.output_dir == tokenized.output_dir
+    assert quality_tokenized.staging_dir == tokenized.staging_dir
+    assert speech._dataset_id() == "wmt19-qwen-translation-speech-v4"
+    assert speech._input_id().startswith("wmt19-translation-speech-v4:")
     input_factory = cast(Any, speech._input_factory())
     assert input_factory.speaker_mode == "cycle"
     assert input_factory.speaker_seed is None
@@ -1525,7 +1600,11 @@ def test_qwen_translation_speech_freezes_environment_lineage(
     tmp_path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv("QWEN_TTS_DATASETS_HOME", str(tmp_path / "datasets"))
+    monkeypatch.setattr(
+        translation_speech_module,
+        "datasets_home",
+        lambda: tmp_path / "datasets",
+    )
     monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "cycle_v1")
     speech = (
         translations(root=tmp_path / "translation", split="train", filter=None)
@@ -1657,14 +1736,16 @@ def test_qwen_prompt_estimator_loads_processor_from_artifact_path(
         def __call__(self, **_kwargs: object) -> dict[str, torch.Tensor]:
             return {"input_ids": torch.arange(4).reshape(1, 4)}
 
-    from transformers import AutoProcessor
+    class AutoProcessor:
+        @staticmethod
+        def from_pretrained(source: str, **kwargs: object) -> Processor:
+            calls.append((source, kwargs))
+            return Processor()
 
-    def from_pretrained(source: str, **kwargs: object) -> Processor:
-        calls.append((source, kwargs))
-        return Processor()
-
-    monkeypatch.setattr(AutoProcessor, "from_pretrained", from_pretrained)
     estimator = _QwenPromptEstimator(tmp_path / "artifact")
+    transformers = ModuleType("transformers")
+    transformers.AutoProcessor = AutoProcessor  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
 
     assert estimator.estimate("hello") == 4
     assert estimator.estimate("again") == 4
@@ -1994,7 +2075,11 @@ def test_translation_speech_dataset_freezes_qwen_lineage(
         opened.append(resource)
         return _LoadedDirection(resource.source.branch_id)
 
-    monkeypatch.setenv("QWEN_TTS_DATASETS_HOME", str(tmp_path / "datasets"))
+    monkeypatch.setattr(
+        translation_speech_module,
+        "datasets_home",
+        lambda: tmp_path / "datasets",
+    )
     monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "cycle_v1")
     resource = translation_speech_dataset(
         provider="qwen",
@@ -2009,9 +2094,11 @@ def test_translation_speech_dataset_freezes_qwen_lineage(
         assert [speech.qwen_lineage for speech in opened] == ["cycle_v1", "cycle_v1"]
         assert all(speech.resolved_qwen_lineage == "cycle_v1" for speech in opened)
         assert all(
-            speech.output_dir.parent.parent
+            speech.output_dir
             == tmp_path
-            / "datasets/wmt19/qwen_tts/machine_translation/qwen3-0.6b/train"
+            / "datasets/wmt19/machine_translation/qwen3-0.6b/branches"
+            / speech.source.branch_id
+            / "text_to_speech/qwen/cycle-v1/waveform/train"
             for speech in opened
         )
         assert all(

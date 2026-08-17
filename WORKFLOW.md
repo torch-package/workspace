@@ -23,9 +23,10 @@ Published immutable model artifacts live under `MODELS_HOME` (default
 | --- | --- | --- | --- | --- | --- |
 | Generate translation | `qwen_translation` | `jobs/wmt19/translation/qwen3.sh {zh-en|en-zh}` | raw WMT19 | growing `translations()` branches | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
 | Decide translation quality | `translation_quality` | `jobs/wmt19/translation/filter/model_v2.sh produce` | committed translation fragments | growing model-v2 decision view | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
-| Generate paired speech | `cosyvoice_vllm` for the default CosyVoice path, `qwen_torch` for Qwen | `jobs/wmt19/translation/speech/produce.sh {zh-en|en-zh}` | model-v2 `accept` generated translations | versioned selected-input branch waveform store | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
+| Generate paired speech | `cosyvoice_vllm` for CosyVoice, `vllm_omni` for default Qwen `cycle_v3`, `qwen_torch` for explicit legacy Qwen lineages | `jobs/wmt19/translation/speech/produce.sh {zh-en|en-zh}` | model-v2 `accept` generated translations | versioned selected-input branch waveform store | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
+| Generate native validation speech | `vllm_omni` | `jobs/wmt19/qwen_tts/source_validation_speech.sh` | WMT19 `validation` source/target pairs | `speech/qwen/waveform/validation` | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
 | Audit speech quality | `speech_quality` | `jobs/wmt19/translation/speech/audit.sh audit` | configured provider's physical waveform universe | reusable speech-quality decisions and report | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
-| Produce codec tokens | `longcat`, `bicodec`, or `glm4` | `jobs/wmt19/translation/speech/tokenize.sh {zh-en|en-zh} TOKENIZER` | speech-quality `accept` waveform selection | versioned quality-selected tokenizer store | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
+| Produce codec tokens | `longcat`, `bicodec`, or `glm4` | `jobs/wmt19/translation/speech/tokenize.sh {zh-en|en-zh} TOKENIZER` | configured provider's physical waveform universe | shared full-universe tokenizer store | `STATIC_HOME` read/write; `DYNAMIC_HOME` read/write |
 | Consume published views | consumer profile | consumer-owned read-only entry | published stores and model artifacts | consumer-owned outputs | `STATIC_HOME` read-only; `DYNAMIC_HOME` read/write |
 
 Translation generation and the model-v2 filter can run incrementally as fragments
@@ -43,10 +44,11 @@ not add or change translation filtering. `--samples` is the decision-prefix targ
 and report summarization; it is not part of the decision input identity. Physical
 production advances in stable windows of up to 1,000 rows, so an invocation may
 publish past that target and later invocations reuse the same growing selection.
-Quality-gated tokenizer production passes the speech-quality `accept` selection as
-its physical input. Its path and input ID include that selection identity, so it
-cannot reuse the old full-waveform token store and it never tokenizes rows hidden
-from the consumer. `selection_factory` remains available only for reader projection.
+Tokenizer production always follows the configured provider's complete physical
+waveform universe. Speech-quality and any later filter remain parallel decision
+views: `.quality().tokenize(...)` opens the same tokenizer path and input identity,
+then `selection_factory` projects accepted rows by stable `sample_id`. Distinct
+filter policies therefore reuse one codec store without copying or recomputing it.
 The chain is
 `translations().direction(...).synthesize(PROVIDER).quality().tokenize(...)`.
 
@@ -54,7 +56,8 @@ The chain is
 
 Install the selected profile once with
 `environments/profiles/<id>/install.sh`. The installer writes
-`<sys.prefix>/.workspace-environment.json` after verification. A profile-bound
+`<sys.prefix>/.workspace-environment.json` after verifying the profile's complete
+runtime. The manifest lists every compatible profile served by that prefix. A profile-bound
 workflow wrapper selects its required `WORKSPACE_PROFILE_ID`. At Fudan,
 `jobs/env.sh` resolves the matching installed runtime from the location-owned
 `envs/by-profile/<id>` symlink before Conda activation. An explicit runtime remains
@@ -67,8 +70,9 @@ jobs/wmt19/translation/qwen3.sh zh-en --device cuda:0
 ```
 
 `jobs/env.sh` validates the wrapper-selected profile before a job runs. It fails
-if the profile is unknown, the manifest is missing or malformed, its
-profile/status/kind differs, or the recorded Python executable is not active. A
-caller may pre-set `WORKSPACE_PROFILE_ID` only to the same value; a conflict fails
-before activation. `LOCATION` selects physical roots; it cannot substitute a
-dependency closure. A wrapper must not call `pip install` or bypass this check.
+if the profile is unknown, the manifest is missing or malformed, its runtime/kind
+differs, the profile is not listed, or the recorded Python executable is not
+active. Re-sourcing may select another listed profile from the same runtime;
+switching to a different runtime fails before activation. `LOCATION` selects
+physical roots; it cannot substitute a dependency closure. A wrapper must not
+call `pip install` or bypass this check.

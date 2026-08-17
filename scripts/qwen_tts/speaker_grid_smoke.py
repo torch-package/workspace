@@ -37,16 +37,15 @@ from anydataset.types import (
     TextView,
 )
 
-from scripts._io import write_json
-from zhuyin.datasets.wmt19 import qwen_speaker_grid
-from zhuyin.datasets.wmt19._qwen_translation_speech import (
-    QwenSpeechProviderFactory,
+from scripts._argparse import non_negative_int, positive_int
+from scripts._io import write_bytes, write_json
+from scripts.wmt19.qwen_tts._resource import (
+    qwen_speech_provider,
     qwen_speech_provider_id,
-)
-from zhuyin.datasets.wmt19._qwen_tts_resource import (
     speaker_grid_manifest_path,
     speaker_grid_summary_manifest_path,
 )
+from zhuyin.datasets.wmt19 import qwen_speaker_grid
 from zhuyin.env import context, dynamic_home
 
 DEFAULT_TEXTS = (
@@ -182,7 +181,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 def materialize(config: SpeakerGridConfig) -> Path:
     factory = SmokeDatasetFactory(config.texts, config.speaker_ids)
     devices = resolve_devices(config.devices)
-    provider: ProviderFactory = QwenSpeechProviderFactory(
+    provider: ProviderFactory = qwen_speech_provider(
         config.speaker_ids,
         cache_dir=config.cache_dir,
         local_files_only=config.local_files_only,
@@ -396,14 +395,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action=argparse.BooleanOptionalAction,
         default=True,
     )
-    parser.add_argument("--batch-size", type=_positive_int, default=2)
-    parser.add_argument("--num-workers", type=_non_negative_int, default=2)
-    parser.add_argument("--prefetch-factor", type=_positive_int, default=2)
-    parser.add_argument("--write-workers", type=_non_negative_int, default=2)
-    parser.add_argument("--write-prefetch", type=_positive_int, default=4)
+    parser.add_argument("--batch-size", type=positive_int, default=2)
+    parser.add_argument("--num-workers", type=non_negative_int, default=2)
+    parser.add_argument("--prefetch-factor", type=positive_int, default=2)
+    parser.add_argument("--write-workers", type=non_negative_int, default=2)
+    parser.add_argument("--write-prefetch", type=positive_int, default=4)
     parser.add_argument(
         "--fragment-samples",
-        type=_positive_int,
+        type=positive_int,
         default=DEFAULT_FRAGMENT_SAMPLES,
     )
     device_group = parser.add_mutually_exclusive_group()
@@ -488,24 +487,7 @@ def _publish_immutable(path: Path, payload: bytes) -> None:
                 f"smoke speaker-grid manifest already exists with different content: {path}."
             )
         return
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as stream:
-            temporary = Path(stream.name)
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        temporary = None
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    write_bytes(path, payload)
 
 
 def _validate_distinct_paths(first: Path, second: Path) -> None:
@@ -517,20 +499,6 @@ def _validate_distinct_paths(first: Path, second: Path) -> None:
         or second_resolved in first_resolved.parents
     ):
         raise ValueError("smoke output and export directories must not overlap or nest.")
-
-
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("value must be positive.")
-    return parsed
-
-
-def _non_negative_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 0:
-        raise argparse.ArgumentTypeError("value must be non-negative.")
-    return parsed
 
 
 def _non_empty_str(value: str) -> str:

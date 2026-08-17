@@ -16,6 +16,8 @@ from anydataset.filter import DecisionStatus, DecisionView, FilterFactory
 from anydataset.runtime import resolve_devices
 from anydataset.types import Modality, Role, Sample, TextItem, TextView
 
+from scripts._argparse import non_negative_float, non_negative_int, positive_int
+from scripts._io import write_json, write_jsonl
 from scripts._telemetry import gpu_monitor
 from zhuyin.datasets.wmt19 import wmt19
 from zhuyin.env import dynamic_home
@@ -80,30 +82,24 @@ def main(argv: Sequence[str] | None = None) -> None:
     if config.audit_samples_per_label > 0:
         summary["audit"] = audit(
             produced.decisions[-1],
-            resource._dataset_factory(),
+            resource.load,
             config.reports_dir,
             samples_per_label=config.audit_samples_per_label,
         )
     path = config.reports_dir / "summary.json"
-    path.write_text(
-        json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    write_json(path, summary)
     print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
 
 
 def produce(resolved: wmt19.Policy, resource: wmt19.WMT19, config: Config) -> Production:
     """Complete every policy stage, then open the committed intersection."""
 
-    dataset_factory = resource._dataset_factory()
-    input_id = resource.spec.id
     runtimes = {
         stage.key: _stage_runtime(stage, config)
         for stage in resolved.stages
     }
-    decisions = resolved.decisions(
-        dataset_factory=dataset_factory,
-        input_id=input_id,
+    decisions = resource.decisions(
+        resolved.name,
         max_new_samples=wmt19.DEFAULT_DECISION_SAMPLES,
         factories={key: runtime.factory for key, runtime in runtimes.items()},
     )
@@ -119,11 +115,7 @@ def produce(resolved: wmt19.Policy, resource: wmt19.WMT19, config: Config) -> Pr
         )
         for stage, decision in zip(resolved.stages, decisions, strict=True)
     )
-    selected = resolved.pipeline.open(
-        dataset_factory=dataset_factory,
-        input_id=input_id,
-        max_new_samples=wmt19.DEFAULT_DECISION_SAMPLES,
-    )
+    selected = resource.with_policy(resolved.name).load()
     try:
         selected_samples = len(selected)
     finally:
@@ -363,10 +355,7 @@ def audit(
     )
     samples = sample_rows(dataset_factory, candidates)
     audit_path = reports_dir / "sample_audit.jsonl"
-    audit_path.write_text(
-        "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in samples),
-        encoding="utf-8",
-    )
+    write_jsonl(audit_path, samples)
     return {
         "flag_counts": dict(flag_counts.most_common()),
         "label_counts": dict(label_counts),
@@ -430,27 +419,6 @@ def sample_text(sample: Sample, role: Role) -> str:
 
 def split_name(value: str) -> str:
     return "".join(char if char.isalnum() or char in {"-", "_"} else "_" for char in value)
-
-
-def positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("value must be positive")
-    return parsed
-
-
-def non_negative_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 0:
-        raise argparse.ArgumentTypeError("value must be non-negative")
-    return parsed
-
-
-def non_negative_float(value: str) -> float:
-    parsed = float(value)
-    if parsed < 0:
-        raise argparse.ArgumentTypeError("value must be non-negative")
-    return parsed
 
 
 def close(value: object) -> None:
