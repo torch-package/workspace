@@ -35,6 +35,15 @@ from anydataset.types import (
     TextView,
 )
 
+from zhuyin.datasets.speech_quality import (
+    SpeechQualityFactory,
+    SpeechQualityProfile,
+    evaluator_identity,
+    evaluator_payload,
+    profile_payload,
+    rule_payload,
+    speech_quality_rule,
+)
 from zhuyin.datasets.wmt19 import translation as translation_module
 from zhuyin.datasets.wmt19 import translation_speech as translation_speech_module
 from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
@@ -50,13 +59,6 @@ from zhuyin.datasets.wmt19._qwen_translation_speech import (
     _QwenPromptEstimator,
 )
 from zhuyin.datasets.wmt19._spark import SparkProviderFactory
-from zhuyin.datasets.wmt19._translation_speech_quality import (
-    SpeechQualityFactory,
-    evaluator_identity,
-    evaluator_payload,
-    profile_payload,
-    rule_payload,
-)
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_SPEAKER_SEED,
     QWEN_PROMPT_MODEL,
@@ -600,7 +602,7 @@ def test_quality_gated_longcat_projects_shared_full_token_store(
     monkeypatch.setattr(
         translation_speech_module,
         "speech_quality_rule",
-        lambda: speech_rule,
+        lambda _profile: speech_rule,
     )
     monkeypatch.setattr(
         "zhuyin.datasets._tokenization.audio_tokenizer_factory",
@@ -644,7 +646,7 @@ def test_quality_gated_longcat_projects_shared_full_token_store(
     assert second_speech.completed_samples == second_tokens.completed_samples == 2
     assert second_tokens.sealed
 
-    quality_decisions = speech.quality_decisions()
+    quality_decisions = speech.quality_decisions("generated")
     quality_decisions.produce(
         device="cpu",
         batch_size=1,
@@ -660,11 +662,11 @@ def test_quality_gated_longcat_projects_shared_full_token_store(
     assert quality_status.completed_samples == quality_status.total_samples == 2
     assert physical.status().completed_samples == 2
 
-    selected_status = speech.quality().selection_status()
+    selected_status = speech.quality("generated").selection_status()
     assert selected_status.expected_samples == selected_status.completed_samples == 1
     assert selected_status.sealed
 
-    quality_tokens = speech.quality().tokenize("longcat")
+    quality_tokens = speech.quality("generated").tokenize("longcat")
     quality_token_status = quality_tokens.produce(
         device="cpu",
         batch_size=1,
@@ -844,14 +846,14 @@ def test_quality_token_projection_keeps_growing_after_decisions_catch_up(
     monkeypatch.setattr(
         translation_speech_module,
         "speech_quality_rule",
-        lambda: speech_rule,
+        lambda _profile: speech_rule,
     )
     monkeypatch.setattr(
         "zhuyin.datasets._tokenization.audio_tokenizer_factory",
         lambda _tokenizer: _LongCatTokenizerFactory(),
     )
-    quality_tokens = speech.quality().tokenize("longcat")
-    decisions = speech.quality_decisions()
+    quality_tokens = speech.quality("generated").tokenize("longcat")
+    decisions = speech.quality_decisions("generated")
 
     branch.produce(device="cpu", max_new_samples=1)
     first_speech = speech.produce(
@@ -970,19 +972,19 @@ def test_quality_tokenizer_reuses_full_physical_input_identity(
     )
 
     raw = speech.tokenize("bicodec")._binding()
-    quality = speech.quality()
+    quality = speech.quality("generated")
     selected = quality.tokenize("bicodec")._binding()
 
     assert quality.source.resource.filter_revision is None
-    assert quality.quality_filter is True
+    assert quality.quality_profile == "generated"
     assert raw.input_id == selected.input_id
     assert raw.dataset_id == selected.dataset_id
     assert raw.output_dir == selected.output_dir
     assert raw.staging_dir == selected.staging_dir
     raw_factory = cast(Any, raw.dataset_factory)
     selected_factory = cast(Any, selected.dataset_factory)
-    assert raw_factory.source.quality_filter is False
-    assert selected_factory.source.quality_filter is False
+    assert raw_factory.source.quality_profile is None
+    assert selected_factory.source.quality_profile is None
     assert raw_factory == selected_factory
     assert raw.selection_factory is None
     assert isinstance(
@@ -1003,7 +1005,7 @@ def test_quality_tokenizer_selection_factory_projects_generated_translation_deci
         )
         .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen", root=tmp_path / "speech", qwen_lineage="cycle_v1")
-        .quality()
+        .quality("generated")
     )
     expected = object()
     opened: list[object] = []
@@ -1097,11 +1099,11 @@ def test_published_speech_quality_decisions_own_rule_and_input_identity(
 
     monkeypatch.setattr(translation_speech_module, "_translation_filter_stage", _Stage)
 
-    decisions = speech.quality_decisions()
+    decisions = speech.quality_decisions("generated")
 
     assert decisions.input_id == speech.quality_input_id
     assert decisions.input_id is not None
-    assert decisions.rule == translation_speech_module.speech_quality_rule()
+    assert decisions.rule == speech_quality_rule(SpeechQualityProfile.GENERATED)
     assert decisions.rule.factory == SpeechQualityFactory(
         max_duration_seconds=60.0,
         max_seconds_per_text_unit=1.0,
@@ -1111,19 +1113,20 @@ def test_published_speech_quality_decisions_own_rule_and_input_identity(
     assert decisions.max_new_samples == translation_speech_module.SPEECH_DECISION_SAMPLES
 
 
-def test_published_speech_quality_rule_has_wmt19_length_limits() -> None:
-    rule = translation_speech_module.speech_quality_rule()
+def test_published_generated_speech_quality_rule_has_length_limits() -> None:
+    rule = speech_quality_rule(SpeechQualityProfile.GENERATED)
 
     assert isinstance(rule.factory, SpeechQualityFactory)
-    assert rule.name == "workspace_wmt19_translation_speech_quality_v1"
-    assert rule.rule_id == "workspace_wmt19_translation_speech_quality"
+    assert rule.name == "workspace_generated_speech_quality_v1"
+    assert rule.rule_id == "workspace_generated_speech_quality"
     assert rule.version == "1"
     assert rule.content_id is not None
-    assert rule.content_id.startswith("wmt19-translation-speech-quality-v1:")
-    assert profile_payload()["max_duration_seconds"] == 60.0
-    assert profile_payload()["max_seconds_per_text_unit"] == 1.0
-    assert rule.factory.profile_payload() == profile_payload()
-    assert rule_payload() == {
+    assert rule.content_id.startswith("generated-speech-quality-v1:")
+    profile = profile_payload(SpeechQualityProfile.GENERATED)
+    assert profile["max_duration_seconds"] == 60.0
+    assert profile["max_seconds_per_text_unit"] == 1.0
+    assert rule.factory.profile_payload() == profile
+    assert rule_payload(SpeechQualityProfile.GENERATED) == {
         "content_id": rule.content_id,
         "labels": ("accept",),
         "metrics": True,
@@ -1159,12 +1162,9 @@ def test_speech_quality_input_identity_includes_provider_contract(tmp_path) -> N
     assert first.quality_input_id != changed.quality_input_id
 
 
-def test_published_speech_quality_rule_does_not_accept_factory_override() -> None:
-    class _Factory:
-        pass
-
-    with pytest.raises(TypeError):
-        cast(Any, translation_speech_module.speech_quality_rule)(_Factory())
+def test_published_speech_quality_rule_rejects_unknown_profile() -> None:
+    with pytest.raises(ValueError, match="unsupported speech-quality profile"):
+        _ = speech_quality_rule("experiment-specific")
 
 
 def test_published_speech_quality_reports_anytrain_semantics() -> None:
@@ -1593,7 +1593,7 @@ def test_qwen_translation_speech_uses_canonical_lineage_default(
         "qwen3-0.6b/model-v2-selection-v1/branches/zh-en/"
         "text_to_speech/qwen/cycle-v3/tokenizer/bicodec/train"
     )
-    quality_tokenized = speech.quality().tokenize("bicodec")._binding()
+    quality_tokenized = speech.quality("generated").tokenize("bicodec")._binding()
     assert quality_tokenized.output_dir == tokenized.output_dir
     assert quality_tokenized.staging_dir == tokenized.staging_dir
     assert speech._dataset_id() == "wmt19-qwen-translation-speech-v4"

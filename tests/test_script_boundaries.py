@@ -17,16 +17,6 @@ _ALLOWED_PRIVATE_IMPORTS: dict[Path, set[tuple[str, str]]] = {
         ("zhuyin._model_factories", "qwen_translation_estimator"),
         ("zhuyin._model_factories", "qwen_translation_factory"),
         ("zhuyin.datasets.wmt19._cosyvoice", "DEFAULT_PROMPT_ID"),
-        (
-            "zhuyin.datasets.wmt19._translation_speech_quality",
-            "evaluator_identity",
-        ),
-        (
-            "zhuyin.datasets.wmt19._translation_speech_quality",
-            "evaluator_payload",
-        ),
-        ("zhuyin.datasets.wmt19._translation_speech_quality", "profile_payload"),
-        ("zhuyin.datasets.wmt19._translation_speech_quality", "rule_payload"),
     },
     Path("scripts/wmt19/qwen_tts/_resource.py"): {
         ("zhuyin.datasets.wmt19", "_qwen_tts_selection"),

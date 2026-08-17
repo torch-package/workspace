@@ -2,7 +2,7 @@
 
 ## Outcome
 
-WMT19 translation speech now has a dedicated immutable quality rule. It keeps
+The replay established a reusable generated-speech quality profile. It keeps
 the pinned Whisper/UTMOS evaluator and the existing CHRF, UTMOS, and peak
 amplitude thresholds, and adds two per-role bounds:
 
@@ -11,9 +11,12 @@ amplitude thresholds, and adds two per-role bounds:
 | Maximum duration | 60.0 seconds |
 | Maximum seconds per text unit | 1.0 |
 
-The rule identity is
-`workspace_wmt19_translation_speech_quality_v1`, with content ID
-`wmt19-translation-speech-quality-v1:d90662fac79a76740a5ca6e83c2a7d41bbc096fc4a857caebe1fbe6c6ead6852`.
+The first rollout used the dataset-specific identity
+`workspace_wmt19_translation_speech_quality_v1`. The architecture cleanup moved
+the unchanged thresholds into the reusable `generated` profile with rule identity
+`workspace_generated_speech_quality_v1` and content ID
+`generated-speech-quality-v1:d90662fac79a76740a5ca6e83c2a7d41bbc096fc4a857caebe1fbe6c6ead6852`.
+WMT19 now owns only the physical decision input identity.
 Common Voice continues to use the independent unbounded
 `workspace_speech_quality_v2` rule, so neither its semantics nor its decision
 generation changed.
@@ -66,7 +69,8 @@ The local Workspace suite passed 774 tests. Ruff and BasedPyright completed
 with zero findings, and `git diff --check` passed. Focused quality and WMT19
 tests also passed after the final assertions.
 
-The new rule intentionally owns a new decision cache. At the end of the smoke,
+The WMT19-specific rollout intentionally owned a new decision cache. Its rows are not reused by
+the generic `generated` rule identity. At the end of the smoke,
 `zh-en` coverage was 8/96,099 and `en-zh` coverage was 0/28,545. Existing
 decision rows from the unbounded shared rule cannot be treated as the new
 generation; both fixed prefixes must be audited before the corresponding

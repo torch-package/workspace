@@ -64,6 +64,13 @@ from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
 from zhuyin.assets import MaterializedAssetDeclaration
 from zhuyin.datasets._tokenization import TokenizedView
 from zhuyin.datasets._tokenization import staging_dir as tokenization_staging_dir
+from zhuyin.datasets.speech_quality import (
+    SPEECH_DECISION_SAMPLES,
+    SPEECH_FILTER_LABELS,
+    SPEECH_FILTER_METRICS,
+    SpeechQualityProfile,
+    speech_quality_rule,
+)
 from zhuyin.env import datasets_home, dynamic_home
 
 from . import _qwen_translation_speech
@@ -74,6 +81,9 @@ from ._qwen_tts_resource import (
     TranslationSpeechResource,
     translation_speech_resource,
 )
+from ._translation_speech_decision import (
+    decision_input_id as speech_quality_input_id,
+)
 from ._translation_speech_provider import (
     DEFAULT_SPEAKER_SEED,
     DEFAULT_SPEAKERS,
@@ -83,15 +93,6 @@ from ._translation_speech_provider import (
 )
 from ._translation_speech_provider import QWEN_PROVIDER as _QWEN_PROVIDER
 from ._translation_speech_provider import provider_contract as _provider_contract
-from ._translation_speech_quality import (
-    SPEECH_DECISION_SAMPLES,
-    SPEECH_FILTER_LABELS,
-    SPEECH_FILTER_METRICS,
-    speech_quality_rule,
-)
-from ._translation_speech_quality import (
-    decision_input_id as speech_quality_input_id,
-)
 from .translation import (
     DEFAULT_DATASET_ID as TRANSLATION_DATASET_ID,
 )
@@ -141,7 +142,7 @@ class WMT19TranslationSpeech:
     reference_id: str = DEFAULT_PROMPT_ID
     load_vllm: bool = False
     max_concurrency: int = 1
-    quality_filter: bool = False
+    quality_profile: str | None = None
     _bound_provider: SpeechProviderFactory | None = field(
         default=None,
         repr=False,
@@ -151,8 +152,8 @@ class WMT19TranslationSpeech:
     def __post_init__(self) -> None:
         if not isinstance(self.source, WMT19TranslationDirection):
             raise TypeError("translation speech source must be a translation direction.")
-        if type(self.quality_filter) is not bool:
-            raise TypeError("translation speech quality_filter must be a boolean.")
+        if self.quality_profile is not None:
+            _ = _quality_profile(self.quality_profile)
         self._provider_binding()
         if self._bound_provider is not None:
             self._validate_bound_provider(self._bound_provider)
@@ -194,10 +195,13 @@ class WMT19TranslationSpeech:
         canonical = None if root is None else Path(root).expanduser()
         return TokenizedView(self, tokenizer, canonical)
 
-    def quality(self) -> WMT19TranslationSpeech:
-        """Return the published speech-quality selection over this speech store."""
+    def quality(
+        self,
+        profile: SpeechQualityProfile | str,
+    ) -> WMT19TranslationSpeech:
+        """Return one published speech-quality selection over this speech store."""
 
-        return replace(self, quality_filter=True)
+        return replace(self, quality_profile=_quality_profile(profile).value)
 
     def prompt_costs(
         self,
@@ -305,11 +309,11 @@ class WMT19TranslationSpeech:
         """Inspect the fixed selection exposed to a downstream tokenizer."""
 
         source = self.status()
-        if not self.quality_filter:
+        if self.quality_profile is None:
             return source
         if source.completed_samples == 0:
             return _empty_selection_status(source)
-        decisions = self.quality_decisions()
+        decisions = self.quality_decisions(self.quality_profile)
         return _selected_materialization_status(
             source,
             decisions.status(),
@@ -510,7 +514,7 @@ class WMT19TranslationSpeech:
         )
 
     def _selection_factory(self) -> Callable[[], MapStyleABC] | None:
-        if self.quality_filter:
+        if self.quality_profile is not None:
             return _TranslationSpeechQualitySelectionFactory(self)
         if self._provider_binding().selected_input:
             return None
@@ -523,10 +527,11 @@ class WMT19TranslationSpeech:
 
     def quality_decisions(
         self,
+        profile: SpeechQualityProfile | str,
     ) -> DecisionView:
-        """Bind the published speech-quality decisions for this waveform branch."""
+        """Bind one published speech-quality profile to this waveform branch."""
 
-        return _speech_quality_decisions(self)
+        return _speech_quality_decisions(self, profile=profile)
 
     @property
     def quality_input_id(self) -> str:
@@ -608,13 +613,13 @@ class WMT19TranslationSpeech:
         return f"{self._dataset_id()}:{self.source.branch_id}"
 
     def _without_filter(self) -> WMT19TranslationSpeech:
-        if self.source.resource.filter_revision is None and not self.quality_filter:
+        if self.source.resource.filter_revision is None and self.quality_profile is None:
             return self
         source = replace(
             self.source,
             resource=self.source.resource.filter(None),
         )
-        return replace(self, source=source, quality_filter=False)
+        return replace(self, source=source, quality_profile=None)
 
     def _resource_dir(self) -> Path:
         return self._provider_binding().resource_dir
@@ -1018,15 +1023,17 @@ def _translation_selection_id(source: WMT19TranslationDirection) -> str:
 def _speech_quality_decisions(
     source: WMT19TranslationSpeech,
     *,
+    profile: SpeechQualityProfile | str | None = None,
     live: bool = False,
 ) -> DecisionView:
+    selected = _selected_quality_profile(source, profile)
     complete = source._without_filter()
     factory = (
         _LiveTranslationSpeechQualityInputFactory(source)
         if live
         else _TranslationSpeechQualityInputFactory(source)
     )
-    return speech_quality_rule().bind(
+    return speech_quality_rule(selected).bind(
         dataset_factory=factory,
         labels=SPEECH_FILTER_LABELS,
         input_id=_speech_quality_input_id(complete),
@@ -1034,6 +1041,37 @@ def _speech_quality_decisions(
         max_new_samples=SPEECH_DECISION_SAMPLES,
         source=DecisionSource.segment_catalog(_speech_segment_catalog_id(complete)),
     )
+
+
+def _selected_quality_profile(
+    source: WMT19TranslationSpeech,
+    profile: SpeechQualityProfile | str | None,
+) -> SpeechQualityProfile:
+    selected = (
+        _quality_profile(source.quality_profile)
+        if profile is None and source.quality_profile is not None
+        else _quality_profile(profile)
+    )
+    if source.quality_profile is not None:
+        bound = _quality_profile(source.quality_profile)
+        if selected is not bound:
+            raise ValueError(
+                "speech-quality decision profile disagrees with the selected resource: "
+                f"{selected.value!r} != {bound.value!r}."
+            )
+    return selected
+
+
+def _quality_profile(profile: SpeechQualityProfile | str | None) -> SpeechQualityProfile:
+    if profile is None:
+        raise ValueError("speech-quality profile must be selected explicitly.")
+    try:
+        return SpeechQualityProfile(profile)
+    except ValueError as error:
+        expected = ", ".join(item.value for item in SpeechQualityProfile)
+        raise ValueError(
+            f"unsupported speech-quality profile {profile!r}; expected one of: {expected}."
+        ) from error
 
 
 def _speech_segment_catalog_id(source: WMT19TranslationSpeech) -> str:

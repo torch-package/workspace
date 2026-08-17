@@ -27,8 +27,8 @@ speech = (
     .synthesize("qwen")  # qwen_lineage defaults to cycle_v3
 )
 waveforms = speech.load()
-quality_waveforms = speech.quality().load()
-quality_bicodec = speech.quality().tokenize("bicodec").load()
+quality_waveforms = speech.quality("generated").load()
+quality_bicodec = speech.quality("generated").tokenize("bicodec").load()
 ```
 
 完整生产顺序是 translation、translation quality、waveform、speech-quality decisions、tokenizer。
@@ -43,10 +43,11 @@ jobs/wmt19/translation/speech/audit.sh follow --branch zh-en \
 jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --device cuda:0
 ```
 
-`follow` 会持续发布 WMT19 专属 speech-quality decision 并生成 follower summary；`audit --samples N`
-用于固定前缀验收，二者都不是只读检查。`.quality()` 只投影 decision 中的 `accept` rows。
+`follow` 会用通用 `generated` profile 持续发布 speech-quality decision 并生成 follower summary；
+`audit --samples N` 用于固定前缀验收，二者都不是只读检查。
+`.quality("generated")` 只投影 decision 中的 `accept` rows。
 tokenizer producer 始终物化完整 waveform universe，
-`.quality().tokenize(...)` 复用同一 tokenizer store，再按稳定 `sample_id` 投影 selection。
+`.quality("generated").tokenize(...)` 复用同一 tokenizer store，再按稳定 `sample_id` 投影 selection。
 
 规范自动路径是：
 

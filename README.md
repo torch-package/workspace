@@ -15,7 +15,7 @@ WMT19
   -> Qwen3-TTS cycle_v3 paired waveform (vLLM-Omni)
   -> speech-quality decisions
   -> shared tokenizer views
-  -> .quality() read-time selection
+  -> .quality("generated") read-time selection
 ```
 
 `cycle_v3` 是 `provider="qwen"` 时的默认 lineage。`cycle_v2` 只保留为 PyTorch rollback，
@@ -44,13 +44,14 @@ speech = (
     .direction(source=Lang.ZH, target=Lang.EN)
     .synthesize("qwen")  # cycle_v3
 )
-accepted_speech = speech.quality().load()
-accepted_tokens = speech.quality().tokenize("bicodec").load()
+accepted_speech = speech.quality("generated").load()
+accepted_tokens = speech.quality("generated").tokenize("bicodec").load()
 ```
 
 speech-quality wrapper 虽然沿用 `audit.sh` 文件名，但主线 `follow` 子命令会持续发布新 waveform
 对应的 quality decision；`audit --samples N` 用于固定前缀验收，`status` 只读检查覆盖度。
-`.quality()` 在读取边界选择 `accept` rows，不复制 waveform 或 tokenizer store。
+`generated` 是可复用于任意合成语音 source 的 profile；WMT19 只负责把它绑定到当前 waveform
+universe。`.quality("generated")` 在读取边界选择 `accept` rows，不复制 waveform 或 tokenizer store。
 
 ## 其他入口
 

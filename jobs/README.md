@@ -237,13 +237,13 @@ batch 16 as the production headroom point. The reader itself remained about
 samples; it does not duplicate the GPU predicate.
 
 Both `audit` and `follow` publish the same reusable speech-quality decision view over the physical
-speech store. `.quality()` adds only this rule; translation quality belongs to the
+speech store. `.quality("generated")` adds only this reusable profile; translation quality belongs to the
 upstream selected speech resource. Every tokenizer follows that physical speech
 universe and writes one shared full-universe store. A quality-bound tokenizer
 projects speech-quality `accept` rows from the shared store by stable `sample_id`;
 the filter does not change tokenizer path or input identity. The library form is
 `translations().direction(source=..., target=...).synthesize(PROVIDER)` followed
-by `.quality().tokenize("longcat")` (or `bicodec`/`glm4`).
+by `.quality("generated").tokenize("longcat")` (or `bicodec`/`glm4`).
 
 ## Qwen Validation And Speaker Grid
 

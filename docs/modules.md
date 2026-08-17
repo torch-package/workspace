@@ -9,6 +9,7 @@
 | --- | --- | --- |
 | 解析机器位置与共享根 | `zhuyin.env` | `Location` 或 `Path`，默认不改环境 |
 | 获取已发布数据逻辑对象 | `zhuyin.datasets.<resource>` | 惰性 AnyDataset 或不可变资源链 |
+| 选择可复用语音质量规则 | `zhuyin.datasets.speech_quality` | profile、阈值和 immutable rule identity |
 | 检查/发布固定模型 snapshot | `zhuyin.models` | `ArtifactStatus` 或 ready `Path` |
 | 加载已发布 audio BPE | `zhuyin.tokenizers.audio_bpe` | 校验后的 `CodecBPE` |
 | 枚举原子 materialized 资产 | `zhuyin.assets` | 声明和只读 status catalog |
@@ -82,20 +83,20 @@ speech = (
     .direction(source=Lang.ZH, target=Lang.EN)
     .synthesize("qwen")  # defaults to cycle_v3
 )
-quality_speech = speech.quality().load()
-quality_tokens = speech.quality().tokenize("bicodec").load()
+quality_speech = speech.quality("generated").load()
+quality_tokens = speech.quality("generated").tokenize("bicodec").load()
 ```
 
 WMT19 translation-to-speech 的当前生产主线固定为：Qwen3 translation、model-v2 translation
-selection、Qwen `cycle_v3` waveform、WMT19 专属 speech-quality decisions，再到共享 tokenizer view。
+selection、Qwen `cycle_v3` waveform、通用 `generated` speech-quality decisions，再到共享 tokenizer view。
 `synthesize("qwen")` 默认解析为 `cycle_v3`；旧 lineage 必须显式传 `qwen_lineage=`。
 
 transform 与 selection 分开：`cycle_v3` waveform 的物理输入已经是 model-v2 translation
 `accept` selection；speech-quality job 再为完整 waveform universe 发布 decision。
-`.quality()` 只在读取边界选择 speech-quality `accept`，不会改写 translation selection，也不会
+`.quality("generated")` 只在读取边界选择 speech-quality `accept`，不会改写 translation selection，也不会
 创建另一份 waveform 或 tokenizer store。
-WMT19 规则在共享 CHRF、UTMOS 和 peak-amplitude 检查之上，拒绝任一音频 role 超过 60 秒或
-`seconds-per-text-unit` 超过 1.0 的样本；它与 Common Voice 的无长度限制规则拥有不同 identity。
+`generated` profile 在共享 CHRF、UTMOS 和 peak-amplitude 检查之上，拒绝任一音频 role 超过
+60 秒或 `seconds-per-text-unit` 超过 1.0 的样本；它不绑定 WMT19 或任何训练实验。
 
 ```bash
 # Follow the growing cycle_v3 waveform branch and publish quality decisions.
@@ -103,7 +104,7 @@ jobs/wmt19/translation/speech/audit.sh follow --branch zh-en \
   --provider qwen --qwen-lineage cycle_v3 --device cuda:0
 ```
 
-`quality_decisions()` 是 decision 的写入/状态入口；`.quality()` 是消费入口。`follow` 持续追随
+`quality_decisions("generated")` 是 decision 的写入/状态入口；`.quality("generated")` 是消费入口。`follow` 持续追随
 growing waveform，`audit --samples N` 验收固定前缀，`status` 只读。普通 consumer 不应直接调用
 `produce()`。生产阶段、输入输出和权限矩阵见
 [`../WORKFLOW.md`](../WORKFLOW.md)，完整资源契约见 [`datasets/wmt19.md`](datasets/wmt19.md)，

@@ -268,7 +268,7 @@ zh_en = (
 )
 zh_en.produce()
 fixed_branch = zh_en.load()
-quality_tokens = zh_en.quality().tokenize("longcat")
+quality_tokens = zh_en.quality("generated").tokenize("longcat")
 quality_tokens.produce()
 
 # Atomic read entrances used by source-owned asset registration.
@@ -281,7 +281,7 @@ training_data = translation_speech_dataset(provider="qwen").load()
 
 新 translation-speech 资源把 model-v2 translation `accept` selection 作为 TTS 的物理输入；
 speech quality 不再隐式添加翻译规则，也不创建独立 tokenizer store。每个 tokenizer 物化该
-lineage 的完整 waveform universe；`.quality().tokenize(...)` 只把 speech-quality selection 投影到
+lineage 的完整 waveform universe；`.quality("generated").tokenize(...)` 只把 speech-quality selection 投影到
 同一 token store。model-v2 selection identity 进入 waveform input ID，speech-quality identity 只属于
 decision/reader projection。旧 Qwen lineage 只能显式选择。每个方向拥有独立的 committed waveform
 和 tokenizer prefix、producer lock 与恢复状态。训练 factory 合并两个 fixed prefix，保留方向前缀的
@@ -289,8 +289,8 @@ sample identity。完整契约见
 [`docs/datasets/wmt19.md`](datasets/wmt19.md)。
 
 speech-quality decision 是独立生产阶段。`scripts.wmt19.translation_speech_audit` 的 `follow`
-子命令追随 growing waveform，并调用资源自己的 `quality_decisions().produce(...)`；`audit` 验收
-固定前缀，`status` 只读。`.quality()` 在读取边界投影 `accept`。这些入口不创建过滤后的
+子命令追随 growing waveform，并调用资源自己的 `quality_decisions("generated").produce(...)`；`audit` 验收
+固定前缀，`status` 只读。`.quality("generated")` 在读取边界投影 `accept`。这些入口不创建过滤后的
 waveform/tokenizer 副本，也不重新应用 translation filter。
 
 Qwen TTS speaker-grid loader 读取已经按 flat cell 展开的物理 store，

@@ -33,14 +33,14 @@ from anydataset.filter import (
 from anydataset.store import MaterializedViewAccess, MaterializedViewBinding
 
 from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
-from zhuyin.datasets._speech_quality import (
-    SPEECH_FILTER_LABELS,
-    SPEECH_FILTER_METRICS,
-    speech_quality_rule,
-)
 from zhuyin.datasets._tokenization import TokenizedView
 from zhuyin.datasets._tokenization import (
     staging_dir as tokenization_staging_dir,
+)
+from zhuyin.datasets.speech_quality import (
+    SPEECH_FILTER_LABELS,
+    SPEECH_FILTER_METRICS,
+    speech_quality_rule,
 )
 from zhuyin.env import datasets_home, dynamic_home
 

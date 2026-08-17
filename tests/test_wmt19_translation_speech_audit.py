@@ -419,7 +419,7 @@ def test_audit_delegates_to_the_resource_quality_decisions(
 
     class _Speech:
         @staticmethod
-        def quality_decisions() -> object:
+        def quality_decisions(_profile: object) -> object:
             return expected
 
     def speech(_self: script.SpeechDatasetFactory) -> _Speech:
