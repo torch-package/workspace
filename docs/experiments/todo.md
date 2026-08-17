@@ -148,48 +148,48 @@
 - id: workspace-wmt19-qwen-speech-quality-zh-en
 - priority: P1
 - rationale: Publish the length-bounded cycle-v3 zh-en speech-quality decision prefix so downstream training excludes pathological stretched speech.
-- state: running
+- state: ready
 - entry: `jobs/wmt19/translation/speech/audit.sh audit --branch zh-en --provider qwen --qwen-lineage cycle_v3 --samples 96099 --device cuda:0 --batch-size 16 --num-workers 1 --write-workers 1`
 - num_gpus: 1
 - gpu: shared 1xA100-PCIE-40GB
 - min_vram_gb_per_gpu: 24
 - preferred_hosts: 121
 - estimated_hours: 12
-- monitor: Fudan 121 PID 1445899 on physical GPU0; `wmt19-translation-speech-quality-v1/zh-en-cycle-v3-e51d90c.log`, speech-audit status, and `nvidia-smi`
+- monitor: no active process; current `workspace_generated_speech_quality_v1` status plus the obsolete `wmt19-translation-speech-quality-v1/zh-en-cycle-v3-e51d90c.log`
 - ready_gate: result 022 verifies the dedicated 60-second/1.0-second-per-text-unit rule, independent cache identity, stable-ID rejection, and selection open; result 013 establishes batch 16, one reader, one writer, and 16.26 GB reserved memory on an RTX 4090 D
 - output_root: `$ANYDATASET_HOME/cache/filters`
-- host: 121
-- cuda_visible_devices: 0
-- started_at: 2026-08-17T18:53:58+08:00
-- workspace_revision: `1c08efd`
+- previous_host: 121
+- previous_cuda_visible_devices: 0
+- stopped_at: 2026-08-17T18:41:49+08:00
+- workspace_revision: `cf88158`
 - anydataset_revision: `24ad146`
-- anytrain_revision: `c2ffa07`
-- observed: the old unbounded-rule process exited and its decisions cannot satisfy the new identity. The Fudan smoke committed 8/96,099 new-rule decisions (7 accept, 1 reject), opened the selection, and rejected stable sample `spec:879e8ef5593c90d4:51343` for both source duration bounds. The full v1 audit then committed its first two 64-row windows; the hot window reached about 2.2 pair/s and GPU0 used about 18.1 GB.
-- task: Monitor the fixed 96,099-row v1 audit through complete coverage, then verify final counts and the quality-bound selection before resuming downstream training from the retained checkpoints.
+- anytrain_revision: `15967b6`
+- observed: the obsolete WMT19-specific generation stopped at 1,096 decisions (830 accept, 266 reject); its log has no traceback, OOM, or ENOSPC and ends at a new 64-row window. Those rows cannot satisfy the generic rule. A bounded current-rule checkpoint-evaluation prerequisite published 136/96,099 decisions (106 accept, 30 reject); no full audit is active.
+- task: Relaunch the fixed 96,099-row audit with the current generic rule, capture exit status as well as PID/log, then verify final counts and the quality-bound selection before resuming downstream training.
 
 ## P1: WMT19 en-zh Qwen speech-quality audit
 
 - id: workspace-wmt19-qwen-speech-quality-en-zh
 - priority: P1
 - rationale: Publish the length-bounded cycle-v3 en-zh speech-quality decision prefix so downstream training uses the same dedicated quality contract as zh-en.
-- state: running
+- state: ready
 - entry: `jobs/wmt19/translation/speech/audit.sh audit --branch en-zh --provider qwen --qwen-lineage cycle_v3 --samples 28545 --device cuda:0 --batch-size 16 --num-workers 1 --write-workers 1`
 - num_gpus: 1
 - gpu: shared 1xA100-PCIE-40GB
 - min_vram_gb_per_gpu: 20
 - preferred_hosts: 121
 - estimated_hours: 4
-- monitor: Fudan 121 PID 1445900 on physical GPU1; `wmt19-translation-speech-quality-v1/en-zh-cycle-v3-e51d90c.log`, speech-audit status, and `nvidia-smi`
+- monitor: no active process; current `workspace_generated_speech_quality_v1` status plus the obsolete `wmt19-translation-speech-quality-v1/en-zh-cycle-v3-e51d90c.log`
 - ready_gate: result 022 verifies the dedicated rule and production runtime on zh-en; en-zh resolves the same rule/evaluator identity and has a readable 68,865-row waveform prefix; result 013 establishes the production execution defaults
 - output_root: `$ANYDATASET_HOME/cache/filters`
-- host: 121
-- cuda_visible_devices: 1
-- started_at: 2026-08-17T18:53:58+08:00
-- workspace_revision: `1c08efd`
+- previous_host: 121
+- previous_cuda_visible_devices: 1
+- stopped_at: 2026-08-17T18:41:53+08:00
+- workspace_revision: `cf88158`
 - anydataset_revision: `24ad146`
-- anytrain_revision: `c2ffa07`
-- observed: the old unbounded-rule process exited and its decisions cannot satisfy the new identity. Read-only status initially confirmed 0/28,545 decisions in the dedicated v1 generation while the physical speech selection remained ready. The full audit then committed its first two 64-row windows at about 2.2 pair/s; GPU1 used about 28.2 GB including two colocated translation-quality processes.
-- task: Monitor the fixed 28,545-row v1 audit through complete coverage, then verify final counts and the quality-bound selection.
+- anytrain_revision: `15967b6`
+- observed: the obsolete WMT19-specific generation stopped at 1,152 decisions (895 accept, 257 reject); its log has no traceback, OOM, or ENOSPC and only adds a multiprocessing semaphore cleanup warning. Those rows cannot satisfy the generic rule, whose current coverage remains 0/28,545; no full audit is active.
+- task: Relaunch the fixed 28,545-row audit with the current generic rule, capture exit status as well as PID/log, then verify final counts and the quality-bound selection.
 
 ## P1: WMT19 bidirectional Qwen-speech BiCodec view
 

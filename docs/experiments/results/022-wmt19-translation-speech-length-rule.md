@@ -75,3 +75,21 @@ the generic `generated` rule identity. At the end of the smoke,
 decision rows from the unbounded shared rule cannot be treated as the new
 generation; both fixed prefixes must be audited before the corresponding
 quality-bound training runs resume.
+
+## Audit Lifecycle Follow-up
+
+The first full launches did not remain active. The retained WMT19-specific log
+files stopped at 2026-08-17 18:41:49 +08:00 (`zh-en`) and 18:41:53 +08:00
+(`en-zh`). Neither log contains a Python traceback, CUDA OOM, or ENOSPC error.
+The `zh-en` log ends at the start of a new 64-row window; `en-zh` additionally
+reports multiprocessing semaphore cleanup at interpreter shutdown. Kernel and
+system journal evidence was unavailable to the unprivileged account, so the
+specific external signal cannot be established from retained evidence.
+
+The obsolete WMT19-specific generation retained 1,096 `zh-en` decisions
+(830 accept, 266 reject) and 1,152 `en-zh` decisions (895 accept, 257 reject).
+Those rows cannot satisfy `workspace_generated_speech_quality_v1`. A bounded
+current-rule audit for checkpoint evaluation subsequently published 136
+`zh-en` decisions (106 accept, 30 reject); the current generic `en-zh`
+generation remains at zero. No full current-rule audit is active. Future
+launches must capture the process exit status in addition to PID and log path.
