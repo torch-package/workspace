@@ -1,0 +1,43 @@
+JobName: wmt19-qwen-env
+Description: Prepare the isolated Qwen3 WMT19 translation producer runtime
+Team: Video
+Project: video-a100
+ModelName: wmt19-qwen-env
+GPUClaimNumber: 1
+InstanceTypes:
+  - A100-8GPU-2x200GNIC
+MLFramework: Pytorch
+ImageRepo: mlplatform/mltrain
+ImageTag: pytorch-12u
+Preemption: false
+JobBackoffLimit: 0
+MaxWaitingTime: 600
+Tensorboard: false
+CodeNFS: datastore.eng-zoom.local
+CodeNFSPath: /users/yin.zhu/repos
+CodeLocalMount: /repos
+ModelNFS: datastore.eng-zoom.local
+ModelNFSPath: /users/yin.zhu
+ModelLocalMount: /share5_video/users/yin.zhu
+LaunchScriptInNFSPath: workspace/jobs/maintenance/prepare_qwen_translation.sh
+LaunchScriptPara: /usr/bin/env LOCATION=us WORKSPACE_SKIP_CONDA_ACTIVATE=1 QWEN_TRANSLATION_BASE_PYTHON=/share5_video/users/yin.zhu/envs/py312/bin/python QWEN_TRANSLATION_ENV=/share5_video/users/yin.zhu/envs/py312-cu129-qwen-translation /repos/workspace/jobs/maintenance/prepare_qwen_translation.sh
+WorkingDir: /repos/workspace
+TrainingData:
+  - NFS: datastore.eng-zoom.local
+    NFSPath: /users/yin.zhu
+    LocalMount: /share5_video/users/yin.zhu
+    Name: td0-sersyinzhu-sersyinzhu
+    Label: devdata
+    Writeable: true
+IncludedNode: []
+ExcludedNode: []
+EnableHostnetwork: false
+HostLocalMount: false
+HostLocalMountPath: ""
+CodeGitRepo: ""
+CodeGitBranch: ""
+CodeInGitPath: ""
+CodeInMountPath: ""
+LaunchScriptInGitPath: ""
+PyVersion: null
+save_template: false

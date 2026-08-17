@@ -13,6 +13,7 @@ from scripts.wmt19 import translation_speech_audit as script
 from scripts.wmt19.translation_speech import (
     TranslationSpeechConfig,
 )
+from zhuyin.datasets.wmt19 import wmt19
 
 # pyright: reportPrivateUsage=false
 
@@ -85,6 +86,13 @@ def test_parse_args_uses_profiled_filter_defaults() -> None:
     assert args.prefetch_factor is None
 
 
+def test_audit_binds_model_v2_translation_selection() -> None:
+    config = script.config_from_args(script.parse_args(["status", "--branch", "zh-en"]))
+
+    assert isinstance(config, script.StatusConfig)
+    assert config.resource.resources[0].translation_filter is wmt19.Filter.MODEL_V2
+
+
 def test_explicit_qwen_audit_matches_published_zh_en_input_identity(tmp_path: Path) -> None:
     config = script.config_from_args(
         script.parse_args(
@@ -148,6 +156,8 @@ def test_status_reports_four_layers_without_constructing_evaluator(
         "provider": "qwen",
         "qwen_lineage": "cycle_v1",
         "speaker_ids": ["vivian", "ryan"],
+        "load_vllm": False,
+        "max_concurrency": 1,
         "status": {
             "expected_samples": 5,
             "completed_samples": 4,

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import json
+import os
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -18,6 +21,7 @@ from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextVie
 
 from scripts._argparse import non_negative_int, optional_positive_int, positive_float, positive_int
 from zhuyin.datasets.wmt19 import translations, wmt19
+from zhuyin.datasets.wmt19._filter_policy import DEFAULT_DECISION_PERMISSIONS
 from zhuyin.datasets.wmt19.translation import (
     DEFAULT_FRAGMENT_SAMPLES,
     DIRECTIONS,
@@ -27,15 +31,53 @@ from zhuyin.datasets.wmt19.translation import (
 )
 
 
+def _log(event: str, **fields: object) -> None:
+    payload = {
+        "event": event,
+        "pid": os.getpid(),
+        "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        **fields,
+    }
+    print(
+        "[wmt19-filter] " + json.dumps(payload, sort_keys=True, default=str),
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _enable_traceback_dump() -> None:
+    raw_interval = os.environ.get("WMT19_FILTER_TRACEBACK_INTERVAL")
+    if not raw_interval:
+        return
+    interval = float(raw_interval)
+    if interval <= 0:
+        raise ValueError("WMT19_FILTER_TRACEBACK_INTERVAL must be positive.")
+    faulthandler.enable()
+    faulthandler.dump_traceback_later(interval, repeat=True)
+    _log("traceback_dump_enabled", interval_seconds=interval)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
+    _enable_traceback_dump()
+    _log("main_start", argv=list(sys.argv[1:] if argv is None else argv))
     args = parse_args(argv)
+    _log(
+        "arguments_parsed",
+        command=args.command,
+        branch=getattr(args, "branch", None),
+        root=getattr(args, "root", None),
+        split=getattr(args, "split", None),
+    )
+    _log("resource_construct_start")
     resource = translations(
         root=args.root,
         staging_dir=args.staging_dir,
         split=args.split,
         filter=None,
     )
+    _log("resource_construct_done")
     selected = _selected_directions(args.branch)
+    _log("directions_selected", branches=[item.branch_id for item in selected])
     directions = {
         item.branch_id: resource.direction(
             source=item.source_language,
@@ -43,11 +85,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         for item in selected
     }
+    _log("directions_bound", branches=sorted(directions))
     if args.command == "produce":
+        _log("dispatch_produce", branch=args.branch)
         _produce(directions[args.branch], args)
     elif args.command == "status":
+        _log("dispatch_status", branch=args.branch)
         _status(directions)
     elif args.command == "read":
+        _log("dispatch_read", branch=args.branch)
         _read(directions, args)
     else:
         raise AssertionError(f"unhandled command: {args.command!r}")
@@ -116,20 +162,50 @@ def _produce(
     direction: WMT19TranslationDirection,
     args: argparse.Namespace,
 ) -> None:
+    _log("produce_start", branch=direction.branch_id)
+    _log("stage_resolve_start", branch=direction.branch_id)
     stage = _stage()
+    _log("stage_resolve_done", branch=direction.branch_id, stage=stage.key)
+    _log("device_resolve_start", branch=direction.branch_id, requested=args.device)
     devices = resolve_devices(args.device)
+    _log("device_resolve_done", branch=direction.branch_id, devices=devices)
+    _log("decision_bind_start", branch=direction.branch_id)
     decisions = _decisions(
         direction,
         stage=stage,
         factory=stage.rule.factory,
     )
+    _log("decision_bind_done", branch=direction.branch_id)
     started = time.monotonic()
     iteration = 0
     while True:
         iteration += 1
+        _log("source_status_start", branch=direction.branch_id, iteration=iteration)
         upstream = direction.status()
+        _log(
+            "source_status_done",
+            branch=direction.branch_id,
+            iteration=iteration,
+            completed_samples=upstream.completed_samples,
+            expected_samples=upstream.expected_samples,
+            sealed=upstream.sealed,
+        )
+        _log("decision_status_start", branch=direction.branch_id, iteration=iteration)
         before = decisions.status()
+        _log(
+            "decision_status_done",
+            branch=direction.branch_id,
+            iteration=iteration,
+            completed_samples=before.completed_samples,
+            total_samples=before.total_samples,
+        )
         if before.completed_samples < upstream.completed_samples:
+            _log(
+                "decision_produce_start",
+                branch=direction.branch_id,
+                iteration=iteration,
+                device=devices,
+            )
             after = decisions.produce(
                 device=devices,
                 batch_size=args.batch_size,
@@ -140,8 +216,21 @@ def _produce(
                 write_workers=args.write_workers,
                 write_prefetch=args.write_prefetch,
             )
+            _log(
+                "decision_produce_done",
+                branch=direction.branch_id,
+                iteration=iteration,
+                completed_samples=after.completed_samples,
+                total_samples=after.total_samples,
+            )
         else:
             after = before
+            _log(
+                "decision_produce_skipped",
+                branch=direction.branch_id,
+                iteration=iteration,
+                reason="decision_prefix_covers_source",
+            )
 
         event = {
             "branch": direction.branch_id,
@@ -245,6 +334,7 @@ def _decisions(
         max_new_samples=DEFAULT_FRAGMENT_SAMPLES,
         input_id=None,
         factory=factory,
+        permissions=DEFAULT_DECISION_PERMISSIONS,
     )
 
 

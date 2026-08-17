@@ -1,0 +1,53 @@
+{
+  "JobName": "w19-val-bc-1g",
+  "Description": "WMT19 native validation Qwen speech BiCodec view",
+  "Project": "video-a100",
+  "Team": "Video",
+  "Username": "yin.zhu@zoom.us",
+  "Email": "yin.zhu@zoom.us",
+  "GPUClaimNumber": 1,
+  "TrainingMode": 4,
+  "MLFramework": "Pytorch",
+  "ImageRepo": "mlplatform/mltrain",
+  "ImageTag": "pytorch-12u",
+  "HostLocalMount": false,
+  "HostLocalMountPath": "",
+  "CodeInMountPath": "",
+  "PyVersion": null,
+  "InstanceTypes": ["A100-8GPU-2x200GNIC"],
+  "Preemption": false,
+  "MaxWaitingTime": 999999,
+  "JobBackoffLimit": 0,
+  "Status": "Waiting",
+  "ModelName": "wmt19-native-val-bicodec",
+  "ModelNFS": "datastore.eng-zoom.local",
+  "ModelNFSPath": "/users/yin.zhu",
+  "ModelLocalMount": "/share5_video/users/yin.zhu",
+  "CodeNFS": "datastore.eng-zoom.local",
+  "CodeNFSPath": "/users/yin.zhu/repos",
+  "CodeLocalMount": "/repos",
+  "WorkingDir": "/repos/workspace",
+  "LaunchScriptInNFSPath": "workspace/jobs/wmt19/qwen_tts/source_speech_tokenizer.sh",
+  "LaunchScriptPara": "/usr/bin/env LOCATION=us WORKSPACE_PROFILE_ID=bicodec HF_HOME=/devdata/huggingface HF_HUB_CACHE=/devdata/huggingface/hub HUGGINGFACE_HUB_CACHE=/devdata/huggingface/hub ANYDATASET_HOME=/devdata/anydataset /repos/workspace/jobs/wmt19/qwen_tts/source_speech_tokenizer.sh bicodec --batch-size 24 --commit-samples 64",
+  "TrainingData": [
+    {
+      "Name": "td0-devdata-yin-zhu",
+      "NFS": "datastore.eng-zoom.local",
+      "NFSPath": "/users/yin.zhu",
+      "LocalMount": "/devdata",
+      "Label": "devdata",
+      "Writeable": true
+    },
+    {
+      "Name": "td1-zoomai-fast",
+      "NFS": "10.20.46.231",
+      "NFSPath": "video/",
+      "LocalMount": "/zoomai/video",
+      "Label": "zoomai_video",
+      "Writeable": true
+    }
+  ],
+  "Tensorboard": false,
+  "save_template": false,
+  "templateid": 0
+}

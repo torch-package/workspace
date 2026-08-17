@@ -233,12 +233,17 @@ def test_workflow_profiles_use_workspace_runtimes() -> None:
     assert profiles["speech_quality"]["torchcodec"] == ">=0.8,<0.9"
 
 
-def test_torchcodec_profiles_pin_ffmpeg() -> None:
+def test_torchcodec_profiles_pin_native_runtime_packages() -> None:
     profiles = cast(Any, _registry_module()).load_profiles()
 
-    for profile_id in ("longcat", "moss_torch", "speech_quality"):
+    for profile_id in ("longcat", "speech_quality"):
         assert profiles[profile_id]["torchcodec"] == ">=0.8,<0.9"
-        assert profiles[profile_id]["conda_requirements"] == ["ffmpeg==6.1.1"]
+        assert profiles[profile_id]["conda_requirements"] == [
+            "ffmpeg==6.1.1",
+            "cuda-nvcc==12.9.86",
+        ]
+    assert profiles["moss_torch"]["torchcodec"] == ">=0.8,<0.9"
+    assert profiles["moss_torch"]["conda_requirements"] == ["ffmpeg==6.1.1"]
     for profile_id in ("vllm_omni", "moss_vllm_omni"):
         assert profiles[profile_id]["torchcodec"] == ">=0.15,<0.16"
         assert profiles[profile_id]["conda_requirements"] == ["ffmpeg==6.1.1"]
@@ -572,7 +577,11 @@ def test_qwen_translation_verifier_checks_pinned_accelerate(
         lambda requirement: checked.append(str(requirement)) or "1.12.0",
     )
     monkeypatch.setattr(verify.subprocess, "run", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(verify, "_conda_version", lambda _prefix, _name: "6.1.1")
+    monkeypatch.setattr(
+        verify,
+        "_conda_version",
+        lambda _prefix, name: {"ffmpeg": "6.1.1", "cuda-nvcc": "12.9.86"}[name],
+    )
     monkeypatch.setattr(verify.importlib, "import_module", lambda _name: SimpleNamespace())
     environments = ModuleType("anytrain.tts.environments")
     environments.environment_contract = lambda contract_id: SimpleNamespace(  # type: ignore[attr-defined]

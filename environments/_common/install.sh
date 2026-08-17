@@ -94,6 +94,23 @@ if [[ -s "$requirements_file" ]]; then
   "$conda_executable" install --yes --prefix "$profile_prefix" \
     --file "$requirements_file"
 fi
+
+# Build backends such as FlashAttention discover CUDA through ``nvcc`` on PATH.
+# Invoking the target interpreter by absolute path does not activate its Conda
+# prefix, so make that prefix available for every subsequent pip invocation.
+profile_prefix="${profile_prefix:-$($target_python -c 'import sys; print(sys.prefix)')}"
+case ":${PATH:-}:" in
+  *":$profile_prefix/bin:"*) ;;
+  *) export PATH="$profile_prefix/bin${PATH:+:$PATH}" ;;
+esac
+if [[ -x "$profile_prefix/bin/nvcc" ]]; then
+  # Container images can export an older CUDA_HOME even when the target Conda
+  # prefix supplies the compiler selected for this runtime.  FlashAttention
+  # reads CUDA_HOME before it inspects PATH, so the target compiler must win.
+  export CUDA_HOME="$profile_prefix"
+  export CUDA_PATH="$profile_prefix"
+  export CUDACXX="$profile_prefix/bin/nvcc"
+fi
 "$target_python" - "$package_requirements_json" <<'PY' >"$constraints_file"
 import json
 import sys
@@ -108,6 +125,10 @@ fi
 
 # Do not inherit constraints from the shell that launched this installer.
 unset PIP_CONSTRAINT
+# The US task image adds an unreachable NVIDIA package index. All pinned
+# runtime dependencies resolve from PyPI, so avoid its retry delay per package.
+export PIP_INDEX_URL="https://pypi.org/simple"
+unset PIP_EXTRA_INDEX_URL
 "$target_python" -m pip install --upgrade "pip>=24" "setuptools>=69" wheel packaging
 
 "$target_python" - "$pytorch_requirements_json" <<'PY' >"$requirements_file"

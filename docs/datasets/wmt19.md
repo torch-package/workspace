@@ -130,6 +130,26 @@ provider/store identity；大于 1 时必须同时启用 vLLM。RTX 4090 D 实�
 semantic/acoustic contract 与当前 provider 的 canonical sibling view；不会搜索、迁移或
 fallback 到旧目录。
 
+## US colddata MOSS-TTS compatibility
+
+美国 colddata 中仍保留一份已经停止维护的旧 MOSS-TTS sharded CSV export。它不是当前
+`WMT19` universe 的派生视图，不能参与 `.synthesize()`、`.tokenize()`、filter 或生产流程。
+开发机上抽查的 `source/id` 和 `target/id` 形如 `wmt19_clean/train/...`，因此这批资产的
+lineage 明确是早期 `wmt19_clean` 文本加 MOSS-TTS 生成；这不等同于当前 pinned raw WMT19
+source，也不应尝试按 sample id 与当前 universe 重新对齐。
+仅当 `LOCATION=us` 时，使用显式的独立入口读取：
+
+```python
+from zhuyin.datasets.wmt19.us_moss_tts import us_moss_tts
+
+legacy = us_moss_tts()
+```
+
+默认根固定为
+`/zoomai/colddata/video/yin.zhu/datasets/text_to_speech/moss_tts_us_export`。该入口只读，
+不会回退、迁移或试图和 canonical WMT19 样本对齐；历史动态目录中的音频引用仅在读取时重写到
+同一 colddata export。模块是美国专属弃用兼容层，未来合并无需保留它。
+
 原生 WMT19 文本对入口位于 `zhuyin.datasets.wmt19.wmt19`，与准备后的
 `wmt19_tts` 物理 store 分开：
 

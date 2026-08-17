@@ -23,6 +23,7 @@ from scripts._argparse import (
 from scripts._io import write_json
 from scripts._materialization import FollowOptions, follow, status_value
 from scripts.wmt19._workspace import DEFAULT_PROMPT_ID
+from zhuyin.datasets.wmt19 import wmt19
 from zhuyin.datasets.wmt19 import translations
 from zhuyin.datasets.wmt19.translation import DIRECTIONS, Direction, direction_for_branch
 from zhuyin.datasets.wmt19.translation_speech import (
@@ -60,6 +61,7 @@ class TranslationSpeechConfig:
     provider: SpeechProvider = DEFAULT_PROVIDER
     translation_root: Path | None = None
     translation_staging_dir: Path | None = None
+    translation_filter: wmt19.Filter | None = None
     speech_root: Path | None = None
     speech_staging_dir: Path | None = None
     split: str = "train"
@@ -74,6 +76,10 @@ class TranslationSpeechConfig:
     max_concurrency: int = 1
 
     def __post_init__(self) -> None:
+        if self.translation_filter is not None and not isinstance(
+            self.translation_filter, wmt19.Filter
+        ):
+            raise TypeError("translation_filter must be a WMT19 Filter or None.")
         _distinct_roots(
             "translation",
             self.translation_root,
@@ -96,7 +102,7 @@ class TranslationSpeechConfig:
             root=self.translation_root,
             staging_dir=self.translation_staging_dir,
             split=self.split,
-            filter=None,
+            filter=self.translation_filter,
         ).direction(
             source=direction.source_language,
             target=direction.target_language,
@@ -445,6 +451,8 @@ def resource_value(
             raise RuntimeError("Qwen speech resource did not resolve a lineage.")
         value["qwen_lineage"] = lineage
         value["speaker_ids"] = list(config.speaker_ids or DEFAULT_SPEAKERS)
+        value["load_vllm"] = config.load_vllm
+        value["max_concurrency"] = config.max_concurrency
         if lineage == "random_v2":
             value["speaker_seed"] = (
                 DEFAULT_SPEAKER_SEED if config.speaker_seed is None else config.speaker_seed

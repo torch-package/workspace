@@ -32,6 +32,7 @@ from scripts.wmt19.translation_speech import (
     resource_value,
     translation_speech_config,
 )
+from zhuyin.datasets.wmt19 import wmt19
 from zhuyin.datasets.wmt19.translation import DIRECTIONS, WMT19TranslationDirection
 from zhuyin.env import context, dynamic_home
 
@@ -180,7 +181,10 @@ def _resource_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def config_from_args(args: argparse.Namespace) -> Config:
-    template = translation_speech_config(args)
+    template = replace(
+        translation_speech_config(args),
+        translation_filter=wmt19.Filter.MODEL_V2,
+    )
     resource = AuditResourceConfig(
         resources=tuple(
             replace(template, branch=branch) for branch in _selected_branches(args.branch)

@@ -14,6 +14,12 @@ shift
 
 launcher="jobs/wmt19/translation/speech/produce.sh"
 provider="$(jobs_option_value "$launcher" --provider cosyvoice3 "$@")"
+load_vllm=0
+for argument in "$@"; do
+  if [[ "$argument" == --load-vllm ]]; then
+    load_vllm=1
+  fi
+done
 case "$provider" in
   cosyvoice2|cosyvoice3) profile=cosyvoice_vllm ;;
   qwen)
@@ -24,7 +30,13 @@ case "$provider" in
       "$@")"
     case "$qwen_lineage" in
       cycle_v3) profile=vllm_omni ;;
-      cycle_v1|random_v2|cycle_v2) profile=qwen_torch ;;
+      cycle_v1|random_v2|cycle_v2)
+        if [[ "$load_vllm" == 1 ]]; then
+          profile=vllm_omni
+        else
+          profile=qwen_torch
+        fi
+        ;;
       *)
         echo "$launcher: unsupported Qwen lineage $qwen_lineage" >&2
         exit 2

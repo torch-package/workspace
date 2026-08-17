@@ -161,6 +161,12 @@ def qwen_speech_provider_id(*, prefix: str, adapter: str) -> str:
     return f"{prefix}:{hashlib.sha256(encoded).hexdigest()}"
 
 
+VLLM_OMNI_PROVIDER_ID = qwen_speech_provider_id(
+    prefix="qwen-tts-vllm-omni-translation-speech-v1",
+    adapter="workspace-wmt19-qwen-vllm-omni-translation-speech-v1",
+)
+
+
 @dataclass
 class QwenSpeechPromptCost:
     """Estimate one speech pair by its larger role-local Qwen prompt length."""
@@ -261,12 +267,14 @@ def _qwen_prompt_delegate() -> Any:
 
 @dataclass(frozen=True)
 class QwenSpeechProviderFactory:
-    """Resolve one pinned local Qwen snapshot and construct an Opus provider."""
+    """Resolve one pinned Qwen snapshot and construct a Torch or Omni provider."""
 
     speaker_ids: tuple[str, ...]
     cache_dir: str | PathLike[str] | None = None
     local_files_only: bool = True
     provider_id: str = DEFAULT_PROVIDER_ID
+    load_vllm: bool = False
+    max_concurrency: int = 1
 
     output: ClassVar[AudioView] = AudioView.FILE
 
@@ -282,6 +290,12 @@ class QwenSpeechProviderFactory:
             raise TypeError("local_files_only must be a boolean.")
         if not isinstance(self.provider_id, str) or not self.provider_id:
             raise ValueError("Qwen speech provider_id must be a non-empty string.")
+        if type(self.load_vllm) is not bool:
+            raise TypeError("Qwen speech load_vllm must be a bool.")
+        if isinstance(self.max_concurrency, bool) or not isinstance(
+            self.max_concurrency, int
+        ) or self.max_concurrency <= 0:
+            raise ValueError("Qwen speech max_concurrency must be positive.")
 
     def __call__(self, device: str) -> WaveformToFileProvider:
         if not isinstance(device, str) or not device:
@@ -292,15 +306,38 @@ class QwenSpeechProviderFactory:
             cache_dir=self.cache_dir,
             local_files_only=self.local_files_only,
         )
-        provider = QwenTTSProvider(
-            str(source),
-            default_language="Auto",
-            runtime_kwargs={},
-            local_files_only=True,
-            device_map=device,
-            dtype=torch.bfloat16,
-            attn_implementation=DEFAULT_ATTN_IMPLEMENTATION,
-        )
+        if self.load_vllm:
+            from anytrain.tts import TTSInferenceConfig, TTSTransformerEngine
+
+            provider = QwenTTSProvider(
+                # vLLM-Omni's snapshot resolver writes HF lock/ref metadata even
+                # for an already cached repo.  Pass the verified local artifact
+                # so formal offline jobs never touch a read-only HF cache.
+                str(source),
+                default_language="Auto",
+                runtime_kwargs={},
+                local_files_only=True,
+                revision=DEFAULT_MODEL_REVISION,
+                inference=TTSInferenceConfig(
+                    transformer_engine=TTSTransformerEngine.VLLM_OMNI,
+                    max_concurrency=self.max_concurrency,
+                ),
+                omni_kwargs={
+                    "gpu_memory_utilization": 0.45,
+                    "init_timeout": 1200,
+                    "stage_init_timeout": 1200,
+                },
+            )
+        else:
+            provider = QwenTTSProvider(
+                str(source),
+                default_language="Auto",
+                runtime_kwargs={},
+                local_files_only=True,
+                device_map=device,
+                dtype=torch.bfloat16,
+                attn_implementation=DEFAULT_ATTN_IMPLEMENTATION,
+            )
         supported = tuple(provider.tts.supported_speakers())
         if supported:
             missing = sorted(set(self.speaker_ids) - set(supported))
@@ -395,6 +432,7 @@ __all__ = [
     "DEFAULT_OPUS_VBR",
     "DEFAULT_PROVIDER_ID",
     "OMNI_PROVIDER_ID",
+    "VLLM_OMNI_PROVIDER_ID",
     "DEFAULT_SAMPLE_RATE",
     "QwenOmniSpeechProviderFactory",
     "QwenSpeechPromptCost",

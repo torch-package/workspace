@@ -1478,8 +1478,14 @@ def test_translation_speech_rejects_backend_specific_option_mixing(tmp_path) -> 
         )
     with pytest.raises(ValueError, match="requires load_vllm=True"):
         resource.synthesize("cosyvoice3", max_concurrency=2)
-    with pytest.raises(ValueError, match="does not accept CosyVoice batching options"):
-        resource.synthesize("qwen", load_vllm=True)
+    qwen_vllm = resource.synthesize(
+        "qwen",
+        qwen_lineage="cycle_v2",
+        load_vllm=True,
+        max_concurrency=2,
+    )
+    assert qwen_vllm.load_vllm is True
+    assert qwen_vllm.max_concurrency == 2
 
 
 @pytest.mark.parametrize("provider", ["moss", "cosyvoice3"])

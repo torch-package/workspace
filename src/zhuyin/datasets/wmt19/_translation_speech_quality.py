@@ -40,13 +40,16 @@ def decision_input_id(
     speech_input_id: str,
     speech_provider_id: str,
     speech_output: AudioView,
+    translation_selection_id: str | None = None,
 ) -> str:
-    """Build the stable physical-speech decision identity for one branch."""
+    """Build the stable speech decision identity for one branch and input selection."""
 
     if not isinstance(speech_provider_id, str) or not speech_provider_id:
         raise ValueError("speech_provider_id must be a non-empty string.")
     if not isinstance(speech_output, AudioView):
         raise TypeError("speech_output must be an AudioView.")
+    if translation_selection_id is not None and not translation_selection_id:
+        raise ValueError("translation_selection_id must be non-empty when provided.")
     payload = {
         "branch": branch,
         "speech": {
@@ -54,6 +57,7 @@ def decision_input_id(
             "output": speech_output.value,
             "provider_id": speech_provider_id,
         },
+        "translation_selection_id": translation_selection_id,
     }
     return "wmt19-translation-speech-quality-v3:" + _digest(payload)
 

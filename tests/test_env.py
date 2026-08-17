@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from zhuyin import _locations, env
-from zhuyin._locations import fudan
+from zhuyin._locations import fudan, us
 
 
 def _mock_existing_paths(
@@ -36,6 +36,7 @@ def _jobs_environment(**overrides: str) -> dict[str, str]:
         "WORKSPACE_PROFILE_LOG",
         "WORKSPACE_SKIP_CONDA_ACTIVATE",
         "FUDAN_WORKSPACE_ENV_ROOT",
+        "US_WORKSPACE_ENV_ROOT",
         "CONDA_DEFAULT_ENV",
         "HF_ENDPOINT",
         "QWEN_TTS_LIMIT",
@@ -222,7 +223,7 @@ def test_explicit_homes_override_fudan_location(monkeypatch: pytest.MonkeyPatch)
     assert env.dynamic_home() == Path("/custom/dynamic")
 
 
-@pytest.mark.parametrize("item", [env.Location.HZ, env.Location.US])
+@pytest.mark.parametrize("item", [env.Location.HZ])
 def test_explicit_homes_allow_unimplemented_locations(
     monkeypatch: pytest.MonkeyPatch,
     item: env.Location,
@@ -235,7 +236,7 @@ def test_explicit_homes_allow_unimplemented_locations(
     assert env.dynamic_home() == Path("/custom/dynamic")
 
 
-@pytest.mark.parametrize("item", [env.Location.HZ, env.Location.US])
+@pytest.mark.parametrize("item", [env.Location.HZ])
 def test_context_accepts_explicit_homes_for_unimplemented_locations(
     item: env.Location,
 ) -> None:
@@ -249,7 +250,7 @@ def test_context_accepts_explicit_homes_for_unimplemented_locations(
         assert env.dynamic_home() == Path("/custom/dynamic")
 
 
-@pytest.mark.parametrize("item", [env.Location.HZ, env.Location.US])
+@pytest.mark.parametrize("item", [env.Location.HZ])
 def test_unimplemented_locations_require_explicit_homes(
     monkeypatch: pytest.MonkeyPatch,
     item: env.Location,
@@ -264,7 +265,7 @@ def test_unimplemented_locations_require_explicit_homes(
         env.dynamic_home()
 
 
-@pytest.mark.parametrize("item", [env.Location.HZ, env.Location.US])
+@pytest.mark.parametrize("item", [env.Location.HZ])
 def test_location_properties_raise_for_unimplemented_defaults(item: env.Location) -> None:
     with pytest.raises(NotImplementedError, match=item.value):
         _ = item.static_home
@@ -272,21 +273,25 @@ def test_location_properties_raise_for_unimplemented_defaults(item: env.Location
         _ = item.dynamic_home
 
 
-@pytest.mark.parametrize("name", ["hz", "us"])
+@pytest.mark.parametrize("name", ["hz"])
 def test_location_profile_raises_for_unimplemented_locations(name: str) -> None:
-    match = name.upper() if name == "us" else "Hangzhou"
-    with pytest.raises(NotImplementedError, match=match):
+    with pytest.raises(NotImplementedError, match="Hangzhou"):
         _locations.profile(name)
 
 
 def test_location_registry_only_returns_implemented_profiles() -> None:
     profiles = _locations.implemented_profiles()
 
-    assert tuple(profiles) == (env.Location.FUDAN.value,)
+    assert tuple(profiles) == (env.Location.FUDAN.value, env.Location.US.value)
     assert profiles[env.Location.FUDAN.value] == {
         "static_home": fudan.STATIC_HOME,
         "dynamic_home": fudan.DYNAMIC_HOME,
         "filter_cache_roots": fudan.FILTER_CACHE_ROOTS,
+    }
+    assert profiles[env.Location.US.value] == {
+        "static_home": us.STATIC_HOME,
+        "dynamic_home": us.DYNAMIC_HOME,
+        "filter_cache_roots": us.FILTER_CACHE_ROOTS,
     }
 
 
@@ -308,7 +313,10 @@ def test_filter_cache_roots_replace_location_roots_for_explicit_home(
 
 
 def test_location_markers_only_include_implemented_markers() -> None:
-    assert _locations.markers() == ((fudan.MARKER, env.Location.FUDAN.value),)
+    assert _locations.markers() == (
+        (us.MARKER, env.Location.US.value),
+        (fudan.MARKER, env.Location.FUDAN.value),
+    )
 
 
 def test_location_marker_registry_uses_detection_priority(
@@ -636,7 +644,49 @@ def test_jobs_env_validates_explicit_profile_with_the_active_python() -> None:
     assert '"$WORKSPACE_PROFILE_ID"' in source
 
 
-def test_jobs_env_keeps_local_py312_default() -> None:
+def test_jobs_env_resolves_us_profile_venv_before_conda_activation(
+    tmp_path: Path,
+) -> None:
+    env_root = tmp_path / "envs"
+    prefix = env_root / "py312-cu129-speech-quality" / "venv"
+    prefix.mkdir(parents=True)
+    (prefix / "pyvenv.cfg").write_text("home = /shared/python\n", encoding="utf-8")
+    python = prefix / "bin" / "python"
+    python.parent.mkdir()
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ \"$1\" == */environments/_common/activate.py ]]; then exit 0; fi\n"
+        f'exec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    index = env_root / "by-profile"
+    index.mkdir()
+    (index / "speech_quality").symlink_to(prefix, target_is_directory=True)
+
+    result = _run_jobs_env(
+        _jobs_environment(
+            LOCATION="us",
+            STATIC_HOME=str(tmp_path / "static"),
+            DYNAMIC_HOME=str(tmp_path / "dynamic"),
+            WORKSPACE_PROFILE_ID="speech_quality",
+            US_WORKSPACE_ENV_ROOT=str(env_root),
+        ),
+        output=(
+            'printf "%s\\n" "$WORKSPACE_SKIP_CONDA_ACTIVATE" '
+            '"$WORKSPACE_ENV_HOME" "$WORKSPACE_PYTHON"'
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "1",
+        str(prefix),
+        str(python),
+    ]
+
+
+def test_jobs_env_uses_canonical_us_torch_runtime_default() -> None:
     root = Path(__file__).parents[1]
     result = _run_jobs_env(
         _jobs_environment(
@@ -652,8 +702,8 @@ def test_jobs_env_keeps_local_py312_default() -> None:
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
-        "py312",
-        "/private/tmp/workspace-dynamic/envs/py312",
+        "/private/tmp/workspace-dynamic/envs/py312-cu129-torch/conda",
+        str(Path(sys.executable).parent.parent),
         sys.executable,
     ]
 

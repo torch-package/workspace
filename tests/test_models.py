@@ -11,7 +11,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,12 +23,47 @@ from zhuyin.models import (
     ArtifactDownloadError,
     ArtifactState,
 )
+from zhuyin.models import _huggingface_download
 
 _ARTIFACT = Artifact(
     "test-model",
     "example/test-model",
     "0123456789abcdef0123456789abcdef01234567",
 )
+
+
+def test_offline_huggingface_download_copies_resolved_cache_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot = tmp_path / "cache" / "snapshot"
+    snapshot.mkdir(parents=True)
+    snapshot.joinpath("weights.bin").write_bytes(b"weights")
+    destination = tmp_path / "staging"
+    calls: list[dict[str, object]] = []
+
+    def snapshot_download(**kwargs: object) -> str:
+        calls.append(kwargs)
+        return str(snapshot)
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=snapshot_download))
+
+    assert _huggingface_download(
+        repo_id=_ARTIFACT.repo,
+        revision=_ARTIFACT.revision,
+        local_dir=str(destination),
+        cache_dir=str(tmp_path / "cache"),
+        local_files_only=True,
+    ) == str(destination)
+    assert destination.joinpath("weights.bin").read_bytes() == b"weights"
+    assert calls == [
+        {
+            "repo_id": _ARTIFACT.repo,
+            "revision": _ARTIFACT.revision,
+            "cache_dir": str(tmp_path / "cache"),
+            "local_files_only": True,
+        }
+    ]
 
 
 def _download(

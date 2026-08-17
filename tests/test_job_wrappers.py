@@ -17,6 +17,7 @@ COMMON_VOICE_LONGCAT_JOB = ROOT / "jobs/common_voice/tokenizer/longcat.sh"
 SPEECH_JOB = ROOT / "jobs/wmt19/qwen_tts/translation_speech.sh"
 TOKENIZER_JOB = ROOT / "jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh"
 QWEN_TRANSLATION_JOB = ROOT / "jobs/wmt19/translation/qwen3.sh"
+TRANSLATION_PROBE_JOB = ROOT / "jobs/wmt19/translation/probe.sh"
 TRANSLATION_FILTER_JOB = ROOT / "jobs/wmt19/translation/filter/model_v2.sh"
 SPEECH_AUDIT_JOB = ROOT / "jobs/wmt19/translation/speech/audit.sh"
 SPEECH_TOKENIZER_JOB = ROOT / "jobs/wmt19/translation/speech/tokenize.sh"
@@ -216,6 +217,7 @@ def test_qwen_translation_speech_jobs_forward_execution_options(
         (SPEAKER_GRID_LONGCAT_JOB, [], "longcat"),
         (COMMON_VOICE_LONGCAT_JOB, [], "longcat"),
         (QWEN_TRANSLATION_JOB, ["zh-en"], "qwen_translation"),
+        (TRANSLATION_PROBE_JOB, [], "qwen_translation"),
         (TRANSLATION_FILTER_JOB, ["status"], "translation_quality"),
         (SPEECH_AUDIT_JOB, ["status"], "speech_quality"),
         (SPEECH_TOKENIZER_JOB, ["zh-en", "bicodec"], "bicodec"),
