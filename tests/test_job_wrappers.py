@@ -49,6 +49,42 @@ def _environment(tmp_path: Path) -> tuple[dict[str, str], Path]:
     return environment, capture
 
 
+def test_translation_filter_retries_transient_producer_failure(tmp_path: Path) -> None:
+    attempts = tmp_path / "attempts"
+    python = tmp_path / "retry-python"
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "$*" != *"scripts.wmt19.translation_filter"* ]]; then exit 0; fi\n'
+        'count=0; [[ -f "$FILTER_ATTEMPTS_CAPTURE" ]] && count="$(<"$FILTER_ATTEMPTS_CAPTURE")"\n'
+        'count=$((count + 1)); printf "%s" "$count" > "$FILTER_ATTEMPTS_CAPTURE"\n'
+        'if [[ "$count" -eq 1 ]]; then exit 87; fi\n',
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "FILTER_ATTEMPTS_CAPTURE": str(attempts),
+            "WMT19_FILTER_ATTEMPTS": "2",
+            "WMT19_FILTER_RETRY_DELAY_SECONDS": "0",
+            "WORKSPACE_ENV_INITIALIZED": "1",
+            "WORKSPACE_PYTHON": str(python),
+            "WORKSPACE_ROOT": str(ROOT),
+        }
+    )
+    result = subprocess.run(
+        ["bash", str(TRANSLATION_FILTER_JOB), "produce", "--branch", "zh-en"],
+        cwd=ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert attempts.read_text(encoding="utf-8") == "2"
+    assert "attempt 1/2 exited 87" in result.stderr
+
+
 def _run(job: Path, arguments: list[str], tmp_path: Path) -> subprocess.CompletedProcess[str]:
     environment, _capture = _environment(tmp_path)
     return subprocess.run(
