@@ -141,7 +141,7 @@ _TRANSLATION_SPEECH_RESOURCES = {
         speaker_mode="cycle",
         speaker_identity_mode="pair-cycle",
         speaker_seeded=False,
-        selected_input=False,
+        selected_input=True,
         engine="vllm_omni",
         batch_size=4,
     ),

@@ -11,7 +11,7 @@ torchaudio = "==2.9.1+cu129"
 torchcodec = ">=0.8,<0.9"
 transformers = "==4.57.3"
 torch_index = "https://download.pytorch.org/whl/cu129"
-conda_requirements = ["ffmpeg==6.1.1", "cuda-nvcc==12.9.86"]
+conda_requirements = ["ffmpeg==6.1.1"]
 anytrain_extras = ["bicodec", "longcat", "qwen-tts", "speech", "translation"]
 anytrain_contracts = ["qwen_torch"]
 requirements = [

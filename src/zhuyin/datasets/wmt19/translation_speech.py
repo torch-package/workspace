@@ -1051,15 +1051,11 @@ def _speech_segment_catalog_id(source: WMT19TranslationSpeech) -> str:
 def _speech_quality_input_id(source: WMT19TranslationSpeech) -> str:
     complete = source._without_filter()
     output, provider_id = _provider_contract(complete._canonical_provider())
-    translation_selection_id = None
-    if source.source.resource.filter_revision is Filter.MODEL_V2:
-        translation_selection_id = _translation_selection_id(source.source)
     return speech_quality_input_id(
         branch=complete.source.branch_id,
         speech_input_id=complete.input_id,
         speech_provider_id=provider_id,
         speech_output=output,
-        translation_selection_id=translation_selection_id,
     )
 
 
