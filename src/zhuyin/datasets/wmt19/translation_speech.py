@@ -884,7 +884,7 @@ class _TranslationSpeechSelectionFactory:
             universe = DatasetUniverse(speech)
             speech = None
             translation = _translation_selection(self.source.source)
-            selected = translation.project(universe)
+            selected = translation.project_prefix(universe)
             translation = None
             universe = None
             return selected

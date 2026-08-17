@@ -1010,7 +1010,7 @@ def test_quality_tokenizer_selection_factory_projects_generated_translation_deci
     opened: list[object] = []
 
     class _TranslationSelection:
-        def project(self, universe: object) -> object:
+        def project_prefix(self, universe: object) -> object:
             assert isinstance(universe, translation_speech_module.DatasetUniverse)
             opened.append(universe)
             return expected
