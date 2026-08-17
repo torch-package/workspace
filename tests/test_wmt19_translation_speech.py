@@ -255,15 +255,12 @@ def test_translation_speech_grows_by_committed_branch_segments(
     branch = translation_source.branch("zh-en")
     branch.produce(device="cpu", max_new_samples=1)
 
-    speech = (
-        resource.direction(source=Lang.ZH, target=Lang.EN)
-        .synthesize(
-            "qwen",
-            root=tmp_path / "speech",
-            staging_dir=tmp_path / "speech-staging",
-            speaker_ids=("Vivian", "Ryan"),
-            qwen_lineage=qwen_lineage,
-        )
+    speech = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize(
+        "qwen",
+        root=tmp_path / "speech",
+        staging_dir=tmp_path / "speech-staging",
+        speaker_ids=("Vivian", "Ryan"),
+        qwen_lineage=qwen_lineage,
     )
     monkeypatch.setattr(
         WMT19TranslationSpeech,
@@ -2108,8 +2105,7 @@ def test_translation_speech_dataset_freezes_qwen_lineage(
             for speech in opened
         )
         assert all(
-            speech.dataset_id.startswith("wmt19-qwen-translation-speech-v1:")
-            for speech in opened
+            speech.dataset_id.startswith("wmt19-qwen-translation-speech-v1:") for speech in opened
         )
         assert all(speech.input_id.startswith("wmt19-translation-speech-v1:") for speech in opened)
     finally:

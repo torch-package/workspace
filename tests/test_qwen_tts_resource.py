@@ -33,6 +33,9 @@ def test_speaker_grid_root_uses_shared_dataset_home(
     assert speaker_grid_root(tokenizer="bicodec", variant="train_2_3") == (
         tmp_path / "datasets" / "wmt19/qwen_tts/speaker_grid/tokenizer/bicodec" / "train_2_3"
     )
+    assert speaker_grid_root(tokenizer="dac", variant="train_2_3") == (
+        tmp_path / "datasets" / "wmt19/qwen_tts/speaker_grid/tokenizer/dac" / "train_2_3"
+    )
     assert speaker_grid_variant(offset=2, limit=3) == "train_2_3"
     assert published_speaker_grid_variant().startswith("train_0_10000_v2_")
 
@@ -49,10 +52,11 @@ def test_speaker_grid_root_accepts_explicit_standard_store(tmp_path: Path) -> No
 def test_speaker_grid_resources_bind_each_physical_audio_view() -> None:
     assert {
         name: speaker_grid_resource(name).audio_view
-        for name in (None, "bicodec", "glm4", "longcat")
+        for name in (None, "bicodec", "dac", "glm4", "longcat")
     } == {
         None: AudioView.WAVEFORM,
         "bicodec": AudioView.BICODEC,
+        "dac": AudioView.DAC,
         "glm4": AudioView.GLM4,
         "longcat": AudioView.LONGCAT,
     }

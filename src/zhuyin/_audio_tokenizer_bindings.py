@@ -19,6 +19,12 @@ from anydataset.types import AudioView
 
 from zhuyin.models import BICODEC, GLM4_VOICE_TOKENIZER, LONGCAT_AUDIO_CODEC
 
+_DAC_CHECKPOINT = (
+    "https://github.com/descriptinc/descript-audio-codec/releases/download/"
+    "0.0.1/weights.pth"
+)
+_DAC_REVISION = "0.0.1"
+
 _BICODEC = PinnedAudioTokenizerFactory(
     preset="bicodec",
     artifact=BICODEC.repo,
@@ -31,6 +37,24 @@ _BICODEC = PinnedAudioTokenizerFactory(
         ),
     ),
     output=AudioView.BICODEC,
+)
+
+_DAC = PinnedAudioTokenizerFactory(
+    preset="dac",
+    artifact=_DAC_CHECKPOINT,
+    revision=_DAC_REVISION,
+    spec=AudioTokenizerSpec(
+        sample_rate=44_100,
+        streams=tuple(
+            AudioTokenizerStreamSpec(
+                f"rvq_{index}",
+                1024,
+                frame_rate=44_100 / 512,
+            )
+            for index in range(9)
+        ),
+    ),
+    output=AudioView.DAC,
 )
 
 _GLM4 = PinnedAudioTokenizerFactory(
@@ -66,7 +90,7 @@ _LONGCAT = PinnedAudioTokenizerFactory(
 _BINDINGS = MappingProxyType(
     {
         binding.preset: binding
-        for binding in (_BICODEC, _GLM4, _LONGCAT)
+        for binding in (_BICODEC, _DAC, _GLM4, _LONGCAT)
     }
 )
 

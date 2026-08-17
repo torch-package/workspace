@@ -1,9 +1,31 @@
 # WMT19
 
-## 动态派生视图
+## 当前主线与文档边界
 
-新代码可以从原生 WMT19 资源直接构造不可变链，而不是先选择一个脱离 source 的物理
-store：
+WMT19 translation-to-speech 的 canonical 生产链是：
+
+```text
+raw WMT19
+  -> Qwen3 generated translation
+  -> model-v2 translation accept selection
+  -> Qwen cycle_v3 paired waveform
+  -> speech-quality decisions
+  -> shared tokenizer views
+```
+
+`cycle_v3` 使用 selected-input `model-v2-selection-v1` lineage 和 vLLM-Omni provider，是新生产、
+质量过滤和 tokenizer 任务的默认 Qwen lineage。`cycle_v2` 是显式 PyTorch rollback；`cycle_v1`
+和 `random_v2` 是历史 full-universe 资产。旧 lineage 仍可显式读取，但不属于当前主线。
+
+本文定义 WMT19 公开资源链以及 transform/selection/identity 边界。可执行阶段见
+[`../../WORKFLOW.md`](../../WORKFLOW.md)，Qwen provider、speaker-grid 和 validation 细节见
+[`wmt19/qwen_tts.md`](wmt19/qwen_tts.md)。`docs/experiments/results/` 只记录实验发生时的配置，
+不覆盖本文的当前默认值。
+
+## 原生 WMT19 与 source-owned 视图
+
+原生 WMT19 可以直接构造不可变 source-owned speech/token 链。这条链与 generated-translation
+`cycle_v3` 主线是两个不同的物理 universe：
 
 ```python
 from zhuyin.datasets.wmt19 import WMT19
@@ -91,10 +113,10 @@ $STATIC_HOME/datasets/wmt19/moss_tts/longcat/train
 明确使用 `waveform` 与 tokenizer 名作为 sibling view。`synthesize(root=...)` 的 `root` 是已选
 provider 的资源族目录；`tokenize(root=...)` 仍表示该 token view 的精确 canonical store。
 
-filter 不进入 transform path、TTS provider identity 或 LongCat provider identity，因此改变
+filter 不进入 transform path、TTS provider identity 或 audio-tokenizer provider identity，因此改变
 source/speech selection 不会复制 waveform/token store。CosyVoice `provider_id` 描述 AnyTrain
 backend、模型版本、生成参数、seed prompt identity 和 AnyDataset paired-reference adapter；LongCat
-复用与 Common Voice 相同的全局 AnyTrain tokenizer descriptor。WMT token view 使用可静态推导的
+与 DAC 都复用 Common Voice 使用的全局 AnyTrain tokenizer descriptor。WMT token view 使用可静态推导的
 显式 `input_id`：它由 pinned WMT source `Spec.id`、TTS provider semantic identity 和
 paired-waveform recipe contract 组成，
 不需要打开 WMT 数据，也不受 selection、物理 root 或执行 device 影响。waveform/token store
@@ -229,12 +251,12 @@ jobs/wmt19/translation/qwen3.sh zh-en --device cuda:0
 jobs/wmt19/translation/qwen3.sh en-zh --device cuda:5
 ```
 
-### Speech over generated translations
+### Qwen `cycle_v3` translation speech
 
-每个翻译方向可以继续派生为独立的 speech branch。默认 provider 是 `cosyvoice3`；
-`cosyvoice2` 使用同一接口，Qwen、MOSS 和 Spark 只保留为显式 legacy provider。一个 speech
-sample 保留同一条 translation sample 的 source/target 文本，并原子增加两个 role 的 waveform；
-不会把 role 或 speaker 展开成额外的 dataset row：
+每个翻译方向继续派生为独立 speech branch。当前生产主线必须显式调用
+`synthesize("qwen")`；Qwen lineage 未指定时解析为 `cycle_v3`。一个 speech sample 保留同一条
+translation sample 的 source/target 文本，并原子增加两个 role 的 waveform，不把 role 或 speaker
+展开成额外 dataset row：
 
 ```python
 from anydataset import Lang
@@ -242,43 +264,36 @@ from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
 from zhuyin.datasets.wmt19.translation_speech import translation_speech
 
 resource = translations()
-zh_en = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize()
-en_zh = resource.direction(source=Lang.EN, target=Lang.ZH).synthesize()
-cosyvoice2_zh_en = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize(
-    "cosyvoice2",
-    reference_audio="/path/to/seed.wav",
-    reference_text="seed transcript",
-    reference_id="speaker-a-v1",
-    reference_seconds=3.0,
-)
-qwen_zh_en = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize("qwen")
-moss_zh_en = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize(
-    "moss",
-    reference_seconds=10.0,
-)
+zh_en = resource.direction(source=Lang.ZH, target=Lang.EN).synthesize("qwen")
+en_zh = resource.direction(source=Lang.EN, target=Lang.ZH).synthesize("qwen")
 
 zh_en_fixed = zh_en.load()
 zh_en_live = zh_en.open_live()
 en_zh_live = en_zh.open_live()
 atomic_zh_en = translation_speech(split="train", source="zh", target="en")
 
-# Training-facing fixed prefix over both directions.
-training_data = translation_speech_dataset(split="train").load()
+# Training-facing fixed cycle_v3 prefix over both directions.
+training_data = translation_speech_dataset(
+    split="train",
+    provider="qwen",
+).load()
 ```
 
-CosyVoice 的 source 使用 `reference_audio` + `reference_text`，target 使用刚生成的 source
-waveform + source text；未显式传 `reference_audio` 时读取 `COSYVOICE_PROMPT_AUDIO`，默认 prompt
-text 与 source-owned WMT19 链一致。自定义 seed audio 必须给稳定 `reference_id`，它会进入
-provider/input identity，音频内容变化时也必须更新。Qwen 从 `speaker_ids` 中为每条 pair 确定性选择一个 speaker，
-source/target 使用同一 speaker。Qwen speech 的 lineage 是独立逻辑参数，不从 `root` 推断：
+Qwen 从 `speaker_ids` 中为每条 pair 确定性选择一个 speaker，source/target 使用同一 speaker。
+speech lineage 是独立逻辑参数，不从 `root` 推断：
 `cycle_v1` 和 `random_v2` 都属于原始 `qwen3-0.6b` translation lineage，分别使用 cycle
 assignment/v1 identity 和 seeded random assignment/v2 identity。`cycle_v2` 和 `cycle_v3`
 都属于其 `model-v2-selection-v1` 子 lineage，并把 generated-translation model-v2 `accept`
 selection 作为物理输入；前者保留 PyTorch/v3 identity，后者使用 vLLM-Omni/v4 identity。当前
 canonical 默认选择 `cycle_v3`；复现 PyTorch selected-input 任务或更旧任务时必须显式传
-`qwen_lineage="cycle_v2"`、`qwen_lineage="cycle_v1"` 或 `qwen_lineage="random_v2"`。MOSS 不接受 speaker 参数：它先无 reference 生成 source，再只对
-target 使用 generated source reference。`en-zh` branch 的 source role 是 `Role.TARGET`、target
-role 是 `Role.SOURCE`，实现按 branch 契约解析角色，不假设固定方向。
+`qwen_lineage="cycle_v2"`、`qwen_lineage="cycle_v1"` 或 `qwen_lineage="random_v2"`。
+`en-zh` branch 的 source role 是 `Role.TARGET`、target role 是 `Role.SOURCE`，实现按 branch
+契约解析角色，不假设固定方向。
+
+provider-neutral API 仍支持 CosyVoice、MOSS 和 Spark，但它们不是当前 Qwen 生产主线。
+CosyVoice 的 source 使用 `reference_audio` + `reference_text`，target 使用刚生成的 source
+waveform + source text；自定义 seed audio 必须给稳定 `reference_id`。MOSS 不接受 speaker 参数：
+它先无 reference 生成 source，再只对 target 使用 generated source reference。
 
 所有 provider 的 store、dataset identity 和 provider identity 独立。显式传入同一个 `root`
 时，Qwen 保持现有 `root/branches/...` 布局，reference-conditioned provider 使用
@@ -299,25 +314,31 @@ wmt19/machine_translation/qwen3-0.6b/
 不参与路径推导。非 Qwen provider 保持各自现有 resource/view 布局。显式
 `tokenize(root=...)` 仍表示精确 token store，不再追加上述目录层级。
 
-Hydra/外部 waveform 数据调用方使用 `zhuyin.datasets.wmt19:translation_speech_dataset`。该 factory 默认
-组合 CosyVoice3，在每次 `load()` 时捕获两个方向当前已提交的 waveform prefix，
-并用方向 id 扩展 sample identity。每个 speech branch 还可以从同一 waveform prefix 派生独立、
-对齐的 tokenizer view：
+Hydra/外部 waveform 数据调用方使用 `zhuyin.datasets.wmt19:translation_speech_dataset`。当前
+Qwen 主线必须传 `provider="qwen"`；provider-neutral 函数签名仍保留 CosyVoice3 默认值，不能把
+这个 API 默认误解为生产 lineage 默认。每次 `load()` 捕获两个方向当前已提交的固定 waveform
+prefix，并用方向 id 扩展 sample identity。每个 speech branch 可从同一 waveform prefix 派生
+独立、对齐的 tokenizer view：
 
 ```python
 speech = translation_speech(split="train", source="zh", target="en")
 bicodec = speech.tokenize("bicodec")
 glm4 = speech.tokenize("glm4")
+dac = speech.tokenize("dac")
 
 bicodec.produce(device="cuda:0", batch_size=24)
 glm4.produce(device="cuda:1", batch_size=16)
+dac.produce(device="cuda:2", batch_size=1)
 training_data = bicodec.load()
 ```
 
-两个 view 的 input identity 相同，provider identity 分开；训练侧可以按 sample id 对齐后合并
+三个 view 的 input identity 相同，provider identity 分开；训练侧可以按 sample id 对齐后合并
 source 的 GLM4 semantic 与 BiCodec global，以及 target 的 BiCodec semantic/global。它只是两个原子 speech
 branch 的训练便捷组合，不注册为额外资产；资产注册只覆盖带 `split/source/target` identity 的
 `translation()` 和 `translation_speech()`。
+
+DAC view 使用 44.1 kHz / 8 kbps 的 9 路 `rvq_0...rvq_8` frame-code contract；checkpoint
+预置与安全下载约束和 Common Voice 相同。
 
 `translation_speech(...)` 原子资产入口显式选择 Qwen，observer 因而报告环境入口解析出的
 `qwen_lineage`；它不跟随 provider-neutral collection 的 CosyVoice3 默认值。
@@ -334,44 +355,48 @@ Qwen 物理 segment 存 Ogg/Opus，控制已有 legacy 数据体积；CosyVoice�
 speech-quality reader selection，`open_live()` 返回当前物理 waveform prefix 而不应用该 reader
 selection。历史 `cycle_v1` / `random_v2` 保持旧的全量物理 store 和读取时翻译 projection。
 
-provider-neutral 生产入口默认运行 CosyVoice3，并追随对应 translation branch，直到上游和 speech
-都 sealed；两条命令可以并发运行：
+Qwen `cycle_v3` 生产使用专用 wrapper；两个方向可以独立推进：
 
 ```bash
-COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
-  jobs/wmt19/translation/speech/produce.sh zh-en \
-  --reference-id speaker-a-v1 \
-  --load-vllm --max-concurrency 4 --device cuda:1
-COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
-  jobs/wmt19/translation/speech/produce.sh en-zh \
-  --reference-id speaker-a-v1 \
-  --load-vllm --max-concurrency 4 --device cuda:6
+jobs/wmt19/qwen_tts/translation_speech.sh zh-en --device cuda:0
+jobs/wmt19/qwen_tts/translation_speech.sh en-zh --device cuda:1
 ```
 
-需要数据并行推理时可传 `--devices cuda:0 cuda:1`。每张卡启动一个隔离进程并加载一个
-完整模型副本，AnyDataset 只在进程之间分片样本；这不是 DDP，也不同于 vLLM-Omni
-`deploy_config` 对单个模型实例做跨卡 stage/tensor placement。后者仍通过 provider 的
-`omni_kwargs` 原样传入，不能和每卡单副本的设备列表混为一个配置。
+wrapper 显式传 `--provider qwen`，未覆写时选择 `cycle_v3`。PyTorch `cycle_v2` 和旧
+`cycle_v1`/`random_v2` 任务必须显式传 `--qwen-lineage` 或设置
+`WMT19_QWEN_SPEECH_LINEAGE`；同时覆写 root 时也必须显式给 lineage，代码不会根据目录名猜版本。
+每完成一个 `fragment_samples` fragment 就发布新的可读 segment；
+`WMT19_TRANSLATION_SPEECH_ROOT` 和 `WMT19_TRANSLATION_SPEECH_STAGING_DIR` 只覆写物理位置。
 
-传 `--provider cosyvoice2` 可切换版本。Qwen 生产使用
-`jobs/wmt19/qwen_tts/translation_speech.sh`，该 wrapper 显式传 `--provider qwen`，并让 workspace
-resource 默认选择 `cycle_v3`。PyTorch `cycle_v2` 和旧 cycle-v1/random-v2 任务必须显式设置
-`WMT19_QWEN_SPEECH_LINEAGE=cycle_v2`、`cycle_v1` 或 `random_v2` 后再 resume；同时覆写 root 时也必须显式给 lineage，代码
-不会根据目录名猜版本。每完成一个 `fragment_samples` fragment 就发布新的
-可读 segment；`WMT19_TRANSLATION_SPEECH_ROOT` 和
-`WMT19_TRANSLATION_SPEECH_STAGING_DIR` 可以覆写 provider-specific root。
+`cycle_v3` paired provider 先为一个 materializer batch 生成全部 source，再以各自 source waveform
+为 reference 生成全部 target；两个阶段各自利用 vLLM-Omni dynamic batching，不把 source 和 target
+混成一个请求队列。当前默认是 concurrency 4、pair batch 4、
+`gpu_memory_utilization=0.45`，且不设置 benchmark 使用的 `max_new_tokens` 上限。
 
-translation-speech 的 paired provider 先对一个 materializer batch 并发生成全部 source，再以各自
-source waveform 为 reference 并发生成全部 target；两个阶段各自利用上游 vLLM dynamic batching，
-不会把 source 和 target 混成一个请求队列。未显式传 `--batch-size` 时，CosyVoice materializer
-batch 使用 `--max-concurrency`；显式 `--batch-size` 仍优先。真实 GPU 的最佳并发度尚需按设备测
-吞吐、峰值显存以及 Flow/HiFT 竞争，当前不把 4 作为生产推荐值。
-
-所有新 provider 资源都只消费 generated-translation model-v2 的 committed `accept` selection。
+`cycle_v3` 只消费 generated-translation model-v2 的 committed `accept` selection。
 实际 model-v2 `DecisionView` 继续用原来的 `input_id=None` 绑定，避免移动正在运行的 decision cache；
 rule、labels 和稳定 translation branch identity 形成单独的 selection ID，并进入 speech materializer
-input ID。MOSS、Spark 和 CosyVoice 分别发布了新的 resource directory、dataset ID 与 input prefix，
-不会把 selected 输入写进历史全量目录。
+input ID。旧 full-universe lineage 不会被静默重解释或写入 selected-input store。
+
+#### Speech-quality decision 与过滤
+
+speech-quality wrapper 的文件名沿用 `audit.sh`。`follow` 是 growing `cycle_v3` branch 的生产模式；
+它等待新 waveform commit 并持续发布可复用 decision，直到 source sealed。`audit --samples N`
+确保并汇总一个固定前缀，`status --samples N` 只读检查覆盖度：
+
+```bash
+jobs/wmt19/translation/speech/audit.sh follow --branch zh-en \
+  --provider qwen --qwen-lineage cycle_v3 \
+  --device cuda:0 --batch-size 16 --num-workers 1 --write-workers 1
+jobs/wmt19/translation/speech/audit.sh status --branch zh-en \
+  --provider qwen --qwen-lineage cycle_v3 --samples 1000
+jobs/wmt19/translation/speech/audit.sh audit --branch zh-en \
+  --provider qwen --qwen-lineage cycle_v3 --samples 1000 \
+  --device cuda:0 --batch-size 16 --num-workers 1 --write-workers 1
+```
+
+`follow --once` 只处理当前可见窗口后退出；`--max-new-samples N` 为本次 follower 设置总增量预算。
+这些执行参数不进入 decision identity。
 
 `.quality()` 只追加共享 speech-quality selection，不隐式改写 translation resource 的 filter。
 该规则对每个 audio role 检查 CHRF、UTMOS 和 peak amplitude，但不限制 duration 或
@@ -380,32 +405,47 @@ speech lineage 的完整 waveform universe；`.quality().tokenize(...)` 复用�
 `dataset_id` 和 `input_id`，仅通过 `selection_factory` 在读取时投影 accept rows。不同 quality rule
 或 label selection 因此不复制 token store，也不重新执行 codec。
 
-显式 Qwen speech producer 默认仍使用固定 `batch_size`。传入 `--max-batch-memory` 时，producer
-会用每个 pair 的 source/target Qwen assistant-prompt token 数较大值作为 cost，通过
-AnyDataset planner 限制变长 prompt 工作量；Qwen 输出长度是随机的，cost 不是显存上界，
-因此仍保留 materializer 的 OOM split/fallback。cost-aware 路径还可显式配置
-`--cost-aggregation`、`--planning-window`、`--max-padding-ratio` 和
-`--oldest-pending-policy`。
-这条 Qwen speech 路线的 `oldest_pending_policy` 默认是 `include`：它把最老 sample 装入
-filled batch 并继续推进 dense prefix；`singleton` 保持 AnyDataset 的全局历史行为，
-`defer` 吞吐优先，但可能延迟前缀发布。比如：
+#### Tokenizer view
 
 ```bash
-jobs/wmt19/qwen_tts/translation_speech.sh zh-en \
-  --batch-size 32 --max-batch-memory 800 \
-  --max-new-samples 64
+jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --device cuda:0
+jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh glm4 --device cuda:1
+jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh longcat --device cuda:2
 ```
 
-每次 producer 调用的 AnyDataset run report 会记录
-`cost_name=qwen_pair_max_prompt_tokens`、实际 planned batch cost/预算利用率，以及
-`work_units.audio_seconds` 和 `work_units.codec_token_equivalent`。其中两个 work unit 的
-`wall_clock_units_per_second` 分别就是有效音频实时倍数和 12 Hz codec 等价 token/s；Qwen
-prompt 构造和 12 Hz 换算仍由 workspace 定义，AnyDataset 只负责通用汇总。
+这些 producer 物化完整 `cycle_v3` waveform universe 的 tokenizer sibling。训练侧通过
+`speech.quality().tokenize(...)` 投影 speech-quality `accept`，不是通过 tokenizer job 预先删除
+reject rows。各 tokenizer 的生产参数和实测建议维护在 [`../../jobs/README.md`](../../jobs/README.md)
+与实验结果中，不作为资源 identity 的一部分。
 
-上面的 800 budget 只用于显式性能实验，不是生产默认。145 的同 prefix 实测中，`include`
-相对 `singleton` 提升归一化吞吐 55.8%，但相对 warm fixed-16 只快 0.65%，峰值显存反而高
-1,814 MiB；24 GiB 独占卡仍从固定 `batch_size=16` 开始。完整数据见
-[`012-wmt19-translation-speech-performance.md`](../experiments/results/012-wmt19-translation-speech-performance.md)。
+#### Legacy lineage
+
+| Lineage | 物理输入 | Engine | 当前用途 |
+| --- | --- | --- | --- |
+| `cycle_v3` | model-v2 `accept` | vLLM-Omni | 当前生产与消费默认 |
+| `cycle_v2` | model-v2 `accept` | PyTorch | 显式 rollback |
+| `cycle_v1` | full generated-translation universe | PyTorch | 历史资产读取/复现 |
+| `random_v2` | full generated-translation universe | PyTorch | 历史资产读取/复现 |
+
+切换 lineage 会改变 dataset、input、provider identity 和物理 sibling store。任何显式 root 都只
+表示标准 store 位置，不能据此推断 lineage。
+
+#### Alternative providers
+
+provider-neutral 入口仍可显式生产 CosyVoice、MOSS 或 Spark。例如 CosyVoice3：
+
+```bash
+COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
+  jobs/wmt19/translation/speech/produce.sh zh-en \
+  --reference-id speaker-a-v1 \
+  --load-vllm --max-concurrency 4 --device cuda:1
+```
+
+这些资源使用各自独立的 provider、dataset 和 store identity，不属于 `cycle_v3`。多设备列表会
+启动一张卡一个完整模型 replica；它不是 DDP，也不等同于 vLLM-Omni 单实例内部的
+`deploy_config`。
+
+## 原生 WMT19 filter policies
 
 `wmt19.load()` 默认读取 `AnyDataset.preset(Preset.WMT19)` 的 zh-en `train` split，
 应用 anydataset 的 `TranslationQuality.from_preset(Preset.WMT19, zh, en)`，并只保留
@@ -436,7 +476,7 @@ filter cache identity 使用
 `translation_quality_rules_v2`。修改 anydataset 的默认阈值或规则语义时，
 必须同步升级该名字，避免复用旧 cache。
 
-## model_v1
+### model_v1
 
 `wmt19.Filter.MODEL_V1` 是独立的模型过滤版本，不改变轻量默认。它先只保留默认 filter
 的 `accept` 分区，再串联：
@@ -468,7 +508,7 @@ jobs/wmt19/filter/model_v1.sh \
 下载固定模型和 WMT19 parquet；cache、Hugging Face 根和报告位置应由 job 环境或提交命令
 显式放到容量足够的 store。
 
-## model_v2
+### model_v2
 
 `wmt19.Filter.MODEL_V2` 保留 `model_v1` 和默认 filter 的语义及 cache 不变。它直接从 raw
 WMT19 开始，不再先丢弃默认轻量规则的 reject 分区，并按以下顺序分类：

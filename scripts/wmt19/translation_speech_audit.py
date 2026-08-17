@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+import time
+from collections import Counter, deque
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import islice
 from math import ceil, isfinite
@@ -19,11 +20,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 from anydataset.filter import DecisionRecord, DecisionStatus, DecisionView
-from anydataset.runtime import resolve_devices
+from anydataset.runtime import Devices, resolve_devices
 
-from scripts._argparse import non_negative_int, optional_positive_int, positive_int
+from scripts._argparse import (
+    non_negative_int,
+    optional_positive_int,
+    positive_float,
+    positive_int,
+)
 from scripts._io import write_json
-from scripts._materialization import status_value
+from scripts._materialization import FollowOptions, status_value
 from scripts.wmt19._workspace import speech_quality_report_contract
 from scripts.wmt19.translation_speech import (
     TranslationSpeechConfig,
@@ -50,10 +56,9 @@ _BRANCHES = tuple(item.branch_id for item in DIRECTIONS)
 
 @dataclass(frozen=True)
 class AuditResourceConfig:
-    """Provider-specific audit inputs shared by status and execution."""
+    """Provider-specific audit inputs shared by all commands."""
 
     resources: tuple[TranslationSpeechConfig, ...]
-    samples: int = DEFAULT_SAMPLES
 
     def __post_init__(self) -> None:
         branches = self.branches
@@ -61,18 +66,13 @@ class AuditResourceConfig:
             raise ValueError("audit branches must contain supported WMT19 branch ids.")
         if len(set(branches)) != len(branches):
             raise ValueError("audit branches must be unique.")
-        if self.samples <= 0:
-            raise ValueError("audit samples must be positive.")
 
     @property
     def branches(self) -> tuple[str, ...]:
         return tuple(resource.branch for resource in self.resources)
 
     def factories(self) -> dict[str, SpeechDatasetFactory]:
-        return {
-            resource.branch: SpeechDatasetFactory(resource, self.samples)
-            for resource in self.resources
-        }
+        return {resource.branch: SpeechDatasetFactory(resource) for resource in self.resources}
 
 
 @dataclass(frozen=True)
@@ -80,7 +80,12 @@ class StatusConfig:
     """Read-only four-layer coverage inspection."""
 
     resource: AuditResourceConfig
+    samples: int = DEFAULT_SAMPLES
     command: Literal["status"] = "status"
+
+    def __post_init__(self) -> None:
+        if self.samples <= 0:
+            raise ValueError("speech audit samples must be positive.")
 
 
 @dataclass(frozen=True)
@@ -104,10 +109,25 @@ class AuditConfig:
 
     resource: AuditResourceConfig
     options: AuditOptions
+    samples: int = DEFAULT_SAMPLES
     command: Literal["audit"] = "audit"
 
+    def __post_init__(self) -> None:
+        if self.samples <= 0:
+            raise ValueError("speech audit samples must be positive.")
 
-Config = StatusConfig | AuditConfig
+
+@dataclass(frozen=True)
+class FollowConfig:
+    """Long-lived audit producer over a growing waveform universe."""
+
+    resource: AuditResourceConfig
+    options: AuditOptions
+    follow: FollowOptions = FollowOptions()
+    command: Literal["follow"] = "follow"
+
+
+Config = StatusConfig | AuditConfig | FollowConfig
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -129,7 +149,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 def run(config: Config) -> dict[str, object]:
     if isinstance(config, StatusConfig):
         return status(config)
-    return audit(config)
+    if isinstance(config, AuditConfig):
+        return audit(config)
+    return follow(config)
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -138,36 +160,57 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
     status_parser = subparsers.add_parser("status", help="inspect durable audit coverage")
     _resource_arguments(status_parser)
+    status_parser.add_argument("--samples", type=positive_int, default=DEFAULT_SAMPLES)
 
     audit_parser = subparsers.add_parser("audit", help="ensure and report a decision prefix")
     _resource_arguments(audit_parser)
-    audit_parser.add_argument("--device", default="cpu")
-    audit_parser.add_argument("--batch-size", type=positive_int, default=DEFAULT_BATCH_SIZE)
-    audit_parser.add_argument(
+    audit_parser.add_argument("--samples", type=positive_int, default=DEFAULT_SAMPLES)
+    _execution_arguments(audit_parser)
+
+    follow_parser = subparsers.add_parser(
+        "follow",
+        help="follow newly committed waveform samples",
+    )
+    add_translation_speech_arguments(
+        follow_parser,
+        branch_choices=_BRANCHES,
+    )
+    _execution_arguments(follow_parser)
+    follow_parser.add_argument("--max-new-samples", type=positive_int)
+    follow_parser.add_argument("--once", action="store_true")
+    follow_parser.add_argument("--poll-interval", type=positive_float, default=30.0)
+    follow_parser.add_argument("--recent-events", type=positive_int, default=16)
+
+    args = parser.parse_args(argv)
+    if args.command in {"audit", "follow"} and not _valid_device(args.device):
+        parser.error(f"{args.command} --device must be auto, cpu, or cuda:<index>")
+    if args.translation_root is not None and args.translation_root == args.translation_staging_dir:
+        parser.error("translation-root and translation-staging-dir must be distinct")
+    return args
+
+
+def _execution_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--batch-size", type=positive_int, default=DEFAULT_BATCH_SIZE)
+    parser.add_argument(
         "--num-workers",
         type=non_negative_int,
         default=DEFAULT_NUM_WORKERS,
     )
-    audit_parser.add_argument("--prefetch-factor", type=optional_positive_int)
-    audit_parser.add_argument(
+    parser.add_argument("--prefetch-factor", type=optional_positive_int)
+    parser.add_argument(
         "--commit-samples",
         type=positive_int,
         default=DEFAULT_COMMIT_SAMPLES,
     )
-    audit_parser.add_argument(
+    parser.add_argument(
         "--max-shard-samples",
         type=positive_int,
         default=DEFAULT_MAX_SHARD_SAMPLES,
     )
-    audit_parser.add_argument("--write-workers", type=non_negative_int, default=1)
-    audit_parser.add_argument("--write-prefetch", type=optional_positive_int)
-    audit_parser.add_argument("--reports-dir", type=Path)
-    args = parser.parse_args(argv)
-    if args.command == "audit" and not _valid_device(args.device):
-        parser.error("audit --device must be auto, cpu, or cuda:<index>")
-    if args.translation_root is not None and args.translation_root == args.translation_staging_dir:
-        parser.error("translation-root and translation-staging-dir must be distinct")
-    return args
+    parser.add_argument("--write-workers", type=non_negative_int, default=1)
+    parser.add_argument("--write-prefetch", type=optional_positive_int)
+    parser.add_argument("--reports-dir", type=Path)
 
 
 def _resource_arguments(parser: argparse.ArgumentParser) -> None:
@@ -177,7 +220,6 @@ def _resource_arguments(parser: argparse.ArgumentParser) -> None:
         branch_required=False,
         branch_default="both",
     )
-    parser.add_argument("--samples", type=positive_int, default=DEFAULT_SAMPLES)
 
 
 def config_from_args(args: argparse.Namespace) -> Config:
@@ -189,40 +231,43 @@ def config_from_args(args: argparse.Namespace) -> Config:
         resources=tuple(
             replace(template, branch=branch) for branch in _selected_branches(args.branch)
         ),
-        samples=args.samples,
     )
     if args.command == "status":
-        return StatusConfig(resource)
-    return AuditConfig(
+        return StatusConfig(resource, args.samples)
+    options = AuditOptions(
+        device=args.device,
+        batch_size=args.batch_size,
+        num_workers=args.num_workers,
+        prefetch_factor=(None if args.num_workers == 0 else args.prefetch_factor),
+        commit_samples=args.commit_samples,
+        max_shard_samples=args.max_shard_samples,
+        write_workers=args.write_workers,
+        write_prefetch=(None if args.write_workers == 0 else args.write_prefetch),
+        reports_dir=args.reports_dir,
+    )
+    if args.command == "audit":
+        return AuditConfig(resource, options, args.samples)
+    return FollowConfig(
         resource,
-        AuditOptions(
-            device=args.device,
-            batch_size=args.batch_size,
-            num_workers=args.num_workers,
-            prefetch_factor=(None if args.num_workers == 0 else args.prefetch_factor),
-            commit_samples=args.commit_samples,
-            max_shard_samples=args.max_shard_samples,
-            write_workers=args.write_workers,
-            write_prefetch=(None if args.write_workers == 0 else args.write_prefetch),
-            reports_dir=args.reports_dir,
+        options,
+        FollowOptions(
+            max_new_samples=args.max_new_samples,
+            once=args.once,
+            poll_interval=args.poll_interval,
+            recent_events=args.recent_events,
         ),
     )
 
 
 @dataclass(frozen=True)
 class SpeechDatasetFactory:
-    """Bind one provider-specific waveform universe and audit budget."""
+    """Bind one provider-specific waveform universe."""
 
     resource: TranslationSpeechConfig
-    samples: int
 
     def __post_init__(self) -> None:
         if self.resource.branch not in _BRANCHES:
-            raise ValueError(
-                f"unsupported translation speech branch: {self.resource.branch!r}"
-            )
-        if self.samples <= 0:
-            raise ValueError("speech audit samples must be positive")
+            raise ValueError(f"unsupported translation speech branch: {self.resource.branch!r}")
 
     @property
     def branch(self) -> str:
@@ -248,11 +293,13 @@ class SpeechDatasetFactory:
 def status(config: StatusConfig) -> dict[str, object]:
     """Inspect translation, speech, selected prefix, and audit cache coverage."""
 
-    return {"branches": _status(config.resource.factories())}
+    return {"branches": _status(config.resource.factories(), samples=config.samples)}
 
 
 def _status(
     factories: Mapping[str, SpeechDatasetFactory],
+    *,
+    samples: int,
 ) -> dict[str, dict[str, object]]:
     report: dict[str, dict[str, object]] = {}
     for branch, factory in factories.items():
@@ -269,11 +316,11 @@ def _status(
             },
             "selection": {
                 "available_samples": audit_status.total_samples,
-                "requested_samples": factory.samples,
-                "ready": audit_status.total_samples >= factory.samples,
+                "requested_samples": samples,
+                "ready": audit_status.total_samples >= samples,
             },
             "audit": {
-                **_budget_status(audit_status, factory.samples),
+                **_budget_status(audit_status, samples),
                 "input_id": factory.input_id,
             },
         }
@@ -291,7 +338,7 @@ def audit(config: AuditConfig) -> dict[str, object]:
         speech = factory.speech()
         speech_resource = resource_value(factory.resource, speech)
         report_root = root / resource_id(factory.resource, speech)
-        requested_samples = factory.samples
+        requested_samples = config.samples
         decisions = _audit_decisions(factory)
         before = decisions.status()
         if before.total_samples < requested_samples:
@@ -300,16 +347,7 @@ def audit(config: AuditConfig) -> dict[str, object]:
                 f"{before.total_samples} are available."
             )
         while before.completed_samples < requested_samples:
-            after = decisions.produce(
-                device=devices,
-                batch_size=options.batch_size,
-                num_workers=options.num_workers,
-                prefetch_factor=options.prefetch_factor,
-                commit_samples=options.commit_samples,
-                max_shard_samples=options.max_shard_samples,
-                write_workers=options.write_workers,
-                write_prefetch=options.write_prefetch,
-            )
+            after = _produce(decisions, devices=devices, options=options)
             if after.completed_samples <= before.completed_samples:
                 raise RuntimeError("speech audit decision production made no progress.")
             before = after
@@ -342,13 +380,187 @@ def audit(config: AuditConfig) -> dict[str, object]:
         resource_id(factory.resource, factory.speech()) for factory in factories.values()
     )
     summary_dir = root / (
-        resource_ids[0]
-        if len(resource_ids) == 1
-        else "resources-" + _resource_set_id(resource_ids)
+        resource_ids[0] if len(resource_ids) == 1 else "resources-" + _resource_set_id(resource_ids)
     )
     path = summary_dir / "summary.json"
     write_json(path, output)
     return {**output, "summary_path": str(path)}
+
+
+def follow(
+    config: FollowConfig,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, object]:
+    """Continuously publish decisions for each newly committed waveform segment."""
+
+    factories = config.resource.factories()
+    options = config.options
+    policy = config.follow
+    quality = speech_quality_report_contract()
+    devices = resolve_devices(options.device)
+    decisions = {branch: _audit_decisions(factory) for branch, factory in factories.items()}
+    recent: deque[Mapping[str, object]] = deque(maxlen=policy.recent_events)
+    started = clock()
+    iterations = 0
+    published_samples = 0
+    final_speech: dict[str, object] = {}
+    final_decisions: dict[str, DecisionStatus] = {}
+
+    while True:
+        iterations += 1
+        made_progress = False
+        all_sealed = True
+        source_grew_during_iteration = False
+        for branch, factory in factories.items():
+            view = decisions[branch]
+            before = view.status()
+            _validate_decision_status(before, branch=branch)
+            remaining = (
+                None
+                if policy.max_new_samples is None
+                else max(policy.max_new_samples - published_samples, 0)
+            )
+            if before.completed_samples < before.total_samples and remaining != 0:
+                after = _produce(view, devices=devices, options=options)
+                _validate_decision_status(after, branch=branch)
+                if after.completed_samples <= before.completed_samples:
+                    raise RuntimeError(
+                        f"speech audit follower for {branch!r} made no progress: "
+                        f"completed_samples stayed at {before.completed_samples}."
+                    )
+                delta = after.completed_samples - before.completed_samples
+                published_samples += delta
+                made_progress = True
+            else:
+                after = before
+
+            speech_status = factory.speech().status()
+            caught_up = (
+                after.completed_samples == after.total_samples
+                and after.total_samples == speech_status.completed_samples
+            )
+            sealed = speech_status.sealed and caught_up
+            all_sealed = all_sealed and sealed
+            source_grew_during_iteration = (
+                source_grew_during_iteration
+                or speech_status.completed_samples > before.total_samples
+            )
+            final_speech[branch] = status_value(speech_status)
+            final_decisions[branch] = after
+            event = {
+                "branch": branch,
+                "iteration": iterations,
+                "speech": status_value(speech_status),
+                "before": _decision_status_value(before),
+                "after": _decision_status_value(after),
+                "published_samples": after.completed_samples - before.completed_samples,
+                "caught_up": caught_up,
+                "sealed": sealed,
+            }
+            recent.append(event)
+            _event(event)
+
+        budget_exhausted = (
+            policy.max_new_samples is not None and published_samples >= policy.max_new_samples
+        )
+        if all_sealed or policy.once or budget_exhausted:
+            break
+        if not made_progress and not source_grew_during_iteration:
+            sleep(policy.poll_interval)
+
+    branch_reports: dict[str, object] = {}
+    for branch, factory in factories.items():
+        view = decisions[branch]
+        decision_status = final_decisions[branch]
+        summary = _summary(view, max_samples=decision_status.completed_samples)
+        summary.update(
+            {
+                "audit": _decision_status_value(decision_status),
+                "input_id": factory.input_id,
+                "speech": resource_value(factory.resource, factory.speech()),
+                "speech_status": final_speech[branch],
+            }
+        )
+        branch_reports[branch] = summary
+
+    output: dict[str, object] = {
+        "branches": branch_reports,
+        "evaluator": quality.evaluator,
+        "evaluator_identity": quality.evaluator_identity,
+        "profile": quality.profile,
+        "rule": quality.rule,
+        "elapsed_seconds": clock() - started,
+        "iterations": iterations,
+        "published_samples": published_samples,
+        "recent_events": list(recent),
+        "execution": {
+            "batch_size": options.batch_size,
+            "commit_samples": options.commit_samples,
+            "max_new_samples": policy.max_new_samples,
+            "max_shard_samples": options.max_shard_samples,
+            "num_workers": options.num_workers,
+            "poll_interval": policy.poll_interval,
+            "write_workers": options.write_workers,
+        },
+    }
+    root = options.reports_dir or dynamic_home() / "debug" / "wmt19-translation-speech-audit-v1"
+    resource_ids = sorted(
+        resource_id(factory.resource, factory.speech()) for factory in factories.values()
+    )
+    summary_dir = root / (
+        resource_ids[0] if len(resource_ids) == 1 else "resources-" + _resource_set_id(resource_ids)
+    )
+    path = summary_dir / "follow-summary.json"
+    write_json(path, output)
+    return {**output, "summary_path": str(path)}
+
+
+def _produce(
+    decisions: DecisionView,
+    *,
+    devices: Devices,
+    options: AuditOptions,
+) -> DecisionStatus:
+    return decisions.produce(
+        device=devices,
+        batch_size=options.batch_size,
+        num_workers=options.num_workers,
+        prefetch_factor=options.prefetch_factor,
+        commit_samples=options.commit_samples,
+        max_shard_samples=options.max_shard_samples,
+        write_workers=options.write_workers,
+        write_prefetch=options.write_prefetch,
+    )
+
+
+def _validate_decision_status(status: DecisionStatus, *, branch: str) -> None:
+    if status.completed_samples > status.total_samples:
+        raise RuntimeError(
+            f"speech audit coverage for {branch!r} exceeds its visible waveform universe: "
+            f"{status.completed_samples} > {status.total_samples}."
+        )
+
+
+def _decision_status_value(status: DecisionStatus) -> dict[str, object]:
+    return {
+        "available_samples": status.total_samples,
+        "completed_samples": status.completed_samples,
+        "counts": dict(status.counts),
+    }
+
+
+def _event(value: Mapping[str, object]) -> None:
+    print(
+        json.dumps(
+            value,
+            allow_nan=False,
+            ensure_ascii=False,
+            sort_keys=True,
+        ),
+        flush=True,
+    )
 
 
 def _resource_set_id(values: Sequence[str]) -> str:

@@ -206,8 +206,14 @@ def test_tokenizer_config_uses_backend_specific_batch_defaults(tmp_path: Path) -
         write_workers=0,
         write_prefetch=16,
     )
+    dac = script.tokenizer_config(
+        input_root=tmp_path / "input",
+        output_root=tmp_path / "dac",
+        tokenizer="dac",
+    )
 
     assert longcat.batch_size == 1
+    assert dac.batch_size == 1
     assert bicodec.batch_size == 8
     assert bicodec.read_prefetch is None
     assert bicodec.write_prefetch is None

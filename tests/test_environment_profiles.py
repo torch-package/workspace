@@ -11,11 +11,14 @@ from types import ModuleType, SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[1]
 ENVIRONMENTS = ROOT / "environments"
 REQUIRED_PROFILES = {
     "bicodec",
+    "dac",
+    "dac_training",
     "s2s_bicodec",
     "longcat",
     "glm4",
@@ -139,6 +142,10 @@ def test_registry_loader_validates_cross_profile_references() -> None:
     assert registry.profiles_for_runtime("translation_quality_cuda129") == (
         "translation_quality",
     )
+    assert registry.profiles_for_runtime("dac_cuda129") == (
+        "dac",
+        "dac_training",
+    )
 
 
 def test_workspace_huggingface_dependencies_do_not_enable_audio_extra() -> None:
@@ -179,13 +186,24 @@ def test_registry_builds_complete_package_requirements() -> None:
         "transformers==5.15.0",
     ]
     assert (
-        "qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@"
-        "022e286b98fbec7e1e916cb940cdf532cd9f488e"
+        "qwen-tts @ https://codeload.github.com/QwenLM/Qwen3-TTS/tar.gz/"
+        "022e286b98fbec7e1e916cb940cdf532cd9f488e#sha256="
+        "c7129dc1399dac840ccd99ef62ebef82849378b9a5486f553b1264e59e1012e1"
     ) in registry.package_requirements(profiles["qwen_torch"])
     assert registry.package_requirements(profiles["cosyvoice_vllm"])[-2:] == [
         "vllm==0.11.0",
         "onnxruntime-gpu==1.20.2",
     ]
+
+
+def test_registry_rejects_unpinned_direct_archives() -> None:
+    registry = cast(Any, _registry_module())
+
+    with pytest.raises(ValueError, match="codeload archive with SHA-256"):
+        registry._validate_requirements(
+            "test",
+            ["package @ https://codeload.github.com/owner/repo/tar.gz/main"],
+        )
 
 
 def test_conflicting_tts_closures_are_explicit() -> None:
@@ -202,6 +220,18 @@ def test_conflicting_tts_closures_are_explicit() -> None:
     assert profiles["bicodec"]["torch"] == "==2.9.1+cu129"
     assert profiles["bicodec"]["transformers"] == "==4.57.3"
     assert profiles["bicodec"]["scope"] == "producer"
+    assert profiles["dac"]["scope"] == "producer"
+    assert profiles["dac"]["runtime"] == "dac_cuda129"
+    assert "dac" in profiles["dac"]["anytrain_extras"]
+    assert "flow" in profiles["dac"]["anytrain_extras"]
+    assert profiles["dac"]["transformers"] == "==4.57.3"
+    assert "hydra-core>=1.3,<1.4" in profiles["dac"]["requirements"]
+    assert "descript-audio-codec==1.0.0" in profiles["dac"]["requirements"]
+    assert "protobuf>=3.9.2,<3.20" in profiles["dac"]["requirements"]
+    assert "qwen_torch" in profiles["dac"]["incompatible"]
+    assert profiles["dac_training"]["scope"] == "training"
+    assert profiles["dac_training"]["runtime"] == "dac_cuda129"
+    assert "dac_training" not in profiles["dac"]["incompatible"]
     assert "s2s_bicodec" not in profiles["bicodec"]["incompatible"]
     assert profiles["s2s_bicodec"]["torch"] == "==2.9.1+cu129"
     assert profiles["s2s_bicodec"]["transformers"] == "==4.57.3"
@@ -225,25 +255,20 @@ def test_workflow_profiles_use_workspace_runtimes() -> None:
     assert profiles["translation_quality"]["kind"] == "workspace"
     assert {
         "bicleaner-ai==3.6",
-        "tensorflow==2.21.0",
-        "tf-keras==2.21.0",
+        "tensorflow==2.20.0",
+        "tf-keras==2.20.1",
     } <= set(profiles["translation_quality"]["requirements"])
     assert profiles["glm4"]["kind"] == "workspace"
     assert profiles["speech_quality"]["kind"] == "workspace"
     assert profiles["speech_quality"]["torchcodec"] == ">=0.8,<0.9"
 
 
-def test_torchcodec_profiles_pin_native_runtime_packages() -> None:
+def test_torchcodec_profiles_pin_ffmpeg() -> None:
     profiles = cast(Any, _registry_module()).load_profiles()
 
-    for profile_id in ("longcat", "speech_quality"):
+    for profile_id in ("dac", "longcat", "moss_torch", "speech_quality"):
         assert profiles[profile_id]["torchcodec"] == ">=0.8,<0.9"
-        assert profiles[profile_id]["conda_requirements"] == [
-            "ffmpeg==6.1.1",
-            "cuda-nvcc==12.9.86",
-        ]
-    assert profiles["moss_torch"]["torchcodec"] == ">=0.8,<0.9"
-    assert profiles["moss_torch"]["conda_requirements"] == ["ffmpeg==6.1.1"]
+        assert profiles[profile_id]["conda_requirements"] == ["ffmpeg==6.1.1"]
     for profile_id in ("vllm_omni", "moss_vllm_omni"):
         assert profiles[profile_id]["torchcodec"] == ">=0.15,<0.16"
         assert profiles[profile_id]["conda_requirements"] == ["ffmpeg==6.1.1"]
@@ -348,6 +373,19 @@ def test_registry_empty_package_group_stays_empty() -> None:
             },
         ),
         (
+            "dac",
+            {
+                "torch==2.9.1+cu129",
+                "torchaudio==2.9.1+cu129",
+                "torchcodec>=0.8,<0.9",
+                "transformers==4.57.3",
+                "descript-audio-codec==1.0.0",
+                "hydra-core>=1.3,<1.4",
+                "protobuf>=3.9.2,<3.20",
+                "tensorboard>=2.14,<2.21",
+            },
+        ),
+        (
             "moss_torch",
             {
                 "torch==2.9.1+cu129",
@@ -374,8 +412,8 @@ def test_registry_empty_package_group_stays_empty() -> None:
                 "transformers==4.57.3",
                 "bicleaner-ai==3.6",
                 "numpy>=1.26,<2",
-                "tensorflow==2.21.0",
-                "tf-keras==2.21.0",
+                "tensorflow==2.20.0",
+                "tf-keras==2.20.1",
             },
         ),
         (
@@ -512,7 +550,7 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
         if profile_id == "qwen_torch":
             assert all(
                 any(
-                    requirement.startswith("qwen-tts @ git+https://")
+                    requirement.startswith("qwen-tts @ https://codeload.github.com/")
                     for requirement in call["constraints"]
                 )
                 for call in downstream
@@ -563,6 +601,34 @@ def test_cosyvoice_verifier_checks_parent_gitlink_and_submodule_head(
         verify._verify_source_tree("cosyvoice_vllm", source)
 
 
+def test_verifier_checks_archive_revision_and_sha256(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    verify = cast(Any, _verify_module(monkeypatch))
+    revision = "1" * 40
+    sha256 = "2" * 64
+    requirement = Requirement(
+        "package @ https://codeload.github.com/owner/repo/tar.gz/"
+        f"{revision}#sha256={sha256}"
+    )
+    payload = {
+        "archive_info": {"hashes": {"sha256": sha256}},
+        "url": f"https://github.com/owner/repo/archive/{revision}.tar.gz",
+    }
+    distribution = SimpleNamespace(read_text=lambda _name: json.dumps(payload))
+    monkeypatch.setattr(verify, "_check", lambda _name, _specifier: "1.0.0")
+    monkeypatch.setattr(
+        verify.importlib.metadata,
+        "distribution",
+        lambda _name: distribution,
+    )
+
+    assert verify._check_requirement(requirement) == "1.0.0"
+    payload["archive_info"] = {"hashes": {"sha256": "3" * 64}}
+    with pytest.raises(RuntimeError, match="archive SHA-256"):
+        verify._check_requirement(requirement)
+
+
 def test_qwen_translation_verifier_checks_pinned_accelerate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -577,11 +643,7 @@ def test_qwen_translation_verifier_checks_pinned_accelerate(
         lambda requirement: checked.append(str(requirement)) or "1.12.0",
     )
     monkeypatch.setattr(verify.subprocess, "run", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        verify,
-        "_conda_version",
-        lambda _prefix, name: {"ffmpeg": "6.1.1", "cuda-nvcc": "12.9.86"}[name],
-    )
+    monkeypatch.setattr(verify, "_conda_version", lambda _prefix, _name: "6.1.1")
     monkeypatch.setattr(verify.importlib, "import_module", lambda _name: SimpleNamespace())
     environments = ModuleType("anytrain.tts.environments")
     environments.environment_contract = lambda contract_id: SimpleNamespace(  # type: ignore[attr-defined]

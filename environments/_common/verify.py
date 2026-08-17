@@ -30,6 +30,23 @@ PACKAGE_FIELDS = {
     "torchcodec": "torchcodec",
     "transformers": "transformers",
 }
+GIT_URL = re.compile(r"^git\+https://.+@(?P<revision>[0-9a-f]{40})$")
+ARCHIVE_URL = re.compile(
+    r"^https://codeload\.github\.com/[^/]+/[^/]+/tar\.gz/"
+    r"(?P<revision>[0-9a-f]{40})#sha256=(?P<sha256>[0-9a-f]{64})$"
+)
+INSTALLED_ARCHIVE_URLS = (
+    re.compile(
+        r"^https://codeload\.github\.com/[^/]+/[^/]+/tar\.gz/"
+        r"(?P<revision>[0-9a-f]{40})$"
+    ),
+    re.compile(
+        r"^https://github\.com/[^/]+/[^/]+/archive/"
+        r"(?P<revision>[0-9a-f]{40})\.tar\.gz$"
+    ),
+)
+
+
 def _version(distribution: str) -> str:
     try:
         return importlib.metadata.version(distribution)
@@ -48,25 +65,65 @@ def _check_requirement(requirement: Requirement) -> str:
     installed = _check(requirement.name, str(requirement.specifier))
     if requirement.url is None:
         return installed
-    match = re.search(r"@([0-9a-f]{40})$", requirement.url)
-    if match is None:
-        raise RuntimeError(
-            f"direct requirement for {requirement.name} must end in a 40-character Git revision"
-        )
     metadata = importlib.metadata.distribution(requirement.name).read_text("direct_url.json")
     if metadata is None:
         raise RuntimeError(
             f"{requirement.name} must be installed from {requirement.url}, but direct_url.json is missing"
         )
     payload = json.loads(metadata)
+    archive = ARCHIVE_URL.fullmatch(requirement.url)
+    if archive is not None:
+        _check_archive_identity(requirement.name, archive, payload)
+        return installed
+    match = GIT_URL.fullmatch(requirement.url)
+    if match is None:
+        raise RuntimeError(
+            f"direct requirement for {requirement.name} must use a pinned Git revision "
+            "or codeload archive with SHA-256"
+        )
     vcs = payload.get("vcs_info")
     observed = vcs.get("commit_id") if isinstance(vcs, dict) else None
-    expected = match.group(1)
+    expected = match.group("revision")
     if observed != expected:
         raise RuntimeError(
             f"{requirement.name} source revision {observed!r} does not match {expected!r}"
         )
     return installed
+
+
+def _check_archive_identity(
+    distribution: str,
+    expected: re.Match[str],
+    payload: Any,
+) -> None:
+    observed_url = payload.get("url") if isinstance(payload, dict) else None
+    observed_revision = None
+    if isinstance(observed_url, str):
+        for pattern in INSTALLED_ARCHIVE_URLS:
+            match = pattern.fullmatch(observed_url)
+            if match is not None:
+                observed_revision = match.group("revision")
+                break
+    expected_revision = expected.group("revision")
+    if observed_revision != expected_revision:
+        raise RuntimeError(
+            f"{distribution} source revision {observed_revision!r} "
+            f"does not match {expected_revision!r}"
+        )
+
+    archive_info = payload.get("archive_info") if isinstance(payload, dict) else None
+    hashes = archive_info.get("hashes") if isinstance(archive_info, dict) else None
+    observed_sha256 = hashes.get("sha256") if isinstance(hashes, dict) else None
+    if observed_sha256 is None and isinstance(archive_info, dict):
+        legacy_hash = archive_info.get("hash")
+        if isinstance(legacy_hash, str) and legacy_hash.startswith("sha256="):
+            observed_sha256 = legacy_hash.removeprefix("sha256=")
+    expected_sha256 = expected.group("sha256")
+    if observed_sha256 != expected_sha256:
+        raise RuntimeError(
+            f"{distribution} archive SHA-256 {observed_sha256!r} "
+            f"does not match {expected_sha256!r}"
+        )
 
 
 def verify(profile_id: str) -> dict[str, Any]:

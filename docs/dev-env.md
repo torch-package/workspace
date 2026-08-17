@@ -111,10 +111,11 @@ LOCATION / WORKSPACE_PROFILE_ID
 - verifier 成功并完成跨机器验证后，location maintainer 才把该 runtime 的各个
   `by-profile/<id>` 发布或原子切换到同一精确 prefix。不能把索引指向缺少匹配 manifest 的历史
   combined runtime。
-- WMT19 workflow 使用 `qwen_translation` 生成翻译、`translation_quality` 生成 model-v2 decision、
-  `speech_quality` 执行 fixed-prefix speech audit，使用 `longcat`/`bicodec`/`glm4` 生成 tokenizer view；
-  speech producer 使用 provider profile `cosyvoice_vllm` 或 `qwen_torch`。完整阶段矩阵和当前
-  audit/tokenizer 边界见 [`../WORKFLOW.md`](../WORKFLOW.md)。
+- WMT19 当前主线使用 `qwen_translation` 生成翻译、`translation_quality` 生成 model-v2 decision、
+  `vllm_omni` 生成 Qwen `cycle_v3` paired speech、`speech_quality` 发布 waveform quality decision，
+  再使用 `longcat`/`bicodec`/`dac`/`glm4` 生成 tokenizer view。`qwen_torch` 只用于显式
+  `cycle_v2` rollback 或历史 lineage，`cosyvoice_vllm` 属于 provider-neutral 替代路径。完整阶段
+  矩阵和 decision/tokenizer 边界见 [`../WORKFLOW.md`](../WORKFLOW.md)。
 - 安装器完成后必须通过 `pip check`、runtime 中声明的全部 AnyTrain contract 和 verifier，并保留 prefix 根下的
   `.workspace-environment.json`；安装后在另一台兼容服务器验证真实 import/GPU 路径。
 - 缺少普通依赖也不能原地改变 runtime 核心闭包；先更新 registry、installer、verifier 和说明，再重跑安装。

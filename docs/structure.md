@@ -3,6 +3,10 @@
 `workspace` 把机器 profile、物理路径和已处理资产包装成稳定的逻辑对象。调用方只依赖
 公开入口的参数和返回对象，不依赖机器目录、第三方缓存布局或脚本中间产物。
 
+当前 WMT19 translation-to-speech 主线是 generated translation model-v2 selection 派生的
+Qwen `cycle_v3` waveform、speech-quality decisions 和共享 tokenizer views。结构示例只展示这条
+主线；`cycle_v2` rollback 与 `cycle_v1`/`random_v2` 历史资产只在数据集和资产文档中说明。
+
 ## Target Layout
 
 ```text
@@ -52,7 +56,7 @@ scripts/
     translation_filter.py       # growing translation 的 model-v2 decision workflow
     translation_speech.py       # provider-neutral waveform status/produce
     translation_speech_tokenizer.py # provider-neutral token view status/produce
-    translation_speech_audit.py # cycle-v1 固定前缀质量审计
+    translation_speech_audit.py # provider-bound speech-quality decision 生产与报告
   anydataset_store/
     audio_duration.py            # anydataset store audio duration metadata 迁移
     bicodec_global.py            # 已发布 BiCodec store 的 global stream 迁移
@@ -257,7 +261,11 @@ from zhuyin.datasets.wmt19 import translation_speech_dataset, translations
 from zhuyin.datasets.wmt19.translation import translation
 from zhuyin.datasets.wmt19.translation_speech import translation_speech
 
-zh_en = translations().direction(source=Lang.ZH, target=Lang.EN).synthesize()
+zh_en = (
+    translations()
+    .direction(source=Lang.ZH, target=Lang.EN)
+    .synthesize("qwen")  # cycle_v3
+)
 zh_en.produce()
 fixed_branch = zh_en.load()
 quality_tokens = zh_en.quality().tokenize("longcat")
@@ -267,8 +275,8 @@ quality_tokens.produce()
 translation(split="train", source="zh", target="en").load()
 translation_speech(split="train", source="zh", target="en").load()
 
-# Training-facing fixed prefix over zh-en and en-zh.
-training_data = translation_speech_dataset().load()
+# Training-facing fixed cycle_v3 prefix over zh-en and en-zh.
+training_data = translation_speech_dataset(provider="qwen").load()
 ```
 
 新 translation-speech 资源把 model-v2 translation `accept` selection 作为 TTS 的物理输入；
@@ -279,6 +287,11 @@ decision/reader projection。旧 Qwen lineage 只能显式选择。每个方向�
 和 tokenizer prefix、producer lock 与恢复状态。训练 factory 合并两个 fixed prefix，保留方向前缀的
 sample identity。完整契约见
 [`docs/datasets/wmt19.md`](datasets/wmt19.md)。
+
+speech-quality decision 是独立生产阶段。`scripts.wmt19.translation_speech_audit` 的 `follow`
+子命令追随 growing waveform，并调用资源自己的 `quality_decisions().produce(...)`；`audit` 验收
+固定前缀，`status` 只读。`.quality()` 在读取边界投影 `accept`。这些入口不创建过滤后的
+waveform/tokenizer 副本，也不重新应用 translation filter。
 
 Qwen TTS speaker-grid loader 读取已经按 flat cell 展开的物理 store，
 并返回 source × text × speaker 的逻辑对象；WMT19 source/target 是每个 source
@@ -436,6 +449,20 @@ Python 入口只解释显式 execution 参数。
 Common Voice LongCat tokenizer 使用
 `jobs/common_voice/tokenizer/longcat.sh`，并调用唯一真实入口
 `scripts.common_voice.tokenizer_view produce longcat`。
+
+WMT19 translation-to-speech 当前使用：
+
+```text
+jobs/wmt19/translation/qwen3.sh
+jobs/wmt19/translation/filter/model_v2.sh
+jobs/wmt19/qwen_tts/translation_speech.sh
+jobs/wmt19/translation/speech/audit.sh
+jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh
+```
+
+Qwen wrapper 默认 `cycle_v3`；旧 lineage 必须显式选择。provider-neutral
+`jobs/wmt19/translation/speech/{produce,tokenize}.sh` 只用于明确指定的其他 provider，不定义当前
+Qwen 主线。
 
 WMT19 动态 probe 的 `--root` 表示隔离的 `wmt19/moss_tts` 资源族目录；不接受旧
 `wmt19_tts/base` prepared-store root。

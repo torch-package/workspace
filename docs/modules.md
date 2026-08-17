@@ -64,23 +64,48 @@ python -m scripts.common_voice.tokenizer_view produce longcat \
 
 ## `zhuyin.datasets.wmt19`
 
-`WMT19` 是原生文本链起点；`with_policy()` / `filter()` 绑定读时 selection；`synthesize()` 和
-后续 `tokenize()` 生成与 source index 对齐的 waveform/token 视图。
+`WMT19` 是原生文本链起点；`translations()` 是 generated-translation 链起点。二者是不同的
+物理 universe，不应通过路径或隐式 fallback 互相替代。
 
 ```python
+from anydataset import Lang
 from zhuyin.datasets.wmt19 import WMT19
+from zhuyin.datasets.wmt19 import translations
 
 source = WMT19(split="train")
 raw = source.load()
 accepted = source.with_policy().load()
-speech = source.synthesize("cosyvoice3")
-longcat = speech.tokenize("longcat").load()
+
+# Current translation-to-speech mainline.
+speech = (
+    translations()
+    .direction(source=Lang.ZH, target=Lang.EN)
+    .synthesize("qwen")  # defaults to cycle_v3
+)
+quality_speech = speech.quality().load()
+quality_tokens = speech.quality().tokenize("bicodec").load()
 ```
 
-`translations()` 管理双向 generated-text 资源；先 `direction(source=..., target=...)`，再
-`synthesize()`、`quality()` 或 `tokenize()`。新 speech store 物理消费 generated-translation
-model-v2 accept selection；`.quality()` 只追加 speech-quality，不隐式改变翻译策略。生产命令矩阵见 [`../WORKFLOW.md`](../WORKFLOW.md)，
-完整资源契约见 [`datasets/wmt19.md`](datasets/wmt19.md)。
+WMT19 translation-to-speech 的当前生产主线固定为：Qwen3 translation、model-v2 translation
+selection、Qwen `cycle_v3` waveform、speech-quality decisions，再到共享 tokenizer view。
+`synthesize("qwen")` 默认解析为 `cycle_v3`；旧 lineage 必须显式传 `qwen_lineage=`。
+
+transform 与 selection 分开：`cycle_v3` waveform 的物理输入已经是 model-v2 translation
+`accept` selection；speech-quality job 再为完整 waveform universe 发布 decision。
+`.quality()` 只在读取边界选择 speech-quality `accept`，不会改写 translation selection，也不会
+创建另一份 waveform 或 tokenizer store。
+
+```bash
+# Follow the growing cycle_v3 waveform branch and publish quality decisions.
+jobs/wmt19/translation/speech/audit.sh follow --branch zh-en \
+  --provider qwen --qwen-lineage cycle_v3 --device cuda:0
+```
+
+`quality_decisions()` 是 decision 的写入/状态入口；`.quality()` 是消费入口。`follow` 持续追随
+growing waveform，`audit --samples N` 验收固定前缀，`status` 只读。普通 consumer 不应直接调用
+`produce()`。生产阶段、输入输出和权限矩阵见
+[`../WORKFLOW.md`](../WORKFLOW.md)，完整资源契约见 [`datasets/wmt19.md`](datasets/wmt19.md)，
+Qwen lineage 见 [`datasets/wmt19/qwen_tts.md`](datasets/wmt19/qwen_tts.md)。
 
 ## 其他 dataset 模块
 

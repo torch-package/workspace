@@ -5,7 +5,7 @@ JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${JOB_DIR%/jobs/*}/jobs/_args.sh"
 
 if [[ $# -lt 2 ]]; then
-  echo "usage: jobs/wmt19/translation/speech/tokenize.sh {zh-en|en-zh} TOKENIZER [producer options...]" >&2
+  echo "usage: jobs/wmt19/translation/speech/tokenize.sh {zh-en|en-zh} {bicodec|dac|glm4|longcat} [producer options...]" >&2
   exit 2
 fi
 
@@ -14,7 +14,7 @@ tokenizer="$2"
 shift 2
 
 case "$tokenizer" in
-  bicodec|glm4|longcat) ;;
+  bicodec|dac|glm4|longcat) ;;
   *)
     echo "jobs/wmt19/translation/speech/tokenize.sh: unsupported tokenizer $tokenizer" >&2
     exit 2

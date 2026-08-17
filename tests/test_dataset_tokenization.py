@@ -35,6 +35,7 @@ from zhuyin._audio_tokenizer_bindings import (
     audio_tokenizer_binding,
     audio_tokenizer_names,
 )
+from zhuyin._audio_tokenizer_runtime import RegistryAudioTokenizerFactory
 from zhuyin.datasets import _tokenization as tokenization_module
 from zhuyin.datasets._tokenization import TokenizedView, staging_dir
 
@@ -42,6 +43,10 @@ _PROVIDER_IDS = {
     "bicodec": (
         "audio-tokenizer-v1:"
         "bf8d62dd2a2b986c1a993adea2f33991186f5e3c5804080c010c54314322a224"
+    ),
+    "dac": (
+        "audio-tokenizer-v1:"
+        "35b6c5feb511024ea36404efa45185c10f2c08cd7b1fda50fa389e10d00ad6e9"
     ),
     "glm4": (
         "audio-tokenizer-v1:"
@@ -55,7 +60,7 @@ _PROVIDER_IDS = {
 
 
 def test_workspace_audio_tokenizer_allowlist_pins_shared_contracts() -> None:
-    assert audio_tokenizer_names() == ("bicodec", "glm4", "longcat")
+    assert audio_tokenizer_names() == ("bicodec", "dac", "glm4", "longcat")
 
     bindings = {
         name: audio_tokenizer_binding(name)
@@ -65,9 +70,15 @@ def test_workspace_audio_tokenizer_allowlist_pins_shared_contracts() -> None:
         _PROVIDER_IDS
     )
     assert bindings["bicodec"].output is AudioView.BICODEC
+    assert bindings["dac"].output is AudioView.DAC
     assert bindings["glm4"].output is AudioView.GLM4
     assert bindings["longcat"].output is AudioView.LONGCAT
     assert bindings["bicodec"].spec.streams[1].fixed_units == 32
+    assert bindings["dac"].spec.sample_rate == 44_100
+    assert tuple(stream.name for stream in bindings["dac"].spec.streams) == tuple(
+        f"rvq_{index}" for index in range(9)
+    )
+    assert {stream.vocab_size for stream in bindings["dac"].spec.streams} == {1024}
     assert bindings["glm4"].implementation_id == (
         "anytrain-glm4-chunked-padded-batch-v2"
     )
@@ -111,9 +122,12 @@ print(json.dumps(result, sort_keys=True))
     assert result == {"ids": _PROVIDER_IDS, "loaded": False}
 
 
-@pytest.mark.parametrize("name", ["dac", "", "unknown"])
+@pytest.mark.parametrize("name", ["", "unknown"])
 def test_binding_lookup_rejects_names_outside_workspace_allowlist(name: str) -> None:
-    with pytest.raises(ValueError, match="available tokenizers: bicodec, glm4, longcat"):
+    with pytest.raises(
+        ValueError,
+        match="available tokenizers: bicodec, dac, glm4, longcat",
+    ):
         audio_tokenizer_binding(name)
 
 
@@ -231,12 +245,19 @@ def test_tokenized_view_delegates_shared_binding_and_execution_options(
     assert options.write_prefetch == 5
 
 
-@pytest.mark.parametrize("name", ["bicodec", "glm4", "longcat"])
+@pytest.mark.parametrize("name", ["bicodec", "dac", "glm4", "longcat"])
 def test_audio_tokenizer_factories_bind_published_semantics(name: str) -> None:
     descriptor = audio_tokenizer_binding(name)
     factory = _model_factories.audio_tokenizer_factory(name)
 
     assert cast(Any, factory).descriptor is descriptor
+
+
+def test_dac_factory_delegates_assets_to_the_anytrain_registry() -> None:
+    factory = _model_factories.audio_tokenizer_factory("dac")
+
+    assert isinstance(factory, RegistryAudioTokenizerFactory)
+    assert factory.descriptor is audio_tokenizer_binding("dac")
 
 
 def test_tokenized_view_load_and_status_do_not_resolve_devices(

@@ -3,10 +3,11 @@
 Last audited: 2026-08-17.
 
 This registry separates assets used by current workspace loaders from staging and scratch outputs.
-Consumer defaults should point only at **Published** assets.
+Consumer defaults should point only at **Current Published** assets. **Legacy
+Published** assets require an explicit lineage.
 Paths in this registry are canonical logical paths; filesystem symlinks own any cross-NAS placement.
 
-## Published
+## Current Published
 
 | Asset | Path | Status | Consumer contract |
 |---|---|---|---|
@@ -14,10 +15,18 @@ Paths in this registry are canonical logical paths; filesystem symlinks own any 
 | Qwen-TTS speaker grid v1 | `/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/train_0_10000` | ready, manifest present | current `qwen_speaker_grid()` waveform read default |
 | Qwen-TTS BiCodec tokenizer grid v1 | `/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/bicodec/train_0_10000` | ready, `semantic/global`, manifest present | current `qwen_speaker_grid(tokenizer="bicodec")` read default |
 | Qwen-TTS LongCat tokenizer grid v1 | `/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/longcat/train_0_10000` | ready, manifest present | current `qwen_speaker_grid(tokenizer="longcat")` read default |
-| WMT19 Qwen cycle-v1 translation speech | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/branches/{direction}/text_to_speech/qwen/cycle-v1/waveform/train` | published legacy growing prefixes for `zh-en` and `en-zh`; canonical leaves link to old physical stores | explicit `qwen_lineage="cycle_v1"` |
-| WMT19 Qwen cycle-v3 translation speech | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1/branches/{direction}/text_to_speech/qwen/cycle-v3/waveform/train` | published growing prefixes; vLLM-Omni production remains active through old physical stores | default `translations(...).direction(source=..., target=...).synthesize("qwen")` |
-| WMT19 Qwen cycle-v1 BiCodec `zh-en` | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/branches/zh-en/text_to_speech/qwen/cycle-v1/tokenizer/bicodec/train` | 3,521 committed aligned pairs | `synthesize("qwen").tokenize("bicodec").load()` |
-| WMT19 Qwen cycle-v1 GLM4 `zh-en` | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/branches/zh-en/text_to_speech/qwen/cycle-v1/tokenizer/glm4/train` | 3,521 committed aligned pairs | `synthesize("qwen").tokenize("glm4").load()` |
+| WMT19 Qwen cycle-v3 translation speech | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1/branches/{direction}/text_to_speech/qwen/cycle-v3/waveform/train` | published growing prefixes; vLLM-Omni production active | default `translations(...).direction(source=..., target=...).synthesize("qwen")` |
+
+## Legacy Published
+
+These stores remain readable for rollback or reproduction. They are not current
+consumer defaults, and every loader call must name its lineage explicitly.
+
+| Asset | Path | Status | Consumer contract |
+|---|---|---|---|
+| WMT19 Qwen cycle-v1 translation speech | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/branches/{direction}/text_to_speech/qwen/cycle-v1/waveform/train` | published legacy growing prefixes for `zh-en` and `en-zh`; canonical leaves link to old physical stores | explicit `synthesize("qwen", qwen_lineage="cycle_v1")` |
+| WMT19 Qwen cycle-v1 BiCodec `zh-en` | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/branches/zh-en/text_to_speech/qwen/cycle-v1/tokenizer/bicodec/train` | 3,521 committed aligned pairs | explicit `synthesize("qwen", qwen_lineage="cycle_v1").tokenize("bicodec").load()` |
+| WMT19 Qwen cycle-v1 GLM4 `zh-en` | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/branches/zh-en/text_to_speech/qwen/cycle-v1/tokenizer/glm4/train` | 3,521 committed aligned pairs | explicit `synthesize("qwen", qwen_lineage="cycle_v1").tokenize("glm4").load()` |
 
 ## Staging
 

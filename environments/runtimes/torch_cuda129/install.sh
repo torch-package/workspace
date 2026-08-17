@@ -16,8 +16,8 @@ install_source() {
   return 1
 }
 
-# Resolve each pinned VCS source independently so a transient GitHub clone does
-# not restart the complete runtime dependency solve.
+# Resolve each pinned source archive independently so a transient GitHub
+# download does not restart the complete runtime dependency solve.
 for package in longcat-audio-codec qwen-tts spark-tts; do
   install_source "$package"
 done

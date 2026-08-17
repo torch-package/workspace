@@ -296,6 +296,25 @@ def test_filters_do_not_change_synthesis_or_tokenization_physical_identity(
     )
 
 
+def test_wmt19_dac_binding_uses_the_standard_sibling_store(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    static_home = tmp_path / "static"
+    dynamic_home = tmp_path / "dynamic"
+    monkeypatch.setenv("STATIC_HOME", str(static_home))
+    monkeypatch.setenv("DYNAMIC_HOME", str(dynamic_home))
+
+    binding = wmt19_module.WMT19().synthesize("moss")._tokenization_binding("dac")
+
+    assert binding.output_dir == static_home / "datasets/wmt19/moss_tts/dac/train"
+    assert binding.staging_dir == (
+        dynamic_home / "anydataset/materialize/wmt19/moss_tts/dac/train"
+    )
+    assert binding.output is AudioView.DAC
+    assert binding.schema == token_schema(AudioView.DAC)
+
+
 def test_wmt19_token_input_identity_is_static_and_execution_independent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

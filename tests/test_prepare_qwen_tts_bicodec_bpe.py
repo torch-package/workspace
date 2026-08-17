@@ -298,14 +298,14 @@ def test_bpe_job_uses_the_resource_owned_train_entry() -> None:
 
 def test_speaker_grid_derived_jobs_share_the_versioned_variant() -> None:
     jobs = Path("jobs/wmt19/qwen_tts/speaker_grid")
-    for name in ("bpe.sh", "bicodec.sh", "glm4.sh", "longcat.sh"):
+    for name in ("bpe.sh", "bicodec.sh", "dac.sh", "glm4.sh", "longcat.sh"):
         content = (jobs / name).read_text(encoding="utf-8")
         assert '"$QWEN_TTS_SPEAKER_GRID_VARIANT"' in content
 
 
 def test_speaker_grid_jobs_forward_exact_roots_by_resource() -> None:
     jobs = Path("jobs/wmt19/qwen_tts/speaker_grid")
-    for tokenizer in ("bicodec", "glm4", "longcat"):
+    for tokenizer in ("bicodec", "dac", "glm4", "longcat"):
         content = (jobs / f"{tokenizer}.sh").read_text(encoding="utf-8")
         assert '--input-root "$QWEN_TTS_SPEAKER_GRID_ROOT"' in content
         assert (

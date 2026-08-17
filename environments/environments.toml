@@ -19,18 +19,42 @@ requirements = [
   "flash-attn==2.8.3",
   "hydra-core>=1.3,<1.4",
   "lightning>=2.0",
-  "longcat-audio-codec @ git+https://github.com/rookiejune/LongCat-Audio-Codec.git@f338c4fb346bbd040c942ccbe3928bd9a1cb81a0",
+  "longcat-audio-codec @ https://codeload.github.com/rookiejune/LongCat-Audio-Codec/tar.gz/f338c4fb346bbd040c942ccbe3928bd9a1cb81a0#sha256=9f1c4776b5986950b455cbcc6f25ccf12f652ba1ed4611fe3891ecb4c8dbfde3",
   "omegaconf>=2.3",
   "openai-whisper==20250625",
   "peft>=0.17.1,<0.21",
   "psutil>=5.9",
-  "qwen-tts @ git+https://github.com/QwenLM/Qwen3-TTS.git@022e286b98fbec7e1e916cb940cdf532cd9f488e",
-  "spark-tts @ git+https://github.com/rookiejune/Spark-TTS.git@44ddcbf8b382ce5a55a7d500f5e9266c05516bb0",
+  "qwen-tts @ https://codeload.github.com/QwenLM/Qwen3-TTS/tar.gz/022e286b98fbec7e1e916cb940cdf532cd9f488e#sha256=c7129dc1399dac840ccd99ef62ebef82849378b9a5486f553b1264e59e1012e1",
+  "spark-tts @ https://codeload.github.com/rookiejune/Spark-TTS/tar.gz/44ddcbf8b382ce5a55a7d500f5e9266c05516bb0#sha256=dc3f225776568ca14b9e3e76ce7cf5cd3bf1e6856c7757bf056a7213f3a55090",
   "tensorboard>=2.14",
   "tokenizers>=0.20",
 ]
 source_trees = []
 installer = "runtimes/torch_cuda129/install.sh"
+verifier = "_common/verify.py"
+
+[[runtimes]]
+id = "dac_cuda129"
+name = "Descript Audio Codec workspace runtime"
+kind = "workspace"
+python = ">=3.12,<3.13"
+cuda = "==12.9"
+torch = "==2.9.1+cu129"
+torchaudio = "==2.9.1+cu129"
+torchcodec = ">=0.8,<0.9"
+transformers = "==4.57.3"
+torch_index = "https://download.pytorch.org/whl/cu129"
+conda_requirements = ["ffmpeg==6.1.1"]
+anytrain_extras = ["dac", "flow"]
+anytrain_contracts = []
+requirements = [
+  "descript-audio-codec==1.0.0",
+  "hydra-core>=1.3,<1.4",
+  "protobuf>=3.9.2,<3.20",
+  "tensorboard>=2.14,<2.21",
+]
+source_trees = []
+installer = "runtimes/dac_cuda129/install.sh"
 verifier = "_common/verify.py"
 
 [[runtimes]]
@@ -50,8 +74,8 @@ anytrain_contracts = []
 requirements = [
   "bicleaner-ai==3.6",
   "numpy>=1.26,<2",
-  "tensorflow==2.21.0",
-  "tf-keras==2.21.0",
+  "tensorflow==2.20.0",
+  "tf-keras==2.20.1",
 ]
 source_trees = []
 installer = "runtimes/translation_quality_cuda129/install.sh"
@@ -173,6 +197,22 @@ status = "production"
 scope = "producer"
 runtime = "torch_cuda129"
 external_sources = ["spark-tts@44ddcbf8b382ce5a55a7d500f5e9266c05516bb0"]
+
+[[profiles]]
+id = "dac"
+name = "Descript Audio Codec tokenizer producer"
+status = "production"
+scope = "producer"
+runtime = "dac_cuda129"
+external_sources = ["descript-audio-codec==1.0.0", "dac-44khz-8kbps@0.0.1"]
+
+[[profiles]]
+id = "dac_training"
+name = "DAC representation training"
+status = "production"
+scope = "training"
+runtime = "dac_cuda129"
+external_sources = ["descript-audio-codec==1.0.0", "dac-44khz-8kbps@0.0.1"]
 
 [[profiles]]
 id = "s2s_bicodec"

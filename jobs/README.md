@@ -13,7 +13,9 @@ US and Fudan shared-runtime validation and physical defaults live in private
 `jobs/_locations/<location>.sh` profiles; both locations may expose a
 profile-to-runtime index. Callers do not source those files directly.
 
-Common environment:
+## Environment
+
+Common variables:
 
 | Variable | Meaning |
 | --- | --- |
@@ -70,6 +72,8 @@ fails immediately.
 Do not put location-specific launch defaults in `scripts/`, and do not split
 ordinary job wrappers by location.
 
+## Available Jobs
+
 Implemented wrappers:
 
 ```bash
@@ -96,6 +100,27 @@ jobs/wmt19/translation/speech/produce.sh
 jobs/wmt19/translation/speech/tokenize.sh
 jobs/wmt19/translation/speech/audit.sh
 ```
+
+## Cycle-v3 Mainline
+
+The current WMT19 translation-to-speech mainline uses the Qwen-specific wrappers
+and the default `cycle_v3` lineage. These are independent stage launchers, not one
+sequential shell script; followers can remain live while upstream prefixes grow:
+
+```bash
+jobs/wmt19/translation/qwen3.sh zh-en --device cuda:0
+jobs/wmt19/translation/filter/model_v2.sh produce --branch zh-en --device cuda:0
+jobs/wmt19/qwen_tts/translation_speech.sh zh-en --device cuda:0
+jobs/wmt19/translation/speech/audit.sh follow --branch zh-en \
+  --provider qwen --qwen-lineage cycle_v3 --device cuda:0
+jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --device cuda:0
+```
+
+The provider-neutral speech wrappers remain supported for explicit CosyVoice,
+MOSS, and Spark resources. They are not the default production path documented
+above.
+
+## Supporting Workflows
 
 The TTS performance wrappers run one AnyTrain backend on the GPU range exposed
 by the submitter and write a structured report below
@@ -141,6 +166,8 @@ publishes the aligned LongCat store, and records producer/ready-access
 timings. Use `--root` for a deliberate isolated run path and
 `--resume` only when continuing that exact probe identity.
 
+## Runtime Profiles
+
 All workspace jobs source this single `workspace/jobs/env.sh` entry. It owns the
 shared workspace runtime, location roots, and cache defaults. Project-specific
 roots, dependency paths, model discovery, dataset overrides, and GPU selection
@@ -157,10 +184,14 @@ single-profile manifests remain accepted for existing deployments.
 `LOCATION` selects roots, not package versions; installation belongs exclusively
 to `environments/profiles/<id>/install.sh`. The WMT19 stage mapping is
 `qwen_translation` for generated text, `translation_quality` for the model-v2
-decision job, `cosyvoice_vllm` or `qwen_torch` for speech synthesis,
+decision job, `vllm_omni` for Qwen `cycle_v3` speech synthesis,
 `speech_quality` for the audit, and `longcat`/`bicodec`/`glm4` for tokenizer
-production. See [`WORKFLOW.md`](../WORKFLOW.md) for inputs, outputs, and access
-requirements.
+production. `qwen_torch` is used only when an explicit `cycle_v2`, `cycle_v1`, or
+`random_v2` lineage is selected; `cosyvoice_vllm` belongs to the provider-neutral
+alternative path. See [`WORKFLOW.md`](../WORKFLOW.md) for inputs, outputs, and
+access requirements.
+
+## Translation And Quality Decisions
 
 Native WMT19 model filters use `jobs/wmt19/filter/model_v1.sh` and
 `jobs/wmt19/filter/model_v2.sh`. Both call `scripts.wmt19.filter`; v1 first uses the
@@ -185,25 +216,27 @@ The filter scans each complete growing branch. New speech resources use its
 committed `accept` selection as the materializer input, so rejected translations
 do not reach TTS. The decision cache binding itself remains unchanged.
 
-The provider-neutral translation-speech audit reconstructs the same speech
-resource used by production and tokenization. It defaults to CosyVoice3 and first
-applies the model-v2 translation selection, then evaluates the complete visible
-waveform universe with pinned Whisper large-v3 and UTMOS22 metrics. Pass the same
-provider identity arguments used for waveform production. In particular, audit a
-retained Qwen branch with explicit `--provider qwen --qwen-lineage cycle_v1` (or
-the intended legacy lineage). `--samples` selects the prefix that must be covered
-and summarized; it is not part of the decision identity. The decision identity
+The provider-neutral translation-speech quality CLI reconstructs the same speech
+resource used by production and tokenization, then evaluates the visible
+waveform universe with pinned Whisper large-v3 and UTMOS22 metrics. The generic CLI
+default remains CosyVoice3, so the current Qwen mainline always passes
+`--provider qwen --qwen-lineage cycle_v3`. Legacy Qwen lineages must likewise be
+named explicitly. `follow` is the long-running producer for growing waveform
+branches; `audit --samples N` ensures and summarizes one fixed prefix; `status
+--samples N` is read-only. Neither execution policy is part of decision identity. The decision identity
 also includes the waveform provider contract, so a different TTS backend or
 encoding view cannot reuse the same cache. Physical decision
 production uses stable windows of at most 1,000 rows, so a run may publish beyond
-that prefix and repeated runs append to the same growing selection:
+an audit prefix and repeated runs append to the same growing selection:
 
 ```bash
-jobs/wmt19/translation/speech/audit.sh status --branch both --samples 1000
+jobs/wmt19/translation/speech/audit.sh status --branch both \
+  --provider qwen --qwen-lineage cycle_v3 --samples 1000
 jobs/wmt19/translation/speech/audit.sh audit --branch zh-en \
+  --provider qwen --qwen-lineage cycle_v3 \
   --samples 1000 --device cuda:0
-jobs/wmt19/translation/speech/audit.sh status --branch zh-en \
-  --provider qwen --qwen-lineage cycle_v1 --samples 1000
+jobs/wmt19/translation/speech/audit.sh follow --branch zh-en \
+  --provider qwen --qwen-lineage cycle_v3 --device cuda:0
 ```
 
 The matched-device performance analysis in
@@ -215,7 +248,7 @@ batch 16 as the production headroom point. The reader itself remained about
 7.6x faster than the evaluator, and its single worker only prefetches decoded
 samples; it does not duplicate the GPU predicate.
 
-The audit publishes a reusable speech-quality decision view over the physical
+Both `audit` and `follow` publish the same reusable speech-quality decision view over the physical
 speech store. `.quality()` adds only this rule; translation quality belongs to the
 upstream selected speech resource. Every tokenizer follows that physical speech
 universe and writes one shared full-universe store. A quality-bound tokenizer
@@ -223,6 +256,8 @@ projects speech-quality `accept` rows from the shared store by stable `sample_id
 the filter does not change tokenizer path or input identity. The library form is
 `translations().direction(source=..., target=...).synthesize(PROVIDER)` followed
 by `.quality().tokenize("longcat")` (or `bicodec`/`glm4`).
+
+## Qwen Validation And Speaker Grid
 
 BiCodec BPE reads only the semantic stream from the materialized Qwen TTS
 speaker grid. Acoustic speaker/style slots stay as raw structured IDs. The
@@ -297,6 +332,8 @@ jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh
 jobs/wmt19/qwen_tts/speaker_grid/glm4.sh
 ```
 
+## Translation Speech Providers And Tokenizers
+
 The provider-neutral translation-speech producer defaults to CosyVoice3. It
 uses one seed prompt for source speech and the generated source waveform plus
 source text for the paired target. Supply the audio through
@@ -320,7 +357,7 @@ The default Qwen `cycle_v3` lineage uses this replica contract with vLLM-Omni co
 `gpu_memory_utilization=0.45`, and pair batch 4. It does not set
 `max_new_tokens`, so production does not truncate speech to the benchmark limit.
 
-Pass `--provider cosyvoice2` for CosyVoice2. The retained
+Pass `--provider cosyvoice2` for CosyVoice2. The canonical
 `jobs/wmt19/qwen_tts/translation_speech.sh` wrapper always passes
 `--provider qwen`; the resource contract owns the canonical selected-input
 `cycle_v3` vLLM-Omni lineage. Select `cycle_v2` for the retained PyTorch
@@ -336,7 +373,7 @@ CosyVoice2 and CosyVoice3; concurrency 8 regressed despite ample memory. Re-run
 the sweep before carrying this value to a different GPU or runtime. Measurements
 and boundaries are recorded in
 [`014-wmt19-cosyvoice-vllm-concurrency.md`](../docs/experiments/results/014-wmt19-cosyvoice-vllm-concurrency.md).
-Both retained Qwen wrappers reject a caller-supplied `--provider`; use the
+Both Qwen-specific wrappers reject a caller-supplied `--provider`; use the
 provider-neutral wrappers when provider selection is required.
 
 Translation-speech tokenizer views are separate canonical siblings of each

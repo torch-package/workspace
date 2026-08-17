@@ -57,7 +57,7 @@ def test_status_supports_spark_and_has_no_production_arguments() -> None:
     assert not hasattr(args, "poll_interval")
 
 
-@pytest.mark.parametrize("tokenizer", ["bicodec", "glm4", "longcat"])
+@pytest.mark.parametrize("tokenizer", ["bicodec", "dac", "glm4", "longcat"])
 def test_all_pinned_tokenizers_use_neutral_batch_default(tokenizer: str) -> None:
     config = script.config_from_args(
         script.parse_args(

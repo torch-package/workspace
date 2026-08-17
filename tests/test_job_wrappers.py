@@ -11,6 +11,7 @@ WAVEFORM_JOB = ROOT / "jobs/wmt19/qwen_tts/speaker_grid/waveform.sh"
 SPEAKER_GRID_SMOKE_JOB = ROOT / "jobs/qwen_tts/speaker_grid/smoke.sh"
 SPEAKER_GRID_BPE_JOB = ROOT / "jobs/wmt19/qwen_tts/speaker_grid/bpe.sh"
 SPEAKER_GRID_BICODEC_JOB = ROOT / "jobs/wmt19/qwen_tts/speaker_grid/bicodec.sh"
+SPEAKER_GRID_DAC_JOB = ROOT / "jobs/wmt19/qwen_tts/speaker_grid/dac.sh"
 SPEAKER_GRID_GLM4_JOB = ROOT / "jobs/wmt19/qwen_tts/speaker_grid/glm4.sh"
 SPEAKER_GRID_LONGCAT_JOB = ROOT / "jobs/wmt19/qwen_tts/speaker_grid/longcat.sh"
 COMMON_VOICE_LONGCAT_JOB = ROOT / "jobs/common_voice/tokenizer/longcat.sh"
@@ -207,12 +208,41 @@ def test_qwen_translation_speech_jobs_forward_execution_options(
 
 
 @pytest.mark.parametrize(
+    "job",
+    (TOKENIZER_JOB, SPEECH_TOKENIZER_JOB),
+)
+def test_wmt19_tokenizer_job_usage_lists_dac(job: Path, tmp_path: Path) -> None:
+    result = _run(job, [], tmp_path)
+
+    assert result.returncode == 2
+    assert "{bicodec|dac|glm4|longcat}" in result.stderr
+
+
+def test_speaker_grid_dac_job_uses_one_sample_batches(tmp_path: Path) -> None:
+    environment, capture = _environment(tmp_path)
+    result = subprocess.run(
+        ["bash", str(SPEAKER_GRID_DAC_JOB)],
+        cwd=ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    arguments = capture.read_text(encoding="utf-8").splitlines()
+    assert arguments[arguments.index("--tokenizer") + 1] == "dac"
+    assert arguments[arguments.index("--batch-size") + 1] == "1"
+
+
+@pytest.mark.parametrize(
     ("job", "arguments", "profile"),
     [
         (SPEAKER_GRID_SMOKE_JOB, [], "qwen_torch"),
         (WAVEFORM_JOB, [], "qwen_torch"),
         (SPEAKER_GRID_BPE_JOB, [], "bicodec"),
         (SPEAKER_GRID_BICODEC_JOB, [], "bicodec"),
+        (SPEAKER_GRID_DAC_JOB, [], "dac"),
         (SPEAKER_GRID_GLM4_JOB, [], "glm4"),
         (SPEAKER_GRID_LONGCAT_JOB, [], "longcat"),
         (COMMON_VOICE_LONGCAT_JOB, [], "longcat"),
@@ -221,6 +251,8 @@ def test_qwen_translation_speech_jobs_forward_execution_options(
         (TRANSLATION_FILTER_JOB, ["status"], "translation_quality"),
         (SPEECH_AUDIT_JOB, ["status"], "speech_quality"),
         (SPEECH_TOKENIZER_JOB, ["zh-en", "bicodec"], "bicodec"),
+        (SPEECH_TOKENIZER_JOB, ["zh-en", "dac"], "dac"),
+        (TOKENIZER_JOB, ["dac"], "dac"),
         (TOKENIZER_JOB, ["glm4"], "glm4"),
         (SPEECH_JOB, ["zh-en"], "vllm_omni"),
         (SPEECH_JOB, ["zh-en", "--qwen-lineage", "cycle_v2"], "qwen_torch"),
