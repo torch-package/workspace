@@ -179,5 +179,6 @@ def test_source_validation_job_fixes_semantic_axes() -> None:
     assert "--split validation" in content
     assert "--speaker-id vivian" in content
     assert "--speaker-id ryan" in content
-    assert 'QWEN_TTS_SOURCE_VALIDATION_MAX_NEW_SAMPLES:-3981' in content
+    assert "--max-new-samples 3981" in content
+    assert "QWEN_TTS_" not in content
     assert '"$@"' in content

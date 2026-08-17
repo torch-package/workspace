@@ -296,24 +296,12 @@ def test_bpe_job_uses_the_resource_owned_train_entry() -> None:
     assert not Path("jobs/wmt19_tts/bpe/bicodec.sh").exists()
 
 
-def test_speaker_grid_derived_jobs_share_the_versioned_variant() -> None:
+def test_speaker_grid_derived_jobs_use_resource_owned_defaults() -> None:
     jobs = Path("jobs/wmt19/qwen_tts/speaker_grid")
     for name in ("bpe.sh", "bicodec.sh", "dac.sh", "glm4.sh", "longcat.sh"):
         content = (jobs / name).read_text(encoding="utf-8")
-        assert '"$QWEN_TTS_SPEAKER_GRID_VARIANT"' in content
-
-
-def test_speaker_grid_jobs_forward_exact_roots_by_resource() -> None:
-    jobs = Path("jobs/wmt19/qwen_tts/speaker_grid")
-    for tokenizer in ("bicodec", "dac", "glm4", "longcat"):
-        content = (jobs / f"{tokenizer}.sh").read_text(encoding="utf-8")
-        assert '--input-root "$QWEN_TTS_SPEAKER_GRID_ROOT"' in content
-        assert (
-            f'--output-root "$QWEN_TTS_SPEAKER_GRID_{tokenizer.upper()}_ROOT"'
-            in content
-        )
-    bpe = (jobs / "bpe.sh").read_text(encoding="utf-8")
-    assert '--root "$QWEN_TTS_SPEAKER_GRID_BICODEC_ROOT"' in bpe
+        assert "QWEN_TTS_SPEAKER_GRID" not in content
+        assert '"$@"' in content
 
 
 def _config(tmp_path: Path, *, root: Path) -> script.BPEConfig:

@@ -343,10 +343,10 @@ jobs/wmt19/qwen_tts/translation_speech.sh en-zh --device cuda:1
 ```
 
 wrapper 显式传 `--provider qwen`，未覆写时选择 `cycle_v3`。PyTorch `cycle_v2` 和旧
-`cycle_v1`/`random_v2` 任务必须显式传 `--qwen-lineage` 或设置
-`WMT19_QWEN_SPEECH_LINEAGE`；同时覆写 root 时也必须显式给 lineage，代码不会根据目录名猜版本。
+`cycle_v1`/`random_v2` 任务必须显式传 `--qwen-lineage`；同时覆写 root 时也必须显式给
+lineage，代码不会根据目录名猜版本。
 每完成一个 `fragment_samples` fragment 就发布新的可读 segment；
-`WMT19_TRANSLATION_SPEECH_ROOT` 和 `WMT19_TRANSLATION_SPEECH_STAGING_DIR` 只覆写物理位置。
+`--speech-root` 和 `--speech-staging-dir` 只覆写物理位置。
 
 `cycle_v3` paired provider 先为一个 materializer batch 生成全部 source，再以各自 source waveform
 为 reference 生成全部 target；两个阶段各自利用 vLLM-Omni dynamic batching，不把 source 和 target

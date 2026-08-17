@@ -43,21 +43,6 @@ case "$tokenizer" in
     arguments+=(--batch-size 16)
     ;;
 esac
-if [[ -n "${WMT19_TRANSLATION_ROOT:-}" ]]; then
-  arguments+=(--translation-root "$WMT19_TRANSLATION_ROOT")
-fi
-if [[ -n "${WMT19_TRANSLATION_STAGING_DIR:-}" ]]; then
-  arguments+=(--translation-staging-dir "$WMT19_TRANSLATION_STAGING_DIR")
-fi
-if [[ -n "${WMT19_TRANSLATION_SPEECH_ROOT:-}" ]]; then
-  arguments+=(--speech-root "$WMT19_TRANSLATION_SPEECH_ROOT")
-fi
-if [[ -n "${WMT19_TRANSLATION_SPEECH_STAGING_DIR:-}" ]]; then
-  arguments+=(--speech-staging-dir "$WMT19_TRANSLATION_SPEECH_STAGING_DIR")
-fi
-if [[ -n "${WMT19_QWEN_SPEECH_LINEAGE:-}" ]]; then
-  arguments+=(--qwen-lineage "$WMT19_QWEN_SPEECH_LINEAGE")
-fi
 
 cd "$WORKSPACE_ROOT"
 exec "$WORKSPACE_PYTHON" -m scripts.wmt19.translation_speech_tokenizer \

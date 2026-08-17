@@ -1559,7 +1559,6 @@ def test_qwen_translation_speech_uses_canonical_lineage_default(
     monkeypatch,
 ) -> None:
     monkeypatch.delenv("LOCATION", raising=False)
-    monkeypatch.delenv("WMT19_QWEN_SPEECH_LINEAGE", raising=False)
     monkeypatch.setattr(
         translation_speech_module,
         "datasets_home",
@@ -1602,49 +1601,6 @@ def test_qwen_translation_speech_uses_canonical_lineage_default(
     assert input_factory.speaker_mode == "cycle"
     assert input_factory.speaker_seed is None
     assert input_factory.selected_input is True
-
-
-def test_qwen_translation_speech_lineage_uses_environment_override(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "random_v2")
-    speech = (
-        translations(root=tmp_path / "translation", split="train", filter=None)
-        .direction(source=Lang.ZH, target=Lang.EN)
-        .synthesize("qwen", root=tmp_path / "speech", speaker_seed=0)
-    )
-
-    assert speech.qwen_lineage == "random_v2"
-    assert speech.resolved_qwen_lineage == "random_v2"
-    assert speech._dataset_id() == "wmt19-qwen-translation-speech-v2"
-
-
-def test_qwen_translation_speech_freezes_environment_lineage(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    monkeypatch.setattr(
-        translation_speech_module,
-        "datasets_home",
-        lambda: tmp_path / "datasets",
-    )
-    monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "cycle_v1")
-    speech = (
-        translations(root=tmp_path / "translation", split="train", filter=None)
-        .direction(source=Lang.ZH, target=Lang.EN)
-        .synthesize("qwen")
-    )
-    output_dir = speech.output_dir
-    input_id = speech.input_id
-
-    monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "random_v2")
-
-    assert speech.qwen_lineage == "cycle_v1"
-    assert speech.resolved_qwen_lineage == "cycle_v1"
-    assert speech.output_dir == output_dir
-    assert speech.input_id == input_id
-    assert speech.dataset_id == "wmt19-qwen-translation-speech-v1:zh-en"
 
 
 def test_explicit_qwen_lineage_is_independent_of_physical_root(tmp_path) -> None:
@@ -2089,7 +2045,7 @@ def test_translation_speech_dataset_rejects_invalid_directions_container(
         )
 
 
-def test_translation_speech_dataset_freezes_qwen_lineage(
+def test_translation_speech_dataset_propagates_explicit_qwen_lineage(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -2104,12 +2060,11 @@ def test_translation_speech_dataset_freezes_qwen_lineage(
         "datasets_home",
         lambda: tmp_path / "datasets",
     )
-    monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "cycle_v1")
     resource = translation_speech_dataset(
         provider="qwen",
         translation_root=tmp_path / "translation",
+        qwen_lineage="cycle_v1",
     )
-    monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "random_v2")
     monkeypatch.setattr(WMT19TranslationSpeech, "load", load)
 
     dataset = resource.load()

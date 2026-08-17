@@ -669,7 +669,7 @@ def test_resolvers_report_configured_paths(monkeypatch: pytest.MonkeyPatch, tmp_
     }
 
 
-def test_materialized_translation_speech_reports_configured_qwen_lineage(
+def test_materialized_translation_speech_reports_default_qwen_lineage(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -679,7 +679,6 @@ def test_materialized_translation_speech_reports_configured_qwen_lineage(
     from zhuyin.datasets.wmt19 import translation_speech as translation_speech_module
     from zhuyin.datasets.wmt19.translation_speech import WMT19TranslationSpeech
 
-    monkeypatch.setenv("WMT19_QWEN_SPEECH_LINEAGE", "cycle_v1")
     monkeypatch.setattr(
         translation_speech_module,
         "datasets_home",
@@ -707,11 +706,12 @@ def test_materialized_translation_speech_reports_configured_qwen_lineage(
 
     resolved = observer._resolve_materialized(registered=registered, split="train")
 
-    assert resolved["qwen_lineage"] == "cycle_v1"
+    assert resolved["qwen_lineage"] == "cycle_v3"
     assert resolved["state"] == "generating"
     assert resolved["path"] == str(
-        tmp_path / "datasets/wmt19/machine_translation/qwen3-0.6b/branches/zh-en/"
-        "text_to_speech/qwen/cycle-v1/waveform/train"
+        tmp_path
+        / "datasets/wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1/branches/zh-en/"
+        "text_to_speech/qwen/cycle-v3/waveform/train"
     )
 
 

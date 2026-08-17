@@ -70,8 +70,8 @@ wmt19/machine_translation/qwen3-0.6b/
 | `cycle_v1` | full generated-translation universe | PyTorch | historical read/reproduction |
 | `random_v2` | full generated-translation universe | PyTorch | historical read/reproduction |
 
-显式 root 只改变物理位置，不选择 lineage。旧 lineage 必须显式传 `qwen_lineage=`、
-`--qwen-lineage` 或 `WMT19_QWEN_SPEECH_LINEAGE`；新任务不应设置全局 legacy lineage。
+显式 root 只改变物理位置，不选择 lineage。旧 lineage 必须显式传 `qwen_lineage=` 或
+`--qwen-lineage`；进程环境不改变 lineage。
 
 ## Speaker Grid
 

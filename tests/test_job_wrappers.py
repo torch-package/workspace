@@ -60,6 +60,38 @@ def _run(job: Path, arguments: list[str], tmp_path: Path) -> subprocess.Complete
     )
 
 
+def test_job_wrappers_do_not_use_implicit_workflow_environment_switches() -> None:
+    source = "\n".join(
+        path.read_text(encoding="utf-8") for path in sorted((ROOT / "jobs").rglob("*.sh"))
+    )
+
+    assert "TRACEBACK_INTERVAL" not in source
+    assert "COMMON_VOICE_LONGCAT_" not in source
+    assert "QWEN_TTS_" not in source
+    assert "WMT19_TRANSLATION_" not in source
+    assert "WMT19_QWEN_SPEECH_LINEAGE" not in source
+
+
+def test_speaker_grid_smoke_job_forwards_explicit_root(tmp_path: Path) -> None:
+    environment, capture = _environment(tmp_path)
+    root = tmp_path / "smoke"
+
+    result = subprocess.run(
+        ["bash", str(SPEAKER_GRID_SMOKE_JOB), "--root", str(root)],
+        cwd=ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert capture.read_text(encoding="utf-8").splitlines()[-2:] == [
+        "--root",
+        str(root),
+    ]
+
+
 @pytest.mark.parametrize(
     "option",
     [
@@ -127,29 +159,6 @@ def test_waveform_job_owns_speaker_grid_defaults(tmp_path: Path) -> None:
         if argument == "--speaker-id"
     ]
     assert speakers == ["vivian", "ryan"]
-
-
-@pytest.mark.parametrize("name", ["QWEN_TTS_OFFSET", "QWEN_TTS_LIMIT"])
-def test_waveform_job_rejects_removed_bound_aliases(
-    name: str,
-    tmp_path: Path,
-) -> None:
-    environment, _capture = _environment(tmp_path)
-    environment[name] = "1"
-
-    result = subprocess.run(
-        ["bash", str(WAVEFORM_JOB)],
-        cwd=ROOT,
-        env=environment,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-
-    assert result.returncode == 2
-    assert "QWEN_TTS_OFFSET and QWEN_TTS_LIMIT are unsupported" in result.stderr
-
-
 @pytest.mark.parametrize(
     ("job", "prefix"),
     [
