@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from anydataset.types import AudioItem, AudioView, Modality, Role
@@ -46,13 +46,28 @@ def test_build_costs_uses_public_file_views_and_anytrain_estimator(
     dataset = _Dataset(root, ["en/clips/a.wav", "en/clips/b.wav"])
     calls: list[str] = []
 
-    def info(path: str) -> SimpleNamespace:
-        calls.append(path)
-        if path.endswith("a.wav"):
-            return SimpleNamespace(sample_rate=8_000, num_frames=8_000)
-        return SimpleNamespace(sample_rate=16_000, num_frames=32_000)
+    class _Decoder:
+        def __init__(self, path: str) -> None:
+            calls.append(path)
+            if path.endswith("a.wav"):
+                self.metadata = SimpleNamespace(
+                    sample_rate=8_000,
+                    duration_seconds_from_header=1.0,
+                    duration_seconds=1.0,
+                )
+            else:
+                self.metadata = SimpleNamespace(
+                    sample_rate=16_000,
+                    duration_seconds_from_header=2.0,
+                    duration_seconds=2.0,
+                )
 
-    monkeypatch.setitem(sys.modules, "torchaudio", SimpleNamespace(info=info))
+    torchcodec = ModuleType("torchcodec")
+    decoders = ModuleType("torchcodec.decoders")
+    decoders.AudioDecoder = _Decoder  # type: ignore[attr-defined]
+    torchcodec.__path__ = []  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torchcodec", torchcodec)
+    monkeypatch.setitem(sys.modules, "torchcodec.decoders", decoders)
 
     sidecar = build_costs(
         dataset,

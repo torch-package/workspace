@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,12 +35,9 @@ SUPPORTED_TOKENIZERS = ("bicodec", "glm4")
 
 
 class _AudioMetadata(Protocol):
-    sample_rate: int
-    num_frames: int
-
-
-class _Torchaudio(Protocol):
-    def info(self, uri: str) -> _AudioMetadata: ...
+    sample_rate: int | None
+    duration_seconds_from_header: float | None
+    duration_seconds: float | None
 
 
 @dataclass(frozen=True)
@@ -128,19 +126,12 @@ def build_costs(
     estimator = _estimator(tokenizer)
     _non_empty_string(source_id, "source_id")
     _positive_int(progress_every, "progress_every")
-    try:
-        import torchaudio
-    except ImportError as exc:
-        raise ImportError("Audio-tokenizer cost generation requires torchaudio.") from exc
-    audio = cast(_Torchaudio, torchaudio)
 
     paths, rows_id = _ordered_audio_paths(dataset)
     costs: list[int] = []
     total = len(paths)
     for index, path in enumerate(paths):
-        info = audio.info(str(path))
-        source_rate = _positive_int(int(info.sample_rate), "audio sample_rate")
-        source_frames = _positive_int(int(info.num_frames), "audio frame count")
+        source_rate, source_frames = _audio_info(path)
         costs.append(estimator.estimate(source_frames, source_rate))
         if progress_every and (index + 1) % progress_every == 0:
             print(f"scanned {index + 1} / {total}", flush=True)
@@ -152,6 +143,37 @@ def build_costs(
         estimator_id=estimator.identity,
         costs=tuple(costs),
     )
+
+
+def _audio_info(path: Path) -> tuple[int, int]:
+    """Read an audio stream's sample rate and per-channel sample count."""
+
+    try:
+        from torchcodec.decoders import AudioDecoder
+    except ImportError as exc:
+        raise ImportError(
+            "Audio-tokenizer cost generation requires TorchCodec."
+        ) from exc
+
+    try:
+        metadata = cast(_AudioMetadata, AudioDecoder(str(path)).metadata)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Failed to inspect audio metadata for {path}: {exc}"
+        ) from exc
+
+    if metadata.sample_rate is None:
+        raise ValueError(f"Audio stream has no sample rate metadata: {path}")
+    source_rate = _positive_int(int(metadata.sample_rate), "audio sample rate")
+    duration = metadata.duration_seconds_from_header
+    if duration is None:
+        duration = metadata.duration_seconds
+    if duration is None:
+        raise ValueError(f"Audio stream has no usable duration metadata: {path}")
+    # TorchCodec exposes duration rather than torchaudio's sample count; ceiling
+    # keeps this batching plan conservative for fractional durations.
+    source_frames = math.ceil(duration * source_rate)
+    return source_rate, _positive_int(source_frames, "audio frame count")
 
 
 def migrate_legacy_costs(
