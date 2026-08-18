@@ -23,6 +23,18 @@ esac
 workspace_root="${WORKSPACE_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)}"
 env_root="${US_WORKSPACE_ENV_ROOT:-/share5_video/users/yin.zhu/envs}"
 base_python="${US_RUNTIME_BASE_PYTHON:-$env_root/py312/bin/python}"
+registry="$workspace_root/environments/_common/registry.py"
+python_spec="$($base_python "$registry" "$profile_id" python)"
+python_version="$($base_python - "$python_spec" <<'PY'
+import re
+import sys
+
+match = re.search(r"(?:^|,)(?:==|>=)(\d+\.\d+)", sys.argv[1])
+if match is None:
+    raise SystemExit(f"cannot derive a Conda Python version from {sys.argv[1]!r}")
+print(match.group(1))
+PY
+)"
 target="$env_root/$family/$layout"
 
 if [[ ! "$family" =~ ^py[0-9]+-cu[0-9]+([a-z0-9-]+)?$ ]]; then
@@ -52,13 +64,17 @@ if [[ "$layout" == conda ]]; then
     echo "a Conda executable is required; set WORKSPACE_CONDA_EXE" >&2
     exit 2
   fi
-  "$conda_executable" create --yes --prefix "$target" python=3.12
+  "$conda_executable" create --yes --prefix "$target" "python=$python_version"
 else
   "$base_python" -m venv "$target"
 fi
 
 python_bin="$target/bin/python"
-"$workspace_root/environments/profiles/$profile_id/install.sh" "$python_bin"
+install_args=()
+if [[ "${US_RUNTIME_ALLOW_PROBE:-0}" == 1 ]]; then
+  install_args+=(--allow-probe)
+fi
+"$workspace_root/environments/profiles/$profile_id/install.sh" "$python_bin" "${install_args[@]}"
 "$python_bin" "$workspace_root/environments/_common/verify.py" "$profile_id"
 
 runtime_id="$("$python_bin" "$workspace_root/environments/_common/registry.py" "$profile_id" runtime)"

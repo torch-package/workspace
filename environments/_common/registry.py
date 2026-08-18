@@ -12,9 +12,13 @@ import argparse
 import json
 import re
 import sys
-import tomllib
 from pathlib import Path
 from typing import Any
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 bootstrap environments
+    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "environments.toml"

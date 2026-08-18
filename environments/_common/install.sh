@@ -25,6 +25,14 @@ if [[ "$target_python" != /* || ! -x "$target_python" ]]; then
   exit 2
 fi
 
+# Python 3.10 does not ship ``tomllib``. Bootstrap the small parser before
+# querying the registry so older isolated runtimes can use the same installer.
+if ! "$target_python" -c 'import tomllib' >/dev/null 2>&1; then
+  export PIP_INDEX_URL="https://pypi.org/simple"
+  unset PIP_EXTRA_INDEX_URL
+  "$target_python" -m pip install "tomli>=2,<3"
+fi
+
 status="$($target_python "$registry" "$profile_id" status)"
 runtime_id="$($target_python "$registry" "$profile_id" runtime)"
 kind="$($target_python "$registry" "$profile_id" kind)"

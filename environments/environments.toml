@@ -172,6 +172,73 @@ installer = "runtimes/vllm_omni_cuda130/install.sh"
 verifier = "_common/verify.py"
 
 [[runtimes]]
+id = "tadicodec_cuda128"
+name = "TaDiCodec speech tokenizer sidecar runtime"
+kind = "sidecar"
+python = ">=3.10,<3.11"
+cuda = "==12.8"
+torch = "==2.8.0+cu128"
+torchaudio = "==2.8.0+cu128"
+torchcodec = ""
+transformers = "==4.42.4"
+torch_index = "https://download.pytorch.org/whl/cu128"
+conda_requirements = []
+anytrain_extras = []
+anytrain_contracts = []
+requirements = [
+  "tomli>=2,<3",
+  "setuptools",
+  "ninja",
+  "psutil>=5.9",
+  "ruamel.yaml",
+  "tqdm",
+  "tensorboard",
+  "tensorboardX",
+  "onnxruntime-gpu",
+  "huggingface_hub",
+  "librosa",
+  "encodec @ git+https://github.com/facebookresearch/encodec.git@0e2d0aed29362c8e8f52494baf3e6f99056b214f",
+  "black",
+  "oss2",
+  "phonemizer",
+  "g2p_en",
+  "accelerate",
+  "funasr",
+  "zhconv",
+  "zhon",
+  "modelscope",
+  "timm",
+  "jieba",
+  "cn2an",
+  "unidecode",
+  "pypinyin",
+  "jiwer",
+  "omegaconf",
+  "pyworld",
+  "py3langid",
+  "LangSegment",
+  "pyopenjtalk",
+  "pykakasi",
+  "openai-whisper",
+  "peft",
+  "flash-attn==2.7.4.post1",
+  "resampy",
+  "numpy",
+  "scipy",
+  "json5",
+  "safetensors",
+  "soundfile",
+]
+installer = "runtimes/tadicodec_cuda128/install.sh"
+verifier = "_common/verify.py"
+
+[[runtimes.source_trees]]
+environment = "TADICODEC_SOURCE_ROOT"
+marker = "models/tts/tadicodec/inference_tadicodec.py"
+revision = "d72e35d4e8dac421cec48047fe608d07cab3d040"
+submodules = []
+
+[[runtimes]]
 id = "stable_codec_cuda121"
 name = "Stable Codec legacy sidecar runtime"
 kind = "sidecar"
@@ -315,3 +382,12 @@ scope = "sidecar"
 runtime = "stable_codec_cuda121"
 external_sources = ["stable-codec==0.1.2", "stable-audio-tools==0.0.17", "pypesq==1.2.4"]
 blocker = "The verified Python 3.9 closure cannot install current Python 3.12 workspace packages."
+
+[[profiles]]
+id = "tadicodec"
+name = "TaDiCodec speech tokenizer and TTS sidecar"
+status = "probe"
+scope = "sidecar"
+runtime = "tadicodec_cuda128"
+external_sources = []
+blocker = "Initial US install, import smoke, and GPU path are not yet verified."

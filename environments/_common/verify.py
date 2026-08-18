@@ -11,9 +11,16 @@ import platform
 import re
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+try:
+    from datetime import UTC
+except ImportError:  # Python 3.10
+    from datetime import timezone
+
+    UTC = timezone.utc
 
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet

@@ -33,6 +33,7 @@ The profiles used by current US jobs are:
 | `bicodec` | `py312-cu129-torch` | BiCodec speaker-grid jobs |
 | `glm4` | `py312-cu124-glm4` | GLM4 speaker-grid jobs |
 | `moss_torch` | `py312-cu129-moss-tts` | MOSS-TTS waveform/provider jobs |
+| `tadicodec` | `py310-cu128-tadicodec` | TaDiCodec tokenizer/TTS inference and smoke jobs |
 
 The family names are deployment labels, not a second source of truth for
 dependencies. `environments/environments.toml` and the matching installer and
@@ -44,3 +45,6 @@ runtime and publishes all compatible profile links after verification. The
 builder's `/share5_video/users/yin.zhu/envs/py312/bin/python` is only a base
 interpreter for creating the new prefix; jobs must use the published prefix or
 profile index.
+
+The `tadicodec` runtime also verifies `TADICODEC_SOURCE_ROOT` against the
+pinned TaDiCodec checkout revision before publishing its profile index.
