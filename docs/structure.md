@@ -189,23 +189,29 @@ tokens = source.quality().tokenize("longcat").filter(token_rule)
 自身的下游过滤都只在读取边界按 `sample_id` 投影，不改变 token store 的路径或 identity。完整契约见
 [`docs/datasets/common_voice.md`](datasets/common_voice.md)。
 
-CoVoST 2 和 LibriTTS 是相互独立的在线验证入口，分别观察 S2TT 与 TTS；当前 S2ST 主训练
-数据由 WMT19 generated-translation speech 资源提供：
+CoVoST 2 和 LibriTTS 是相互独立的在线验证入口，分别观察 S2TT 与 TTS；Emilia 是官方 gated
+多语言训练语音入口；UniST 提供英中配对 GLM4/BiCodec token；当前 S2ST 主训练数据由 WMT19
+generated-translation speech 资源提供：
 
 ```python
 from zhuyin.datasets.covost2 import CoVoST2
+from zhuyin.datasets.emilia import Emilia
 from zhuyin.datasets.libritts import LibriTTS
+from zhuyin.datasets.unist import UniST
 
 CoVoST2().load()  # zh-CN -> en, validation
 LibriTTS().load()  # dev-clean
+Emilia(language="zh", subset="emilia").load()
+UniST().load()  # paired source/target codec tokens
 ```
 
-两者都返回惰性 `AnyDataset`。首次访问时由 anydataset 的 Hugging Face source 自动下载 pinned
-Parquet+audio 分发并写入 `$ANYDATASET_HOME` source cache；repo、物理 config 和 cache 路径不进入
-公开参数。CoVoST 2 返回 source audio/source transcript/target translation，LibriTTS 返回 default
-audio/normalized text；两者的 waveform 都由 AnyDataset row mapping 携带真实 duration。完整契约见
-[`covost2.md`](datasets/covost2.md) 和
-[`libritts.md`](datasets/libritts.md)。
+这些入口都返回惰性 `AnyDataset`。首次访问时由 anydataset 的 Hugging Face source 自动准备物理分发并
+写入 `$ANYDATASET_HOME` source cache；repo、物理 config / shard pattern 和 cache 路径不进入公开
+参数。CoVoST 2 返回 source audio/source transcript/target translation，LibriTTS 和 Emilia 返回
+default audio/text，UniST 返回 source/target text 与 codec token；waveform 资源都由 AnyDataset row
+mapping 携带真实 duration。完整契约见
+[`covost2.md`](datasets/covost2.md)、[`libritts.md`](datasets/libritts.md) 和
+[`emilia.md`](datasets/emilia.md)、[`unist.md`](datasets/unist.md)。
 
 原生 WMT19 文本入口以 `WMT19` 作为唯一 raw source load 语义，并通过完整 published
 policy 打开 committed decisions：

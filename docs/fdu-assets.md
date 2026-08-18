@@ -1,6 +1,6 @@
 # Fudan Asset Registry
 
-Last audited: 2026-08-17.
+Last audited: 2026-08-18.
 
 This registry separates assets used by current workspace loaders from staging and scratch outputs.
 Consumer defaults should point only at **Current Published** assets. **Legacy
@@ -40,6 +40,7 @@ consumer defaults, and every loader call must name its lineage explicitly.
 | Asset | Path | Status | Rule |
 |---|---|---|---|
 | Qwen-TTS resume dirs | hidden `.resume` paths under Qwen dataset roots | job-local state | monitor/debug only; never expose through loader contracts |
+| UniST pinned Hugging Face source | `/mnt/pami202/zhuyin/anydataset/cache/sources/6c49530917473632` | revision `9bf56fcbe6ab930e94b95152a42a0bfb994ebe8f`; 19,785,924 train rows; 71 GB source cache plus 29 GB shared Hub blobs; first/last canonical reads passed on 121 | consume through `zhuyin.datasets.unist.UniST`; cache paths are AnyDataset internals and must not enter callers |
 
 ## Missing Or Pending
 
