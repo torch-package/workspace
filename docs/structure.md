@@ -280,8 +280,9 @@ training_data = translation_speech_dataset(provider="qwen").load()
 ```
 
 新 translation-speech 资源把 model-v2 translation `accept` selection 作为 TTS 的物理输入；
-speech quality 不再隐式添加翻译规则，也不创建独立 tokenizer store。每个 tokenizer 物化该
-lineage 的完整 waveform universe；`.quality("generated").tokenize(...)` 只把 speech-quality selection 投影到
+speech quality 不再隐式添加翻译规则，也不创建独立 tokenizer store。每个 tokenizer 物化当前
+已发布 waveform 的完整 `sample_id` universe（selected-input lineage 下是过滤后的稀疏子集）；
+`.quality("generated").tokenize(...)` 只把 speech-quality selection 投影到
 同一 token store。model-v2 selection identity 进入 waveform input ID，speech-quality identity 只属于
 decision/reader projection。旧 Qwen lineage 只能显式选择。每个方向拥有独立的 committed waveform
 和 tokenizer prefix、producer lock 与恢复状态。训练 factory 合并两个 fixed prefix，保留方向前缀的

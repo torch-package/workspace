@@ -15,6 +15,7 @@ from zhuyin.datasets.speech_quality import (
     SPEECH_FILTER_METRICS,
     SpeechQualityProfile,
     profile_payload,
+    speech_quality_pipeline,
     speech_quality_rule,
 )
 from zhuyin.env import context
@@ -65,7 +66,9 @@ def test_common_voice_preserves_root_split_positional_order(tmp_path: Path) -> N
     assert source.language == "en"
 
 
-def test_dataset_root_prefers_explicit_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_dataset_root_prefers_explicit_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("STATIC_HOME", "/env/static")
 
     assert dataset_root(tmp_path) == tmp_path
@@ -175,7 +178,7 @@ def test_common_voice_quality_reuses_unbounded_shared_speech_rule() -> None:
     assert len(source.filters.stages) == 1
     stage = source.filters.stages[0]
     assert stage.rule == speech_quality_rule()
-    assert stage.rule != speech_quality_rule(SpeechQualityProfile.GENERATED)
+    assert len(speech_quality_pipeline(SpeechQualityProfile.GENERATED).stages) == 2
     assert stage.labels == SPEECH_FILTER_LABELS
     assert stage.metrics is SPEECH_FILTER_METRICS
     assert profile_payload()["max_duration_seconds"] is None

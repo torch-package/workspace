@@ -12,9 +12,16 @@ from typing import Any, Literal, cast
 import pytest
 import torch
 from anydataset import FilterRule, Lang
-from anydataset.dataset import CostBatching, MapStyleABC, SampleIdentity
+from anydataset.dataset import (
+    AudioWaveformView,
+    CostBatching,
+    MapStyleABC,
+    MissingSampleIdsError,
+    SampleIdentity,
+    select_sample_ids,
+)
 from anydataset.dataset.speaker import speaker_for_index
-from anydataset.filter import FilterDecision
+from anydataset.filter import DecisionSource, FilterDecision, FilterPipeline
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import (
     MaterializedModalityBinding,
@@ -36,12 +43,15 @@ from anydataset.types import (
 )
 
 from zhuyin.datasets.speech_quality import (
+    SpeechLengthFactory,
     SpeechQualityFactory,
     SpeechQualityProfile,
     evaluator_identity,
     evaluator_payload,
     profile_payload,
     rule_payload,
+    speech_length_rule,
+    speech_quality_pipeline,
     speech_quality_rule,
 )
 from zhuyin.datasets.wmt19 import translation as translation_module
@@ -71,8 +81,11 @@ from zhuyin.models import QWEN_TTS
 
 
 class _Pairs(MapStyleABC):
+    def __init__(self, samples: int = 2) -> None:
+        self.samples = samples
+
     def __len__(self) -> int:
-        return 2
+        return self.samples
 
     def __getitem__(self, index: int) -> Sample:
         return {
@@ -108,13 +121,16 @@ class _TranslationBackend:
 class _SpeechProviderFactory:
     output: AudioView = AudioView.FILE
     provider_id: str = QWEN_PROVIDER_ID
+    texts: list[str] | None = None
 
     def __call__(self, _device: str) -> _SpeechProvider:
-        return _SpeechProvider()
+        return _SpeechProvider(self.texts)
 
 
 @dataclass(frozen=True)
 class _SpeechProvider:
+    texts: list[str] | None = None
+
     output = AudioView.FILE
 
     def __call__(self, views: Mapping[Any, Any]) -> AudioItem:
@@ -122,6 +138,8 @@ class _SpeechProvider:
         speaker = views[TextView.SPEAKERS]
         assert isinstance(text, str)
         assert isinstance(speaker, str)
+        if self.texts is not None:
+            self.texts.append(text)
         return AudioItem(
             views={AudioView.FILE: _wav_file()},
             meta={
@@ -401,26 +419,17 @@ def test_cycle_v2_physically_materializes_only_translation_accept_rows(
         _close(selected)
 
 
-@pytest.mark.parametrize(
-    ("accepted", "first_ids", "final_ids"),
-    [
-        (frozenset({"zh-0", "zh-1"}), ("pair-0",), ("pair-0", "pair-1")),
-        (frozenset({"zh-1"}), (), ("pair-1",)),
-    ],
-)
-def test_cycle_v2_selected_input_keeps_growing_after_decisions_catch_up(
+def test_cycle_v2_interleaves_sparse_filter_tts_and_token_materialization(
     tmp_path,
     monkeypatch,
-    accepted: frozenset[str],
-    first_ids: tuple[str, ...],
-    final_ids: tuple[str, ...],
 ) -> None:
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
-    monkeypatch.setattr(translation_module.wmt19, "raw", lambda **_options: _Pairs())
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    monkeypatch.setattr(translation_module.wmt19, "raw", lambda **_options: _Pairs(6))
     resource = translations(
         root=tmp_path / "translation",
         staging_dir=tmp_path / "translation-staging",
-        split="train[:2]",
+        split="train[:6]",
         filter=None,
     )
     branch = resource.bind(
@@ -432,7 +441,7 @@ def test_cycle_v2_selected_input_keeps_growing_after_decisions_catch_up(
         key="model_v2",
         rule=FilterRule(
             "test-growing-translation-model-v2",
-            _SourceTextFilterFactory(accepted),
+            _SourceTextFilterFactory(frozenset({"zh-1", "zh-5"})),
             content_id="test-growing-translation-model-v2",
         ),
         labels=("accept",),
@@ -450,55 +459,198 @@ def test_cycle_v2_selected_input_keeps_growing_after_decisions_catch_up(
         staging_dir=tmp_path / "speech-staging",
         qwen_lineage="cycle_v2",
     )
+    provider_texts: list[str] = []
+    monkeypatch.setattr(
+        WMT19TranslationSpeech,
+        "_canonical_provider",
+        lambda _self, **_options: _SpeechProviderFactory(texts=provider_texts),
+    )
+    monkeypatch.setattr(
+        "zhuyin.datasets._tokenization.audio_tokenizer_factory",
+        lambda _tokenizer: _LongCatTokenizerFactory(),
+    )
+    decisions = translation_speech_module._translation_filter_decisions(speech.source)
+    catalog_id = branch.segment_catalog_id()
+    assert catalog_id is not None
+    assert decisions.source == DecisionSource.segment_catalog(catalog_id)
+    tokens = speech.tokenize("longcat", root=tmp_path / "tokens")
+    live: MapStyleABC | None = None
+    try:
+        for source_index in range(6):
+            branch.produce(device="cpu", max_new_samples=1)
+            decision_status = decisions.produce(
+                device="cpu",
+                batch_size=1,
+                commit_samples=1,
+                write_workers=0,
+            )
+            speech_status = speech.produce(
+                device="cpu",
+                max_new_samples=1,
+                batch_size=1,
+                fragment_samples=1,
+                write_workers=0,
+            )
+            token_status = tokens.produce(
+                device="cpu",
+                max_new_samples=1,
+                batch_size=1,
+                commit_samples=1,
+                write_workers=0,
+            )
+            expected_indexes = tuple(index for index in (1, 5) if index <= source_index)
+            expected_ids = tuple(f"pair-{index}" for index in expected_indexes)
+            expected_texts = sorted(
+                text for index in expected_indexes for text in (f"zh-{index}", f"en:zh-{index}")
+            )
+
+            assert decision_status.total_samples == source_index + 1
+            assert decision_status.completed_samples == source_index + 1
+            assert speech_status.expected_samples == len(expected_ids)
+            assert speech_status.completed_samples == len(expected_ids)
+            assert speech_status.sealed is (source_index == 5)
+            assert token_status.expected_samples == len(expected_ids)
+            assert token_status.completed_samples == len(expected_ids)
+            assert token_status.sealed is (source_index == 5)
+            assert sorted(provider_texts) == expected_texts
+
+            if live is None:
+                live = speech.open_live(timeout=2.0, poll_interval=0.01)
+                assert isinstance(live, SampleIdentity)
+            assert tuple(live.sample_id(index) for index in range(len(live))) == expected_ids
+    finally:
+        _close(live)
+
+    physical = speech.load()
+    try:
+        assert isinstance(physical, SampleIdentity)
+        assert tuple(physical.sample_id(index) for index in range(len(physical))) == (
+            "pair-1",
+            "pair-5",
+        )
+        missing_ids = ("pair-2", "pair-3", "pair-4")
+        with pytest.raises(MissingSampleIdsError) as raised:
+            select_sample_ids(physical, missing_ids)
+        assert raised.value.sample_ids == missing_ids
+        assert all(sample_id in str(raised.value) for sample_id in missing_ids)
+    finally:
+        _close(physical)
+
+    tokenized = tokens.load()
+    try:
+        assert isinstance(tokenized, SampleIdentity)
+        assert tuple(tokenized.sample_id(index) for index in range(len(tokenized))) == (
+            "pair-1",
+            "pair-5",
+        )
+        with pytest.raises(MissingSampleIdsError) as raised:
+            select_sample_ids(tokenized, ("pair-2", "pair-3", "pair-4"))
+        assert raised.value.sample_ids == ("pair-2", "pair-3", "pair-4")
+    finally:
+        _close(tokenized)
+
+
+def test_selected_input_speech_quality_keeps_sparse_physical_ids(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    monkeypatch.setattr(translation_module.wmt19, "raw", lambda **_options: _Pairs())
+    complete = translations(
+        root=tmp_path / "translation",
+        staging_dir=tmp_path / "translation-staging",
+        split="train[:2]",
+        filter=None,
+    )
+    branch = complete.bind(
+        TranslationProviderFactory(_TranslationBackendFactory()),
+        batch_size=1,
+        fragment_samples=1,
+    ).branch("zh-en")
+    branch.produce(device="cpu", max_new_samples=2)
+
+    translation_stage = Stage(
+        key="model_v2",
+        rule=FilterRule(
+            "test-sparse-translation-model-v2",
+            _SourceTextFilterFactory(frozenset({"zh-1"})),
+            content_id="test-sparse-translation-model-v2",
+        ),
+        labels=("accept",),
+        metrics=False,
+        execution=Execution.MODEL,
+    )
+    speech_rule = FilterRule(
+        "test-sparse-speech-quality",
+        _SourceTextFilterFactory(frozenset({"zh-1"}), metrics=True),
+        content_id="test-sparse-speech-quality",
+    )
+    monkeypatch.setattr(
+        translation_speech_module,
+        "_translation_filter_stage",
+        lambda: translation_stage,
+    )
+    monkeypatch.setattr(
+        translation_speech_module,
+        "speech_quality_pipeline",
+        lambda _profile: FilterPipeline().append(speech_rule, metrics=True),
+    )
     monkeypatch.setattr(
         WMT19TranslationSpeech,
         "_canonical_provider",
         lambda _self, **_options: _SpeechProviderFactory(),
     )
-    decisions = translation_speech_module._translation_filter_decisions(speech.source)
-
-    branch.produce(device="cpu", max_new_samples=1)
-    decisions.produce(
-        device="cpu",
-        batch_size=1,
-        commit_samples=1,
-        write_workers=0,
+    speech = (
+        translations(
+            root=tmp_path / "translation",
+            staging_dir=tmp_path / "translation-staging",
+            split="train[:2]",
+            filter="model_v2",
+        )
+        .direction(source=Lang.ZH, target=Lang.EN)
+        .synthesize(
+            "qwen",
+            root=tmp_path / "speech",
+            staging_dir=tmp_path / "speech-staging",
+            qwen_lineage="cycle_v2",
+        )
     )
-    first = speech.produce(
-        device="cpu",
-        max_new_samples=1,
-        batch_size=1,
-        fragment_samples=1,
-        write_workers=0,
-    )
-
-    assert first.completed_samples == len(first_ids)
-    assert not first.sealed
-    live = speech.open_live(timeout=2.0, poll_interval=0.01)
-    try:
-        assert isinstance(live, SampleIdentity)
-        assert tuple(live.sample_id(index) for index in range(len(live))) == first_ids
-
-        branch.produce(device="cpu", max_new_samples=1)
-        decisions.produce(
+    quality = speech.quality_decisions("generated")
+    translation = translation_speech_module._translation_filter_decisions(speech.source)
+    for _segment in range(2):
+        translation.produce(
             device="cpu",
             batch_size=1,
             commit_samples=1,
             write_workers=0,
         )
-        second = speech.produce(
-            device="cpu",
-            max_new_samples=1,
-            batch_size=1,
-            fragment_samples=1,
-            write_workers=0,
-        )
 
-        assert second.completed_samples == len(final_ids)
-        assert second.sealed
-        assert tuple(live.sample_id(index) for index in range(len(live))) == final_ids
+    speech_status = speech.produce(
+        device="cpu",
+        max_new_samples=2,
+        batch_size=1,
+        fragment_samples=1,
+        write_workers=0,
+    )
+    assert speech_status.completed_samples == 1
+    physical = speech.load()
+    try:
+        assert isinstance(physical, SampleIdentity)
+        assert physical.sample_id(0) == "pair-1"
     finally:
-        _close(live)
+        _close(physical)
+
+    quality_status = quality.produce(
+        device="cpu",
+        batch_size=1,
+        commit_samples=1,
+        write_workers=0,
+    )
+    assert quality_status.total_samples == 1
+    assert quality_status.completed_samples == 1
+    assert dict(quality_status.counts) == {"accept": 1, "reject": 0}
+    assert tuple(row.sample_id for row in quality.iter_metrics()) == ("pair-1",)
 
 
 def test_selected_speech_identity_does_not_move_translation_decision_binding(
@@ -535,7 +687,9 @@ def test_selected_speech_identity_does_not_move_translation_decision_binding(
         lambda: stage("selection-a"),
     )
     first = speech.input_id
-    assert translation_speech_module._translation_filter_decisions(source).input_id is None
+    decisions = translation_speech_module._translation_filter_decisions(source)
+    assert decisions.input_id is None
+    assert decisions.source is None
 
     monkeypatch.setattr(
         translation_speech_module,
@@ -545,7 +699,9 @@ def test_selected_speech_identity_does_not_move_translation_decision_binding(
     second = speech.input_id
 
     assert first != second
-    assert translation_speech_module._translation_filter_decisions(source).input_id is None
+    decisions = translation_speech_module._translation_filter_decisions(source)
+    assert decisions.input_id is None
+    assert decisions.source is None
 
 
 def test_quality_gated_longcat_projects_shared_full_token_store(
@@ -601,8 +757,8 @@ def test_quality_gated_longcat_projects_shared_full_token_store(
     )
     monkeypatch.setattr(
         translation_speech_module,
-        "speech_quality_rule",
-        lambda _profile: speech_rule,
+        "speech_quality_pipeline",
+        lambda _profile: FilterPipeline().append(speech_rule, metrics=True),
     )
     monkeypatch.setattr(
         "zhuyin.datasets._tokenization.audio_tokenizer_factory",
@@ -845,8 +1001,8 @@ def test_quality_token_projection_keeps_growing_after_decisions_catch_up(
     )
     monkeypatch.setattr(
         translation_speech_module,
-        "speech_quality_rule",
-        lambda _profile: speech_rule,
+        "speech_quality_pipeline",
+        lambda _profile: FilterPipeline().append(speech_rule, metrics=True),
     )
     monkeypatch.setattr(
         "zhuyin.datasets._tokenization.audio_tokenizer_factory",
@@ -947,6 +1103,8 @@ def test_translation_speech_tokenizer_views_share_one_aligned_input(
     assert bicodec.dataset_id == glm4.dataset_id == ("wmt19-qwen-translation-speech-v4:zh-en")
     assert bicodec.output is AudioView.BICODEC
     assert glm4.output is AudioView.GLM4
+    assert bicodec.identity_ignore_keys == frozenset()
+    assert glm4.identity_ignore_keys == frozenset()
     assert bicodec.selection_factory is None
     assert glm4.selection_factory is None
     assert cast(Any, bicodec.dataset_factory).source.source.resource.filter_revision is None
@@ -1072,7 +1230,6 @@ def test_speech_quality_without_translation_filter_reads_physical_store_directly
 
 def test_published_speech_quality_decisions_own_rule_and_input_identity(
     tmp_path,
-    monkeypatch,
 ) -> None:
     speech = (
         translations(
@@ -1084,56 +1241,129 @@ def test_published_speech_quality_decisions_own_rule_and_input_identity(
         .synthesize("qwen", root=tmp_path / "speech", qwen_lineage="cycle_v1")
     )
 
-    class _Stage:
-        labels = ("accept",)
-        metrics = True
-        rule = type(
-            "Rule",
-            (),
-            {
-                "content_id": "translation-content",
-                "rule_id": "translation-rule",
-                "version": "2",
-            },
-        )()
-
-    monkeypatch.setattr(translation_speech_module, "_translation_filter_stage", _Stage)
+    expected_source = DecisionSource.dataset(
+        AudioWaveformView,
+        catalog_id=speech.quality_input_id,
+    )
 
     decisions = speech.quality_decisions("generated")
 
-    assert decisions.input_id == speech.quality_input_id
-    assert decisions.input_id is not None
-    assert decisions.rule == speech_quality_rule(SpeechQualityProfile.GENERATED)
-    assert decisions.rule.factory == SpeechQualityFactory(
-        max_duration_seconds=60.0,
-        max_seconds_per_text_unit=1.0,
+    expected = speech_quality_pipeline(SpeechQualityProfile.GENERATED).stages
+    assert tuple(stage.rule for stage in decisions.stages) == tuple(
+        stage.rule for stage in expected
     )
-    assert decisions.labels == ("accept",)
-    assert decisions.metrics is True
-    assert decisions.max_new_samples == translation_speech_module.SPEECH_DECISION_SAMPLES
+    assert all(stage.input_id == speech.quality_input_id for stage in decisions.stages)
+    assert all(stage.labels == ("accept",) for stage in decisions.stages)
+    assert all(stage.metrics for stage in decisions.stages)
+    assert decisions.pipeline.source == expected_source
+    assert all(stage.source == expected_source for stage in decisions.stages)
+    assert all(
+        stage.max_new_samples == translation_speech_module.SPEECH_DECISION_SAMPLES
+        for stage in decisions.stages
+    )
 
 
-def test_published_generated_speech_quality_rule_has_length_limits() -> None:
-    rule = speech_quality_rule(SpeechQualityProfile.GENERATED)
+def test_speech_quality_decisions_bind_before_waveform_catalog_exists(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path / "anydataset"))
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
+    speech = (
+        translations(
+            root=tmp_path / "translation",
+            split="train[:2]",
+            filter=None,
+        )
+        .direction(source=Lang.ZH, target=Lang.EN)
+        .synthesize("qwen", root=tmp_path / "speech", qwen_lineage="cycle_v1")
+    )
 
-    assert isinstance(rule.factory, SpeechQualityFactory)
-    assert rule.name == "workspace_generated_speech_quality_v1"
-    assert rule.rule_id == "workspace_generated_speech_quality"
-    assert rule.version == "1"
-    assert rule.content_id is not None
-    assert rule.content_id.startswith("generated-speech-quality-v1:")
+    decisions = speech.quality_decisions("generated")
+
+    assert decisions.pipeline.source == DecisionSource.dataset(
+        AudioWaveformView,
+        catalog_id=speech.quality_input_id,
+    )
+    status = decisions.status()
+    assert status.total_samples == 0
+    assert status.completed_samples == 0
+    assert dict(status.counts) == {"accept": 0, "reject": 0}
+
+
+def test_published_generated_speech_quality_pipeline_reuses_general_quality() -> None:
+    pipeline = speech_quality_pipeline(SpeechQualityProfile.GENERATED)
+    quality, length = pipeline.stages
+
+    assert quality.rule == speech_quality_rule()
+    assert isinstance(quality.rule.factory, SpeechQualityFactory)
+    assert quality.rule.name == "workspace_speech_quality_v2"
+    assert quality.rule.rule_id == "workspace_speech_quality"
+    assert quality.rule.version == "2"
+    assert quality.rule.content_id == (
+        "speech-quality-v2:15368af13e2b3f4100156cbc49363cdba00b6daf76b732b768d4bb59eb49b2f3"
+    )
+    assert length.rule == speech_length_rule()
+    assert isinstance(length.rule.factory, SpeechLengthFactory)
+    assert length.rule.name == "workspace_speech_length_v1"
+    assert length.rule.rule_id == "workspace_speech_length"
+    assert length.rule.version == "1"
+    assert length.rule.content_id == (
+        "speech-length-v1:c1d105e32de6c7d31bbe9fa19b8384b2877edffe71ef564fd47000591f6eb782"
+    )
+    assert all(stage.labels == ("accept",) for stage in pipeline.stages)
+    assert all(stage.metrics for stage in pipeline.stages)
     profile = profile_payload(SpeechQualityProfile.GENERATED)
     assert profile["max_duration_seconds"] == 60.0
     assert profile["max_seconds_per_text_unit"] == 1.0
-    assert rule.factory.profile_payload() == profile
     assert rule_payload(SpeechQualityProfile.GENERATED) == {
-        "content_id": rule.content_id,
-        "labels": ("accept",),
-        "metrics": True,
-        "name": rule.name,
-        "rule_id": rule.rule_id,
-        "version": rule.version,
+        "stages": (
+            {
+                "content_id": quality.rule.content_id,
+                "labels": ("accept",),
+                "metrics": True,
+                "name": quality.rule.name,
+                "rule_id": quality.rule.rule_id,
+                "version": quality.rule.version,
+            },
+            {
+                "content_id": length.rule.content_id,
+                "labels": ("accept",),
+                "metrics": True,
+                "name": length.rule.name,
+                "rule_id": length.rule.rule_id,
+                "version": length.rule.version,
+            },
+        )
     }
+
+
+def test_generated_speech_length_rule_rejects_metadata_only_outlier() -> None:
+    sample = {
+        (Role.SOURCE, Modality.TEXT): _text("a short sentence", Lang.EN),
+        (Role.SOURCE, Modality.AUDIO): AudioItem(
+            views={},
+            meta={AudioMeta.DURATION: 102.0},
+        ),
+    }
+
+    decision = SpeechLengthFactory()()(sample)
+
+    assert decision.label == "reject"
+    assert decision.metrics["flags"] == [
+        "source_duration_high",
+        "source_duration_per_text_unit_high",
+    ]
+    assert decision.metrics["items"] == [
+        {
+            "role": "source",
+            "reference_text": "a short sentence",
+            "duration_seconds": 102.0,
+            "text_units": 3,
+            "seconds_per_text_unit": 34.0,
+            "flags": ["duration_high", "duration_per_text_unit_high"],
+        }
+    ]
 
 
 def test_speech_quality_input_identity_includes_provider_contract(tmp_path) -> None:
@@ -1262,6 +1492,7 @@ def test_translation_speech_switches_all_supported_backends(tmp_path) -> None:
     )
     assert isinstance(qwen_binding, MaterializedModalityBinding)
     assert qwen_binding.roles == frozenset({Role.SOURCE, Role.TARGET})
+    assert qwen_binding.identity_ignore_keys == frozenset({"dataset_id"})
     moss_provider = moss._provider()
     assert isinstance(moss_provider, MossProviderFactory)
     assert moss_provider.reference_seconds == 3.0
@@ -1269,6 +1500,7 @@ def test_translation_speech_switches_all_supported_backends(tmp_path) -> None:
     assert moss_provider.target_role is Role.TARGET
     binding = moss._binding(MaterializedViewAccess.READ, provider=moss_provider)
     assert isinstance(binding, MaterializedSampleBinding)
+    assert binding.identity_ignore_keys == frozenset()
     for role in (Role.SOURCE, Role.TARGET):
         requirement = binding.schema[role, Modality.AUDIO]
         assert requirement.meta == frozenset({AudioMeta.DURATION})

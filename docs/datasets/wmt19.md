@@ -402,8 +402,9 @@ jobs/wmt19/translation/speech/audit.sh audit --branch zh-en \
 resource 的 filter。该 profile 对每个 audio role 检查 CHRF、UTMOS 和 peak amplitude，并拒绝
 duration 超过 60 秒或 seconds-per-text-unit 超过 1.0 的样本。规则 identity 不包含 WMT19 或
 训练实验；WMT19 只提供物理 decision input identity。quality decision 直接扫描物理 speech store。
-`tokenize(...)` 始终物化该 speech lineage 的完整 waveform universe；
-`.quality("generated").tokenize(...)` 复用同一个 tokenizer 目录、
+`tokenize(...)` 始终物化当前 speech store 已发布的完整 waveform universe；对
+selected-input lineage，这个 universe 本身就是上游 translation filter 已发布的
+`sample_id` 子集，而不是原始翻译全集。`.quality("generated").tokenize(...)` 复用同一个 tokenizer 目录、
 `dataset_id` 和 `input_id`，仅通过 `selection_factory` 在读取时投影 accept rows。不同 quality rule
 或 label selection 因此不复制 token store，也不重新执行 codec。
 
@@ -415,10 +416,15 @@ jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh glm4 --device cuda:1
 jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh longcat --device cuda:2
 ```
 
-这些 producer 物化完整 `cycle_v3` waveform universe 的 tokenizer sibling。训练侧通过
+这些 producer 物化当前已存在 `cycle_v3` waveform `sample_id` 的 tokenizer sibling；翻译过滤、
+TTS 和 tokenizer 可以交错推进，各自只消费已经发布的 ID。训练侧通过
 `speech.quality("generated").tokenize(...)` 投影 speech-quality `accept`，不是通过 tokenizer job 预先删除
 reject rows。各 tokenizer 的生产参数和实测建议维护在 [`../../jobs/README.md`](../../jobs/README.md)
 与实验结果中，不作为资源 identity 的一部分。
+
+跨 store 的对应关系只使用稳定 `sample_id`。因此过滤结果可以稀疏或重排（例如只含
+`1`、`5`），下游会物化这两个 ID；只有调用方显式请求物理 store 中不存在的 `2`、`3`、`4`
+时，读取入口才一次报告全部缺失 ID。
 
 #### Legacy lineage
 

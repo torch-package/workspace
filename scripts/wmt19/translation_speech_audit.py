@@ -19,7 +19,7 @@ from math import ceil, isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 
-from anydataset.filter import DecisionRecord, DecisionStatus, DecisionView
+from anydataset.filter import DecisionRecord, DecisionStatus
 from anydataset.runtime import Devices, resolve_devices
 
 from scripts._argparse import (
@@ -43,7 +43,10 @@ from zhuyin.datasets.wmt19.translation import DIRECTIONS, WMT19TranslationDirect
 from zhuyin.env import context, dynamic_home
 
 if TYPE_CHECKING:
-    from zhuyin.datasets.wmt19.translation_speech import WMT19TranslationSpeech
+    from zhuyin.datasets.wmt19.translation_speech import (
+        SpeechQualityDecisions,
+        WMT19TranslationSpeech,
+    )
 
 DEFAULT_SAMPLES = 1_000
 DEFAULT_BATCH_SIZE = 16
@@ -515,8 +518,23 @@ def follow(
     return {**output, "summary_path": str(path)}
 
 
+class _DecisionProducer(Protocol):
+    def produce(
+        self,
+        *,
+        device: Devices,
+        batch_size: int,
+        num_workers: int,
+        prefetch_factor: int | None,
+        commit_samples: int,
+        max_shard_samples: int | None,
+        write_workers: int,
+        write_prefetch: int | None,
+    ) -> DecisionStatus: ...
+
+
 def _produce(
-    decisions: DecisionView,
+    decisions: _DecisionProducer,
     *,
     devices: Devices,
     options: AuditOptions,
@@ -570,7 +588,7 @@ def _resource_set_id(values: Sequence[str]) -> str:
 
 def _audit_decisions(
     factory: SpeechDatasetFactory,
-) -> DecisionView:
+) -> SpeechQualityDecisions:
     return factory.speech().quality_decisions(QUALITY_PROFILE)
 
 

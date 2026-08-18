@@ -46,8 +46,10 @@ jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --device cuda:0
 `follow` 会用通用 `generated` profile 持续发布 speech-quality decision 并生成 follower summary；
 `audit --samples N` 用于固定前缀验收，二者都不是只读检查。
 `.quality("generated")` 只投影 decision 中的 `accept` rows。
-tokenizer producer 始终物化完整 waveform universe，
+tokenizer producer 物化当前已发布 waveform 的完整 `sample_id` universe；在 selected-input
+lineage 下，这个 universe 是上游过滤后的稀疏子集。翻译过滤、TTS 和 tokenizer 可以交错推进，
 `.quality("generated").tokenize(...)` 复用同一 tokenizer store，再按稳定 `sample_id` 投影 selection。
+显式请求物理 store 中不存在的 ID 时，读取入口会聚合报告所有缺失 ID。
 
 规范自动路径是：
 
@@ -72,6 +74,13 @@ wmt19/machine_translation/qwen3-0.6b/
 
 显式 root 只改变物理位置，不选择 lineage。旧 lineage 必须显式传 `qwen_lineage=` 或
 `--qwen-lineage`；进程环境不改变 lineage。
+
+Qwen waveform 的 READ binding 对历史 catalog 的 `dataset_id` 名称差异使用显式
+`identity_ignore_keys=frozenset({"dataset_id"})`。这只允许已经由 canonical 路径绑定证明的旧
+store 被读取；
+reader、universe 和 speech-quality decision 仍采用磁盘 catalog 的真实完整 identity/hash，其他
+provenance 字段和 schema 继续严格校验。WRITE binding 不忽略任何字段，不能借此向旧 identity
+追加数据。
 
 ## Speaker Grid
 
