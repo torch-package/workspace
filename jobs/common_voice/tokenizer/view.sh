@@ -13,6 +13,14 @@ fi
 
 tokenizer="$1"
 shift
+split="${COMMON_VOICE_SPLIT:-train}"
+case "$split" in
+  train|dev|test|validated|invalidated|other) ;;
+  *)
+    echo "jobs/common_voice/tokenizer/view.sh: unsupported Common Voice split: $split" >&2
+    exit 2
+    ;;
+esac
 source "${JOB_DIR%/jobs/*}/jobs/_args.sh"
 case "$tokenizer" in
   bicodec) profile="bicodec"; batch_size=24; max_batch_memory=55000 ;;
@@ -35,14 +43,14 @@ cd "$WORKSPACE_ROOT"
 
 source_root="${COMMON_VOICE_SOURCE_ROOT:-${STATIC_HOME}/datasets/common_voice}"
 costs_root="${DYNAMIC_HOME}/debug/common-voice-tokenizer-costs"
-costs_file="${costs_root}/zh-CN-train-${tokenizer}.json"
+costs_file="${costs_root}/zh-CN-${split}-${tokenizer}.json"
 mkdir -p "$costs_root"
 
 if [[ ! -s "$costs_file" ]]; then
   "$WORKSPACE_PYTHON" -m scripts.common_voice.bicodec_costs \
     --root "$source_root" \
     --language zh-CN \
-    --split train \
+    --split "$split" \
     --tokenizer "$tokenizer" \
     --output "$costs_file"
 fi
@@ -50,7 +58,7 @@ fi
 exec "$WORKSPACE_PYTHON" -m scripts.common_voice.tokenizer_view produce "$tokenizer" \
   --source-root "$source_root" \
   --language zh-CN \
-  --split train \
+  --split "$split" \
   --batch-size "$batch_size" \
   --costs-file "$costs_file" \
   --max-batch-memory "$max_batch_memory" \
