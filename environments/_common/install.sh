@@ -69,7 +69,14 @@ PY
 
 requirements_file="$(mktemp)"
 constraints_file="$(mktemp)"
-trap 'rm -f "$requirements_file" "$constraints_file"' EXIT
+local_project_build_root=""
+cleanup() {
+  rm -f "$requirements_file" "$constraints_file"
+  if [[ -n "$local_project_build_root" ]]; then
+    rm -rf "$local_project_build_root"
+  fi
+}
+trap cleanup EXIT
 "$target_python" - "$conda_requirements_json" <<'PY' >"$requirements_file"
 import json
 import sys
@@ -178,13 +185,43 @@ if [[ -n "$requirements" ]]; then
   "$target_python" -m pip install -r "$requirements_file"
 fi
 
+install_workspace_project() {
+  local project="$1"
+  local extras="${2:-}"
+  if [[ "${WORKSPACE_INSTALL_PROJECTS_AS_WHEELS:-0}" != "1" ]]; then
+    "$target_python" -m pip install -e "$project"
+    return
+  fi
+
+  if [[ -z "$local_project_build_root" ]]; then
+    local_project_build_root="$(mktemp -d "${TMPDIR:-/tmp}/workspace-projects.XXXXXX")"
+  fi
+  local project_name
+  project_name="$(basename "$project")"
+  local staged_project="$local_project_build_root/$project_name"
+  local wheel_dir="$local_project_build_root/$project_name-wheels"
+  mkdir -p "$wheel_dir"
+  cp -R "$project" "$staged_project"
+  "$target_python" -m pip wheel --no-deps "$staged_project" --wheel-dir "$wheel_dir"
+  local wheel_path
+  wheel_path="$(find "$wheel_dir" -maxdepth 1 -type f -name '*.whl' -print -quit)"
+  if [[ -z "$wheel_path" ]]; then
+    echo "failed to build a wheel for workspace project: $project" >&2
+    return 1
+  fi
+  "$target_python" -m pip install --no-deps --force-reinstall "$wheel_path"
+  if [[ -n "$extras" ]]; then
+    "$target_python" -m pip install "$staged_project[$extras]"
+  fi
+}
+
 if [[ "$kind" == "workspace" ]]; then
   anydataset_project="$repos_root/third_party/anydataset"
   if [[ ! -f "$anydataset_project/pyproject.toml" ]]; then
     echo "required workspace project is missing: $anydataset_project" >&2
     exit 2
   fi
-  "$target_python" -m pip install -e "$anydataset_project"
+  install_workspace_project "$anydataset_project"
 fi
 
 extras_json="$($target_python "$registry" "$profile_id" anytrain_extras)"
@@ -201,13 +238,17 @@ if [[ ! -f "$anytrain_project/pyproject.toml" ]]; then
   exit 2
 fi
 if [[ -n "$extras" ]]; then
-  "$target_python" -m pip install -e "$anytrain_project[$extras]"
+  if [[ "${WORKSPACE_INSTALL_PROJECTS_AS_WHEELS:-0}" != "1" ]]; then
+    "$target_python" -m pip install -e "$anytrain_project[$extras]"
+  else
+    install_workspace_project "$anytrain_project" "$extras"
+  fi
 else
-  "$target_python" -m pip install -e "$anytrain_project"
+  install_workspace_project "$anytrain_project"
 fi
 
 if [[ "$kind" == "workspace" ]]; then
-  "$target_python" -m pip install -e "$workspace_root"
+  install_workspace_project "$workspace_root"
 fi
 
 consumer="${WORKSPACE_PROFILE_CONSUMER:-}"
@@ -216,7 +257,7 @@ if [[ -n "$consumer" ]]; then
     echo "WORKSPACE_PROFILE_CONSUMER must point to a Python project: $consumer" >&2
     exit 2
   fi
-  "$target_python" -m pip install -e "$consumer"
+  install_workspace_project "$consumer"
 fi
 
 "$target_python" -m pip check

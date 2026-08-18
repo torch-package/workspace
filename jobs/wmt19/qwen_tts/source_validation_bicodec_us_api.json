@@ -28,7 +28,7 @@
   "CodeLocalMount": "/repos",
   "WorkingDir": "/repos/workspace",
   "LaunchScriptInNFSPath": "workspace/jobs/wmt19/qwen_tts/source_speech_tokenizer.sh",
-  "LaunchScriptPara": "/usr/bin/env LOCATION=us WORKSPACE_PROFILE_ID=bicodec HF_HOME=/devdata/huggingface HF_HUB_CACHE=/devdata/huggingface/hub HUGGINGFACE_HUB_CACHE=/devdata/huggingface/hub ANYDATASET_HOME=/devdata/anydataset /repos/workspace/jobs/wmt19/qwen_tts/source_speech_tokenizer.sh bicodec --batch-size 24 --commit-samples 64",
+  "LaunchScriptPara": "/usr/bin/env LOCATION=us WORKSPACE_PROFILE_ID=bicodec HF_HOME=/devdata/huggingface HF_HUB_CACHE=/devdata/huggingface/hub HUGGINGFACE_HUB_CACHE=/devdata/huggingface/hub ANYDATASET_HOME=/devdata/anydataset /repos/workspace/jobs/wmt19/qwen_tts/source_speech_tokenizer.sh bicodec --batch-size 24 --commit-samples 64 --max-new-samples 3981",
   "TrainingData": [
     {
       "Name": "td0-devdata-yin-zhu",

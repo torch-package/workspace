@@ -10,7 +10,7 @@
 - 这里隐藏跨项目调用、路径查找、缓存位置和第三方库适配细节；调用方应只关心入口函数的参数和返回对象。
 - `workspace` 依赖 `third_party/` 中的通用能力，不复制或内嵌 `third_party/` 的内部实现。
 - 每个 `third_party/<project>` 只有一个代码事实来源：本地 `/Users/YinZhu/Desktop/repos/third_party/<project>`；远程开发机只同步到对应的 `/share5_video/users/yin.zhu/repos/third_party/<project>`，不得为单次任务创建带后缀的隔离 checkout、镜像目录或替代路径。
-- 远程 job 的 `PYTHONPATH`、editable install、wrapper 和环境准备脚本必须指向该唯一 checkout；如果远端同名 checkout 存在未获确认的改动，先停止同步并报告，不通过创建第二份目录绕过冲突。
+- 远程 job 的 `PYTHONPATH`、editable install、wrapper 和环境准备脚本必须指向该唯一 checkout。美国 workspace checkout 必须通过 Git 同步到本地已提交的 revision；美国 checkout 中已有未提交或未跟踪改动时先停止同步，不通过文件覆盖或第二份目录绕过冲突。该约定同样适用于 `third_party/`、复旦和其他 location 的 checkout。
 
 ## 对外接口
 

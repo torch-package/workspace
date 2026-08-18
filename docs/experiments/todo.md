@@ -62,6 +62,30 @@
 - output_root: `$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/tokenizer/bicodec/validation`
 - task: Monitor tokenizer coverage and durable publication of all 3,981 pairs.
 
+## P1: US WMT19 filtered-train Qwen BiCodec view
+
+- id: workspace-us-wmt19-filtered-train-bicodec
+- priority: P1
+- rationale: Materialize the shared BiCodec tokenizer view over the model-v2 accepted Qwen translation-speech training prefixes.
+- state: blocked
+- entry: `jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --device cuda:0 --batch-size 24 --branch-samples 1024 --commit-samples 64`
+- num_gpus: 1
+- gpu: 1xA100-40GB
+- min_vram_gb_per_gpu: 24
+- preferred_hosts: US MLP video-a100
+- estimated_hours: 240; follows the growing filtered translation-speech prefixes
+- monitor: MLP job detail, per-branch tokenizer status/logs, and `nvidia-smi`
+- ready_gate: model-v2 accepted speech prefixes are readable; bicodec profile is published; output root is writable by the task and readable from the US development host
+- output_root: `$STATIC_HOME/datasets/wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1/branches/{direction}/text_to_speech/qwen/cycle-v3/tokenizer/bicodec/train`
+- job_id: 63391
+- pod_id: 14208585
+- host: scl-c26-r11-svr02
+- started_at: 2026-08-17T21:13:38+08:00
+- submitted_at: 2026-08-17T21:13:38+08:00
+- prior_attempts: jobs 63388, 63389, and 63390 reached the init window before the retry interval was extended.
+- observed: after the requested five-minute interval, job 63391 imported the runtime and reached `follow_many`, then failed while loading the upstream waveform materialization catalog with `ValueError: Materialization catalog dataset_id does not match.` Migration job 63385 also failed, so the canonical `waveform/train` path still points at the legacy store; repair the lineage/path before retrying BiCodec.
+- task: Follow both filtered training branches with 64-row durable commits and verify the first readable BiCodec prefix on the development host.
+
 ## P1: US WMT19 native Qwen validation GLM4 view
 
 - id: workspace-us-wmt19-qwen-native-validation-glm4
