@@ -41,20 +41,12 @@ from zhuyin.datasets._tokenization import TokenizedView, staging_dir
 
 _PROVIDER_IDS = {
     "bicodec": (
-        "audio-tokenizer-v1:"
-        "bf8d62dd2a2b986c1a993adea2f33991186f5e3c5804080c010c54314322a224"
+        "audio-tokenizer-v1:bf8d62dd2a2b986c1a993adea2f33991186f5e3c5804080c010c54314322a224"
     ),
-    "dac": (
-        "audio-tokenizer-v1:"
-        "35b6c5feb511024ea36404efa45185c10f2c08cd7b1fda50fa389e10d00ad6e9"
-    ),
-    "glm4": (
-        "audio-tokenizer-v1:"
-        "87beb6a619005ca8d982744355b30f1c71703b47fec3d7c73dfd07432553a4c6"
-    ),
+    "dac": ("audio-tokenizer-v1:35b6c5feb511024ea36404efa45185c10f2c08cd7b1fda50fa389e10d00ad6e9"),
+    "glm4": ("audio-tokenizer-v1:87beb6a619005ca8d982744355b30f1c71703b47fec3d7c73dfd07432553a4c6"),
     "longcat": (
-        "audio-tokenizer-v1:"
-        "f15d0c9a6632329845554b77a84c633d752121930e6888565e50087c3f9f9bd7"
+        "audio-tokenizer-v1:f15d0c9a6632329845554b77a84c633d752121930e6888565e50087c3f9f9bd7"
     ),
 }
 
@@ -62,13 +54,8 @@ _PROVIDER_IDS = {
 def test_workspace_audio_tokenizer_allowlist_pins_shared_contracts() -> None:
     assert audio_tokenizer_names() == ("bicodec", "dac", "glm4", "longcat")
 
-    bindings = {
-        name: audio_tokenizer_binding(name)
-        for name in audio_tokenizer_names()
-    }
-    assert {name: binding.provider_id for name, binding in bindings.items()} == (
-        _PROVIDER_IDS
-    )
+    bindings = {name: audio_tokenizer_binding(name) for name in audio_tokenizer_names()}
+    assert {name: binding.provider_id for name, binding in bindings.items()} == (_PROVIDER_IDS)
     assert bindings["bicodec"].output is AudioView.BICODEC
     assert bindings["dac"].output is AudioView.DAC
     assert bindings["glm4"].output is AudioView.GLM4
@@ -79,9 +66,7 @@ def test_workspace_audio_tokenizer_allowlist_pins_shared_contracts() -> None:
         f"rvq_{index}" for index in range(9)
     )
     assert {stream.vocab_size for stream in bindings["dac"].spec.streams} == {1024}
-    assert bindings["glm4"].implementation_id == (
-        "anytrain-glm4-chunked-padded-batch-v2"
-    )
+    assert bindings["glm4"].implementation_id == ("anytrain-glm4-chunked-padded-batch-v2")
 
 
 def test_workspace_bindings_match_real_anytrain_structured_specs() -> None:
@@ -176,9 +161,7 @@ class _RecordingBinding:
         device: str | tuple[str, ...],
         max_new_samples: int | None,
     ) -> MaterializationStatus:
-        self.produce_calls.append(
-            (self.provider_factory, options, device, max_new_samples)
-        )
+        self.produce_calls.append((self.provider_factory, options, device, max_new_samples))
         return MaterializationStatus(Path("/tokens"), 9, 9, True)
 
 
@@ -407,7 +390,7 @@ def test_explicit_input_id_opens_ready_store_without_source_or_provider(
         _ReadySource(_ready_binding(tmp_path, input_id="wmt19-base-selection-v1:other")),
         "longcat",
     )
-    with pytest.raises(ValueError, match="input_id does not match"):
+    with pytest.raises(ValueError, match="input_id expected .* observed"):
         mismatched.load()
 
 

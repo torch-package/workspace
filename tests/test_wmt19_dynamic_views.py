@@ -11,6 +11,7 @@ import pytest
 import torch
 from anydataset import FilterRule
 from anydataset.dataset import MapStyleABC
+from anydataset.filter import DecisionSource
 from anydataset.types import (
     AudioItem,
     AudioMeta,
@@ -248,9 +249,7 @@ def test_filters_do_not_change_synthesis_or_tokenization_physical_identity(
     monkeypatch.setenv("DYNAMIC_HOME", str(dynamic_home))
     raw = wmt19_module.WMT19().synthesize("moss")
     source_filtered = (
-        wmt19_module.WMT19()
-        .filter(_rule("source-path"), labels=True)
-        .synthesize("moss")
+        wmt19_module.WMT19().filter(_rule("source-path"), labels=True).synthesize("moss")
     )
     speech_filtered = source_filtered.filter(_rule("speech-path"), labels=True)
 
@@ -308,9 +307,7 @@ def test_wmt19_dac_binding_uses_the_standard_sibling_store(
     binding = wmt19_module.WMT19().synthesize("moss")._tokenization_binding("dac")
 
     assert binding.output_dir == static_home / "datasets/wmt19/moss_tts/dac/train"
-    assert binding.staging_dir == (
-        dynamic_home / "anydataset/materialize/wmt19/moss_tts/dac/train"
-    )
+    assert binding.staging_dir == (dynamic_home / "anydataset/materialize/wmt19/moss_tts/dac/train")
     assert binding.output is AudioView.DAC
     assert binding.schema == token_schema(AudioView.DAC)
 
@@ -383,6 +380,11 @@ def test_wmt19_decision_filter_scans_the_complete_native_universe(
     status = rule.bind(
         dataset_factory=source.load,
         input_id=source.spec.id,
+        source=DecisionSource.dataset(
+            wmt19_module.WMT19Dataset,
+            catalog_id=source.spec.id,
+            spec=source.spec,
+        ),
     ).produce(
         device="cpu",
         write_workers=0,

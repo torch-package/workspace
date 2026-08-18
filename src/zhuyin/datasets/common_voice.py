@@ -176,11 +176,7 @@ class CommonVoice:
             else datasets_home() / TOKENIZED_DATASET_NAME / relative
         )
         staging_base = (
-            dynamic_home()
-            / "anydataset"
-            / "materialize"
-            / TOKENIZED_DATASET_NAME
-            / relative
+            dynamic_home() / "anydataset" / "materialize" / TOKENIZED_DATASET_NAME / relative
         )
         source = self._dataset_factory(
             sample_rate=descriptor.spec.sample_rate,
@@ -271,11 +267,12 @@ class _CommonVoiceSelectionFactory:
         dataset: MapStyleABC | None = self.source()
         try:
             input_id = _input_id(dataset)
-            selected = self.filters.open(
-                dataset_factory=_OpenedCommonVoiceFactory(dataset),
+            selected = self.filters.bind(
+                _OpenedCommonVoiceFactory(dataset),
                 input_id=input_id,
                 max_new_samples=_DECISION_SAMPLES,
-            )
+                source=self.source.decision_source(),
+            ).open()
             dataset = None
             return selected
         finally:
@@ -313,7 +310,7 @@ def _load_common_voice(
             split=split,
             **audio_options,
         ),
-)
+    )
 
 
 def dataset_root(root: str | PathLike[str] | None = None) -> Path:
@@ -415,9 +412,7 @@ def _input_id_from_spec(spec: Spec) -> str:
 
     languages = spec.load_options.get("subdirs")
     if not isinstance(languages, tuple) or len(languages) != 1:
-        raise ValueError(
-            "Common Voice input identity requires exactly one language."
-        )
+        raise ValueError("Common Voice input identity requires exactly one language.")
     if any(not isinstance(language, str) or not language for language in languages):
         raise TypeError("Common Voice input identity languages must be non-empty strings.")
 

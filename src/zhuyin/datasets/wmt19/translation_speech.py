@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from os import PathLike
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal, cast
 
 from anydataset import Lang
@@ -34,6 +35,7 @@ from anydataset.dataset import (
 )
 from anydataset.dataset.speaker import SpeakerAssignment, SpeakerIdDataset
 from anydataset.filter import (
+    BoundFilterPipeline,
     DecisionSource,
     DecisionStatus,
     DecisionView,
@@ -66,10 +68,8 @@ from zhuyin.datasets._tokenization import TokenizedView
 from zhuyin.datasets._tokenization import staging_dir as tokenization_staging_dir
 from zhuyin.datasets.speech_quality import (
     SPEECH_DECISION_SAMPLES,
-    SPEECH_FILTER_LABELS,
-    SPEECH_FILTER_METRICS,
     SpeechQualityProfile,
-    speech_quality_rule,
+    speech_quality_pipeline,
 )
 from zhuyin.env import datasets_home, dynamic_home
 
@@ -124,6 +124,48 @@ QWEN_PROMPT_MODEL = _qwen_translation_speech.DEFAULT_MODEL
 QWEN_PROMPT_MODEL_REVISION = _qwen_translation_speech.DEFAULT_MODEL_REVISION
 
 CostSource = Sequence[int] | Callable[[Any], int]
+
+
+@dataclass(frozen=True)
+class SpeechQualityDecisions:
+    """Published stage decisions and their fixed ordered intersection."""
+
+    pipeline: BoundFilterPipeline
+    stages: tuple[DecisionView, ...]
+
+    def status(self) -> DecisionStatus:
+        statuses = tuple(stage.status() for stage in self.stages)
+        if not statuses:
+            raise RuntimeError("speech-quality decision pipeline has no stages.")
+        totals = {status.total_samples for status in statuses}
+        if len(totals) != 1:
+            raise RuntimeError("speech-quality stages disagree on their sample universe.")
+        completed = min(status.completed_samples for status in statuses)
+        selected = self.open()
+        try:
+            accepted = len(selected)
+        finally:
+            _close(selected)
+        if accepted > completed:
+            raise RuntimeError("speech-quality selection exceeds common decision coverage.")
+        return DecisionStatus(
+            total_samples=next(iter(totals)),
+            completed_samples=completed,
+            counts=MappingProxyType({"accept": accepted, "reject": completed - accepted}),
+        )
+
+    def produce(self, **options: Any) -> DecisionStatus:
+        for stage in self.stages:
+            status = stage.status()
+            if status.completed_samples < status.total_samples:
+                stage.produce(**options)
+        return self.status()
+
+    def open(self) -> MapStyleABC:
+        return self.pipeline.open()
+
+    def iter_metrics(self) -> Iterable[Any]:
+        return self.stages[0].iter_metrics()
 
 
 @dataclass(frozen=True)
@@ -303,7 +345,7 @@ class WMT19TranslationSpeech:
         return _selected_materialization_status(
             source,
             decisions.status(),
-            decisions.labels,
+            ("accept",),
         )
 
     def selection_status(self) -> MaterializationStatus:
@@ -318,7 +360,7 @@ class WMT19TranslationSpeech:
         return _selected_materialization_status(
             source,
             decisions.status(),
-            decisions.labels,
+            ("accept",),
         )
 
     def _tokenization_binding(
@@ -534,7 +576,7 @@ class WMT19TranslationSpeech:
     def quality_decisions(
         self,
         profile: SpeechQualityProfile | str,
-    ) -> DecisionView:
+    ) -> SpeechQualityDecisions:
         """Bind one published speech-quality profile to this waveform branch."""
 
         return _speech_quality_decisions(self, profile=profile)
@@ -916,7 +958,10 @@ class _TranslationSpeechQualityInputFactory:
     source: WMT19TranslationSpeech
 
     def __call__(self) -> MapStyleABC:
-        if self.source.source.resource.filter_revision is None:
+        if (
+            self.source._provider_binding().selected_input
+            or self.source.source.resource.filter_revision is None
+        ):
             return _TranslationSpeechFactory(self.source._without_filter())()
         return _TranslationSpeechSelectionFactory(self.source)()
 
@@ -966,6 +1011,11 @@ def _translation_filter_decisions(
     live: bool = False,
 ) -> DecisionView:
     complete = _unfiltered_translation(source)
+    try:
+        catalog_id = complete._branch().segment_catalog_id()
+    except FileNotFoundError:
+        catalog_id = None
+    decision_source = None if catalog_id is None else DecisionSource.segment_catalog(catalog_id)
     factory = (
         _LiveTranslationBranchFactory(complete) if live else _TranslationBranchFactory(complete)
     )
@@ -973,6 +1023,7 @@ def _translation_filter_decisions(
         dataset_factory=factory,
         input_id=None,
         max_new_samples=TRANSLATION_DECISION_SAMPLES,
+        source=decision_source,
     )
 
 
@@ -1025,7 +1076,7 @@ def _speech_quality_decisions(
     *,
     profile: SpeechQualityProfile | str | None = None,
     live: bool = False,
-) -> DecisionView:
+) -> SpeechQualityDecisions:
     selected = _selected_quality_profile(source, profile)
     complete = source._without_filter()
     factory = (
@@ -1033,13 +1084,30 @@ def _speech_quality_decisions(
         if live
         else _TranslationSpeechQualityInputFactory(source)
     )
-    return speech_quality_rule(selected).bind(
-        dataset_factory=factory,
-        labels=SPEECH_FILTER_LABELS,
-        input_id=_speech_quality_input_id(complete),
-        metrics=SPEECH_FILTER_METRICS,
-        max_new_samples=SPEECH_DECISION_SAMPLES,
-        source=DecisionSource.segment_catalog(_speech_segment_catalog_id(complete)),
+    input_id = _speech_quality_input_id(complete)
+    decision_source = DecisionSource.dataset(
+        AudioWaveformView,
+        catalog_id=input_id,
+    )
+    pipeline = speech_quality_pipeline(selected)
+    return SpeechQualityDecisions(
+        pipeline=pipeline.bind(
+            factory,
+            input_id=input_id,
+            max_new_samples=SPEECH_DECISION_SAMPLES,
+            source=decision_source,
+        ),
+        stages=tuple(
+            stage.rule.bind(
+                dataset_factory=factory,
+                labels=stage.labels,
+                input_id=input_id,
+                metrics=stage.metrics,
+                max_new_samples=SPEECH_DECISION_SAMPLES,
+                source=decision_source,
+            )
+            for stage in pipeline.stages
+        ),
     )
 
 
@@ -1072,23 +1140,6 @@ def _quality_profile(profile: SpeechQualityProfile | str | None) -> SpeechQualit
         raise ValueError(
             f"unsupported speech-quality profile {profile!r}; expected one of: {expected}."
         ) from error
-
-
-def _speech_segment_catalog_id(source: WMT19TranslationSpeech) -> str:
-    complete = source._without_filter()
-    binding = complete._binding(
-        MaterializedViewAccess.READ,
-        provider=complete._canonical_provider(),
-    )
-    catalog_id = binding.segment_catalog_id()
-    if catalog_id is None and binding.identity_ignore_keys:
-        catalog_id = replace(
-            binding,
-            identity_ignore_keys=frozenset(),
-        ).segment_catalog_id()
-    if catalog_id is None:
-        raise RuntimeError("translation speech waveform catalog identity is incomplete.")
-    return catalog_id
 
 
 def _speech_quality_input_id(source: WMT19TranslationSpeech) -> str:
@@ -1253,6 +1304,7 @@ __all__ = [
     "QWEN_PROMPT_MODEL",
     "QWEN_PROMPT_MODEL_REVISION",
     "QWEN_LINEAGES",
+    "SpeechQualityDecisions",
     "WMT19TranslationSpeechCollection",
     "WMT19TranslationSpeech",
     "translation_speech_dataset",

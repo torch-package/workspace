@@ -9,7 +9,7 @@ from types import MappingProxyType
 
 from anydataset import FilterRule, Lang, Preset
 from anydataset.dataset import MapStyleABC
-from anydataset.filter import DecisionView, FilterFactory, FilterPipeline
+from anydataset.filter import DecisionSource, DecisionView, FilterFactory, FilterPipeline
 from anydataset.quality.translation import TranslationQuality
 
 from ._quality import model_v1_rule, model_v2_rule
@@ -62,6 +62,7 @@ class Stage:
         input_id: str | None,
         max_new_samples: int = DEFAULT_DECISION_SAMPLES,
         factory: FilterFactory | None = None,
+        source: DecisionSource | None = None,
     ) -> DecisionView:
         rule = self.rule if factory is None else self.with_factory(factory)
         return rule.bind(
@@ -70,6 +71,7 @@ class Stage:
             input_id=input_id,
             metrics=self.metrics,
             max_new_samples=max_new_samples,
+            source=source,
         )
 
 
@@ -88,19 +90,19 @@ class Policy:
         input_id: str | None,
         max_new_samples: int = DEFAULT_DECISION_SAMPLES,
         factories: Mapping[str, FilterFactory] | None = None,
+        source: DecisionSource | None = None,
     ) -> tuple[DecisionView, ...]:
         if factories is not None:
             expected = {stage.key for stage in self.stages}
             if set(factories) != expected:
-                raise ValueError(
-                    "policy runtime factories must exactly match its stage keys."
-                )
+                raise ValueError("policy runtime factories must exactly match its stage keys.")
         return tuple(
             stage.bind(
                 dataset_factory=dataset_factory,
                 input_id=input_id,
                 max_new_samples=max_new_samples,
                 factory=None if factories is None else factories[stage.key],
+                source=source,
             )
             for stage in self.stages
         )
@@ -158,6 +160,8 @@ POLICIES = MappingProxyType(
         Filter.MODEL_V2: build_policy(Filter.MODEL_V2, (MODEL_V2,)),
     }
 )
+
+
 def policy(value: Filter | str = Filter.DEFAULT) -> Policy:
     """Resolve one complete published policy without performing I/O."""
 

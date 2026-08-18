@@ -155,6 +155,7 @@ class WMT19:
             input_id=self.spec.id,
             max_new_samples=max_new_samples,
             factories=factories,
+            source=self._decision_source(),
         )
 
     def synthesize(
@@ -230,11 +231,14 @@ class WMT19:
             self._dataset_factory(),
             input_id=self.spec.id,
             max_new_samples=DEFAULT_DECISION_SAMPLES,
-            source=DecisionSource.dataset(
-                WMT19Dataset,
-                catalog_id=self.spec.id,
-                spec=self.spec,
-            ),
+            source=self._decision_source(),
+        )
+
+    def _decision_source(self) -> DecisionSource:
+        return DecisionSource.dataset(
+            WMT19Dataset,
+            catalog_id=self.spec.id,
+            spec=self.spec,
         )
 
 

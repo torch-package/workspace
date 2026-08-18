@@ -46,8 +46,10 @@ jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --device cuda:0
 `follow` 会用通用 `generated` profile 持续发布 speech-quality decision 并生成 follower summary；
 `audit --samples N` 用于固定前缀验收，二者都不是只读检查。
 `.quality("generated")` 只投影 decision 中的 `accept` rows。
-tokenizer producer 始终物化完整 waveform universe，
+tokenizer producer 物化当前已发布 waveform 的完整 `sample_id` universe；在 selected-input
+lineage 下，这个 universe 是上游过滤后的稀疏子集。翻译过滤、TTS 和 tokenizer 可以交错推进，
 `.quality("generated").tokenize(...)` 复用同一 tokenizer store，再按稳定 `sample_id` 投影 selection。
+显式请求物理 store 中不存在的 ID 时，读取入口会聚合报告所有缺失 ID。
 
 规范自动路径是：
 
