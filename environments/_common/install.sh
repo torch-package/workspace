@@ -15,6 +15,9 @@ workspace_root="$(cd -- "$environments_dir/.." && pwd)"
 repos_root="$(cd -- "$workspace_root/.." && pwd)"
 registry="$common_dir/registry.py"
 
+# Keep isolated runtimes from importing or mutating the user's global site.
+export PYTHONNOUSERSITE=1
+
 if [[ "$profile_id" == "stable_codec" ]]; then
   echo "profile stable_codec is a legacy sidecar and intentionally has no supported installer" >&2
   exit 2
