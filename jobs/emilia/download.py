@@ -12,6 +12,9 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import subprocess
+import threading
+import time
 from pathlib import Path
 
 from datasets import load_dataset
@@ -25,6 +28,26 @@ def _parse_args() -> argparse.Namespace:
         help="Directory used for the dataset and Hugging Face caches.",
     )
     return parser.parse_args()
+
+
+def _cache_heartbeat(root: Path, stop: threading.Event) -> None:
+    while not stop.wait(60):
+        try:
+            result = subprocess.run(
+                ["du", "-sh", str(root)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            cache_size = result.stdout.split()[0]
+        except (OSError, subprocess.CalledProcessError, IndexError):
+            cache_size = "unknown"
+        free_tb = shutil.disk_usage(root).free / (1024**4)
+        print(
+            f"emilia_download_heartbeat cache_size={cache_size} "
+            f"free_tb={free_tb:.2f} unix={time.time():.0f}",
+            flush=True,
+        )
 
 
 def main() -> None:
@@ -46,13 +69,24 @@ def main() -> None:
             f"free_tb={free_tb:.2f}",
             flush=True,
         )
-        dataset = load_dataset(
-            "amphion/Emilia-Dataset",
-            data_files={split: pattern},
-            split=split,
-            streaming=False,
-            cache_dir=os.environ["HF_DATASETS_CACHE"],
+        heartbeat_stop = threading.Event()
+        heartbeat = threading.Thread(
+            target=_cache_heartbeat,
+            args=(root, heartbeat_stop),
+            daemon=True,
         )
+        heartbeat.start()
+        try:
+            dataset = load_dataset(
+                "amphion/Emilia-Dataset",
+                data_files={split: pattern},
+                split=split,
+                streaming=False,
+                cache_dir=os.environ["HF_DATASETS_CACHE"],
+            )
+        finally:
+            heartbeat_stop.set()
+            heartbeat.join(timeout=2)
         print(
             f"emilia_download_complete split={split} rows={len(dataset)}",
             flush=True,
