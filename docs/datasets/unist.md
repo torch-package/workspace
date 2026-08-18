@@ -7,15 +7,15 @@ preset 处理 split 校验和 canonical sample 映射：
 from zhuyin.datasets.unist import UniST
 
 train = UniST().load()
-dev = UniST(split="dev").load()
+validation = UniST(split="validation").load()
+test = UniST(split="test").load()
 pinned = UniST(revision="<hub-commit>").load()
 ```
 
 ## 默认契约
 
 - 默认 split：`train`
-- 可用 split：`train`、`dev`、`test`、`clean_dev`、`clean_test`、`dev_clean`、
-  `dev_other`、`other_dev`、`other_test`、`test_clean`、`test_other`
+- 可用 split：`train`、`validation`、`test`
 - 默认 revision：`9bf56fcbe6ab930e94b95152a42a0bfb994ebe8f`
 - 文本语言：`eng -> en`、`cmn -> zh`
 

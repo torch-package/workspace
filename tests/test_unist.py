@@ -70,10 +70,11 @@ def test_public_resource_hides_hugging_face_load_options() -> None:
     assert not hasattr(unist, "load")
 
 
-def test_resource_selects_split_and_revision() -> None:
-    dataset = unist.UniST(split="dev", revision="revision-1").load()
+@pytest.mark.parametrize("split", ["validation", "test"])
+def test_resource_selects_split_and_revision(split: str) -> None:
+    dataset = unist.UniST(split=split, revision="revision-1").load()
 
-    assert dataset.spec.split == "dev"
+    assert dataset.spec.split == split
     assert dataset.spec.load_options == {"revision": "revision-1"}
 
 
@@ -138,7 +139,7 @@ def test_first_index_access_prepares_hugging_face_source_once(
     assert calls[0][1].is_dir()
 
 
-@pytest.mark.parametrize("split", ["validation", "", 3])
+@pytest.mark.parametrize("split", ["dev", "clean_test", "", 3])
 def test_resource_rejects_invalid_split(split: object) -> None:
     error = TypeError if not isinstance(split, str) else ValueError
     with pytest.raises(error, match="UniST split"):
