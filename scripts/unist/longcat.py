@@ -223,8 +223,6 @@ def config_from_args(args: argparse.Namespace) -> Config:
     max_new_samples = args.max_new_samples
     if args.smoke and max_new_samples is None:
         max_new_samples = 128
-    if args.smoke and max_new_samples is None:
-        raise ValueError("smoke mode requires a positive max_new_samples.")
     if not args.smoke and max_new_samples is not None:
         raise ValueError("--max-new-samples requires --smoke.")
     return Config(
