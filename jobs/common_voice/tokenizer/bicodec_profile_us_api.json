@@ -3,10 +3,7 @@
   "Description": "Common Voice en BiCodec provider-only torch profile",
   "Project": "video-a100",
   "Team": "Video",
-  "Username": "yin.zhu@zoom.us",
-  "Email": "yin.zhu@zoom.us",
   "GPUClaimNumber": 1,
-  "TrainingMode": 4,
   "MLFramework": "Pytorch",
   "ImageRepo": "mlplatform/mltrain",
   "ImageTag": "pytorch-12u",
@@ -21,7 +18,6 @@
   "CodeNFS": "datastore.eng-zoom.local",
   "CodeNFSPath": "/users/yin.zhu/repos",
   "CodeLocalMount": "/repos",
-  "CodeInMountPath": "",
   "LaunchScriptInGitPath": "",
   "LaunchScriptInNFSPath": "",
   "WorkingDir": "/repos/workspace",
@@ -44,11 +40,17 @@
       "Writeable": false
     }
   ],
-  "IncludedNode": "",
-  "ExcludedNode": ["scl-c26-r9-svr01", "scl-c26-r10-svr02"],
+  "IncludedNode": [],
+  "ExcludedNode": [],
   "EnableHostnetwork": false,
   "HostLocalMount": false,
   "HostLocalMountPath": "",
   "Tensorboard": false,
-  "Status": "Waiting"
+  "Status": "Waiting",
+  "CodeGitRepo": "",
+  "CodeGitBranch": "",
+  "CodeInGitPath": "",
+  "PyVersion": null,
+  "templateid": 0,
+  "save_template": false
 }
