@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Download the original Emilia English and Chinese dataset shards.
+"""Download selected Emilia-Dataset English and Chinese dataset shards.
 
-This job intentionally addresses ``Emilia/EN`` and ``Emilia/ZH`` only.  The
-``Emilia-YODAS`` namespace is not part of this download.  Materialization is
-non-streaming so that the resulting dataset is available from the shared
-Hugging Face cache after the job completes.
+The ``--edition`` switch keeps the original Emilia and Emilia-YODAS namespaces
+separate while reusing the same non-streaming materialization workflow.
 """
 
 from __future__ import annotations
@@ -26,6 +24,19 @@ def _parse_args() -> argparse.Namespace:
         "--root",
         default="/zoomai/video/yin.zhu/datasets/emilia",
         help="Directory used for the dataset and Hugging Face caches.",
+    )
+    parser.add_argument(
+        "--edition",
+        choices=("emilia", "yodas"),
+        default="emilia",
+        help="Dataset namespace to materialize (default: emilia).",
+    )
+    parser.add_argument(
+        "--languages",
+        nargs="+",
+        choices=("en", "zh"),
+        default=("en", "zh"),
+        help="Languages to download (default: en zh).",
     )
     return parser.parse_args()
 
@@ -62,10 +73,13 @@ def main() -> None:
     os.environ.setdefault("HF_HUB_CACHE", str(cache_home / "hub"))
     os.environ.setdefault("HF_DATASETS_CACHE", str(dataset_cache))
 
-    for split, pattern in (("en", "Emilia/EN/*.tar"), ("zh", "Emilia/ZH/*.tar")):
+    edition_root = "Emilia" if args.edition == "emilia" else "Emilia-YODAS"
+    for split in args.languages:
+        pattern = f"{edition_root}/{split.upper()}/*.tar"
         free_tb = shutil.disk_usage(root).free / (1024**4)
         print(
-            f"emilia_download_start split={split} pattern={pattern} "
+            f"emilia_download_start edition={args.edition} split={split} "
+            f"pattern={pattern} "
             f"free_tb={free_tb:.2f}",
             flush=True,
         )
@@ -88,11 +102,12 @@ def main() -> None:
             heartbeat_stop.set()
             heartbeat.join(timeout=2)
         print(
-            f"emilia_download_complete split={split} rows={len(dataset)}",
+            f"emilia_download_complete edition={args.edition} "
+            f"split={split} rows={len(dataset)}",
             flush=True,
         )
 
-    print("emilia_download_all_complete", flush=True)
+    print(f"emilia_download_all_complete edition={args.edition}", flush=True)
 
 
 if __name__ == "__main__":
