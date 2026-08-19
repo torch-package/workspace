@@ -1,4 +1,4 @@
-JobName: us-cu129-liger-h100
+JobName: us-liger-h100
 Description: Rebuild torch_cuda129 with Liger Kernel and task-compatible FlashAttention on H100
 Team: Video
 Project: video-h100-1
