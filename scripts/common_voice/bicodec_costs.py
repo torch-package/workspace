@@ -14,8 +14,9 @@ import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any
 
 from anydataset.types import AudioItem, AudioView, Modality, Role
 
@@ -33,13 +34,10 @@ ROW_ID_PREFIX = "common-voice-cost-rows-v1"
 SUPPORTED_TOKENIZERS = ("bicodec", "glm4")
 
 
-class _AudioMetadata(Protocol):
+@dataclass(frozen=True)
+class _AudioHeader:
     sample_rate: int
     num_frames: int
-
-
-class _Torchaudio(Protocol):
-    def info(self, uri: str) -> _AudioMetadata: ...
 
 
 @dataclass(frozen=True)
@@ -128,20 +126,13 @@ def build_costs(
     estimator = _estimator(tokenizer)
     _non_empty_string(source_id, "source_id")
     _positive_int(progress_every, "progress_every")
-    try:
-        import torchaudio
-    except ImportError as exc:
-        raise ImportError("Audio-tokenizer cost generation requires torchaudio.") from exc
-    audio = cast(_Torchaudio, torchaudio)
 
     paths, rows_id = _ordered_audio_paths(dataset)
     costs: list[int] = []
     total = len(paths)
     for index, path in enumerate(paths):
-        info = audio.info(str(path))
-        source_rate = _positive_int(int(info.sample_rate), "audio sample_rate")
-        source_frames = _positive_int(int(info.num_frames), "audio frame count")
-        costs.append(estimator.estimate(source_frames, source_rate))
+        header = _audio_header(path)
+        costs.append(estimator.estimate(header.num_frames, header.sample_rate))
         if progress_every and (index + 1) % progress_every == 0:
             print(f"scanned {index + 1} / {total}", flush=True)
     return CostSidecar(
@@ -283,6 +274,67 @@ def _ordered_audio_paths(dataset: Any) -> tuple[tuple[Path, ...], str]:
     return tuple(paths), f"{ROW_ID_PREFIX}:{digest.hexdigest()}"
 
 
+def _audio_header(path: Path) -> _AudioHeader:
+    """Read sample rate and frame count from one audio container header.
+
+    TorchAudio removed ``info`` in the current runtime.  PyAV is a direct
+    workspace dependency and exposes the same stream-level timing fields
+    without decoding the waveform.  Header durations can be fractional; a
+    ceiling keeps the planner conservative when a container rounds its
+    duration metadata.
+    """
+
+    try:
+        import av
+    except ImportError as exc:
+        raise ImportError("Audio-tokenizer cost generation requires PyAV (av>=14).") from exc
+
+    with av.open(str(path), mode="r") as container:
+        streams = tuple(container.streams.audio)
+        if not streams:
+            raise ValueError(f"audio file has no audio stream: {path}")
+        stream = streams[0]
+        sample_rate_value = getattr(stream, "sample_rate", None)
+        if sample_rate_value is None:
+            sample_rate_value = getattr(stream, "rate", None)
+        if (
+            isinstance(sample_rate_value, bool)
+            or not isinstance(sample_rate_value, int)
+            or sample_rate_value <= 0
+        ):
+            raise ValueError(f"audio stream has no positive integer sample rate metadata: {path}")
+        source_rate = sample_rate_value
+
+        frame_count = getattr(stream, "frames", None)
+        if (
+            isinstance(frame_count, int)
+            and not isinstance(frame_count, bool)
+            and frame_count > 0
+        ):
+            return _AudioHeader(sample_rate=source_rate, num_frames=frame_count)
+
+        duration_ticks = getattr(stream, "duration", None)
+        time_base = getattr(stream, "time_base", None)
+        if (
+            isinstance(duration_ticks, bool)
+            or not isinstance(duration_ticks, int)
+            or duration_ticks <= 0
+            or time_base is None
+        ):
+            raise ValueError(f"audio stream has no finite duration metadata: {path}")
+        try:
+            duration = duration_ticks * Fraction(str(time_base))
+        except (ValueError, ZeroDivisionError) as exc:
+            raise ValueError(f"audio stream duration metadata is invalid: {path}") from exc
+        if duration <= 0:
+            raise ValueError(f"audio stream duration must be positive: {path}")
+        source_frames = _positive_int(
+            _ceil_fraction(duration * source_rate),
+            "audio frame count",
+        )
+    return _AudioHeader(sample_rate=source_rate, num_frames=source_frames)
+
+
 def _source_id(source: CommonVoice, *, tokenizer: str) -> str:
     return _string(
         source.tokenize(tokenizer).input_id,
@@ -352,6 +404,12 @@ def _positive_int(value: object, name: str) -> int:
     if output <= 0:
         raise ValueError(f"{name} must be positive.")
     return output
+
+
+def _ceil_fraction(value: Fraction) -> int:
+    if value <= 0:
+        raise ValueError("fraction must be positive.")
+    return (value.numerator + value.denominator - 1) // value.denominator
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:

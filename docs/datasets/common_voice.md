@@ -183,6 +183,11 @@ sidecar schema 绑定 tokenizer、logical source identity、有序 audio-file ro
 和 AnyTrain estimator identity；producer 在加载模型前逐项验证。历史裸整数数组不会自动接受，
 只能通过 `bicodec_costs --legacy-costs ...` 显式绑定到当前 source 后迁移。
 
+header scan 使用 workspace 直接依赖的 PyAV 读取音频流元数据，不解码 waveform；优先使用容器
+报告的正 `frames`，否则用 `duration` 和 `time_base` 推导。容器时长不能精确换算成整数 frame
+时向上取整，避免低估 batching cost；文件没有音频流或缺少可用帧数/有限时长元数据时直接失败，
+不回退到完整解码或猜测时长。
+
 ## Status and production
 
 普通训练访问不保证 sampler 覆盖全部 source index，因此不会自动推进物化覆盖。使用统一

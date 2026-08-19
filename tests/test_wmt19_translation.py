@@ -130,6 +130,8 @@ def test_resource_reads_fixed_flat_and_direction_views(tmp_path, monkeypatch) ->
         fragment_samples=1,
     )
     assert source.branch("zh-en")._options().cost_batching.oldest_pending_policy == "include"
+    assert source.branch("zh-en")._options().shuffle is True
+    assert source.branch("zh-en")._options().seed == 0
     source.branch("zh-en").produce(device="cpu", max_new_samples=2)
     source.branch("en-zh").produce(device="cpu", max_new_samples=2)
     source.seal()

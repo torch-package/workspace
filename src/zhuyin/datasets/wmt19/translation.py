@@ -202,6 +202,8 @@ class WMT19Translations:
             dataset_id=DEFAULT_DATASET_ID,
             batch_size=batch_size,
             cost_batching=cost_batching,
+            shuffle=True,
+            seed=0,
             fragment_samples=fragment_samples,
             num_workers=num_workers,
             write_workers=write_workers,

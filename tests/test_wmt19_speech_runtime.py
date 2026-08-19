@@ -220,10 +220,12 @@ def test_translation_speech_read_paths_do_not_resolve_devices(
 
 
 @pytest.mark.parametrize("provider", _SYNTHESIS_PROVIDERS)
+@pytest.mark.parametrize("shuffle", (False, True))
 def test_synthesis_produce_uses_pinned_provider_and_frozen_devices(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
+    shuffle: bool,
 ) -> None:
     monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
     source_rule = FilterRule(
@@ -266,7 +268,7 @@ def test_synthesis_produce_uses_pinned_provider_and_frozen_devices(
     monkeypatch.setattr(SpeechSynthesis, "_provider_factory", provider_factory)
     monkeypatch.setattr(synthesis_module.MaterializedSampleBinding, "produce", produce)
 
-    assert synthesis.produce(device="auto", max_new_samples=2).sealed
+    assert synthesis.produce(device="auto", max_new_samples=2, shuffle=shuffle).sealed
     binding = cast(Any, bindings[0])
     assert binding.access is MaterializedViewAccess.WRITE
     assert binding.provider_factory is descriptor
@@ -275,6 +277,7 @@ def test_synthesis_produce_uses_pinned_provider_and_frozen_devices(
     assert binding.output is descriptor.output
     assert produce_calls[0][1]["device"] == ("cuda:4",)
     assert produce_calls[0][1]["max_new_samples"] == 2
+    assert produce_calls[0][0][0].shuffle is shuffle
     assert provider_calls == 1
 
 

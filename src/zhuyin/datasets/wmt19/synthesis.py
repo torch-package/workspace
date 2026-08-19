@@ -233,8 +233,14 @@ class SpeechSynthesis:
         prefetch_factor: int | None = None,
         write_workers: int = 1,
         write_prefetch: int | None = None,
+        shuffle: bool = False,
     ) -> MaterializationStatus:
-        """Run one explicit bounded provider-specific synthesis step."""
+        """Run one explicit bounded provider-specific synthesis step.
+
+        Source order is the default so a failed synthesis preserves a dense
+        committed prefix for deterministic resume. Opt into the AnyDataset
+        source-owned shuffle plan with ``shuffle=True`` when desired.
+        """
 
         devices = resolve_devices(device)
         provider = self._provider_factory()
@@ -246,6 +252,7 @@ class SpeechSynthesis:
             prefetch_factor=prefetch_factor,
             write_workers=write_workers,
             write_prefetch=write_prefetch,
+            shuffle=shuffle,
         )
         return self._binding(
             MaterializedViewAccess.WRITE,
