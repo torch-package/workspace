@@ -23,7 +23,7 @@ the workspace location. The US node must already provide these mounts:
 | Local path | Observed source | Used by |
 | --- | --- | --- |
 | `/share5` | `datastore.eng-zoom.local:/export/audio_team` via NFS | Chinese manifest |
-| `/zoomai` | US pre-mounted Ceph filesystem | English manifests and referenced audio |
+| `/zoomai` | US pre-mounted Ceph filesystem | English manifests and referenced audio for all three |
 
 The loader does not mount either filesystem. If a mount is absent, it raises a
 clear `FileNotFoundError`; mount setup belongs to the US host/task submission.
