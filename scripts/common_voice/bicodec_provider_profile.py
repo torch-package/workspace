@@ -18,8 +18,8 @@ from typing import Any
 
 import torch
 
-from anydataset.dataset.collate import collate_fn
-from anydataset.types import Modality, Role
+from anydataset.dataset.collate import SchemaBatch, collate_fn
+from anydataset.types import AudioView, Modality, Role
 
 from scripts._argparse import positive_int
 from scripts._io import write_json
@@ -50,27 +50,60 @@ def run(config: "ProfileConfig") -> dict[str, object]:
     )
     dataset = source.load()
     try:
-        samples = tuple(dataset[index] for index in range(min(len(dataset), config.samples)))
+        requested_samples = config.samples
+        if config.measure_samples is not None:
+            requested_samples = max(
+                requested_samples,
+                config.measure_samples + config.warmup_batches * config.batch_size,
+            )
+        samples = tuple(
+            dataset[index] for index in range(min(len(dataset), requested_samples))
+        )
         if not samples:
             raise RuntimeError("Common Voice profile found no samples.")
+        if config.measure_samples is not None and len(samples) < config.measure_samples:
+            raise RuntimeError(
+                f"Common Voice profile found only {len(samples)} samples; "
+                f"{config.measure_samples} are required."
+            )
         batches = tuple(
             _collate(samples[offset : offset + config.batch_size])
             for offset in range(0, len(samples), config.batch_size)
         )
 
         load_started = time.perf_counter()
-        provider = audio_tokenizer_factory("bicodec")(config.device)
+        provider = audio_tokenizer_factory(
+            "bicodec",
+            non_blocking=config.non_blocking,
+        )(config.device)
         _synchronize(config.device)
         load_seconds = time.perf_counter() - load_started
 
         for batch in batches[: config.warmup_batches]:
-            provider.call_batch(batch)
+            provider.call_batch(_prepared_batch(batch, config.non_blocking))
             _synchronize(config.device)
 
         remaining = batches[config.warmup_batches :]
         if not remaining:
             remaining = batches
-        profile_batches = tuple(remaining[index % len(remaining)] for index in range(config.profile_batches))
+        if config.measure_samples is None:
+            profile_batches = tuple(
+                remaining[index % len(remaining)] for index in range(config.profile_batches)
+            )
+        else:
+            selected: list[Any] = []
+            selected_samples = 0
+            for batch in remaining:
+                selected.append(batch)
+                selected_samples += _batch_size(batch)
+                if selected_samples >= config.measure_samples:
+                    break
+            if selected_samples < config.measure_samples:
+                raise RuntimeError(
+                    f"Only {selected_samples} measurable samples remain after warmup; "
+                    f"{config.measure_samples} are required."
+                )
+            profile_batches = tuple(selected)
 
         config.report.parent.mkdir(parents=True, exist_ok=True)
         csv_label = config.report.stem
@@ -88,7 +121,7 @@ def run(config: "ProfileConfig") -> dict[str, object]:
             ) as profiler:
                 for batch in profile_batches:
                     batch_started = time.perf_counter()
-                    provider.call_batch(batch)
+                    provider.call_batch(_prepared_batch(batch, config.non_blocking))
                     _synchronize(config.device)
                     elapsed_by_batch.append(time.perf_counter() - batch_started)
                     profiler.step()
@@ -104,12 +137,15 @@ def run(config: "ProfileConfig") -> dict[str, object]:
 
     telemetry_path = config.report.parent / f"gpu-{csv_label}.csv"
     telemetry = summarize_gpu_csv(telemetry_path) if telemetry_path.is_file() else {"available": False}
+    measured_samples = sum(_batch_size(batch) for batch in profile_batches)
     return {
         "schema": "common-voice-bicodec-provider-profile-v1",
         "config": {
             "batch_size": config.batch_size,
             "device": config.device,
             "language": config.language,
+            "measure_samples": config.measure_samples,
+            "non_blocking": config.non_blocking,
             "profile_batches": config.profile_batches,
             "samples": len(samples),
             "source_root": None if config.source_root is None else str(config.source_root),
@@ -125,8 +161,9 @@ def run(config: "ProfileConfig") -> dict[str, object]:
             "max": max(elapsed_by_batch),
             "total": sum(elapsed_by_batch),
         },
+        "measured_samples": measured_samples,
         "profile_elapsed_seconds": elapsed,
-        "samples_per_second": len(profile_batches) * config.batch_size / elapsed,
+        "samples_per_second": measured_samples / elapsed,
         "trace": str(trace_path),
         "telemetry": telemetry,
     }
@@ -147,6 +184,8 @@ class ProfileConfig:
         warmup_batches: int,
         profile_batches: int,
         telemetry_interval: float,
+        measure_samples: int | None = None,
+        non_blocking: bool = False,
     ) -> None:
         self.report = report
         self.trace = trace
@@ -159,6 +198,8 @@ class ProfileConfig:
         self.warmup_batches = warmup_batches
         self.profile_batches = profile_batches
         self.telemetry_interval = telemetry_interval
+        self.measure_samples = measure_samples
+        self.non_blocking = non_blocking
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -170,10 +211,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--split", default="train")
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--samples", type=positive_int, default=256)
+    parser.add_argument("--measure-samples", type=positive_int)
     parser.add_argument("--batch-size", type=positive_int, default=24)
     parser.add_argument("--warmup-batches", type=positive_int, default=2)
     parser.add_argument("--profile-batches", type=positive_int, default=8)
     parser.add_argument("--telemetry-interval", type=float, default=1.0)
+    parser.add_argument("--non-blocking", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -192,6 +235,8 @@ def _config(args: argparse.Namespace) -> ProfileConfig:
         warmup_batches=args.warmup_batches,
         profile_batches=args.profile_batches,
         telemetry_interval=args.telemetry_interval,
+        measure_samples=args.measure_samples,
+        non_blocking=args.non_blocking,
     )
 
 
@@ -205,6 +250,30 @@ def _collate(samples: Sequence[Any]) -> Any:
         meta.update(item.meta)
     schema = {ref: Modality.AUDIO.requirement(views, meta)}
     return collate_fn(schema)(samples)
+
+
+def _batch_size(batch: Any) -> int:
+    ref = (Role.DEFAULT, Modality.AUDIO)
+    waveform, _ = batch.sample[ref].views[AudioView.WAVEFORM]
+    return int(waveform.size(0))
+
+
+def _prepared_batch(batch: SchemaBatch, non_blocking: bool) -> SchemaBatch:
+    """Pin the collated waveform at the provider boundary for async H2D."""
+    if not non_blocking:
+        return batch
+    sample = dict(batch.sample)
+    for ref, item in sample.items():
+        if ref[1] is not Modality.AUDIO or AudioView.WAVEFORM not in item.views:
+            continue
+        waveform, sample_rate = item.views[AudioView.WAVEFORM]
+        if isinstance(waveform, torch.Tensor) and waveform.device.type == "cpu":
+            if not waveform.is_pinned():
+                waveform = waveform.pin_memory()
+            views = dict(item.views)
+            views[AudioView.WAVEFORM] = (waveform, sample_rate)
+            sample[ref] = type(item)(views=views, meta=item.meta)
+    return SchemaBatch(sample=sample, masks=batch.masks)
 
 
 def _synchronize(device: str) -> None:

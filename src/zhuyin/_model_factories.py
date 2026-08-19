@@ -172,10 +172,17 @@ def _qwen_text(value: object) -> str:
     return value
 
 
-def audio_tokenizer_factory(name: str) -> ProviderFactory:
-    """Return the runtime factory for one approved tokenizer."""
+def audio_tokenizer_factory(name: str, *, non_blocking: bool = False) -> ProviderFactory:
+    """Return the runtime factory for one approved tokenizer.
 
-    return audio_tokenizer_runtime_factory(audio_tokenizer_binding(name))
+    ``non_blocking`` is an experiment-level BiCodec transfer option.  Other
+    tokenizer backends reject it rather than silently ignoring the setting.
+    """
+
+    return audio_tokenizer_runtime_factory(
+        audio_tokenizer_binding(name),
+        non_blocking=non_blocking,
+    )
 
 
 def audio_bpe() -> type[Any]:
