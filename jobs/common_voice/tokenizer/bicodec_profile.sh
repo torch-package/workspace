@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="${JOB_DIR%/jobs/*}"
+source "$ROOT_DIR/jobs/_args.sh"
+jobs_require_profile "jobs/common_voice/tokenizer/bicodec_profile.sh" "bicodec"
+source "$ROOT_DIR/jobs/env.sh"
+
+cd "$WORKSPACE_ROOT"
+
+profile_root="${COMMON_VOICE_BICODEC_PROFILE_ROOT:-$DYNAMIC_HOME/debug/common-voice-bicodec-provider-profile}"
+samples="${COMMON_VOICE_BICODEC_PROFILE_SAMPLES:-256}"
+batch_size="${COMMON_VOICE_BICODEC_PROFILE_BATCH_SIZE:-24}"
+warmup_batches="${COMMON_VOICE_BICODEC_PROFILE_WARMUP_BATCHES:-2}"
+profile_batches="${COMMON_VOICE_BICODEC_PROFILE_BATCHES:-8}"
+language="${COMMON_VOICE_BICODEC_PROFILE_LANGUAGE:-en}"
+split="${COMMON_VOICE_BICODEC_PROFILE_SPLIT:-train}"
+device="${COMMON_VOICE_BICODEC_PROFILE_DEVICE:-cuda:0}"
+source_root="${COMMON_VOICE_BICODEC_PROFILE_SOURCE_ROOT:-$STATIC_HOME/datasets/common_voice}"
+
+mkdir -p "$profile_root"
+exec "$WORKSPACE_PYTHON" -m scripts.common_voice.bicodec_provider_profile \
+  --report "$profile_root/report.json" \
+  --trace "$profile_root/provider-trace.json" \
+  --source-root "$source_root" \
+  --language "$language" \
+  --split "$split" \
+  --device "$device" \
+  --samples "$samples" \
+  --batch-size "$batch_size" \
+  --warmup-batches "$warmup_batches" \
+  --profile-batches "$profile_batches"
