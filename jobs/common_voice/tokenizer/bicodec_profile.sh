@@ -24,6 +24,8 @@ device="${COMMON_VOICE_BICODEC_PROFILE_DEVICE:-cuda:0}"
 source_root="${COMMON_VOICE_BICODEC_PROFILE_SOURCE_ROOT:-$STATIC_HOME/datasets/common_voice}"
 non_blocking="${COMMON_VOICE_BICODEC_PROFILE_NON_BLOCKING:-0}"
 reader_pinned="${COMMON_VOICE_BICODEC_PROFILE_READER_PINNED:-0}"
+async_pipeline="${COMMON_VOICE_BICODEC_PROFILE_ASYNC_PIPELINE:-0}"
+pipeline_depth="${COMMON_VOICE_BICODEC_PROFILE_PIPELINE_DEPTH:-2}"
 
 profile_args=(
   --report "$profile_root/report.json"
@@ -45,6 +47,9 @@ if [[ "$non_blocking" == "1" ]]; then
 fi
 if [[ "$reader_pinned" == "1" ]]; then
   profile_args+=(--reader-pinned)
+fi
+if [[ "$async_pipeline" == "1" ]]; then
+  profile_args+=(--async-pipeline --pipeline-depth "$pipeline_depth")
 fi
 
 mkdir -p "$profile_root"
