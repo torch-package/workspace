@@ -1,5 +1,5 @@
 {
-  "JobName": "cv-en-bc-provider-profile",
+  "JobName": "cv-en-bc-prof",
   "Description": "Common Voice en BiCodec provider-only torch profile",
   "Project": "video-a100",
   "Team": "Video",
