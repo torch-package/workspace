@@ -30,11 +30,14 @@ fi
 
 # The upstream Linux recipe builds FlashAttention from source. Keep the
 # compiler inside this prefix instead of relying on a task image's toolkit.
-"$conda_executable" install --yes --prefix "$profile_prefix" \
-  --override-channels -c nvidia -c conda-forge cuda-nvcc=12.8.93
+nvcc_executable="$profile_prefix/bin/nvcc"
+if [[ ! -x "$nvcc_executable" ]] || ! "$nvcc_executable" --version 2>/dev/null | grep -q 'release 12\.8'; then
+  "$conda_executable" install --yes --prefix "$profile_prefix" \
+    --override-channels -c nvidia -c conda-forge cuda-nvcc=12.8.93
+fi
 export PATH="$profile_prefix/bin${PATH:+:$PATH}"
 export CUDA_HOME="$profile_prefix"
 export CUDA_PATH="$profile_prefix"
-export CUDACXX="$profile_prefix/bin/nvcc"
+export CUDACXX="$nvcc_executable"
 
 exec "$environments_dir/_common/install.sh" tadicodec "$@"
