@@ -195,7 +195,7 @@ anytrain_extras = []
 anytrain_contracts = []
 requirements = [
   "tomli>=2,<3",
-  "setuptools",
+  "setuptools<81",
   "ninja",
   "psutil>=5.9",
   "ruamel.yaml",
