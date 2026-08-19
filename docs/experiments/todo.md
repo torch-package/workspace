@@ -477,7 +477,7 @@
 - id: workspace-us-unist-longcat
 - priority: P1
 - rationale: Materialize the reusable LongCat audio-token view from the prepared UniST BiCodec source for downstream speech-translation consumers.
-- state: running
+- state: probe
 - entry: `jobs/unist/longcat.sh --split train --commit-samples 64`
 - num_gpus: 1
 - gpu: 1xA100-40GB
@@ -489,4 +489,5 @@
 - output_root: `$STATIC_HOME/datasets/unist_tokenized/longcat/train`
 - job_id: 64227
 - submitted_at: 2026-08-19T11:09:34+08:00
-- task: Monitor the scheduler probe, record peak VRAM and samples/s, then promote this card to ready and submit the full train materialization.
+- observed: Pod `14209842` on `scl-c26-r12-svr01` loaded BiCodec and LongCat successfully, then failed provider validation because `UniSTLongCatProvider` did not declare `output=AudioView.LONGCAT`; no performance numbers were produced. The failure is an entrypoint bug, not CUDA or node-health evidence.
+- task: After the US checkout is clean and the provider-output fix is synchronized, rerun the scheduler probe and record valid audio seconds/s, samples/s, peak VRAM, GPU utilization, and bottleneck.
