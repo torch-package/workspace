@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Keep profiler reports and traces readable from the development machine.
+umask 0000
+
 JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="${JOB_DIR%/jobs/*}"
 source "$ROOT_DIR/jobs/_args.sh"
@@ -20,6 +23,7 @@ split="${COMMON_VOICE_BICODEC_PROFILE_SPLIT:-train}"
 device="${COMMON_VOICE_BICODEC_PROFILE_DEVICE:-cuda:0}"
 source_root="${COMMON_VOICE_BICODEC_PROFILE_SOURCE_ROOT:-$STATIC_HOME/datasets/common_voice}"
 non_blocking="${COMMON_VOICE_BICODEC_PROFILE_NON_BLOCKING:-0}"
+reader_pinned="${COMMON_VOICE_BICODEC_PROFILE_READER_PINNED:-0}"
 
 profile_args=(
   --report "$profile_root/report.json"
@@ -38,6 +42,9 @@ if [[ -n "$measure_samples" ]]; then
 fi
 if [[ "$non_blocking" == "1" ]]; then
   profile_args+=(--non-blocking)
+fi
+if [[ "$reader_pinned" == "1" ]]; then
+  profile_args+=(--reader-pinned)
 fi
 
 mkdir -p "$profile_root"

@@ -67,7 +67,10 @@ def run(config: "ProfileConfig") -> dict[str, object]:
                 f"{config.measure_samples} are required."
             )
         batches = tuple(
-            _collate(samples[offset : offset + config.batch_size])
+            _collate(
+                samples[offset : offset + config.batch_size],
+                reader_pinned=config.reader_pinned,
+            )
             for offset in range(0, len(samples), config.batch_size)
         )
 
@@ -80,7 +83,7 @@ def run(config: "ProfileConfig") -> dict[str, object]:
         load_seconds = time.perf_counter() - load_started
 
         for batch in batches[: config.warmup_batches]:
-            provider.call_batch(_prepared_batch(batch, config.non_blocking))
+            provider.call_batch(batch)
             _synchronize(config.device)
 
         remaining = batches[config.warmup_batches :]
@@ -121,7 +124,7 @@ def run(config: "ProfileConfig") -> dict[str, object]:
             ) as profiler:
                 for batch in profile_batches:
                     batch_started = time.perf_counter()
-                    provider.call_batch(_prepared_batch(batch, config.non_blocking))
+                    provider.call_batch(batch)
                     _synchronize(config.device)
                     elapsed_by_batch.append(time.perf_counter() - batch_started)
                     profiler.step()
@@ -146,6 +149,7 @@ def run(config: "ProfileConfig") -> dict[str, object]:
             "language": config.language,
             "measure_samples": config.measure_samples,
             "non_blocking": config.non_blocking,
+            "reader_pinned": config.reader_pinned,
             "profile_batches": config.profile_batches,
             "samples": len(samples),
             "source_root": None if config.source_root is None else str(config.source_root),
@@ -186,6 +190,7 @@ class ProfileConfig:
         telemetry_interval: float,
         measure_samples: int | None = None,
         non_blocking: bool = False,
+        reader_pinned: bool = False,
     ) -> None:
         self.report = report
         self.trace = trace
@@ -200,6 +205,7 @@ class ProfileConfig:
         self.telemetry_interval = telemetry_interval
         self.measure_samples = measure_samples
         self.non_blocking = non_blocking
+        self.reader_pinned = reader_pinned
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -217,6 +223,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--profile-batches", type=positive_int, default=8)
     parser.add_argument("--telemetry-interval", type=float, default=1.0)
     parser.add_argument("--non-blocking", action="store_true")
+    parser.add_argument(
+        "--reader-pinned",
+        action="store_true",
+        help="Pin collated waveform buffers once at the reader boundary.",
+    )
     return parser.parse_args(argv)
 
 
@@ -237,10 +248,11 @@ def _config(args: argparse.Namespace) -> ProfileConfig:
         telemetry_interval=args.telemetry_interval,
         measure_samples=args.measure_samples,
         non_blocking=args.non_blocking,
+        reader_pinned=args.reader_pinned,
     )
 
 
-def _collate(samples: Sequence[Any]) -> Any:
+def _collate(samples: Sequence[Any], *, reader_pinned: bool = False) -> Any:
     ref = (Role.DEFAULT, Modality.AUDIO)
     views: set[Any] = set()
     meta: set[Any] = set()
@@ -249,7 +261,10 @@ def _collate(samples: Sequence[Any]) -> Any:
         views.update(item.views)
         meta.update(item.meta)
     schema = {ref: Modality.AUDIO.requirement(views, meta)}
-    return collate_fn(schema)(samples)
+    batch = collate_fn(schema)(samples)
+    if reader_pinned:
+        batch = _pin_waveform(batch)
+    return batch
 
 
 def _batch_size(batch: Any) -> int:
@@ -258,10 +273,8 @@ def _batch_size(batch: Any) -> int:
     return int(waveform.size(0))
 
 
-def _prepared_batch(batch: SchemaBatch, non_blocking: bool) -> SchemaBatch:
-    """Pin the collated waveform at the provider boundary for async H2D."""
-    if not non_blocking:
-        return batch
+def _pin_waveform(batch: SchemaBatch) -> SchemaBatch:
+    """Pin one collated waveform buffer before it enters the provider."""
     sample = dict(batch.sample)
     for ref, item in sample.items():
         if ref[1] is not Modality.AUDIO or AudioView.WAVEFORM not in item.views:
