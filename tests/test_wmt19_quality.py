@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from anydataset.filter import FilterDecision
@@ -29,6 +29,29 @@ class _Scorer:
         chinese = tuple(target)
         self.calls.append((english, chinese))
         return tuple(self.scores[text] for text in english)
+
+
+class _PreparedScorer(_Scorer):
+    def __init__(self, scores: dict[str, float]) -> None:
+        super().__init__(scores)
+        self.prepare_calls: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+        self.score_calls: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+
+    def prepare_batch(
+        self,
+        source: Sequence[str],
+        target: Sequence[str],
+    ) -> object:
+        value = (tuple(source), tuple(target))
+        self.prepare_calls.append(value)
+        return value
+
+    def score_prepared(self, prepared: object) -> tuple[float, ...]:
+        source, target = cast(tuple[tuple[str, ...], tuple[str, ...]], prepared)
+        source = tuple(source)
+        target = tuple(target)
+        self.score_calls.append((source, target))
+        return tuple(self.scores[text] for text in source)
 
 
 def _sample(source: str, target: str) -> dict[Any, Any]:
@@ -259,6 +282,37 @@ def test_model_v2_batches_only_non_hard_rows_and_keeps_metrics_compact() -> None
         "target_chars",
         "char_ratio",
     }
+
+
+def test_model_v2_prepared_boundary_keeps_inspection_order() -> None:
+    scorer = _PreparedScorer(
+        {
+            "The meeting was held in 2020.": 0.95,
+            "Completely unrelated target.": 0.05,
+        }
+    )
+    quality = module.ModelV2Quality(scorer)
+    samples = (
+        _sample("会议于2020年举行。", "The meeting was held in 2020."),
+        _sample("欢迎{name}。", "Welcome {user}."),
+        _sample("会议今天举行。", "Completely unrelated target."),
+    )
+
+    prepared = quality.prepare_batch(samples)
+    decisions = quality.score_prepared(prepared)
+
+    assert tuple(decision.label for decision in decisions) == (
+        QualityLabel.ACCEPT,
+        QualityLabel.REJECT,
+        QualityLabel.REJECT,
+    )
+    assert scorer.prepare_calls == [
+        (
+            ("The meeting was held in 2020.", "Completely unrelated target."),
+            ("会议于2020年举行。", "会议今天举行。"),
+        )
+    ]
+    assert scorer.score_calls == scorer.prepare_calls
 
 
 def test_model_v2_reviews_complex_numbers() -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import cast
 
 from anydataset import FilterRule, Lang
 from anydataset.filter import FilterDecision
@@ -12,6 +13,7 @@ from anydataset.quality import (
     BatchScorer,
     BicleanerAIScorer,
     ChineseGEC,
+    PreparedBatchScorer,
     QualityChain,
     QualityLabel,
     Rule,
@@ -164,20 +166,56 @@ class ModelV2Quality:
         return self.call_batch((sample,))[0]
 
     def call_batch(self, samples: Sequence[Sample]) -> tuple[FilterDecision, ...]:
+        return self.score_prepared(self.prepare_batch(samples))
+
+    def prepare_batch(self, samples: Sequence[Sample]) -> object:
+        samples = tuple(samples)
         inspections = tuple(
             TranslationInspection.from_sample(sample, Lang.ZH, Lang.EN) for sample in samples
         )
         states = tuple(_state(inspection) for inspection in inspections)
         selected = tuple(index for index, state in enumerate(states) if not state.hard)
-        scores: dict[int, float] = {}
+        scorer_batch: object | None = None
+        scorer_prepared = isinstance(self.scorer, PreparedBatchScorer)
         if selected:
             # The pinned checkpoint is English -> Chinese, opposite WMT's row order.
-            values = self.scorer.call_batch(
-                tuple(states[index].target for index in selected),
-                tuple(states[index].source for index in selected),
-            )
-            scores.update(zip(selected, values, strict=True))
-        return tuple(_decision(state, scores.get(index)) for index, state in enumerate(states))
+            source = tuple(states[index].target for index in selected)
+            target = tuple(states[index].source for index in selected)
+            if scorer_prepared:
+                scorer = cast(PreparedBatchScorer, self.scorer)
+                scorer_batch = scorer.prepare_batch(source, target)
+            else:
+                scorer_batch = (source, target)
+        return _PreparedModelV2Batch(
+            states=states,
+            selected=selected,
+            scorer_batch=scorer_batch,
+            scorer_prepared=scorer_prepared,
+        )
+
+    def score_prepared(self, prepared: object) -> tuple[FilterDecision, ...]:
+        if not isinstance(prepared, _PreparedModelV2Batch):
+            raise TypeError("invalid prepared model-v2 batch.")
+        scores: dict[int, float] = {}
+        if prepared.selected:
+            if prepared.scorer_prepared:
+                scorer = cast(PreparedBatchScorer, self.scorer)
+                values = scorer.score_prepared(prepared.scorer_batch)
+            else:
+                if not isinstance(prepared.scorer_batch, tuple):
+                    raise TypeError("invalid model-v2 scorer batch.")
+                source, target = prepared.scorer_batch
+                values = self.scorer.call_batch(source, target)
+            values = tuple(values)
+            if len(values) != len(prepared.selected):
+                raise ValueError(
+                    "model-v2 scorer must return one score per selected sample."
+                )
+            scores.update(zip(prepared.selected, values, strict=True))
+        return tuple(
+            _decision(state, scores.get(index))
+            for index, state in enumerate(prepared.states)
+        )
 
 
 @dataclass(frozen=True)
@@ -189,6 +227,14 @@ class _State:
     char_ratio: float
     hard: tuple[str, ...]
     soft: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _PreparedModelV2Batch:
+    states: tuple[_State, ...]
+    selected: tuple[int, ...]
+    scorer_batch: object | None
+    scorer_prepared: bool
 
 
 def _state(inspection: TranslationInspection) -> _State:
