@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,22 +36,16 @@ def test_commands_expose_only_relevant_options() -> None:
 
 def test_production_window_is_not_a_cli_override() -> None:
     with pytest.raises(SystemExit):
-        script.parse_args(
-            ["produce", "--branch", "zh-en", "--decision-window", "2048"]
-        )
+        script.parse_args(["produce", "--branch", "zh-en", "--decision-window", "2048"])
 
 
 def test_produce_accepts_auto_cpu_and_explicit_cuda() -> None:
     for device in ("auto", "cpu", "cuda:0"):
-        args = script.parse_args(
-            ["produce", "--branch", "zh-en", "--device", device]
-        )
+        args = script.parse_args(["produce", "--branch", "zh-en", "--device", device])
         assert args.device == device
 
     with pytest.raises(SystemExit):
-        script.parse_args(
-            ["produce", "--branch", "zh-en", "--device", "cuda"]
-        )
+        script.parse_args(["produce", "--branch", "zh-en", "--device", "cuda"])
 
 
 def test_decisions_use_the_complete_policy_contract(
@@ -134,7 +129,58 @@ def test_produce_closes_a_sealed_backlog_in_one_iteration(
         }
     ]
     assert decisions.produce_calls[0]["device"] == ("cuda:6",)
-    assert '"completed_samples": 2' in capsys.readouterr().out
+    event = json.loads(capsys.readouterr().out)
+    assert event["branch"] == "zh-en"
+    assert event["source"]["completed_samples"] == 2
+    assert event["before"]["complete"] is False
+    assert event["after"]["complete"] is True
+    assert event["sealed"] is True
+
+
+def test_produce_propagates_unexpected_missing_decision_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    decisions = _MissingDecisions(
+        before=DecisionStatus(2, 1, {"accept": 1}),
+        after=DecisionStatus(2, 2, {"accept": 2}),
+    )
+    direction = _Direction(MaterializationStatus(tmp_path, 2, 2, sealed=True))
+    monkeypatch.setattr(script, "resolve_devices", lambda _value: ("cpu",))
+    monkeypatch.setattr(script, "_decisions", lambda _direction, **_kwargs: decisions)
+
+    with pytest.raises(FileNotFoundError, match="decision catalog is not published yet"):
+        script._produce(
+            cast(WMT19TranslationDirection, direction),
+            _produce_args(),
+        )
+
+    assert decisions.status_calls == 1
+    assert decisions.produce_calls == []
+    assert capsys.readouterr().out == ""
+
+
+def test_produce_does_not_report_sealed_for_unsealed_source(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    decisions = _Decisions(
+        before=DecisionStatus(2, 2, {"accept": 2}),
+        after=DecisionStatus(2, 2, {"accept": 2}),
+    )
+    direction = _Direction(MaterializationStatus(tmp_path, 2, 2, sealed=False))
+    args = _produce_args()
+    args.once = True
+    monkeypatch.setattr(script, "resolve_devices", lambda _value: ("cpu",))
+    monkeypatch.setattr(script, "_decisions", lambda _direction, **_kwargs: decisions)
+
+    script._produce(cast(WMT19TranslationDirection, direction), args)
+
+    event = json.loads(capsys.readouterr().out)
+    assert event["caught_up"] is True
+    assert event["sealed"] is False
 
 
 def test_status_and_read_do_not_resolve_devices(
@@ -205,6 +251,14 @@ class _Decisions:
     def produce(self, **kwargs: object) -> DecisionStatus:
         self.produce_calls.append(dict(kwargs))
         return self.after
+
+
+class _MissingDecisions(_Decisions):
+    status_calls = 0
+
+    def status(self) -> DecisionStatus:
+        self.status_calls += 1
+        raise FileNotFoundError("decision catalog is not published yet")
 
 
 class _Open:

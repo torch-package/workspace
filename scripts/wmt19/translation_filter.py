@@ -17,6 +17,7 @@ from anydataset.store import MaterializationStatus
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextView
 
 from scripts._argparse import non_negative_int, optional_positive_int, positive_float, positive_int
+from scripts._materialization import FollowOptions, decision_status_value, follow_decisions
 from zhuyin.datasets.wmt19 import translations, wmt19
 from zhuyin.datasets.wmt19.translation import (
     DEFAULT_FRAGMENT_SAMPLES,
@@ -124,41 +125,47 @@ def _produce(
         factory=stage.rule.factory,
     )
     started = time.monotonic()
-    iteration = 0
-    while True:
-        iteration += 1
-        upstream = direction.status()
-        before = decisions.status()
-        if before.completed_samples < upstream.completed_samples:
-            after = decisions.produce(
-                device=devices,
-                batch_size=args.batch_size,
-                num_workers=args.num_workers,
-                prefetch_factor=args.prefetch_factor,
-                commit_samples=args.commit_samples,
-                max_shard_samples=args.max_shard_samples,
-                write_workers=args.write_workers,
-                write_prefetch=args.write_prefetch,
-            )
-        else:
-            after = before
 
-        event = {
-            "branch": direction.branch_id,
-            "elapsed_seconds": time.monotonic() - started,
-            "iteration": iteration,
-            "source": _materialization_status(upstream),
-            "before": _decision_status(before),
-            "after": _decision_status(after),
-        }
-        print(json.dumps(event, sort_keys=True), flush=True)
+    def produce_decisions() -> DecisionStatus:
+        return decisions.produce(
+            device=devices,
+            batch_size=args.batch_size,
+            num_workers=args.num_workers,
+            prefetch_factor=args.prefetch_factor,
+            commit_samples=args.commit_samples,
+            max_shard_samples=args.max_shard_samples,
+            write_workers=args.write_workers,
+            write_prefetch=args.write_prefetch,
+        )
 
-        if upstream.sealed and _complete(after):
-            return
-        if args.once:
-            return
-        if _complete(after):
-            time.sleep(args.poll_interval)
+    def emit(value: Mapping[str, object]) -> None:
+        event = dict(value)
+        upstream = event.pop("upstream", None)
+        if isinstance(upstream, Mapping):
+            event["source"] = dict(upstream)
+        for field in ("before", "after"):
+            decision = event.get(field)
+            if isinstance(decision, Mapping):
+                projected = dict(decision)
+                projected.setdefault(
+                    "complete",
+                    projected.get("completed_samples") == projected.get("expected_samples"),
+                )
+                event[field] = projected
+        event["elapsed_seconds"] = time.monotonic() - started
+        print(json.dumps(event, allow_nan=False, sort_keys=True), flush=True)
+
+    follow_decisions(
+        upstream_status=direction.status,
+        derived_status=decisions.status,
+        produce=produce_decisions,
+        event_fields={"branch": direction.branch_id},
+        options=FollowOptions(
+            once=args.once,
+            poll_interval=args.poll_interval,
+        ),
+        emit=emit,
+    )
 
 
 def _status(
@@ -201,10 +208,7 @@ def _read(
                 "initial_samples": initial[branch],
                 "visible_samples": len(reader),
                 "sealed": reader.sealed,
-                "samples": [
-                    _sample_summary(reader, index)
-                    for index in range(args.samples)
-                ],
+                "samples": [_sample_summary(reader, index) for index in range(args.samples)],
             }
             for branch, reader in readers.items()
         }
@@ -297,11 +301,9 @@ def _materialization_status(status: MaterializationStatus) -> dict[str, object]:
 
 
 def _decision_status(status: DecisionStatus) -> dict[str, object]:
-    return {
-        "completed_samples": status.completed_samples,
-        "expected_samples": status.total_samples,
-        "complete": _complete(status),
-    }
+    value = decision_status_value(status)
+    value["complete"] = _complete(status)
+    return value
 
 
 def _complete(status: DecisionStatus) -> bool:
@@ -312,5 +314,7 @@ def _close(value: object) -> None:
     close = getattr(value, "close", None)
     if callable(close):
         close()
+
+
 if __name__ == "__main__":
     main()
