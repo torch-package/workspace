@@ -261,27 +261,29 @@ if [[ "$kind" == "workspace" ]]; then
   install_workspace_project "$anydataset_project"
 fi
 
-extras_json="$($target_python "$registry" "$profile_id" anytrain_extras)"
-extras="$($target_python - "$extras_json" <<'PY'
+if [[ "$kind" == "workspace" ]]; then
+  extras_json="$($target_python "$registry" "$profile_id" anytrain_extras)"
+  extras="$($target_python - "$extras_json" <<'PY'
 import json
 import sys
 
 print(",".join(json.loads(sys.argv[1])))
 PY
-)"
-anytrain_project="$repos_root/third_party/anytrain"
-if [[ ! -f "$anytrain_project/pyproject.toml" ]]; then
-  echo "required AnyTrain project is missing: $anytrain_project" >&2
-  exit 2
-fi
-if [[ -n "$extras" ]]; then
-  if [[ "${WORKSPACE_INSTALL_PROJECTS_AS_WHEELS:-0}" != "1" ]]; then
-    "$target_python" -m pip install -e "$anytrain_project[$extras]"
-  else
-    install_workspace_project "$anytrain_project" "$extras"
+  )"
+  anytrain_project="$repos_root/third_party/anytrain"
+  if [[ ! -f "$anytrain_project/pyproject.toml" ]]; then
+    echo "required AnyTrain project is missing: $anytrain_project" >&2
+    exit 2
   fi
-else
-  install_workspace_project "$anytrain_project"
+  if [[ -n "$extras" ]]; then
+    if [[ "${WORKSPACE_INSTALL_PROJECTS_AS_WHEELS:-0}" != "1" ]]; then
+      "$target_python" -m pip install -e "$anytrain_project[$extras]"
+    else
+      install_workspace_project "$anytrain_project" "$extras"
+    fi
+  else
+    install_workspace_project "$anytrain_project"
+  fi
 fi
 
 if [[ "$kind" == "workspace" ]]; then
