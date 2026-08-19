@@ -12,6 +12,7 @@ torchcodec = ">=0.8,<0.9"
 transformers = "==4.57.3"
 torch_index = "https://download.pytorch.org/whl/cu129"
 conda_requirements = ["ffmpeg==6.1.1"]
+no_build_isolation_requirements = []
 anytrain_extras = ["bicodec", "longcat", "qwen-tts", "speech", "translation"]
 anytrain_contracts = ["qwen_torch"]
 requirements = [
@@ -45,6 +46,7 @@ torchcodec = ">=0.8,<0.9"
 transformers = "==4.57.3"
 torch_index = "https://download.pytorch.org/whl/cu129"
 conda_requirements = ["ffmpeg==6.1.1"]
+no_build_isolation_requirements = []
 anytrain_extras = ["dac", "flow"]
 anytrain_contracts = []
 requirements = [
@@ -69,6 +71,7 @@ torchcodec = ""
 transformers = "==4.57.3"
 torch_index = "https://download.pytorch.org/whl/cu129"
 conda_requirements = []
+no_build_isolation_requirements = []
 anytrain_extras = []
 anytrain_contracts = []
 requirements = [
@@ -93,6 +96,7 @@ torchcodec = ">=0.8,<0.9"
 transformers = "==5.0.0"
 torch_index = "https://download.pytorch.org/whl/cu129"
 conda_requirements = ["ffmpeg==6.1.1"]
+no_build_isolation_requirements = []
 anytrain_extras = ["moss-tts"]
 anytrain_contracts = ["moss_torch"]
 requirements = []
@@ -112,6 +116,7 @@ torchcodec = ""
 transformers = "==4.44.1"
 torch_index = "https://download.pytorch.org/whl/cu124"
 conda_requirements = []
+no_build_isolation_requirements = []
 anytrain_extras = []
 anytrain_contracts = []
 requirements = []
@@ -136,6 +141,7 @@ torchcodec = ""
 transformers = "==4.57.1"
 torch_index = "https://download.pytorch.org/whl/cu128"
 conda_requirements = []
+no_build_isolation_requirements = []
 anytrain_extras = ["cosyvoice-vllm"]
 anytrain_contracts = ["cosyvoice_vllm"]
 requirements = ["vllm==0.11.0", "onnxruntime-gpu==1.20.2"]
@@ -164,6 +170,7 @@ torchcodec = ">=0.15,<0.16"
 transformers = "==5.15.0"
 torch_index = "https://download.pytorch.org/whl/cu130"
 conda_requirements = ["ffmpeg==6.1.1"]
+no_build_isolation_requirements = []
 anytrain_extras = ["tts-vllm-omni"]
 anytrain_contracts = ["vllm_omni"]
 requirements = ["vllm>=0.26,<0.27", "vllm-omni>=0.26,<0.27"]
@@ -183,6 +190,7 @@ torchcodec = ""
 transformers = "==4.42.4"
 torch_index = "https://download.pytorch.org/whl/cu128"
 conda_requirements = []
+no_build_isolation_requirements = ["flash-attn==2.7.4.post1"]
 anytrain_extras = []
 anytrain_contracts = []
 requirements = [
@@ -250,6 +258,7 @@ torchcodec = ""
 transformers = ""
 torch_index = "https://download.pytorch.org/whl/cu121"
 conda_requirements = []
+no_build_isolation_requirements = []
 anytrain_extras = []
 anytrain_contracts = []
 requirements = ["stable-codec==0.1.2"]

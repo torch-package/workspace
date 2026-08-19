@@ -44,6 +44,7 @@ torch_index="$($target_python "$registry" "$profile_id" torch_index)"
 conda_requirements_json="$($target_python "$registry" "$profile_id" conda_requirements)"
 pytorch_requirements_json="$($target_python "$registry" "$profile_id" pytorch_requirements)"
 runtime_requirements_json="$($target_python "$registry" "$profile_id" runtime_requirements)"
+no_build_isolation_requirements_json="$($target_python "$registry" "$profile_id" no_build_isolation_requirements)"
 package_requirements_json="$($target_python "$registry" "$profile_id" package_requirements)"
 requirements_json="$($target_python "$registry" "$profile_id" requirements)"
 if [[ "$status" == "legacy" ]]; then
@@ -184,16 +185,41 @@ WORKSPACE_PROFILE_PYTHON="$target_python" \
 WORKSPACE_PROFILE_REPOS_ROOT="$repos_root" \
   "$runtime_installer"
 
-requirements="$($target_python - "$requirements_json" <<'PY'
+requirements="$($target_python - "$requirements_json" "$no_build_isolation_requirements_json" <<'PY'
+import json
+import sys
+
+from packaging.requirements import Requirement
+
+requirements = json.loads(sys.argv[1])
+no_build_isolation = {
+    Requirement(requirement).name for requirement in json.loads(sys.argv[2])
+}
+print(
+    "\n".join(
+        requirement
+        for requirement in requirements
+        if Requirement(requirement).name not in no_build_isolation
+    )
+)
+PY
+)"
+if [[ -n "$requirements" ]]; then
+  printf '%s\n' "$requirements" >"$requirements_file"
+  "$target_python" -m pip install -r "$requirements_file"
+fi
+
+no_build_isolation_requirements="$($target_python - "$no_build_isolation_requirements_json" <<'PY'
 import json
 import sys
 
 print("\n".join(json.loads(sys.argv[1])))
 PY
 )"
-if [[ -n "$requirements" ]]; then
-  printf '%s\n' "$requirements" >"$requirements_file"
-  "$target_python" -m pip install -r "$requirements_file"
+if [[ -n "$no_build_isolation_requirements" ]]; then
+  while IFS= read -r requirement; do
+    "$target_python" -m pip install --no-build-isolation -c "$constraints_file" "$requirement"
+  done <<<"$no_build_isolation_requirements"
 fi
 
 install_workspace_project() {
