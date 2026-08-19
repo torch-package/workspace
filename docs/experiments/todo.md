@@ -118,6 +118,42 @@
 - output_root: `/zoomai/video/yin.zhu/datasets/common_voice/cv-corpus-26.0-2026-06-12`
 - task: Confirm `datasets/common_voice/cv-corpus-26.0-2026-06-12/{en,zh-CN}` on the US checkout, then load the dataset through the workspace entry point.
 
+## P1: US Common Voice zh-CN BiCodec view
+
+- id: workspace-us-common-voice-zh-bicodec
+- priority: P1
+- rationale: Materialize the reusable Chinese Common Voice BiCodec view for downstream audio-token training.
+- state: waiting
+- entry: `jobs/common_voice/tokenizer/view.sh bicodec`
+- num_gpus: 1
+- gpu: 1xA100-40GB
+- min_vram_gb_per_gpu: 9
+- preferred_hosts: US MLP video-a100
+- estimated_hours: 10
+- monitor: MLP job detail, tokenizer status, cost-sidecar progress, and `nvidia-smi`
+- job: BiCodec submission `63675` failed before completion; deferred per current task scope
+- ready_gate: US Common Voice zh-CN train root is readable; BiCodec profile is published; performance result 010 selects batch 24 with cost-aware planning
+- output_root: `$STATIC_HOME/datasets/common_voice_tokenized/bicodec/zh-CN/train`
+- task: Materialize the full zh-CN train BiCodec view with 1024-row durable commits.
+
+## P1: US Common Voice zh-CN GLM4 view
+
+- id: workspace-us-common-voice-zh-glm4
+- priority: P1
+- rationale: Materialize the reusable Chinese Common Voice GLM4 view for downstream audio-token training.
+- state: running
+- entry: `jobs/common_voice/tokenizer/view.sh glm4`
+- num_gpus: 1
+- gpu: 1xA100-40GB
+- min_vram_gb_per_gpu: 7
+- preferred_hosts: US MLP video-a100
+- estimated_hours: 7
+- monitor: MLP job detail, tokenizer status, cost-sidecar progress, and `nvidia-smi`
+- job: MLP `63683`, currently Running on `scl-c26-r9-svr02`; GLM4 venv now includes `soundfile` and the launch sets its torch library path
+- ready_gate: US Common Voice zh-CN train root is readable; GLM4 profile is published; performance result 011 selects batch 32 with cost-aware planning
+- output_root: `$STATIC_HOME/datasets/common_voice_tokenized/glm4/zh-CN/train`
+- task: Materialize the full zh-CN train GLM4 view with 1024-row durable commits.
+
 ## P1: WMT19 bidirectional Qwen translation
 
 - id: workspace-wmt19-bidirectional-translation
@@ -435,3 +471,22 @@
 - ready_gate: Common Voice train root is readable on the task node; pinned Whisper/UTMOS artifacts are locally available; batch sweep completes without an unclassified runtime failure
 - output_root: `$DYNAMIC_HOME/debug/common-voice-speech-quality-performance`
 - task: Run the isolated batch sweep on one US A100, report samples/s, valid audio seconds/s, label counts, peak memory and GPU utilization, then select the production batch size for the full train filter.
+
+## P1: US UniST LongCat materialization
+
+- id: workspace-us-unist-longcat
+- priority: P1
+- rationale: Materialize the reusable LongCat audio-token view from the prepared UniST BiCodec source for downstream speech-translation consumers.
+- state: running
+- entry: `jobs/unist/longcat.sh --split train --commit-samples 64`
+- num_gpus: 1
+- gpu: 1xA100-40GB
+- min_vram_gb_per_gpu: unknown
+- preferred_hosts: US MLP video-a100
+- estimated_hours: unknown
+- monitor: MLP job detail, materializer progress/status, output manifest, and `nvidia-smi`
+- ready_gate: scheduler worker reuses the ready UniST AnyDataset cache; BiCodec and LongCat artifacts are locally ready; one real probe records peak VRAM and throughput; code revision is synchronized by Git
+- output_root: `$STATIC_HOME/datasets/unist_tokenized/longcat/train`
+- job_id: 64227
+- submitted_at: 2026-08-19T11:09:34+08:00
+- task: Monitor the scheduler probe, record peak VRAM and samples/s, then promote this card to ready and submit the full train materialization.
