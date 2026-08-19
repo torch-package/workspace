@@ -32,6 +32,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     config = _config(parse_args(argv))
     report = run(config)
     write_json(config.report, report)
+    # tempfile.NamedTemporaryFile uses 0600 regardless of the process umask;
+    # profiler reports are shared debug artifacts, so publish them readable.
+    config.report.chmod(0o666)
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     return 0
 
