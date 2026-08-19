@@ -483,11 +483,26 @@
 - gpu: 1xA100-40GB
 - min_vram_gb_per_gpu: unknown
 - preferred_hosts: US MLP video-a100
-- estimated_hours: unknown
+- estimated_hours: 1461 (linear extrapolation; not production-ready)
 - monitor: MLP job detail, materializer progress/status, output manifest, and `nvidia-smi`
-- ready_gate: scheduler worker reuses the ready UniST AnyDataset cache; BiCodec and LongCat artifacts are locally ready; one real probe records peak VRAM and throughput; code revision is synchronized by Git
+- ready_gate: scheduler worker reuses the ready UniST AnyDataset cache; BiCodec and LongCat artifacts are locally ready; one real probe records peak VRAM and throughput; US code is verified at the task checkout (this probe used the explicitly authorized direct local overwrite)
 - output_root: `$STATIC_HOME/datasets/unist_tokenized/longcat/train`
-- job_id: 64227
-- submitted_at: 2026-08-19T11:09:34+08:00
-- observed: Pod `14209842` on `scl-c26-r12-svr01` loaded BiCodec and LongCat successfully, then failed provider validation because `UniSTLongCatProvider` did not declare `output=AudioView.LONGCAT`; no performance numbers were produced. The failure is an entrypoint bug, not CUDA or node-health evidence.
-- task: After the US checkout is clean and the provider-output fix is synchronized, rerun the scheduler probe and record valid audio seconds/s, samples/s, peak VRAM, GPU utilization, and bottleneck.
+- job_id: 64253
+- submitted_at: 2026-08-19T11:27:45+08:00
+- observed: Pod `14209868` on `scl-c26-r12-svr01` succeeded for 1024 samples in 272.19s: 3.762 samples/s, 11,721.68 valid audio seconds, 43.064 valid audio seconds/s, 586,084 semantic tokens, and 2,153.19 semantic tokens/s. Peak VRAM was 6,331 MiB on A100-40GB; peak GPU utilization 75%, mean 6.504%. The materializer provider averaged about 6.8 samples/s while reader throughput was about 1,097 samples/s, so the bottleneck is GPU-side per-sample BiCodec/LongCat work and/or serialization; linear full-dataset extrapolation is about 60.9 days.
+- task: Keep state at probe; optimize batching/parallelism before any full materialization submission. Earlier failures (64227 provider declaration, 64240/64246 non-empty probe output roots) were workflow/configuration issues, not CUDA or node-health evidence.
+
+## P2: US UniST test split cache
+
+- id: workspace-us-unist-test-split-cache
+- priority: P2
+- rationale: 保留官方 held-out test split，解锁 UniST 后续最终评测；当前美国缓存已确认过旧的 dev 文件，但没有确认 test split 已落地。
+- state: ready
+- entry: `jobs/unist/read_unist.sh --split test`
+- gpu: none
+- preferred_hosts: US development/task node
+- estimated_hours: 1
+- monitor: launcher log, `DATASET_SPEC`/`DATASET_LEN`/`SAMPLE_KEYS`, AnyDataset cache manifest, Hugging Face snapshot files, and available disk space
+- ready_gate: US checkout uses the current AnyDataset UniST split contract (`train`/`validation`/`test`); `ANYDATASET_HOME` and Hugging Face cache roots are writable; the test split can be opened without an offline-cache miss
+- output_root: `$STATIC_HOME/anydataset/cache/sources`
+- task: Parameterized from the existing UniST read/download entry, run `--split test`, verify row count and one canonical sample, then record the cache revision and file coverage. Do not materialize LongCat for this task.
