@@ -21,6 +21,7 @@ _BICODEC_SEMANTIC_RATE = 50.0
 def run(config: argparse.Namespace) -> dict[str, object]:
     source_factory = UniSTSourceFactory(config.split, config.revision)
     valid_audio_seconds = _valid_audio_seconds(source_factory, config.samples)
+    telemetry_root = config.output_root.with_name(config.output_root.name + "-telemetry")
     materializer_config = Config(
         split=config.split,
         revision=config.revision,
@@ -34,7 +35,7 @@ def run(config: argparse.Namespace) -> dict[str, object]:
     )
     started = time.perf_counter()
     with gpu_monitor(
-        config.output_root / "telemetry", "unist-longcat", config.telemetry_interval
+        telemetry_root, "unist-longcat", config.telemetry_interval
     ):
         result = materialize(materializer_config)
     elapsed = time.perf_counter() - started
@@ -56,7 +57,7 @@ def run(config: argparse.Namespace) -> dict[str, object]:
         "semantic_tokens": semantic_tokens,
         "semantic_tokens_per_second": semantic_tokens / elapsed,
         "materializer": result,
-        "gpu": _telemetry_summary(config.output_root / "telemetry"),
+        "gpu": _telemetry_summary(telemetry_root),
     }
 
 
