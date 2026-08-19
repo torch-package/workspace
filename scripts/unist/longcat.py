@@ -59,6 +59,7 @@ class UniSTSourceFactory:
 class UniSTLongCatProvider:
     """Decode UniST BiCodec views and return paired LongCat audio items."""
 
+    output = AudioView.LONGCAT
     device: str
     _detokenizer: Any = None
     _tokenizer: Any = None
@@ -154,7 +155,7 @@ def _schema() -> Schema:
 @dataclass(frozen=True)
 class Config:
     split: str
-    revision: str
+    revision: str | None
     output_root: Path
     device: str
     max_shard_samples: int
