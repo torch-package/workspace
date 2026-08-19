@@ -1,0 +1,37 @@
+JobName: us-liger-a100
+Description: Add pinned Liger Kernel to the verified s2s runtime on A100
+Team: Video
+Project: a100-3dgs
+ModelName: us-s2s-liger-patch
+GPUClaimNumber: 1
+InstanceTypes:
+  - A100-8GPU-2x200GNIC
+MLFramework: Pytorch
+ImageRepo: mlplatform/mltrain
+ImageTag: pytorch-12u
+Preemption: false
+JobBackoffLimit: 0
+MaxWaitingTime: 999999
+Tensorboard: false
+CodeNFS: datastore.eng-zoom.local
+CodeNFSPath: users/yin.zhu/repos
+CodeLocalMount: /repos
+WorkingDir: /repos/workspace
+LaunchScriptInNFSPath: workspace/jobs/maintenance/repair_us_liger_runtime.sh
+LaunchScriptPara: "/usr/bin/env LOCATION=us PIP_CONFIG_FILE=/dev/null bash /repos/workspace/jobs/maintenance/repair_us_liger_runtime.sh"
+TrainingData:
+  - NFS: datastore.eng-zoom.local
+    NFSPath: users/yin.zhu
+    LocalMount: /share5_video/users/yin.zhu
+    Name: data-yin-zhu-workspace
+    Label: devdata
+    Writeable: true
+IncludedNode: []
+ExcludedNode: []
+EnableHostnetwork: false
+CodeGitRepo: ''
+CodeGitBranch: ''
+CodeInGitPath: ''
+LaunchScriptInGitPath: ''
+templateid: 0
+save_template: false
