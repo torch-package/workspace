@@ -14,17 +14,15 @@ def test_default_resource_is_frozen_and_excludes_yodas() -> None:
     dataset = resource.load()
 
     assert resource.split == "train"
-    assert resource.languages == (Lang.EN, Lang.ZH)
+    assert resource.language is None
+    assert resource.subset == "emilia"
     assert isinstance(dataset, AnyDataset)
     assert dataset.spec.source is Source.HF
     assert dataset.spec.path == "amphion/Emilia-Dataset"
     assert dataset.spec.split == "train"
     assert dataset.spec.load_options == {
         "data_files": {
-            "train": (
-                "Emilia/EN/*.tar",
-                "Emilia/ZH/*.tar",
-            )
+            "train": ("Emilia/**/*.tar",)
         },
         "streaming": False,
     }
@@ -35,14 +33,23 @@ def test_default_resource_is_frozen_and_excludes_yodas() -> None:
 def test_public_resource_keeps_yodas_and_streaming_private() -> None:
     assert set(inspect.signature(emilia.Emilia).parameters) == {
         "split",
-        "languages",
+        "language",
+        "subset",
         "revision",
     }
 
 
-def test_resource_can_select_one_language() -> None:
-    dataset = emilia.Emilia(languages=("en",)).load()
+def test_resource_keeps_split_and_language_independent() -> None:
+    dataset = emilia.Emilia(
+        split="validation",
+        language=Lang.EN,
+        subset="emilia",
+        revision="revision-1",
+    ).load()
 
-    assert dataset.spec.load_options["data_files"] == {
-        "train": ("Emilia/EN/*.tar",)
+    assert dataset.spec.split == "validation"
+    assert dataset.spec.load_options == {
+        "data_files": {"validation": ("Emilia/EN/*.tar",)},
+        "revision": "revision-1",
+        "streaming": False,
     }
