@@ -20,7 +20,7 @@
   "ModelNFSPath": "/users/yin.zhu",
   "ModelLocalMount": "/share5_video/users/yin.zhu",
   "ModelName": "unist-longcat-performance",
-  "LaunchScriptPara": "/usr/bin/env LOCATION=us WORKSPACE_PROFILE_ID=longcat /bin/bash /repos/workspace/jobs/unist/performance.sh --output-root /tmp/unist-longcat-performance",
+  "LaunchScriptPara": "/usr/bin/env LOCATION=us WORKSPACE_PROFILE_ID=longcat /bin/bash /repos/workspace/jobs/unist/performance.sh --output-root /tmp/unist-lc-perf-64240",
   "WorkingDir": "/repos/workspace",
   "TrainingData": [
     {
