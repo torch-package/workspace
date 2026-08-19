@@ -33,7 +33,7 @@ from anydataset.types import (
 )
 
 from scripts._audio_tokenizers import audio_tokenizer_factory
-from zhuyin.datasets.unist import DEFAULT_DATASET_REVISION, UniST
+from zhuyin.datasets.unist import UniST
 from zhuyin.env import datasets_home
 from zhuyin.models import BICODEC
 
@@ -49,7 +49,7 @@ class UniSTSourceFactory:
     """Reopen one pinned lazy UniST source for materializer workers."""
 
     split: str
-    revision: str
+    revision: str | None
 
     def __call__(self) -> AnyDataset:
         return UniST(split=self.split, revision=self.revision).load()
@@ -170,7 +170,7 @@ def run(config: Config) -> dict[str, object]:
     if config.batch_size != 1:
         raise ValueError("UniST BiCodec decode to LongCat currently requires batch_size=1.")
     source_factory = UniSTSourceFactory(config.split, config.revision)
-    input_id = f"cmots-UniST:{config.revision}:{config.split}"
+    input_id = f"cmots-UniST:{config.revision or 'cached'}:{config.split}"
     materializer = SampleMaterializer(
         config.output_root,
         split=config.split,
@@ -201,7 +201,10 @@ def run(config: Config) -> dict[str, object]:
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split", default="train")
-    parser.add_argument("--revision", default=DEFAULT_DATASET_REVISION)
+    parser.add_argument(
+        "--revision",
+        help="Optional HF revision; omit to reuse the prepared AnyDataset cache.",
+    )
     parser.add_argument("--output-root", type=Path)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--max-shard-samples", type=_positive_int, default=100_000)

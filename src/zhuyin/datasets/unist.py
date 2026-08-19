@@ -24,7 +24,7 @@ class UniST:
     """Immutable UniST logical resource."""
 
     split: str = DEFAULT_SPLIT
-    revision: str = DEFAULT_DATASET_REVISION
+    revision: str | None = None
 
     def load(self) -> AnyDataset:
         """Construct the lazy canonical AnyDataset UniST source."""
