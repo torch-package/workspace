@@ -18,6 +18,9 @@ source_root="${COMMON_VOICE_BICODEC_PIPELINE_PROFILE_SOURCE_ROOT:-$STATIC_HOME/d
 samples="${COMMON_VOICE_BICODEC_PIPELINE_PROFILE_SAMPLES:-1000}"
 
 mkdir -p "$profile_root"
+# Keep this probe's run-summary beside its isolated store instead of on a
+# task-node-local cache mount, where the development machine cannot inspect it.
+export ANYDATASET_HOME="$profile_root/anydataset-run"
 exec "$WORKSPACE_PYTHON" -m scripts.common_voice.tokenizer_view produce bicodec \
   --root "$profile_root/store" \
   --source-root "$source_root" \
