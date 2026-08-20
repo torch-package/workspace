@@ -47,3 +47,14 @@ AnyDataset 的 UniST preset 只负责 canonical source 解析，并保留原始�
 `Source.HF` 从 `cmots/UniST` 准备所选 split，并写入
 `$ANYDATASET_HOME/cache/sources/<spec-id>`；后续访问复用同一 source cache。Hub endpoint、token 和
 download policy 由运行环境控制；入口不会静默切换镜像或本地兼容布局。
+
+## CPU 过滤扫描
+
+需要核对现有 source cache 时，可运行 `jobs/unist/filter.sh`。它只读取 raw Arrow rows，输出
+每个 split 的总数、保留数和剔除数；指定 `--bad-output` 时另写被剔除行的 JSONL，不改写 source cache：
+
+```bash
+jobs/unist/filter.sh \
+  --output /share5_video/users/yin.zhu/debug/unist-filter-summary.jsonl \
+  --bad-output /share5_video/users/yin.zhu/debug/unist-filter-bad-rows.jsonl
+```
