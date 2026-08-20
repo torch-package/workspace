@@ -16,12 +16,30 @@ starting points are:
   `18.399x` audio realtime and 17,953 MiB peak memory. This is `12.75x` the
   observed PyTorch batch-4 request throughput across the two production
   runtime stacks; it is not an isolated vLLM-only speedup measurement.
+- Qwen3-TTS CustomVoice on A100 40GB: the same vLLM-Omni c4 configuration
+  completed with `3.3703 sample/s`, `14.627x` audio realtime and 25,933 MiB
+  peak memory. Cold load was `559.974 s`; the run used a 1,200-second Omni
+  initialization timeout because the default 600 seconds was insufficient.
 - MOSS-TTS v1.5 does not fit the vLLM-Omni 0.26 default deploy config on a
   24 GB RTX 4090 or 40 GB A100. On A100, stage 0 reserved 33.69 GiB and stage 1
   reached 5.77 GiB before a further 20 MiB allocation OOMed. The package's
   low-memory deploy configuration lowers stage-0 utilization from 0.85 to 0.60
   and crosses the 40 GB memory boundary, but the run is blocked by an upstream
   codec weight mapping defect: only 1,600 of 1,606 tokenizer tensors load.
+
+## Compact Summary
+
+The following table keeps only the main steady-throughput point for each
+backend/configuration. Results are offline, non-streaming measurements; do not
+compare them as a controlled same-runtime hardware benchmark.
+
+| Backend | Hardware | Engine/config | Concurrency | Sample/s | Audio realtime | Peak MiB | Status |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| Qwen3-TTS | RTX 4090 | vLLM-Omni 0.26 | 4 | 4.2493 | 18.399x | 17,953 | recommended |
+| Qwen3-TTS | A100 40GB | vLLM-Omni 0.26 | 4 | 3.3703 | 14.627x | 25,933 | verified |
+| CosyVoice3 | RTX 4090 D | vLLM + Torch fp16 | 4 | 1.0923 | 4.997x | 9,445 | baseline |
+| CosyVoice3 | RTX 4090 D | vLLM + TensorRT fp16 | 4 | 2.1948 | 10.392x | 14,569 | recommended |
+| MOSS-TTS v1.5 | A100 40GB | vLLM-Omni low-memory | — | — | — | 33,674 | blocked upstream |
 
 The benchmark uses an offline, non-streaming API. `first completed request`
 includes complete waveform generation and must not be interpreted as TTFA.
@@ -58,13 +76,14 @@ The Qwen sweep used CustomVoice, max 256 generated tokens and a fixed
 `bin` directory on `PATH`; invoking only its absolute Python is insufficient
 because a stage needs the matching `ninja` executable.
 
-| Engine | Concurrency | Load s | First complete s | Sample/s | Audio realtime | Peak MiB |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| PyTorch | batch 4 | 59.357 | 18.151 | 0.3332 | 1.433x | 5,430 |
-| vLLM-Omni | 1 | 76.971 | 0.888 | 2.0779 | 6.483x | 17,259 |
-| vLLM-Omni | 2 | 72.529 | 0.902 | 2.4882 | 10.649x | 17,259 |
-| vLLM-Omni | 4 | 76.487 | 0.857 | 4.2493 | 18.399x | 17,953 |
-| vLLM-Omni | 8 | 67.448 | 0.860 | 4.6875 | 24.797x | 19,245 |
+| Hardware | Engine | Concurrency | Load s | First complete s | Sample/s | Audio realtime | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RTX 4090 | PyTorch | batch 4 | 59.357 | 18.151 | 0.3332 | 1.433x | 5,430 |
+| RTX 4090 | vLLM-Omni | 1 | 76.971 | 0.888 | 2.0779 | 6.483x | 17,259 |
+| RTX 4090 | vLLM-Omni | 2 | 72.529 | 0.902 | 2.4882 | 10.649x | 17,259 |
+| RTX 4090 | vLLM-Omni | 4 | 76.487 | 0.857 | 4.2493 | 18.399x | 17,953 |
+| RTX 4090 | vLLM-Omni | 8 | 67.448 | 0.860 | 4.6875 | 24.797x | 19,245 |
+| A100 40GB | vLLM-Omni | 4 | 559.974 | 2.284 | 3.3703 | 14.627x | 25,933 |
 
 The large c4/PyTorch ratio is supported by comparable completed work rather
 than truncated output: both measured eight requests, producing 34.64 and 34.40

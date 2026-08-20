@@ -170,13 +170,29 @@ def load_backend(config: BenchmarkConfig) -> TTSBackend:
         max_concurrency=config.max_concurrency,
     )
     load_kwargs = dict(config.load_kwargs)
-    artifact = _model_artifact(config.backend, config.model, config.revision)
-    source = artifact.ensure(
-        cache_dir=config.cache_dir,
-        local_files_only=config.local_files_only,
+    local_source = _local_model_source(config.model)
+    artifact: Artifact | None = None
+    omni_qwen = (
+        config.backend == "qwen"
+        and config.transformer_engine is TTSTransformerEngine.VLLM_OMNI
     )
+    if omni_qwen:
+        if local_source is not None:
+            raise ValueError(
+                "Qwen vLLM-Omni requires a Hugging Face repo ID; pass --model "
+                "as repo/name and use --revision, not a local snapshot path."
+            )
+        source = config.model or QWEN_TTS.repo
+    elif local_source is not None:
+        source = local_source
+    else:
+        artifact = _model_artifact(config.backend, config.model, config.revision)
+        source = artifact.ensure(
+            cache_dir=config.cache_dir,
+            local_files_only=config.local_files_only,
+        )
     if config.backend == "cosyvoice":
-        if artifact.repo == COSYVOICE2.repo:
+        if artifact is not None and artifact.repo == COSYVOICE2.repo:
             load_kwargs.setdefault("version", "v2")
         loader = cast(Any, CosyVoiceTTS.from_pretrained)
         return cast(
@@ -222,6 +238,19 @@ def load_backend(config: BenchmarkConfig) -> TTSBackend:
             ),
         )
     raise ValueError(f"unsupported TTS backend: {config.backend!r}")
+
+
+def _local_model_source(model: str | None) -> Path | None:
+    """Resolve an existing local model directory without materializing an artifact."""
+
+    if model is None:
+        return None
+    candidate = Path(model).expanduser()
+    if candidate.is_dir():
+        return candidate.resolve()
+    if candidate.is_absolute() or model.startswith((".", "~")):
+        raise FileNotFoundError(f"local TTS model directory does not exist: {model}")
+    return None
 
 
 def _model_artifact(
@@ -359,7 +388,10 @@ def _write_wav(path: Path, output: TTSOutput) -> None:
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=("cosyvoice", "qwen", "moss"), required=True)
-    parser.add_argument("--model")
+    parser.add_argument(
+        "--model",
+        help="Hugging Face repo ID or an existing local model snapshot directory.",
+    )
     parser.add_argument("--codec-model", default=MOSS_AUDIO_TOKENIZER.repo)
     parser.add_argument("--revision")
     parser.add_argument("--codec-revision")

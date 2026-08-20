@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import json
+import os
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -19,6 +22,7 @@ from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextVie
 from scripts._argparse import non_negative_int, optional_positive_int, positive_float, positive_int
 from scripts._materialization import FollowOptions, decision_status_value, follow_decisions
 from zhuyin.datasets.wmt19 import translations, wmt19
+from zhuyin.datasets.wmt19._filter_policy import DEFAULT_DECISION_PERMISSIONS
 from zhuyin.datasets.wmt19.translation import (
     DEFAULT_FRAGMENT_SAMPLES,
     DIRECTIONS,
@@ -28,15 +32,53 @@ from zhuyin.datasets.wmt19.translation import (
 )
 
 
+def _log(event: str, **fields: object) -> None:
+    payload = {
+        "event": event,
+        "pid": os.getpid(),
+        "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        **fields,
+    }
+    print(
+        "[wmt19-filter] " + json.dumps(payload, sort_keys=True, default=str),
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _enable_traceback_dump() -> None:
+    raw_interval = os.environ.get("WMT19_FILTER_TRACEBACK_INTERVAL")
+    if not raw_interval:
+        return
+    interval = float(raw_interval)
+    if interval <= 0:
+        raise ValueError("WMT19_FILTER_TRACEBACK_INTERVAL must be positive.")
+    faulthandler.enable()
+    faulthandler.dump_traceback_later(interval, repeat=True)
+    _log("traceback_dump_enabled", interval_seconds=interval)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
+    _enable_traceback_dump()
+    _log("main_start", argv=list(sys.argv[1:] if argv is None else argv))
     args = parse_args(argv)
+    _log(
+        "arguments_parsed",
+        command=args.command,
+        branch=getattr(args, "branch", None),
+        root=getattr(args, "root", None),
+        split=getattr(args, "split", None),
+    )
+    _log("resource_construct_start")
     resource = translations(
         root=args.root,
         staging_dir=args.staging_dir,
         split=args.split,
         filter=None,
     )
+    _log("resource_construct_done")
     selected = _selected_directions(args.branch)
+    _log("directions_selected", branches=[item.branch_id for item in selected])
     directions = {
         item.branch_id: resource.direction(
             source=item.source_language,
@@ -44,11 +86,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         for item in selected
     }
+    _log("directions_bound", branches=sorted(directions))
     if args.command == "produce":
+        _log("dispatch_produce", branch=args.branch)
         _produce(directions[args.branch], args)
     elif args.command == "status":
+        _log("dispatch_status", branch=args.branch)
         _status(directions)
     elif args.command == "read":
+        _log("dispatch_read", branch=args.branch)
         _read(directions, args)
     else:
         raise AssertionError(f"unhandled command: {args.command!r}")
@@ -98,6 +144,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     read.add_argument("--samples", type=positive_int, default=2)
     read.add_argument("--timeout", type=positive_float, default=3600.0)
     read.add_argument("--poll-interval", type=positive_float, default=30.0)
+    read.add_argument(
+        "--raw",
+        action="store_true",
+        help="read committed translation rows without model-v2 decisions",
+    )
 
     args = parser.parse_args(argv)
     if args.command == "produce" and not _valid_device(args.device):
@@ -117,13 +168,20 @@ def _produce(
     direction: WMT19TranslationDirection,
     args: argparse.Namespace,
 ) -> None:
+    _log("produce_start", branch=direction.branch_id)
+    _log("stage_resolve_start", branch=direction.branch_id)
     stage = _stage()
+    _log("stage_resolve_done", branch=direction.branch_id, stage=stage.key)
+    _log("device_resolve_start", branch=direction.branch_id, requested=args.device)
     devices = resolve_devices(args.device)
+    _log("device_resolve_done", branch=direction.branch_id, devices=devices)
+    _log("decision_bind_start", branch=direction.branch_id)
     decisions = _decisions(
         direction,
         stage=stage,
         factory=stage.rule.factory,
     )
+    _log("decision_bind_done", branch=direction.branch_id)
     started = time.monotonic()
 
     def produce_decisions() -> DecisionStatus:
@@ -188,14 +246,19 @@ def _read(
     readers: dict[str, LiveMapStyleABC] = {}
     try:
         for branch, direction in directions.items():
-            readers[branch] = _decisions(direction).open_live(
+            reader = direction.open_live if args.raw else _decisions(direction).open_live
+            readers[branch] = reader(
                 timeout=args.timeout,
                 poll_interval=min(args.poll_interval, 1.0),
             )
         initial = {branch: len(reader) for branch, reader in readers.items()}
         print(
             json.dumps(
-                {"event": "opened", "initial_samples": initial},
+                {
+                    "event": "opened",
+                    "initial_samples": initial,
+                    "raw": args.raw,
+                },
                 sort_keys=True,
             ),
             flush=True,
@@ -249,6 +312,7 @@ def _decisions(
         max_new_samples=DEFAULT_FRAGMENT_SAMPLES,
         input_id=None,
         factory=factory,
+        permissions=DEFAULT_DECISION_PERMISSIONS,
     )
 
 

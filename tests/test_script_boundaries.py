@@ -65,9 +65,23 @@ _ALLOWED_PRIVATE_IMPORTS: dict[Path, set[tuple[str, str]]] = {
             "speaker_grid_summary_manifest_path",
         ),
     },
+    Path("scripts/anydataset_store/migrate_wmt19_longcat.py"): {
+        ("zhuyin.datasets._longcat_migration", "convert_sample"),
+    },
+    Path("scripts/common_voice/speech_quality_performance.py"): {
+        ("zhuyin.datasets._speech_quality", "SpeechQualityFactory"),
+        ("zhuyin.datasets._speech_quality", "evaluator_identity"),
+    },
+    Path("scripts/wmt19/translation_filter.py"): {
+        ("zhuyin.datasets.wmt19._filter_policy", "DEFAULT_DECISION_PERMISSIONS"),
+    },
 }
 _ALLOWED_PRIVATE_ATTRIBUTES: dict[Path, set[str]] = {
     Path("scripts/_audio_tokenizers.py"): {"_binding"},
+    Path("scripts/anydataset_store/migrate_wmt19_longcat.py"): {
+        "_binding",
+        "_output_id",
+    },
 }
 
 

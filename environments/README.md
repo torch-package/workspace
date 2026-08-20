@@ -31,6 +31,7 @@ genuinely conflicting closures remain separate runtimes.
 | `moss_vllm_omni` | probe | producer | `vllm_omni_cuda130` | runtime-compatible; blocked on 1600/1606 codec weights |
 | `speech_quality` | production | sidecar | `torch_cuda129` | pinned Whisper and UTMOS audit job |
 | `stable_codec` | legacy | sidecar | `stable_codec_cuda121` | Python 3.9 historical closure only |
+| `tadicodec` | probe | sidecar | `tadicodec_cuda128` | TaDiCodec tokenizer/TTS; Python 3.10 and Transformers 4.42 closure |
 
 Versions follow “newest compatible and verified”, not newest distribution in
 isolation. For example, Qwen3-TTS fixes Transformers 4.57.3 and Accelerate 1.12.0,
@@ -38,8 +39,10 @@ MOSS fixes Transformers 5.0.0, and vLLM-Omni owns the newer Transformers 5.15 /
 Torch 2.11 closure. Bicleaner requires NumPy below 2 while Spark-TTS requires
 NumPy 2.2.3 or newer, so translation quality remains a separate runtime. DAC's
 latest AudioTools dependency requires Protobuf below 3.20 while Qwen-TTS's ONNX
-Runtime requires Protobuf 4.25.8 or newer, so DAC is also isolated. These hard
-boundaries are why eight runtimes remain.
+Runtime requires Protobuf 4.25.8 or newer, so DAC is also isolated. TaDiCodec
+also remains separate because it pins the older Python 3.10 / Torch 2.8 /
+Transformers 4.42 / FlashAttention 2.7 closure. These hard boundaries are why
+nine runtimes remain.
 
 `workspace` runtimes install the local projects in dependency order:
 AnyDataset, AnyTrain with every extra declared by the runtime, Workspace, and the optional

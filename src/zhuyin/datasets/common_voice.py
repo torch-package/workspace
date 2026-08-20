@@ -54,6 +54,7 @@ else:
 
 DEFAULT_SPLIT = "train"
 DEFAULT_LANGUAGE = "en"
+DEFAULT_SPEECH_SAMPLE_RATE = 16_000
 DATASET_NAME = "common_voice"
 TOKENIZED_DATASET_NAME = "common_voice_tokenized"
 
@@ -85,11 +86,13 @@ class CommonVoice:
     root: str | PathLike[str] | None = None
     split: str = DEFAULT_SPLIT
     language: str = DEFAULT_LANGUAGE
+    sample_rate: int | None = None
     filters: FilterPipeline = field(default_factory=FilterPipeline, repr=False)
 
     def __post_init__(self) -> None:
         _validate_language(self.language)
         _validate_split(self.split, context="Common Voice")
+        _validate_sample_rate(self.sample_rate)
         if not isinstance(self.filters, FilterPipeline):
             raise TypeError("Common Voice filters must be a FilterPipeline.")
 
@@ -211,7 +214,7 @@ class CommonVoice:
             root=self.root,
             language=self.language,
             split=self.split,
-            sample_rate=sample_rate,
+            sample_rate=self.sample_rate if sample_rate is None else sample_rate,
         )
 
 
@@ -341,6 +344,15 @@ def _validate_language(language: str) -> None:
         raise ValueError("Common Voice language must be a non-empty trimmed string.")
     if language in {".", ".."} or "/" in language or "\\" in language:
         raise ValueError("Common Voice language must be one directory name.")
+
+
+def _validate_sample_rate(sample_rate: int | None) -> None:
+    if sample_rate is None:
+        return
+    if isinstance(sample_rate, bool) or not isinstance(sample_rate, int):
+        raise TypeError("Common Voice sample_rate must be an integer or None.")
+    if sample_rate <= 0:
+        raise ValueError("Common Voice sample_rate must be positive.")
 
 
 def _keep_schema() -> Schema:

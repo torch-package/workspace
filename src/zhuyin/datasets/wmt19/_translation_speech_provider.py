@@ -37,6 +37,8 @@ from ._moss import waveform_schema as moss_waveform_schema
 from ._qwen_translation_speech import (
     DEFAULT_SAMPLE_RATE,
     QwenOmniSpeechProviderFactory,
+    DEFAULT_PROVIDER_ID,
+    VLLM_OMNI_PROVIDER_ID,
     QwenSpeechProviderFactory,
 )
 from ._qwen_tts_resource import TranslationSpeechResource, translation_speech_resource
@@ -175,6 +177,8 @@ class QwenBinding:
     lineage: str
     speaker_ids: tuple[str, ...] | None = None
     speaker_seed: int | None = None
+    load_vllm: bool = False
+    max_concurrency: int = 1
 
     name: ClassVar[str] = QWEN_PROVIDER
 
@@ -188,6 +192,7 @@ class QwenBinding:
 
     def __post_init__(self) -> None:
         _speaker_options(self.speaker_ids, self.speaker_seed)
+        _qwen_batching(self.load_vllm, self.max_concurrency)
         resource = self.qwen_resource
         if not resource.speaker_seeded and self.speaker_seed is not None:
             raise ValueError(
@@ -227,7 +232,11 @@ class QwenBinding:
 
     @property
     def default_batch_size(self) -> int:
-        return self.qwen_resource.batch_size
+        return (
+            self.max_concurrency
+            if self.load_vllm
+            else self.qwen_resource.batch_size
+        )
 
     @property
     def cost_name(self) -> str:
@@ -253,6 +262,9 @@ class QwenBinding:
             self.resolved_speaker_ids,
             cache_dir=cache_dir,
             local_files_only=local_files_only,
+            provider_id=VLLM_OMNI_PROVIDER_ID if self.load_vllm else DEFAULT_PROVIDER_ID,
+            load_vllm=self.load_vllm,
+            max_concurrency=self.max_concurrency,
         )
 
     def keep_schema(self) -> Schema:
@@ -514,8 +526,8 @@ def translation_speech_provider_binding(
             f"Unsupported WMT19 translation speech provider {name!r}; "
             f"available providers: {available}."
         )
-    _batching_options(name, load_vllm, max_concurrency)
     if name == QWEN_PROVIDER:
+        _qwen_batching(load_vllm, max_concurrency)
         if qwen_lineage is None:
             raise ValueError("Qwen translation speech lineage must be resolved before construction.")
         if reference_seconds is not None:
@@ -523,7 +535,16 @@ def translation_speech_provider_binding(
         if reference_audio is not None or reference_text is not None:
             raise ValueError("Qwen translation speech does not accept reference audio.")
         _legacy_reference_id(name, reference_id)
-        return QwenBinding(roles, qwen_lineage, speaker_ids, speaker_seed)
+        return QwenBinding(
+            roles,
+            qwen_lineage,
+            speaker_ids,
+            speaker_seed,
+            load_vllm,
+            max_concurrency,
+        )
+
+    _batching_options(name, load_vllm, max_concurrency)
 
     _reject_qwen_options(name, qwen_lineage, speaker_ids, speaker_seed)
     if name == MOSS_PROVIDER:
@@ -642,6 +663,17 @@ def _batching_options(provider: str, load_vllm: bool, max_concurrency: int) -> N
         raise ValueError(
             f"{provider} translation speech does not accept CosyVoice batching options."
         )
+
+
+def _qwen_batching(load_vllm: bool, max_concurrency: int) -> None:
+    if type(load_vllm) is not bool:
+        raise TypeError("translation speech load_vllm must be a bool.")
+    if isinstance(max_concurrency, bool) or not isinstance(max_concurrency, int):
+        raise TypeError("translation speech max_concurrency must be an integer.")
+    if max_concurrency <= 0:
+        raise ValueError("translation speech max_concurrency must be positive.")
+    if not load_vllm and max_concurrency != 1:
+        raise ValueError("Qwen Torch translation speech requires max_concurrency=1.")
 
 
 def _spark_reference(reference_audio: str | PathLike[str], reference_text: str) -> None:

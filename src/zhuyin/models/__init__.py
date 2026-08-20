@@ -292,7 +292,7 @@ class Artifact:
             mode = "offline" if local_files_only else "online"
             raise ArtifactDownloadError(
                 f"failed to ensure {mode} artifact {self.name!r} "
-                f"({self.repo}@{self.revision})."
+                f"({self.repo}@{self.revision}): {exc}"
             ) from exc
         finally:
             if staging.exists():

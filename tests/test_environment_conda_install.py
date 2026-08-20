@@ -19,6 +19,7 @@ def _target_python(prefix: Path) -> Path:
     target.write_text(
         f"#!{sys.executable}\n"
         "from __future__ import annotations\n"
+        "import json\n"
         "import os\n"
         "from pathlib import Path\n"
         "import sys\n"
@@ -27,6 +28,12 @@ def _target_python(prefix: Path) -> Path:
         "    print(os.environ['FAKE_TARGET_PREFIX'])\n"
         "    raise SystemExit(0)\n"
         "if args[:2] == ['-m', 'pip']:\n"
+        "    path_log = os.environ.get('FAKE_PIP_PATH_LOG')\n"
+        "    if path_log:\n"
+        "        Path(path_log).write_text(\n"
+        "            json.dumps({name: os.environ.get(name) for name in ('PATH', 'CUDA_HOME', 'CUDA_PATH', 'CUDACXX', 'PIP_INDEX_URL', 'PIP_EXTRA_INDEX_URL')}),\n"
+        "            encoding='utf-8',\n"
+        "        )\n"
         "    raise SystemExit(0)\n"
         "if args and Path(args[0]).name == 'verify.py':\n"
         "    raise SystemExit(0)\n"
@@ -70,10 +77,18 @@ def _environment(prefix: Path, conda: Path, log: Path) -> dict[str, str]:
     }
 
 
-@pytest.mark.parametrize("profile_id", ("speech_quality", "longcat", "moss_torch"))
+@pytest.mark.parametrize(
+    ("profile_id", "requirements"),
+    (
+        ("speech_quality", ["ffmpeg==6.1.1", "cuda-nvcc==12.9.86"]),
+        ("longcat", ["ffmpeg==6.1.1", "cuda-nvcc==12.9.86"]),
+        ("moss_torch", ["ffmpeg==6.1.1"]),
+    ),
+)
 def test_native_dependency_profiles_install_conda_requirements(
     tmp_path: Path,
     profile_id: str,
+    requirements: list[str],
 ) -> None:
     prefix = tmp_path / "prefix"
     (prefix / "conda-meta").mkdir(parents=True)
@@ -91,7 +106,34 @@ def test_native_dependency_profiles_install_conda_requirements(
     assert args[:4] == ["install", "--yes", "--prefix", str(prefix)]
     assert args[4] == "--file"
     assert len(args) == 6
-    assert call["requirements"] == ["ffmpeg==6.1.1"]
+    assert call["requirements"] == requirements
+
+
+def test_installer_exposes_target_prefix_bin_to_build_backends(tmp_path: Path) -> None:
+    prefix = tmp_path / "prefix"
+    (prefix / "conda-meta").mkdir(parents=True)
+    target = _target_python(prefix)
+    (prefix / "bin" / "nvcc").touch()
+    (prefix / "bin" / "nvcc").chmod(0o755)
+    conda, log = _conda_executable(tmp_path)
+    path_log = tmp_path / "pip-path.txt"
+    environment = _environment(prefix, conda, log)
+    environment["FAKE_PIP_PATH_LOG"] = str(path_log)
+    environment["PIP_EXTRA_INDEX_URL"] = "https://pypi.ngc.nvidia.com"
+
+    subprocess.run(
+        [str(INSTALLER), "speech_quality", str(target)],
+        check=True,
+        env=environment,
+    )
+
+    build_environment = cast(dict[str, str], json.loads(path_log.read_text(encoding="utf-8")))
+    assert build_environment["PATH"].split(":", 1)[0] == str(prefix / "bin")
+    assert build_environment["CUDA_HOME"] == str(prefix)
+    assert build_environment["CUDA_PATH"] == str(prefix)
+    assert build_environment["CUDACXX"] == str(prefix / "bin" / "nvcc")
+    assert build_environment["PIP_INDEX_URL"] == "https://pypi.org/simple"
+    assert build_environment["PIP_EXTRA_INDEX_URL"] is None
 
 
 def test_runtime_without_native_dependencies_does_not_call_conda(tmp_path: Path) -> None:

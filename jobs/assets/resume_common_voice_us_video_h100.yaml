@@ -1,0 +1,51 @@
+name: cv26-zh-h100
+description: Resume Common Voice 26 Chinese extraction on H100
+team: Video
+project: video-h100-1
+model_name: common-voice-26-zh-video-h100
+num_gpus: 1
+image_name: mlplatform/mltrain
+image_tag: pytorch-12u
+preemption_enabled: false
+max_waiting_time: 999999
+backoff_limit: 0
+instance_types:
+  - H100-1x200GNIC
+launch_script_and_parameters: >-
+  /usr/bin/env
+  COMMON_VOICE_ARCHIVE=/zoomai/video/yin.zhu/datasets/.downloads/zh-CN/common-voice-scripted-speech-26-0-chines-18e98647.tar.gz
+  COMMON_VOICE_FAST_ROOT=/zoomai/video/yin.zhu/datasets
+  COMMON_VOICE_ARCHIVE_SHA256=4d8322c782e425c9af2d41c476eb63cc81db83684e4e5d64a1bdee2c1acc84e9
+  /repos/workspace/jobs/assets/resume_common_voice_us_video.sh
+working_dir: /repos/workspace
+code_nfs_ip: datastore.eng-zoom.local
+code_nfs_remote_path: /users/yin.zhu/repos
+code_nfs_local_path: /repos
+launch_script_nfs_path: workspace/jobs/assets/resume_common_voice_us_video.sh
+code_git_repo: ''
+code_git_branch: ''
+code_in_git_path: ''
+launch_script_git_path: ''
+code_nfs_path_in_mount: ''
+model_nfs_ip: datastore.eng-zoom.local
+model_nfs_remote_path: /users/yin.zhu
+model_nfs_local_path: /model
+training_data:
+  - name: td0-yinzhu-devdata
+    label: devdata
+    nfs_ip: datastore.eng-zoom.local
+    nfs_remote_path: /users/yin.zhu
+    mount_point: /share5_video/users/yin.zhu
+    writable: true
+  - name: td1-zoomai-fast
+    label: zoomai_fast
+    nfs_ip: 10.20.46.231
+    nfs_remote_path: video/
+    mount_point: /zoomai/video
+    writable: true
+excluded_nodes: []
+included_nodes: []
+enable_host_network: false
+start_tensorboard: false
+template_id: 0
+save_template: false

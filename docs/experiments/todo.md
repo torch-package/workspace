@@ -23,6 +23,136 @@
 - anytrain_revision: `204d05d`
 - observed: the real-provider smoke committed four native validation pairs, fixed `load()` decoded all eight 24 kHz source/target waveforms with the expected shared Vivian/Ryan pair-cycle speakers, and 210 one-second telemetry samples measured a 19,916 MiB GPU-memory peak. The first restart reported `resumed=4`, committed a 64-pair fragment through row 68, and exited at its default bounded quantum. The revised full producer reports `resumed=68` with `max_new_samples=3981`, proving committed rows are not recomputed. After the canonical static/dynamic leaf symlinks were added, old and new directory, catalog, and producer-lock inodes matched; PID 741443 stayed live and the committed watermark advanced through row 2,116.
 - task: Monitor the resumed producer through 64-row durable commits and final publication of all 3,981 validation pairs.
+## P1: US WMT19 native Qwen validation speech
+
+- id: workspace-us-wmt19-qwen-native-validation-speech
+- priority: P1
+- rationale: Run the native WMT19 validation Qwen-TTS producer on US dual A100 capacity with the vLLM-Omni runtime.
+- state: running
+- entry: `jobs/wmt19/qwen_tts/source_validation_speech.sh --device cuda:0 --device cuda:1`
+- num_gpus: 2
+- gpu: 2xA100-40GB
+- min_vram_gb_per_gpu: 24
+- preferred_hosts: US MLP video-a100
+- estimated_hours: 2
+- monitor: MLP job detail, producer log, source-speech status, and `nvidia-smi`
+- ready_gate: US wrapper and source hashes match the local submission revision; canonical US output root is writable; dual-A100 Pod created
+- output_root: `$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation`
+- job_id: 63101
+- pod_id: 14208190
+- host: scl-c26-r9-svr01
+- cuda_visible_devices: 0,1
+- started_at: 2026-08-17T02:52:14+08:00
+- workspace_revision: `80469b8`
+- prior_attempt: job `63094` was cancelled after the pre-sync checkout lacked the validation wrapper
+- task: Monitor init completion, producer logs, durable validation watermark, and final publication of all 3,981 pairs.
+
+## P1: US WMT19 native Qwen validation BiCodec view
+
+- id: workspace-us-wmt19-qwen-native-validation-bicodec
+- priority: P1
+- rationale: Materialize the BiCodec view over the completed native validation waveform store.
+- state: running
+- entry: `jobs/wmt19/qwen_tts/source_speech_tokenizer.sh bicodec --batch-size 24 --commit-samples 64`
+- num_gpus: 1
+- gpu: 1xA100-40GB
+- job_id: 63185
+- pod_id: 14208292
+- host: scl-c26-r9-svr01
+- output_root: `$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/tokenizer/bicodec/validation`
+- task: Monitor tokenizer coverage and durable publication of all 3,981 pairs.
+
+## P1: US WMT19 filtered-train Qwen BiCodec view
+
+- id: workspace-us-wmt19-filtered-train-bicodec
+- priority: P1
+- rationale: Materialize the shared BiCodec tokenizer view over the model-v2 accepted Qwen translation-speech training prefixes.
+- state: blocked
+- entry: `jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --device cuda:0 --batch-size 24 --branch-samples 1024 --commit-samples 64`
+- num_gpus: 1
+- gpu: 1xA100-40GB
+- min_vram_gb_per_gpu: 24
+- preferred_hosts: US MLP video-a100
+- estimated_hours: 240; follows the growing filtered translation-speech prefixes
+- monitor: MLP job detail, per-branch tokenizer status/logs, and `nvidia-smi`
+- ready_gate: model-v2 accepted speech prefixes are readable; bicodec profile is published; output root is writable by the task and readable from the US development host
+- output_root: `$STATIC_HOME/datasets/wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1/branches/{direction}/text_to_speech/qwen/cycle-v3/tokenizer/bicodec/train`
+- job_id: 63391
+- pod_id: 14208585
+- host: scl-c26-r11-svr02
+- started_at: 2026-08-17T21:13:38+08:00
+- submitted_at: 2026-08-17T21:13:38+08:00
+- prior_attempts: jobs 63388, 63389, and 63390 reached the init window before the retry interval was extended.
+- observed: after the requested five-minute interval, job 63391 imported the runtime and reached `follow_many`, then failed while loading the upstream waveform materialization catalog with `ValueError: Materialization catalog dataset_id does not match.` Migration job 63385 also failed, so the canonical `waveform/train` path still points at the legacy store; repair the lineage/path before retrying BiCodec.
+- task: Follow both filtered training branches with 64-row durable commits and verify the first readable BiCodec prefix on the development host.
+
+## P1: US WMT19 native Qwen validation GLM4 view
+
+- id: workspace-us-wmt19-qwen-native-validation-glm4
+- priority: P1
+- rationale: Materialize the GLM4 view over the completed native validation waveform store.
+- state: running
+- entry: `jobs/wmt19/qwen_tts/source_speech_tokenizer.sh glm4 --batch-size 16 --commit-samples 64`
+- num_gpus: 1
+- gpu: 1xA100-40GB
+- job_id: 63186
+- pod_id: 14208293
+- host: scl-c26-r9-svr01
+- output_root: `$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/tokenizer/glm4/validation`
+- task: Monitor tokenizer coverage and durable publication of all 3,981 pairs.
+
+## P0: US Common Voice layout normalization
+
+- id: workspace-us-common-voice-layout
+- priority: P0
+- rationale: US Common Voice is present in the fast datasets root but not below the public `datasets/common_voice` resource path.
+- state: probe
+- entry: `jobs/maintenance/relocate_common_voice_us.sh`
+- num_gpus: 1
+- gpu: A100-40GB
+- min_vram_gb_per_gpu: 1
+- preferred_hosts: US MLP video-a100
+- estimated_hours: 0.1
+- monitor: MLP relocation job `62457` completed on `scl-c26-r9-svr01`; targeted CUDA smoke job `62461` also completed successfully. Verify the US filesystem layout and run `CommonVoice(language="en", split="train").load()` before closing.
+- ready_gate: source `cv-corpus-26.0-2026-06-12/{en,zh-CN}` exists, `datasets/common_voice` does not exist, and no Common Voice consumer is active
+- output_root: `/zoomai/video/yin.zhu/datasets/common_voice/cv-corpus-26.0-2026-06-12`
+- task: Confirm `datasets/common_voice/cv-corpus-26.0-2026-06-12/{en,zh-CN}` on the US checkout, then load the dataset through the workspace entry point.
+
+## P1: US Common Voice zh-CN BiCodec view
+
+- id: workspace-us-common-voice-zh-bicodec
+- priority: P1
+- rationale: Materialize the reusable Chinese Common Voice BiCodec view for downstream audio-token training.
+- state: waiting
+- entry: `jobs/common_voice/tokenizer/view.sh bicodec`
+- num_gpus: 1
+- gpu: 1xA100-40GB
+- min_vram_gb_per_gpu: 9
+- preferred_hosts: US MLP video-a100
+- estimated_hours: 10
+- monitor: MLP job detail, tokenizer status, cost-sidecar progress, and `nvidia-smi`
+- job: BiCodec submission `63675` failed before completion; deferred per current task scope
+- ready_gate: US Common Voice zh-CN train root is readable; BiCodec profile is published; performance result 010 selects batch 24 with cost-aware planning
+- output_root: `$STATIC_HOME/datasets/common_voice_tokenized/bicodec/zh-CN/train`
+- task: Materialize the full zh-CN train BiCodec view with 1024-row durable commits.
+
+## P1: US Common Voice zh-CN GLM4 view
+
+- id: workspace-us-common-voice-zh-glm4
+- priority: P1
+- rationale: Materialize the reusable Chinese Common Voice GLM4 view for downstream audio-token training.
+- state: running
+- entry: `jobs/common_voice/tokenizer/view.sh glm4`
+- num_gpus: 1
+- gpu: 1xA100-40GB
+- min_vram_gb_per_gpu: 7
+- preferred_hosts: US MLP video-a100
+- estimated_hours: 7
+- monitor: MLP job detail, tokenizer status, cost-sidecar progress, and `nvidia-smi`
+- job: MLP `63683`, currently Running on `scl-c26-r9-svr02`; GLM4 venv now includes `soundfile` and the launch sets its torch library path
+- ready_gate: US Common Voice zh-CN train root is readable; GLM4 profile is published; performance result 011 selects batch 32 with cost-aware planning
+- output_root: `$STATIC_HOME/datasets/common_voice_tokenized/glm4/zh-CN/train`
+- task: Materialize the full zh-CN train GLM4 view with 1024-row durable commits.
 
 ## P1: WMT19 bidirectional Qwen translation
 
@@ -270,6 +400,43 @@
 - scope: Canonical code now resolves lineage-first paths below each translation branch; exact static and dynamic leaves temporarily link to historical `wmt19/qwen_tts/machine_translation/...` stores while old-revision producers remain active.
 - observed: 17 static and 16 dynamic canonical leaves were linked without moving old stores; all targets resolve, and sampled waveform/tokenizer static and staging directory inodes match their historical paths.
 - task: After the blockers finish, verify no process or lock still uses the historical paths, move each physical store to its canonical lineage-first leaf, remove the transitional leaf symlink, and verify status/watermark continuity. Preserve unrelated Qwen speaker-grid paths and cross-NAS links.
+## P1: US WMT19 validation Qwen translation
+
+- id: workspace-us-wmt19-validation-translation
+- priority: P1
+- rationale: A complete bidirectional held-out validation split verifies the new US Qwen translation runtime independently from the long-running training store.
+- state: queued
+- entry: `jobs/wmt19/translation/qwen3_both.sh`
+- num_gpus: 1
+- gpu: 1xA100-40GB
+- min_vram_gb_per_gpu: 24
+- preferred_hosts: US MLP video-a100
+- estimated_hours: 2
+- monitor: MLP task detail, both producer logs, and `nvidia-smi`.
+- ready_gate: the production `qwen_translation` profile and pinned local Qwen3-0.6B snapshot are verified on US shared storage.
+- output_root: `$STATIC_HOME/datasets/wmt19/machine_translation/qwen3-0.6b/validation`
+- job_id: 62525
+- submitted_at: 2026-08-14T17:37:36+08:00
+- prior_attempts: 62501 failed before producer startup because the concurrent wrapper forwarded its branch name twice; 62504 failed because raw WMT19 has no `test` split; 62508 exposed an offline artifact-materialization failure now fixed by resolving the cached snapshot before copying it into the workspace artifact staging directory; 62518 reached model loading but failed because `accelerate` was absent from the runtime, fixed by the successful environment update in job 62521.
+- task: Concurrently produce the `zh-en` and `en-zh` WMT19 validation branches on one A100, then inspect durable status and fixed reads.
+
+## P1: WMT19 translation speech quality audit
+
+- id: workspace-wmt19-translation-speech-quality-audit
+- priority: P1
+- rationale: The two formal launch-time-default Qwen speech branches now expose more than 1,000 committed pairs, so ASR and MOS distributions can gate downstream filtering before codec consumption expands.
+- state: probe
+- entry: `jobs/wmt19/translation/speech/audit.sh audit --branch both --provider qwen --qwen-lineage cycle_v1 --samples 1000`
+- num_gpus: 1
+- gpu: 1x4090-24GB
+- min_vram_gb_per_gpu: 17
+- preferred_hosts: 144,145
+- estimated_hours: 0.5
+- monitor: per-branch AnyDataset filter progress, generated summary JSON, and `nvidia-smi`
+- ready_gate: local Ruff, BasedPyright, shell syntax, and the full 594-test suite pass; the formal cycle-speaker v1 prefixes contain 3,290 zh-en and 2,162 en-zh model-v2-selected pairs; result 013 validates true SpeechQuality/Whisper batching through batch 16 on RTX 4090 D; AnyTrain `0517640`, AnyDataset `905a553`, and Workspace `99efd44` are published
+- output_root: `$DYNAMIC_HOME/debug/wmt19-translation-speech-audit-v1`
+- observed: Result 013 recommends batch 16, one reader worker and one writer on a 24 GB card. On the matched 32-pair/726-audio-second range, batch 8 reached 1.814 pair/s and batch 16 reached 2.450 pair/s; batch 32 OOMed. Batch 16 reserved 16.26 GB Torch memory. Active GPU telemetry averaged 55.7% SM for the batch-8/16 run. No FlashAttention2 was used.
+- task: Audit the first 1,000 model-v2-selected pairs in each formal v1 branch on a 24 GB card and summarize labels, flags, WER/chrF/BLEU, UTMOS, and duration distributions.
 
 ## P0: Common Voice LongCat first committed prefix
 
@@ -287,3 +454,55 @@
 - ready_gate: compatible workspace, AnyDataset and AnyTrain feature revisions pass the single-device length-aware batch sweep, OOM fallback and restart probe; publish an integrated revision, then complete the public six-device producer path in a clean remote checkout
 - output_root: `$STATIC_HOME/datasets/common_voice_tokenized/longcat/en/train`
 - task: Publish the compatible revisions, run the six-device 10k producer with batch 8 and eight decode workers on 24 GB cards, then repeat cross-host read verification for the new committed prefix.
+
+## P1: Common Voice speech-quality performance analysis
+
+- id: workspace-common-voice-speech-quality-performance
+- priority: P1
+- rationale: Validate the pinned 4-seconds-per-text-unit speech gate on Common Voice before publishing a full training-set decision catalog.
+- state: probe
+- entry: jobs/common_voice/speech_quality_performance.sh
+- num_gpus: 1
+- gpu: 1xA100-40GB
+- min_vram_gb_per_gpu: unknown
+- preferred_hosts: US MLP video-a100
+- estimated_hours: 1
+- monitor: per-batch JSON reports, GPU telemetry CSV, MLP task detail and launcher log
+- ready_gate: Common Voice train root is readable on the task node; pinned Whisper/UTMOS artifacts are locally available; batch sweep completes without an unclassified runtime failure
+- output_root: `$DYNAMIC_HOME/debug/common-voice-speech-quality-performance`
+- task: Run the isolated batch sweep on one US A100, report samples/s, valid audio seconds/s, label counts, peak memory and GPU utilization, then select the production batch size for the full train filter.
+
+## P1: US UniST LongCat materialization
+
+- id: workspace-us-unist-longcat
+- priority: P1
+- rationale: Materialize the reusable LongCat audio-token view from the prepared UniST BiCodec source for downstream speech-translation consumers.
+- state: probe
+- entry: `jobs/unist/longcat.sh --split train --commit-samples 64`
+- num_gpus: 1
+- gpu: 1xA100-40GB
+- min_vram_gb_per_gpu: unknown
+- preferred_hosts: US MLP video-a100
+- estimated_hours: 1461 (linear extrapolation; not production-ready)
+- monitor: MLP job detail, materializer progress/status, output manifest, and `nvidia-smi`
+- ready_gate: scheduler worker reuses the ready UniST AnyDataset cache; BiCodec and LongCat artifacts are locally ready; one real probe records peak VRAM and throughput; US code is verified at the task checkout (this probe used the explicitly authorized direct local overwrite)
+- output_root: `$STATIC_HOME/datasets/unist_tokenized/longcat/train`
+- job_id: 64253
+- submitted_at: 2026-08-19T11:27:45+08:00
+- observed: Pod `14209868` on `scl-c26-r12-svr01` succeeded for 1024 samples in 272.19s: 3.762 samples/s, 11,721.68 valid audio seconds, 43.064 valid audio seconds/s, 586,084 semantic tokens, and 2,153.19 semantic tokens/s. Peak VRAM was 6,331 MiB on A100-40GB; peak GPU utilization 75%, mean 6.504%. The materializer provider averaged about 6.8 samples/s while reader throughput was about 1,097 samples/s, so the bottleneck is GPU-side per-sample BiCodec/LongCat work and/or serialization; linear full-dataset extrapolation is about 60.9 days.
+- task: Keep state at probe; optimize batching/parallelism before any full materialization submission. Earlier failures (64227 provider declaration, 64240/64246 non-empty probe output roots) were workflow/configuration issues, not CUDA or node-health evidence.
+
+## P2: US UniST test split cache
+
+- id: workspace-us-unist-test-split-cache
+- priority: P2
+- rationale: 保留官方 held-out test split，解锁 UniST 后续最终评测；当前美国缓存已确认过旧的 dev 文件，但没有确认 test split 已落地。
+- state: ready
+- entry: `jobs/unist/read_unist.sh --split test`
+- gpu: none
+- preferred_hosts: US development/task node
+- estimated_hours: 1
+- monitor: launcher log, `DATASET_SPEC`/`DATASET_LEN`/`SAMPLE_KEYS`, AnyDataset cache manifest, Hugging Face snapshot files, and available disk space
+- ready_gate: US checkout uses the current AnyDataset UniST split contract (`train`/`validation`/`test`); `ANYDATASET_HOME` and Hugging Face cache roots are writable; the test split can be opened without an offline-cache miss
+- output_root: `$STATIC_HOME/anydataset/cache/sources`
+- task: Parameterized from the existing UniST read/download entry, run `--split test`, verify row count and one canonical sample, then record the cache revision and file coverage. Do not materialize LongCat for this task.

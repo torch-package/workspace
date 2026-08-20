@@ -14,6 +14,7 @@ from scripts.tts.benchmark import (
     TTSAcousticEngine,
     TTSTransformerEngine,
     _codec_artifact,
+    _local_model_source,
     _model_artifact,
     aggregate,
     config_payload,
@@ -245,3 +246,12 @@ def test_benchmark_custom_models_require_revisions() -> None:
         _model_artifact("qwen", "owner/custom-qwen", None)
     with pytest.raises(ValueError, match="custom MOSS codec models require"):
         _codec_artifact("owner/custom-codec", None)
+
+
+def test_benchmark_accepts_existing_local_model_snapshot(tmp_path: Path) -> None:
+    model = tmp_path / "snapshot"
+    model.mkdir()
+
+    assert _local_model_source(str(model)) == model.resolve()
+    with pytest.raises(FileNotFoundError, match="local TTS model directory"):
+        _local_model_source(str(tmp_path / "missing"))

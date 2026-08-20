@@ -181,6 +181,8 @@ def test_status_reports_four_layers_without_constructing_evaluator(
         "output_dir": "/speech",
         "provider": "qwen",
         "qwen_lineage": "cycle_v1",
+        "load_vllm": False,
+        "max_concurrency": 1,
         "speaker_ids": ["vivian", "ryan"],
         "status": {
             "expected_samples": 5,

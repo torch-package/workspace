@@ -2,9 +2,10 @@
 
 # Dispatch the private shell profile matching the runtime or logical location.
 
+source "$WORKSPACE_JOBS_DIR/_locations/us.sh"
 source "$WORKSPACE_JOBS_DIR/_locations/fudan.sh"
 
-WORKSPACE_LOCATION_PROFILES=("fudan")
+WORKSPACE_LOCATION_PROFILES=("us" "fudan")
 
 workspace_location_detect() {
   local profile

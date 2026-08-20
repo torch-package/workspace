@@ -26,6 +26,7 @@ class ArtifactAudioTokenizerFactory:
 
     descriptor: PinnedAudioTokenizerFactory
     artifact: Artifact
+    non_blocking: bool = False
 
     @property
     def preset(self) -> str:
@@ -34,6 +35,8 @@ class ArtifactAudioTokenizerFactory:
     def __post_init__(self) -> None:
         if self.descriptor.artifact != self.artifact.repo:
             raise ValueError("audio tokenizer descriptor and model repo must match.")
+        if not isinstance(self.non_blocking, bool):
+            raise TypeError("audio tokenizer non_blocking must be a bool.")
 
     @property
     def provider_id(self) -> str:
@@ -62,6 +65,7 @@ class ArtifactAudioTokenizerFactory:
                 revision=self.artifact.revision,
                 device=device,
                 local_files_only=True,
+                non_blocking=self.non_blocking,
             )
         elif self.descriptor.preset == "longcat":
             from anytrain.audio.codec.longcat.codec import LongCat
@@ -167,29 +171,37 @@ def artifact_audio_tokenizer_factory(
     descriptor: PinnedAudioTokenizerFactory,
 ) -> ArtifactAudioTokenizerFactory:
     """Bind one published descriptor to its workspace artifact declaration."""
+    return ArtifactAudioTokenizerFactory(descriptor, _artifact(descriptor))
 
+
+def audio_tokenizer_runtime_factory(
+    descriptor: PinnedAudioTokenizerFactory,
+    *,
+    non_blocking: bool = False,
+) -> ArtifactAudioTokenizerFactory | RegistryAudioTokenizerFactory:
+    """Bind a descriptor to the workspace or registry-owned asset loader."""
+
+    if descriptor.preset == "dac":
+        if non_blocking:
+            raise ValueError("non_blocking is only supported by the BiCodec runtime.")
+        return RegistryAudioTokenizerFactory(descriptor)
+    if non_blocking and descriptor.preset != "bicodec":
+        raise ValueError("non_blocking is only supported by the BiCodec runtime.")
+    return ArtifactAudioTokenizerFactory(descriptor, _artifact(descriptor), non_blocking)
+
+
+def _artifact(descriptor: PinnedAudioTokenizerFactory) -> Artifact:
     artifacts = {
         "bicodec": BICODEC,
         "glm4": GLM4_VOICE_TOKENIZER,
         "longcat": LONGCAT_AUDIO_CODEC,
     }
     try:
-        artifact = artifacts[descriptor.preset]
+        return artifacts[descriptor.preset]
     except KeyError as exc:
         raise ValueError(
             f"unsupported workspace audio tokenizer {descriptor.preset!r}."
         ) from exc
-    return ArtifactAudioTokenizerFactory(descriptor, artifact)
-
-
-def audio_tokenizer_runtime_factory(
-    descriptor: PinnedAudioTokenizerFactory,
-) -> ArtifactAudioTokenizerFactory | RegistryAudioTokenizerFactory:
-    """Bind a descriptor to the workspace or registry-owned asset loader."""
-
-    if descriptor.preset == "dac":
-        return RegistryAudioTokenizerFactory(descriptor)
-    return artifact_audio_tokenizer_factory(descriptor)
 
 
 def _longcat_runtime_dir(source: Path, artifact: Artifact) -> Path:

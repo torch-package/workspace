@@ -12,9 +12,13 @@ import argparse
 import json
 import re
 import sys
-import tomllib
 from pathlib import Path
 from typing import Any
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 bootstrap environments
+    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "environments.toml"
@@ -51,6 +55,7 @@ RUNTIME_ENTRY_FIELDS = frozenset(
         "anytrain_extras",
         "anytrain_contracts",
         "conda_requirements",
+        "no_build_isolation_requirements",
         "requirements",
         "source_trees",
     }
@@ -170,6 +175,7 @@ def _validate_runtime(runtime_id: str, runtime: dict[str, Any]) -> None:
         "anytrain_extras",
         "anytrain_contracts",
         "conda_requirements",
+        "no_build_isolation_requirements",
         "requirements",
         "source_trees",
     ):
@@ -181,6 +187,15 @@ def _validate_runtime(runtime_id: str, runtime: dict[str, Any]) -> None:
         ):
             raise TypeError(f"runtime {runtime_id!r} field {field!r} must be a string array")
     _validate_requirements(runtime_id, runtime["requirements"])
+    _validate_requirements(runtime_id, runtime["no_build_isolation_requirements"])
+    missing_no_build = set(runtime["no_build_isolation_requirements"]) - set(
+        runtime["requirements"]
+    )
+    if missing_no_build:
+        raise ValueError(
+            f"runtime {runtime_id!r} no-build-isolation requirements are not in "
+            f"requirements: {sorted(missing_no_build)}"
+        )
     _validate_conda_requirements(runtime_id, runtime["conda_requirements"])
     _validate_source_trees(runtime_id, runtime["source_trees"])
     for field in ("installer", "verifier"):

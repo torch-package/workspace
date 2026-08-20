@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# US task nodes write shared translation-speech stores as root. Keep new
+# catalogs and segments readable from the development host.
+umask 0000
+
 JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 if [[ $# -lt 1 ]]; then
   echo "usage: jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh {bicodec|dac|glm4|longcat} [producer options...]" >&2

@@ -10,6 +10,7 @@ from types import MappingProxyType
 from anydataset import FilterRule, Lang, Preset
 from anydataset.dataset import MapStyleABC
 from anydataset.filter import DecisionSource, DecisionView, FilterFactory, FilterPipeline
+from anydataset.store import WritePermissions
 from anydataset.quality.translation import TranslationQuality
 
 from ._quality import model_v1_rule, model_v2_rule
@@ -17,6 +18,7 @@ from ._quality import model_v1_rule, model_v2_rule
 DEFAULT_FILTER_RULE = "translation_quality_rules_v2"
 DEFAULT_FILTER_LABEL = "accept"
 DEFAULT_DECISION_SAMPLES = 100_000
+DEFAULT_DECISION_PERMISSIONS = WritePermissions(file=0o664, directory=0o775)
 
 
 class Filter(StrEnum):
@@ -62,6 +64,7 @@ class Stage:
         input_id: str | None,
         max_new_samples: int = DEFAULT_DECISION_SAMPLES,
         factory: FilterFactory | None = None,
+        permissions: WritePermissions | None = DEFAULT_DECISION_PERMISSIONS,
         source: DecisionSource | None = None,
     ) -> DecisionView:
         rule = self.rule if factory is None else self.with_factory(factory)
@@ -71,6 +74,7 @@ class Stage:
             input_id=input_id,
             metrics=self.metrics,
             max_new_samples=max_new_samples,
+            permissions=permissions,
             source=source,
         )
 
@@ -90,6 +94,7 @@ class Policy:
         input_id: str | None,
         max_new_samples: int = DEFAULT_DECISION_SAMPLES,
         factories: Mapping[str, FilterFactory] | None = None,
+        permissions: WritePermissions | None = DEFAULT_DECISION_PERMISSIONS,
         source: DecisionSource | None = None,
     ) -> tuple[DecisionView, ...]:
         if factories is not None:
@@ -102,6 +107,7 @@ class Policy:
                 input_id=input_id,
                 max_new_samples=max_new_samples,
                 factory=None if factories is None else factories[stage.key],
+                permissions=permissions,
                 source=source,
             )
             for stage in self.stages

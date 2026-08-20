@@ -9,8 +9,9 @@ supply concrete launch defaults. `jobs/` contains location-neutral shell
 launchers grouped by logical resource, processing stage, and launch variant.
 Location profiles define path prefixes, `jobs/env.sh` resolves the actual
 runtime environment, and each wrapper runs one shared Python entry point.
-Fudan's profile-to-runtime index, shared-runtime validation, and mirror live in the private
-`jobs/_locations/fudan.sh` profile; callers do not source that file directly.
+US and Fudan shared-runtime validation and physical defaults live in private
+`jobs/_locations/<location>.sh` profiles; both locations may expose a
+profile-to-runtime index. Callers do not source those files directly.
 
 ## Environment
 
@@ -20,9 +21,9 @@ Common variables:
 | --- | --- |
 | `WORKSPACE_ROOT` | The `workspace/` project root. |
 | `REPOS_ROOT` | Parent directory containing `workspace/`, `third_party`, and experiment repos. |
-| `LOCATION` | Resolved machine profile; when unset, `jobs/location.sh` follows the registry priority `us > hz > fudan`; currently only Fudan has concrete markers/profile defaults. |
-| `WORKSPACE_CONDA_ENV` | Explicit Conda runtime override. Local runs default to `py312`; profile-bound Fudan jobs normally resolve this from the location-owned profile index. |
-| `WORKSPACE_PROFILE_ID` | Optional for generic interactive work; profile-bound wrappers set their required capability. Fudan resolves its runtime from this ID before Conda activation, then validates that the runtime manifest lists it. |
+| `LOCATION` | Resolved machine profile; when unset, `jobs/location.sh` follows the registry priority `us > hz > fudan`; US and Fudan have concrete markers/profile defaults. |
+| `WORKSPACE_CONDA_ENV` | Explicit Conda runtime override. Local runs default to `py312`; US defaults to the verified shared `torch_cuda129` prefix `/share5_video/users/yin.zhu/envs/py312-cu129-torch/conda`, while profile-bound jobs normally resolve it from the location-owned profile index. |
+| `WORKSPACE_PROFILE_ID` | Optional for generic interactive work; profile-bound wrappers set their required value. US and Fudan resolve this ID before activation when no explicit runtime override is supplied, then validate the matching manifest. |
 | `STATIC_HOME` | Resolved stable asset root. |
 | `DYNAMIC_HOME` | Resolved training/debug output root. |
 | `PYTHONPATH` | Prepends `workspace/src` and required `third_party` packages. |
@@ -47,11 +48,21 @@ When `LOCATION` is unset, only a `/mnt` dynamic home or the concrete shared
 environment marker selects it; a local fallback to the Fudan logical profile
 continues to use the local `py312` runtime.
 
+US profile-bound jobs use
+`/share5_video/users/yin.zhu/envs/by-profile/<WORKSPACE_PROFILE_ID>` by default,
+overridable with `US_WORKSPACE_ENV_ROOT`. Each entry must be a symlink directly
+to exactly one verified Conda or venv prefix. Unprofiled US jobs use the shared
+`torch_cuda129` prefix; explicit `WORKSPACE_PYTHON` and
+`WORKSPACE_SKIP_CONDA_ACTIVATE=1` remain supported for maintenance and debug
+jobs. The old `/share5_video/users/yin.zhu/envs/py312` interpreter is only the
+base Python used to build a fresh runtime and is not a production job runtime.
+
 Root `jobs/env.sh` is the only shared workspace environment entry. It resolves
 and exports `LOCATION` through the shell-only `jobs/location.sh` before choosing
 or activating the selected conda environment, then delegates runtime lookup,
-validation, checkout fallback, and mirrors to the private location profile; currently only
-`LOCATION=fudan` has one. It does not choose visible GPUs or
+validation, checkout fallback, mirrors, and workspace-owned dataset defaults to
+the private location profile; `LOCATION=us` and `LOCATION=fudan` each have one.
+It does not choose visible GPUs or
 define downstream-project helpers. Each downstream project composes this entry
 through its own `jobs/env.sh` and owns those launch defaults.
 Callers set overrides before the first source. Re-sourcing an initialized
@@ -83,6 +94,7 @@ jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh
 jobs/wmt19/filter/model_v1.sh
 jobs/wmt19/filter/model_v2.sh
 jobs/wmt19/translation/qwen3.sh
+jobs/wmt19/translation/probe.sh
 jobs/wmt19/translation/filter/model_v2.sh
 jobs/wmt19/translation/speech/produce.sh
 jobs/wmt19/translation/speech/tokenize.sh

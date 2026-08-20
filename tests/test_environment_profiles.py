@@ -31,6 +31,7 @@ REQUIRED_PROFILES = {
     "moss_vllm_omni",
     "speech_quality",
     "stable_codec",
+    "tadicodec",
 }
 
 
@@ -98,6 +99,7 @@ def test_environment_registry_has_required_profiles_and_contract_fields() -> Non
             "anytrain_extras",
             "anytrain_contracts",
             "conda_requirements",
+            "no_build_isolation_requirements",
             "requirements",
             "source_trees",
         ):
@@ -194,6 +196,22 @@ def test_registry_builds_complete_package_requirements() -> None:
         "vllm==0.11.0",
         "onnxruntime-gpu==1.20.2",
     ]
+    assert registry.package_requirements(profiles["tadicodec"])[0:2] == [
+        "torch==2.8.0+cu128",
+        "torchaudio==2.8.0+cu128",
+    ]
+    assert "flash-attn==2.7.4.post1" in registry.package_requirements(
+        profiles["tadicodec"]
+    )
+    assert profiles["tadicodec"]["no_build_isolation_requirements"] == [
+        "flash-attn==2.7.4.post1"
+    ]
+
+
+def test_tadicodec_profile_prepares_its_cuda_build_toolchain() -> None:
+    installer = (ENVIRONMENTS / "profiles" / "tadicodec" / "install.sh").read_text()
+    assert "cuda-nvcc=12.8.93" in installer
+    assert "--override-channels -c nvidia -c conda-forge" in installer
 
 
 def test_registry_rejects_unpinned_direct_archives() -> None:
