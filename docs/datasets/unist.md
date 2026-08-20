@@ -36,12 +36,14 @@ token 推断 waveform 或 duration。
 和加载选项均由 loader 与 AnyDataset preset 私有维护；公开入口不接受 repository、
 `**load_options` 或专用 root。
 
-AnyDataset 的 UniST preset 在读取源 cache 后统一过滤 `target_bicodec` 为 null 或空序列的行；
-过滤只生成带 fingerprint 的读取视图，不改写原始 Arrow cache。
+AnyDataset 的 UniST preset 只负责 canonical source 解析，并保留原始行（包括
+`target_bicodec` 为 null 或空序列的行）。workspace 的 `UniST().load()` 默认应用
+`target-bicodec-nonempty-v1` CPU 过滤器，返回不含空 target 样本的读取视图；
+`.raw()` 可显式获取完整原始行集合。过滤只投影索引，不改写原始 Arrow cache。
 
 ## 自动加载
 
-`UniST(...).load()` 只构造惰性 map-style `AnyDataset`。首次执行 `len(dataset)`、索引或迭代时，
+`UniST(...).load()` 构造惰性 map-style 数据集和过滤索引。首次执行 `len(dataset)`、索引或迭代时，
 `Source.HF` 从 `cmots/UniST` 准备所选 split，并写入
 `$ANYDATASET_HOME/cache/sources/<spec-id>`；后续访问复用同一 source cache。Hub endpoint、token 和
 download policy 由运行环境控制；入口不会静默切换镜像或本地兼容布局。

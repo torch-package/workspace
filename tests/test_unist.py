@@ -7,7 +7,7 @@ from typing import Any, cast
 
 import pytest
 import torch
-from anydataset import AnyDataset, Lang, Source, Spec
+from anydataset import Lang, Source, Spec
 from anydataset.dataset.source import huggingface as hf_source
 from anydataset.types import (
     AudioItem,
@@ -51,11 +51,10 @@ def test_default_resource_is_frozen_and_constructs_upstream_lazy_dataset() -> No
 
     assert resource.split == "train"
     assert resource.revision == unist.DEFAULT_DATASET_REVISION
-    assert isinstance(dataset, AnyDataset)
-    assert dataset.spec.source is Source.HF
-    assert dataset.spec.path == "cmots/UniST"
-    assert dataset.spec.split == "train"
-    assert dataset.spec.load_options == {
+    assert dataset.dataset.spec.source is Source.HF
+    assert dataset.dataset.spec.path == "cmots/UniST"
+    assert dataset.dataset.spec.split == "train"
+    assert dataset.dataset.spec.load_options == {
         "revision": unist.DEFAULT_DATASET_REVISION,
     }
     with pytest.raises(FrozenInstanceError):
@@ -66,6 +65,7 @@ def test_public_resource_hides_hugging_face_load_options() -> None:
     assert set(inspect.signature(unist.UniST).parameters) == {
         "split",
         "revision",
+        "filter_revision",
     }
     assert not hasattr(unist, "load")
 
@@ -74,8 +74,8 @@ def test_public_resource_hides_hugging_face_load_options() -> None:
 def test_resource_selects_split_and_revision(split: str) -> None:
     dataset = unist.UniST(split=split, revision="revision-1").load()
 
-    assert dataset.spec.split == split
-    assert dataset.spec.load_options == {"revision": "revision-1"}
+    assert dataset.dataset.spec.split == split
+    assert dataset.dataset.spec.load_options == {"revision": "revision-1"}
 
 
 def test_default_parser_returns_paired_text_and_codec_tokens() -> None:
@@ -135,8 +135,24 @@ def test_first_index_access_prepares_hugging_face_source_once(
     assert _text(dataset[0], Role.TARGET).views[TextView.TEXT] == "你好。"
     assert _text(dataset[0], Role.TARGET).views[TextView.TEXT] == "你好。"
     assert len(calls) == 1
-    assert calls[0][0] is dataset.spec
+    assert calls[0][0] is dataset.dataset.spec
     assert calls[0][1].is_dir()
+
+
+def test_default_filter_drops_empty_target_bicodec_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    invalid = _row()
+    invalid["target_bicodec"] = []
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path))
+    monkeypatch.setattr(hf_source, "_prepare_hf", lambda _spec, _cache: [_row(), invalid])
+
+    filtered = unist.UniST().load()
+    raw = unist.UniST().raw()
+
+    assert len(filtered) == 1
+    assert len(raw) == 2
 
 
 @pytest.mark.parametrize("split", ["dev", "clean_test", "", 3])
