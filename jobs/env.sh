@@ -182,7 +182,7 @@ if [[ -z "${WORKSPACE_ENV_HOME:-}" ]]; then
     export WORKSPACE_ENV_HOME="${DYNAMIC_HOME}/envs/${WORKSPACE_CONDA_ENV}"
   fi
 fi
-export HF_HOME="${HF_HOME:-${WORKSPACE_ENV_HOME}/huggingface}"
+export HF_HOME="${HF_HOME:-${STATIC_HOME}/huggingface}"
 export HF_HUB_CACHE="${HF_HUB_CACHE:-${HF_HOME}/hub}"
 export HF_DATASETS_CACHE="${HF_DATASETS_CACHE:-${HF_HOME}/datasets}"
 export ANYDATASET_HOME="${ANYDATASET_HOME:-${STATIC_HOME}/anydataset}"

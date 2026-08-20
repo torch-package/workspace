@@ -88,7 +88,8 @@ LOCATION / WORKSPACE_PROFILE_ID
   manifest 的 runtime、supported profiles、kind 或 Python executable 不同都会 fail-fast。schema 1
   单 profile manifest 仍用于兼容已发布旧 prefix。同一 prefix 只能声明同 runtime profile，不能冒充
   冲突 runtime，也不要在 wrapper 中修补依赖。
-- `HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE`、`ANYTRAIN_HOME` 和 `TORCH_HOME` 默认从 `WORKSPACE_ENV_HOME` 派生。
+- `HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE` 默认从 `${STATIC_HOME}/huggingface` 派生（跨 env
+  共享，避免每个环境重复下载）；`ANYTRAIN_HOME` 和 `TORCH_HOME` 默认从 `WORKSPACE_ENV_HOME` 派生。
 - `MODELS_HOME` 是 workspace 已发布、不可变 model artifact 的可选根；未设置时为
   `$STATIC_HOME/models`。Hub 下载 cache 仍属于 `HF_HOME`，不能把 `HF_HOME` 当作 ready artifact
   目录。显式模型 path 也必须带匹配的 `.workspace-model.json`，不会接受裸 snapshot。

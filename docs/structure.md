@@ -112,8 +112,9 @@ docs/
 Fudan 的规范逻辑 home 和代码 checkout 都位于 pami202 共享树下；其他共享盘上的实体通过规范
 逻辑路径内的文件系统软链接接入，不成为 loader 或 job 的第二套路径。不要落到单台服务器本地
 home。当前代码默认放在 `$DYNAMIC_HOME/repos/workspace`。
-`HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE`、`ANYTRAIN_HOME` 和 `TORCH_HOME` 属于
-runtime/cache 环境，由 `jobs/env.sh` 按 `$WORKSPACE_ENV_HOME` 统一派生，默认跟随
+`HF_HOME`、`HF_HUB_CACHE`、`HF_DATASETS_CACHE` 属于 runtime/cache 环境，由 `jobs/env.sh`
+按 `${STATIC_HOME}/huggingface` 统一派生（跨 env 共享，避免每个环境重复下载）；
+`ANYTRAIN_HOME` 和 `TORCH_HOME` 按 `$WORKSPACE_ENV_HOME` 派生，默认跟随
 `$DYNAMIC_HOME/envs/$WORKSPACE_CONDA_ENV`，不在具体 job wrapper 中重复定义。
 共享 `/mnt` 环境默认只按 Python 和 CUDA runtime 分类，明确依赖冲突时才增加用途后缀；
 完整约定见 [`docs/dev-env.md`](dev-env.md)。
