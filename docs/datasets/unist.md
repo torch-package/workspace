@@ -36,6 +36,9 @@ token 推断 waveform 或 duration。
 和加载选项均由 loader 与 AnyDataset preset 私有维护；公开入口不接受 repository、
 `**load_options` 或专用 root。
 
+AnyDataset 的 UniST preset 在读取源 cache 后统一过滤 `target_bicodec` 为 null 或空序列的行；
+过滤只生成带 fingerprint 的读取视图，不改写原始 Arrow cache。
+
 ## 自动加载
 
 `UniST(...).load()` 只构造惰性 map-style `AnyDataset`。首次执行 `len(dataset)`、索引或迭代时，
