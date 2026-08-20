@@ -101,6 +101,11 @@ workspace_conda_activate() {
     eval "$("$CONDA_EXE" shell.bash hook)"
   elif command -v conda >/dev/null 2>&1; then
     eval "$(conda shell.bash hook)"
+  elif [[ -n "${WORKSPACE_RUNTIME_PYTHON:-}" && -x "$WORKSPACE_RUNTIME_PYTHON" ]]; then
+    # Shared Fudan prefixes may be portable Conda envs without the base conda CLI.
+    export WORKSPACE_SKIP_CONDA_ACTIVATE=1
+    export WORKSPACE_PYTHON="$WORKSPACE_RUNTIME_PYTHON"
+    return 0
   else
     if [[ "$restore_nounset" == 1 ]]; then
       set -u

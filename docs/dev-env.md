@@ -81,6 +81,9 @@ LOCATION / WORKSPACE_PROFILE_ID
 - profile-bound Fudan job 默认不需要传 `WORKSPACE_CONDA_ENV` 或 `WORKSPACE_PYTHON`。维护、迁移和
   尚未发布索引的环境仍可显式选择 runtime；Conda 使用共享 `/mnt` 完整 prefix，组合式 venv
   同时设置 `WORKSPACE_SKIP_CONDA_ACTIVATE=1` 和共享 `/mnt` 下的 `WORKSPACE_PYTHON`。
+- 共享 Fudan 节点可能只发布完整 Conda prefix 而不在非交互 shell 提供 `conda` CLI；对已通过
+  profile manifest 校验的 Conda prefix，`jobs/env.sh` 会自动退化为该 prefix 的 direct Python，
+  不要求调用方手工设置 `WORKSPACE_SKIP_CONDA_ACTIVATE`。
 - 没有 `WORKSPACE_PROFILE_ID` 的 Fudan 通用交互式任务无法查索引，仍必须显式选择 runtime。
 - `WORKSPACE_ENV_HOME` 是 runtime family 的 cache home；未显式设置时从共享 Conda/venv runtime 路径推导，本地短名环境则使用 `$DYNAMIC_HOME/envs/$WORKSPACE_CONDA_ENV`。
 - `WORKSPACE_PROFILE_ID` 对通用交互式使用可选，但 profile-bound workflow job 必须设置。Python

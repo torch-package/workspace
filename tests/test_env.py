@@ -38,6 +38,7 @@ def _jobs_environment(**overrides: str) -> dict[str, str]:
         "FUDAN_WORKSPACE_ENV_ROOT",
         "US_WORKSPACE_ENV_ROOT",
         "CONDA_DEFAULT_ENV",
+        "CONDA_EXE",
         "HF_ENDPOINT",
     ):
         environment.pop(name, None)
@@ -552,6 +553,51 @@ def test_jobs_env_resolves_fudan_profile_runtime_before_conda_activation(
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
         str(prefix),
+        str(prefix.parent),
+        str(python),
+    ]
+
+
+def test_jobs_env_uses_verified_fudan_python_when_conda_cli_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    root = Path(__file__).parents[1]
+    env_root = tmp_path / "envs"
+    prefix = env_root / "py312-cu129-qwen-translation" / "conda"
+    (prefix / "conda-meta").mkdir(parents=True)
+    python = prefix / "bin" / "python"
+    python.parent.mkdir()
+    python.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ \"$1\" == */environments/_common/activate.py ]]; then exit 0; fi\n"
+        f'exec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    index = env_root / "by-profile"
+    index.mkdir()
+    (index / "qwen_translation").symlink_to(prefix, target_is_directory=True)
+
+    result = _run_jobs_env(
+        _jobs_environment(
+            LOCATION="fudan",
+            STATIC_HOME="/private/tmp/workspace-static",
+            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+            WORKSPACE_ROOT=str(root),
+            REPOS_ROOT=str(root.parent),
+            WORKSPACE_PROFILE_ID="qwen_translation",
+            FUDAN_WORKSPACE_ENV_ROOT=str(env_root),
+            PATH="/usr/bin:/bin",
+        ),
+        output=(
+            'printf "%s\n" "$WORKSPACE_SKIP_CONDA_ACTIVATE" '
+            '"$WORKSPACE_ENV_HOME" "$WORKSPACE_PYTHON"'
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "1",
         str(prefix.parent),
         str(python),
     ]
