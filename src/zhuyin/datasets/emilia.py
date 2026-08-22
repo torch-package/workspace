@@ -63,7 +63,7 @@ class Emilia:
         tokenizer: str,
         *,
         root: str | PathLike[str] | None = None,
-    ) -> TokenizedView["Emilia"]:
+    ) -> TokenizedView[Emilia]:
         """Derive one resumable audio-token view from the English source."""
 
         return TokenizedView(self, tokenizer, None if root is None else Path(root))
@@ -114,7 +114,7 @@ class Emilia:
 
 @dataclass(frozen=True)
 class _ResolvedEmilia:
-    factory: "_EmiliaFactory"
+    factory: _EmiliaFactory
     input_id: str
 
 

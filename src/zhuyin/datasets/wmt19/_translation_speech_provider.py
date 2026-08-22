@@ -35,10 +35,10 @@ from ._moss import MossProviderFactory
 from ._moss import text_schema as moss_text_schema
 from ._moss import waveform_schema as moss_waveform_schema
 from ._qwen_translation_speech import (
-    DEFAULT_SAMPLE_RATE,
-    QwenOmniSpeechProviderFactory,
     DEFAULT_PROVIDER_ID,
+    DEFAULT_SAMPLE_RATE,
     VLLM_OMNI_PROVIDER_ID,
+    QwenOmniSpeechProviderFactory,
     QwenSpeechProviderFactory,
 )
 from ._qwen_tts_resource import TranslationSpeechResource, translation_speech_resource

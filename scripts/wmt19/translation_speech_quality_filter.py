@@ -25,6 +25,7 @@ from zhuyin.datasets.wmt19 import wmt19
 Command = Literal["status", "produce"]
 DEFAULT_COMMIT_SAMPLES = 64
 DEFAULT_MAX_SHARD_SAMPLES = 1_000
+DEFAULT_QUALITY_PROFILE = "generated"
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -56,9 +57,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     produce.add_argument("--reports-dir", type=Path)
 
     args = parser.parse_args(argv)
-    if args.command == "produce" and args.device not in {"cpu", "auto"}:
-        if not args.device.startswith("cuda:"):
-            parser.error("produce --device must be cpu, auto, or cuda:<index>")
+    if (
+        args.command == "produce"
+        and args.device not in {"cpu", "auto"}
+        and not args.device.startswith("cuda:")
+    ):
+        parser.error("produce --device must be cpu, auto, or cuda:<index>")
     if args.command == "produce" and args.num_workers == 0:
         args.prefetch_factor = None
     if args.command == "produce" and args.write_workers == 0:
@@ -94,7 +98,7 @@ def status(args: argparse.Namespace) -> dict[str, object]:
     speech_status = speech.status()
     decisions = None
     if speech_status.completed_samples:
-        decisions = speech.quality_decisions().status()
+        decisions = speech.quality_decisions(DEFAULT_QUALITY_PROFILE).status()
     return {
         "branch": args.branch,
         "translation": _status_value(translation.status()),
@@ -105,7 +109,7 @@ def status(args: argparse.Namespace) -> dict[str, object]:
 
 def produce(args: argparse.Namespace) -> dict[str, object]:
     translation, speech = _resource(args).resources()
-    decisions = speech.quality_decisions()
+    decisions = speech.quality_decisions(DEFAULT_QUALITY_PROFILE)
     started = time.monotonic()
     events: list[dict[str, object]] = []
     iteration = 0

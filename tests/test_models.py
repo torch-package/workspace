@@ -22,8 +22,8 @@ from zhuyin.models import (
     ArtifactConflictError,
     ArtifactDownloadError,
     ArtifactState,
+    _huggingface_download,
 )
-from zhuyin.models import _huggingface_download
 
 _ARTIFACT = Artifact(
     "test-model",

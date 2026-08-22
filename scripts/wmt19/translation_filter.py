@@ -8,7 +8,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
@@ -243,11 +243,18 @@ def _read(
     directions: Mapping[str, WMT19TranslationDirection],
     args: argparse.Namespace,
 ) -> None:
+    # Keep this helper usable with lightweight Namespace doubles in tests and
+    # with callers created before the optional raw view was added.
+    raw = bool(getattr(args, "raw", False))
     readers: dict[str, LiveMapStyleABC] = {}
     try:
         for branch, direction in directions.items():
-            reader = direction.open_live if args.raw else _decisions(direction).open_live
-            readers[branch] = reader(
+            reader_factory = (
+                cast(Callable[..., LiveMapStyleABC], direction.open_live)
+                if raw
+                else cast(Callable[..., LiveMapStyleABC], _decisions(direction).open_live)
+            )
+            readers[branch] = reader_factory(
                 timeout=args.timeout,
                 poll_interval=min(args.poll_interval, 1.0),
             )
@@ -257,7 +264,7 @@ def _read(
                 {
                     "event": "opened",
                     "initial_samples": initial,
-                    "raw": args.raw,
+                    "raw": raw,
                 },
                 sort_keys=True,
             ),

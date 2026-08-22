@@ -7,11 +7,10 @@ import json
 
 from anydataset import FilterRule
 
-from ._speech_quality import (
-    SPEECH_EVALUATOR_ID,
-    SPEECH_QUALITY_PROFILE,
-    SpeechQualityFactory,
-)
+from .speech_quality import SpeechQualityFactory, evaluator_identity, profile_payload
+
+SPEECH_EVALUATOR_ID = evaluator_identity()
+SPEECH_QUALITY_PROFILE = profile_payload()
 
 SPEECH_FILTER_NAME = "common_voice_speech_quality_v1"
 SPEECH_FILTER_RULE_ID = "common_voice_speech_quality"

@@ -7,6 +7,11 @@ from pathlib import Path
 
 _REPOSITORY_ROOT = Path(__file__).parents[1]
 _ALLOWED_PRIVATE_IMPORTS: dict[Path, set[tuple[str, str]]] = {
+    # These workflows own the corresponding adapter contracts: they bind a
+    # pinned tokenizer, publish UniST manifests, or migrate the MOSS schema.
+    Path("scripts/anydataset_store/audio_tokenizer_view.py"): {
+        ("zhuyin._audio_tokenizer_bindings", "audio_tokenizer_binding"),
+    },
     Path("scripts/_audio_tokenizers.py"): {
         ("zhuyin._audio_tokenizer_bindings", "audio_tokenizer_binding"),
         ("zhuyin._audio_tokenizer_bindings", "audio_tokenizer_names"),
@@ -68,15 +73,25 @@ _ALLOWED_PRIVATE_IMPORTS: dict[Path, set[tuple[str, str]]] = {
     Path("scripts/anydataset_store/migrate_wmt19_longcat.py"): {
         ("zhuyin.datasets._longcat_migration", "convert_sample"),
     },
-    Path("scripts/common_voice/speech_quality_performance.py"): {
-        ("zhuyin.datasets._speech_quality", "SpeechQualityFactory"),
-        ("zhuyin.datasets._speech_quality", "evaluator_identity"),
+    Path("scripts/common_voice/bicodec_provider_profile.py"): {
+        ("zhuyin._model_factories", "audio_tokenizer_factory"),
+    },
+    Path("scripts/unist/filter.py"): {
+        ("zhuyin.datasets._unist_filter", "publish"),
+        ("zhuyin.datasets._unist_filter", "read_manifest"),
     },
     Path("scripts/wmt19/translation_filter.py"): {
         ("zhuyin.datasets.wmt19._filter_policy", "DEFAULT_DECISION_PERMISSIONS"),
     },
+    Path("scripts/wmt19_tts/migrate_us_export.py"): {
+        ("zhuyin.datasets.wmt19._moss", "MossProviderFactory"),
+        ("zhuyin.datasets.wmt19._moss", "text_schema"),
+        ("zhuyin.datasets.wmt19._moss", "waveform_schema"),
+    },
 }
 _ALLOWED_PRIVATE_ATTRIBUTES: dict[Path, set[str]] = {
+    Path("scripts/anydataset_store/audio_tokenizer_view.py"): {"_binding"},
+    Path("scripts/common_voice/bicodec_provider_profile.py"): {"_cpu"},
     Path("scripts/_audio_tokenizers.py"): {"_binding"},
     Path("scripts/anydataset_store/migrate_wmt19_longcat.py"): {
         "_binding",

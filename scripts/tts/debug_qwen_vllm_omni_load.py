@@ -24,7 +24,7 @@ def main() -> None:
     started = time.monotonic()
     try:
         import_started = time.monotonic()
-        import vllm_omni
+        importlib.import_module("vllm_omni")
 
         print(
             f"vllm_omni_import_seconds={time.monotonic() - import_started:.2f}",

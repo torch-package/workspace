@@ -10,8 +10,8 @@ from types import MappingProxyType
 from anydataset import FilterRule, Lang, Preset
 from anydataset.dataset import MapStyleABC
 from anydataset.filter import DecisionSource, DecisionView, FilterFactory, FilterPipeline
-from anydataset.store import WritePermissions
 from anydataset.quality.translation import TranslationQuality
+from anydataset.store import WritePermissions
 
 from ._quality import model_v1_rule, model_v2_rule
 

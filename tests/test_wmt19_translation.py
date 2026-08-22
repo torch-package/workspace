@@ -231,7 +231,11 @@ def test_default_fixed_reads_project_committed_decisions_without_opening_source(
             max_new_samples=resource_module.wmt19.DEFAULT_DECISION_SAMPLES,
         )
     )
-    decision_status = decisions.produce(device="cpu", write_workers=0)
+    decision_status = decisions.produce(
+        device="cpu",
+        num_workers=0,
+        write_workers=0,
+    )
     assert decision_status.completed_samples == decision_status.total_samples == 2
 
     monkeypatch.setattr(resource_module.wmt19, "raw", lambda **_options: prepared_source())
