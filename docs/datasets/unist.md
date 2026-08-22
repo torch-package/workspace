@@ -83,12 +83,17 @@ jobs/unist/filter.sh upload \
 ```
 
 该命令使用运行环境中的 Hugging Face 登录凭据（例如 `HF_TOKEN`）；凭据不写入仓库。
+`upload` 需要能访问官方 `https://huggingface.co` 的网络，`hf-mirror.com` 当前只提供读取，
+不能创建仓库或写入文件。
 
 其他物理位置只需执行一次预取（也可完全交给 `UniST().load()` 的惰性下载）：
 
 ```bash
-jobs/unist/filter.sh fetch --split train --split validation
+HF_ENDPOINT=https://hf-mirror.com \
+  jobs/unist/filter.sh fetch --split train --split validation
 ```
+
+`HF_ENDPOINT` 也可以写入复旦 job 环境；缺省 loader 会沿用 `huggingface-hub` 的标准 endpoint。
 
 Hub 仓库保存 `manifest.json`、每个 split 的 `manifest.json` 和 `indices.u32`；原始 Arrow
 cache、过滤中间文件和 debug JSONL 均不发布。
