@@ -73,6 +73,11 @@ def main() -> None:
             raise RuntimeError("UniST asset upload requires the 'huggingface-hub' package.") from exc
         manifest_path = write_asset_manifest(revision=args.revision, splits=selected)
         root = manifest_path.parent
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        patterns = ["manifest.json"]
+        for split in selected:
+            entry = payload["splits"][split]
+            patterns.extend((entry["manifest"]["path"], entry["index"]["path"]))
         api = HfApi()
         api.create_repo(
             repo_id=args.repo_id,
@@ -84,6 +89,7 @@ def main() -> None:
             repo_id=args.repo_id,
             repo_type="dataset",
             folder_path=str(root),
+            allow_patterns=patterns,
             commit_message=args.commit_message,
         )
         print(json.dumps({"uploaded": True, "repo_id": args.repo_id}), flush=True)
