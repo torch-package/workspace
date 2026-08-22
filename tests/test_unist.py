@@ -165,6 +165,10 @@ def test_missing_published_filter_fails_without_online_fallback(
 ) -> None:
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path))
     monkeypatch.setattr(hf_source, "_prepare_hf", lambda _spec, _cache: [_row()])
+    def fail_download(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("Unable to download test asset")
+
+    monkeypatch.setattr(_unist_filter, "_download_file", fail_download)
 
     with pytest.raises((FileNotFoundError, RuntimeError), match="(published filter is missing|published assets are missing|Unable to download)"):
         unist.UniST().load()
