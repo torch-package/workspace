@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import inspect
+import json
+import tarfile
+import zipfile
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
@@ -163,10 +166,80 @@ def test_missing_published_filter_fails_without_online_fallback(
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path))
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
     monkeypatch.setattr(hf_source, "_prepare_hf", lambda _spec, _cache: [_row()])
+    def fail_download(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("Unable to download test asset")
 
-    with pytest.raises(FileNotFoundError, match="published filter is missing"):
+    monkeypatch.setattr(_unist_filter, "_download_release_asset", fail_download)
+
+    with pytest.raises((FileNotFoundError, RuntimeError), match="(published filter is missing|published assets are missing|Unable to download)"):
         unist.UniST().load()
+
+
+def test_release_archive_materializes_without_source_checkout(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    revision = unist.DEFAULT_DATASET_REVISION
+    archive_root = tmp_path / "archive"
+    split_root = archive_root / "e0691e81bcd09002" / "train"
+    split_root.mkdir(parents=True)
+    split_manifest = {
+        "format_version": 1,
+        "filter_revision": _unist_filter.UNIST_FILTER_REVISION,
+        "split": "train",
+        "revision": revision,
+        "source_spec_id": "fake-unist",
+        "total_count": 1,
+        "accepted_count": 1,
+        "index_dtype": "uint32-le",
+    }
+    manifest_path = split_root / "manifest.json"
+    index_path = split_root / "indices.u32"
+    manifest_path.write_text(json.dumps(split_manifest), encoding="utf-8")
+    index_path.write_bytes(b"\x00\x00\x00\x00")
+    top_manifest = {
+        "format_version": 1,
+        "asset": "unist-filter-selection",
+        "filter_revision": _unist_filter.UNIST_FILTER_REVISION,
+        "source_revision": revision,
+        "splits": {
+            "train": {
+                "manifest": _unist_filter._asset_file(
+                    manifest_path, "e0691e81bcd09002/train/manifest.json"
+                ).as_dict(),
+                "index": _unist_filter._asset_file(
+                    index_path, "e0691e81bcd09002/train/indices.u32"
+                ).as_dict(),
+            }
+        },
+    }
+    top_manifest_path = archive_root / "manifest.json"
+    top_manifest_path.write_text(json.dumps(top_manifest), encoding="utf-8")
+    payload = tmp_path / "payload.tar.xz"
+    with tarfile.open(payload, "w:xz") as output:
+        output.add(top_manifest_path, arcname="manifest.json")
+        output.add(manifest_path, arcname="e0691e81bcd09002/train/manifest.json")
+        output.add(index_path, arcname="e0691e81bcd09002/train/indices.u32")
+    archive = tmp_path / "unist-release.zip"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as output:
+        output.write(payload, arcname="unist-filter-all-fields-nonempty-v2.tar.xz")
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.setattr(_unist_filter, "_release_url", lambda: archive.as_uri())
+
+    _unist_filter.ensure_published(split="train", revision=revision)
+    canonical = (
+        tmp_path
+        / "static"
+        / "datasets"
+        / "unist"
+        / _unist_filter.UNIST_FILTER_REVISION
+        / "e0691e81bcd09002"
+        / "train"
+    )
+    assert (canonical / "manifest.json").read_bytes() == manifest_path.read_bytes()
+    assert (canonical / "indices.u32").read_bytes() == index_path.read_bytes()
 
 
 def test_published_filter_supports_len_and_random_access_without_predicate(
@@ -315,6 +388,74 @@ def test_published_filter_supports_empty_selection(
     with pytest.raises(IndexError):
         filtered[0]
     filtered.close()
+
+
+def test_missing_selection_is_downloaded_and_verified(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    revision = unist.DEFAULT_DATASET_REVISION
+    static = tmp_path / "static"
+    root = static / "datasets" / "unist" / _unist_filter.UNIST_FILTER_REVISION
+    split_root = root / "e0691e81bcd09002" / "train"
+    remote = tmp_path / "remote"
+    remote_split = remote / "e0691e81bcd09002" / "train"
+    remote_split.mkdir(parents=True)
+    split_manifest = {
+        "format_version": 1,
+        "filter_revision": _unist_filter.UNIST_FILTER_REVISION,
+        "split": "train",
+        "revision": revision,
+        "source_spec_id": "fake-unist",
+        "total_count": 1,
+        "accepted_count": 1,
+        "index_dtype": "uint32-le",
+    }
+    (remote_split / "manifest.json").write_text(
+        json.dumps(split_manifest), encoding="utf-8"
+    )
+    (remote_split / "indices.u32").write_bytes(b"\x00\x00\x00\x00")
+    asset = {
+        "format_version": 1,
+        "asset": "unist-filter-selection",
+        "filter_revision": _unist_filter.UNIST_FILTER_REVISION,
+        "source_revision": revision,
+        "splits": {
+            "train": {
+                "manifest": _unist_filter._asset_file(
+                    remote_split / "manifest.json",
+                    "e0691e81bcd09002/train/manifest.json",
+                ).as_dict(),
+                "index": _unist_filter._asset_file(
+                    remote_split / "indices.u32",
+                    "e0691e81bcd09002/train/indices.u32",
+                ).as_dict(),
+            }
+        },
+    }
+    remote_manifest = remote / "manifest.json"
+    remote_manifest.write_text(json.dumps(asset), encoding="utf-8")
+    files = {
+        "manifest.json": remote_manifest,
+        "e0691e81bcd09002/train/manifest.json": remote_split / "manifest.json",
+        "e0691e81bcd09002/train/indices.u32": remote_split / "indices.u32",
+    }
+
+    def download(*, destination_root: Path, revision: str) -> None:
+        assert revision == unist.DEFAULT_DATASET_REVISION
+        for filename, source in files.items():
+            destination = destination_root / filename
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(source.read_bytes())
+
+    monkeypatch.setenv("STATIC_HOME", str(static))
+    monkeypatch.setattr(_unist_filter, "_download_release_asset", download)
+    _unist_filter.ensure_published(split="train", revision=revision)
+    assert (split_root / "indices.u32").read_bytes() == b"\x00\x00\x00\x00"
+
+    (split_root / "indices.u32").write_bytes(b"bad")
+    with pytest.raises(ValueError, match="failed integrity"):
+        _unist_filter.ensure_published(split="train", revision=revision)
 
 
 def test_published_filter_rejects_path_traversal_split(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

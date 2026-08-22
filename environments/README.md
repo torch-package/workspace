@@ -90,7 +90,9 @@ resolution instead of mutating the environment before verification. It then inst
 the local project chain. It finishes with `pip check`, every runtime-declared
 AnyTrain contract, the runtime verifier, and
 `<sys.prefix>/.workspace-environment.json`. It is fail-fast and can be rerun on
-the same prefix. It never uses `--no-deps`.
+the same prefix. The normal editable-install path resolves dependencies; the
+opt-in `WORKSPACE_INSTALL_PROJECTS_AS_WHEELS=1` path deliberately builds and
+installs local wheels without re-solving their already constrained dependencies.
 
 GitHub source dependencies use archives for exact commit hashes with SHA-256
 verification. Workspace and AnyTrain declare the same direct references so pip

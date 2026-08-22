@@ -23,8 +23,7 @@ from scripts._argparse import (
 from scripts._io import write_json
 from scripts._materialization import FollowOptions, follow, status_value
 from scripts.wmt19._workspace import DEFAULT_PROMPT_ID
-from zhuyin.datasets.wmt19 import wmt19
-from zhuyin.datasets.wmt19 import translations
+from zhuyin.datasets.wmt19 import translations, wmt19
 from zhuyin.datasets.wmt19.translation import DIRECTIONS, Direction, direction_for_branch
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_FRAGMENT_SAMPLES,

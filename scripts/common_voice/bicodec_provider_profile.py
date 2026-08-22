@@ -18,7 +18,6 @@ from typing import Any
 
 import anydataset.provider.audio_tokenizer as audio_tokenizer_module
 import torch
-
 from anydataset.dataset.collate import SchemaBatch, collate_fn
 from anydataset.types import AudioView, Modality, Role
 
@@ -40,7 +39,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def run(config: "ProfileConfig") -> dict[str, object]:
+def run(config: ProfileConfig) -> dict[str, object]:
     """Run a bounded direct provider profile and return its JSON report."""
 
     if not torch.cuda.is_available() or not config.device.startswith("cuda"):
@@ -116,31 +115,32 @@ def run(config: "ProfileConfig") -> dict[str, object]:
         csv_label = config.report.stem
         started = time.perf_counter()
         elapsed_by_batch: list[float] = []
-        with gpu_monitor(config.report.parent, csv_label, config.telemetry_interval):
-            with torch.profiler.profile(
-                activities=[
-                    torch.profiler.ProfilerActivity.CPU,
-                    torch.profiler.ProfilerActivity.CUDA,
-                ],
-                record_shapes=True,
-                profile_memory=True,
-                with_stack=False,
-            ) as profiler:
-                if config.async_pipeline:
-                    elapsed_by_batch = _run_async_pipeline(
-                        provider,
-                        profile_batches,
-                        device=config.device,
-                        pipeline_depth=config.pipeline_depth,
-                        profiler=profiler,
-                    )
-                else:
-                    for batch in profile_batches:
-                        batch_started = time.perf_counter()
-                        provider.call_batch(batch)
-                        _synchronize(config.device)
-                        elapsed_by_batch.append(time.perf_counter() - batch_started)
-                        profiler.step()
+        with gpu_monitor(
+            config.report.parent, csv_label, config.telemetry_interval
+        ), torch.profiler.profile(
+            activities=[
+                torch.profiler.ProfilerActivity.CPU,
+                torch.profiler.ProfilerActivity.CUDA,
+            ],
+            record_shapes=True,
+            profile_memory=True,
+            with_stack=False,
+        ) as profiler:
+            if config.async_pipeline:
+                elapsed_by_batch = _run_async_pipeline(
+                    provider,
+                    profile_batches,
+                    device=config.device,
+                    pipeline_depth=config.pipeline_depth,
+                    profiler=profiler,
+                )
+            else:
+                for batch in profile_batches:
+                    batch_started = time.perf_counter()
+                    provider.call_batch(batch)
+                    _synchronize(config.device)
+                    elapsed_by_batch.append(time.perf_counter() - batch_started)
+                    profiler.step()
         elapsed = time.perf_counter() - started
 
         trace_path = config.trace

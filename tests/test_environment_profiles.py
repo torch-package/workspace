@@ -308,11 +308,12 @@ def test_nonproduction_profiles_expose_their_blocker() -> None:
     assert profiles["stable_codec"]["kind"] == "sidecar"
 
 
-def test_installers_delegate_to_common_layer_and_never_use_no_deps() -> None:
+def test_installers_delegate_to_common_layer_and_keep_dependency_skips_explicit() -> None:
     common = (ENVIRONMENTS / "_common" / "install.sh").read_text()
     assert "LOCATION" not in common
     assert "pip check" in common
-    assert "--no-deps" not in common
+    assert "WORKSPACE_INSTALL_PROJECTS_AS_WHEELS" in common
+    assert "pip wheel --no-deps" in common
     for profile in REQUIRED_PROFILES:
         script = ENVIRONMENTS / "profiles" / profile / "install.sh"
         text = script.read_text()

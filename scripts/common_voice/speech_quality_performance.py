@@ -12,7 +12,7 @@ import argparse
 import os
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -21,12 +21,12 @@ from anydataset.types import AudioItem, AudioMeta, Modality, Role
 from scripts._argparse import positive_int
 from scripts._io import write_json
 from scripts._telemetry import gpu_monitor
-from zhuyin.datasets._speech_quality import SpeechQualityFactory, evaluator_identity
 from zhuyin.datasets.common_voice import (
     DEFAULT_LANGUAGE,
     DEFAULT_SPEECH_SAMPLE_RATE,
     CommonVoice,
 )
+from zhuyin.datasets.speech_quality import SpeechQualityFactory, evaluator_identity
 
 if TYPE_CHECKING:
     from anydataset.dataset import MapStyleABC
@@ -79,7 +79,7 @@ def run(config: ProbeConfig) -> dict[str, object]:
                         samples[offset : offset + config.batch_size],
                         config.device,
                     )
-                    counts.update(decision.label.value for decision in decisions)
+                    counts.update(_label_value(decision.label) for decision in decisions)
         elapsed = time.perf_counter() - started
     finally:
         close = getattr(dataset, "close", None)
@@ -197,12 +197,21 @@ def _evaluate(predicate: object, samples: Sequence[Sample], device: str) -> tupl
     if not callable(call_batch):
         raise TypeError("speech quality predicate does not expose call_batch().")
     result = call_batch(samples)
-    decisions = tuple(result)
+    decisions = tuple(cast(Iterable[FilterDecision], result))
     if device.startswith("cuda"):
         import torch
 
         torch.cuda.synchronize()
     return cast(tuple[FilterDecision, ...], decisions)
+
+
+def _label_value(label: object) -> str:
+    if isinstance(label, str):
+        return label
+    value = getattr(label, "value", None)
+    if isinstance(value, str):
+        return value
+    raise TypeError("speech quality decision labels must be strings.")
 
 
 def _telemetry_summary(report_dir: Path, batch_size: int) -> dict[str, object]:

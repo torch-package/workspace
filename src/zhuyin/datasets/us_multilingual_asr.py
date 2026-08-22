@@ -40,7 +40,6 @@ from anydataset.types import (
 
 from zhuyin.env import Location, location
 
-
 DATASET_NAME = "us_multilingual_asr"
 DEFAULT_MANIFEST = "cmn"
 ManifestName = Literal["cmn", "en_800k", "en_280k"]
@@ -64,7 +63,7 @@ _MANIFESTS: dict[ManifestName, Path] = {
 
 
 class _ManifestSource:
-    def open(self, spec: Spec) -> "_ManifestRows":
+    def open(self, spec: Spec) -> _ManifestRows:
         path = Path(spec.path)
         if not path.is_file():
             raise FileNotFoundError(

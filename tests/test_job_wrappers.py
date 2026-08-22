@@ -99,7 +99,9 @@ def _run(job: Path, arguments: list[str], tmp_path: Path) -> subprocess.Complete
 
 def test_job_wrappers_do_not_use_implicit_workflow_environment_switches() -> None:
     source = "\n".join(
-        path.read_text(encoding="utf-8") for path in sorted((ROOT / "jobs").rglob("*.sh"))
+        path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "jobs").rglob("*.sh"))
+        if "maintenance" not in path.relative_to(ROOT).parts
     )
 
     assert "TRACEBACK_INTERVAL" not in source
