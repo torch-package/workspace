@@ -44,9 +44,10 @@ map-style 读取视图；训练入口不会执行过滤 predicate，也不提供
 ## 自动加载
 
 `UniST(...).load()` 首先检查已发布固定 selection 的 manifest，然后打开静态索引。首次访问仍可能
-准备 `Source.HF` 的 raw source cache，但不会执行过滤扫描；缺少或未完成 selection 时直接报错，
-并提示运行离线生产 job。Hub endpoint、token 和 download policy 由运行环境控制；入口不会静默
-切换镜像或本地兼容布局。
+准备 `Source.HF` 的 raw source cache，但不会执行过滤扫描。selection 缺失时，入口从
+`zhuyin/unist-filter-assets` dataset repository 下载版本化索引，校验源 revision、文件大小和
+SHA256 后原子写入本地 canonical root；下载失败会给出明确错误。Hub endpoint、token 和
+download policy 由运行环境控制；入口不会静默切换镜像或本地兼容布局。
 
 ## 离线过滤发布
 
@@ -66,5 +67,28 @@ jobs/unist/filter.sh \
   --revision 9bf56fcbe6ab930e94b95152a42a0bfb994ebe8f
 ```
 
-`produce` 必须在目标机器上完成并发布整个 split 后，`UniST().load()` 才会成功。当前复旦审计尚未
-发现 train 的静态 selection；不要把 AnyDataset 历史 filter cache 或 raw source cache 当作已发布资产。
+`produce` 必须在目标机器上完成并发布整个 split 后，`UniST().load()` 才会成功。当前复旦已发布
+train 和 validation selection；不要把 AnyDataset 历史 filter cache 或 raw source cache 当作已发布资产。
+
+## 资产发布
+
+selection 二进制不进入 Git。生产机完成 `produce` 后，用 upload 命令生成带 SHA256 的顶层
+`manifest.json` 并上传到 Hugging Face dataset repository：
+
+```bash
+jobs/unist/filter.sh upload \
+  --split train \
+  --split validation \
+  --revision 9bf56fcbe6ab930e94b95152a42a0bfb994ebe8f
+```
+
+该命令使用运行环境中的 Hugging Face 登录凭据（例如 `HF_TOKEN`）；凭据不写入仓库。
+
+其他物理位置只需执行一次预取（也可完全交给 `UniST().load()` 的惰性下载）：
+
+```bash
+jobs/unist/filter.sh fetch --split train --split validation
+```
+
+Hub 仓库保存 `manifest.json`、每个 split 的 `manifest.json` 和 `indices.u32`；原始 Arrow
+cache、过滤中间文件和 debug JSONL 均不发布。

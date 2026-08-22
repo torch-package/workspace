@@ -7,8 +7,9 @@ import json
 import mmap
 import operator
 import os
+import shutil
 import struct
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -18,6 +19,8 @@ from anydataset.dataset import MapStyleABC
 from zhuyin.env import datasets_home
 
 UNIST_FILTER_REVISION = "all-fields-nonempty-v2"
+UNIST_ASSET_REPOSITORY = "zhuyin/unist-filter-assets"
+UNIST_ASSET_REVISION = "main"
 _FORMAT_VERSION = 1
 _UINT32_SIZE = 4
 _INDEX_NAME = "indices.u32"
@@ -36,6 +39,7 @@ _TEXT_AND_LANGUAGE_FIELDS = (
     "tgt_lang",
 )
 _REQUIRED_FIELDS = _TOKEN_FIELDS + _TEXT_AND_LANGUAGE_FIELDS
+_ASSET_MANIFEST_NAME = "manifest.json"
 
 
 def _nonempty(value: Any) -> bool:
@@ -76,6 +80,18 @@ class PublishedManifest:
             "accepted_count": self.accepted_count,
             "index_dtype": "uint32-le",
         }
+
+
+@dataclass(frozen=True)
+class AssetFile:
+    """Integrity metadata for one file in the distributed asset."""
+
+    path: str
+    size: int
+    sha256: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"path": self.path, "size": self.size, "sha256": self.sha256}
 
 
 class PublishedSelection(MapStyleABC):
@@ -171,6 +187,140 @@ def _root(split: str, revision: str) -> Path:
     return datasets_home() / "unist" / UNIST_FILTER_REVISION / digest / split
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _asset_manifest_path() -> Path:
+    return datasets_home() / "unist" / UNIST_FILTER_REVISION / _ASSET_MANIFEST_NAME
+
+
+def _asset_file(path: Path, relative: str) -> AssetFile:
+    return AssetFile(relative, path.stat().st_size, _sha256(path))
+
+
+def _download_file(filename: str, *, destination: Path) -> None:
+    try:
+        from huggingface_hub import hf_hub_download
+    except ImportError as exc:  # pragma: no cover - dependency is part of the package
+        raise RuntimeError(
+            "UniST published assets are missing and downloading them requires "
+            "the 'huggingface-hub' package."
+        ) from exc
+    try:
+        cached = hf_hub_download(
+            repo_id=UNIST_ASSET_REPOSITORY,
+            filename=filename,
+            revision=UNIST_ASSET_REVISION,
+            repo_type="dataset",
+        )
+    except Exception as exc:
+        raise RuntimeError(
+            f"Unable to download UniST published asset {filename!r} from "
+            f"{UNIST_ASSET_REPOSITORY!r}. Set HF_TOKEN for a private repository or "
+            "run 'jobs/unist/filter.sh fetch' on a connected machine."
+        ) from exc
+    source = Path(cached)
+    if not source.is_file():
+        raise ValueError(f"Hub asset {filename!r} did not resolve to a regular file.")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
+    temporary.unlink(missing_ok=True)
+    try:
+        shutil.copyfile(source, temporary)
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _read_asset_manifest() -> dict[str, Any]:
+    path = _asset_manifest_path()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise FileNotFoundError("UniST distributed asset manifest is missing.") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("UniST distributed asset manifest must be a JSON object.")
+    if payload.get("format_version") != _FORMAT_VERSION:
+        raise ValueError("UniST distributed asset manifest has an unsupported format.")
+    if payload.get("asset") != "unist-filter-selection":
+        raise ValueError("UniST distributed asset manifest has an invalid asset type.")
+    if payload.get("filter_revision") != UNIST_FILTER_REVISION:
+        raise ValueError("UniST distributed asset manifest has an invalid filter revision.")
+    return payload
+
+
+def _asset_files(payload: Mapping[str, Any], split: str) -> tuple[AssetFile, AssetFile]:
+    splits = payload.get("splits")
+    entry = splits.get(split) if isinstance(splits, Mapping) else None
+    if not isinstance(entry, Mapping):
+        raise ValueError(f"UniST distributed asset has no {split!r} split.")
+    files: list[AssetFile] = []
+    for name in ("manifest", "index"):
+        item = entry.get(name)
+        if not isinstance(item, Mapping):
+            raise ValueError(f"UniST distributed asset has invalid {split!r} {name} metadata.")
+        path, size, sha256 = item.get("path"), item.get("size"), item.get("sha256")
+        if (
+            not isinstance(path, str)
+            or not path
+            or Path(path).is_absolute()
+            or ".." in Path(path).parts
+            or type(size) is not int
+            or size < 0
+            or not isinstance(sha256, str)
+            or len(sha256) != 64
+            or not all(char in "0123456789abcdefABCDEF" for char in sha256)
+        ):
+            raise ValueError(f"UniST distributed asset has invalid {split!r} {name} metadata.")
+        files.append(AssetFile(path, size, sha256))
+    return files[0], files[1]
+
+
+def _validate_asset_file(path: Path, expected: AssetFile) -> None:
+    if not path.is_file() or path.stat().st_size != expected.size or _sha256(path) != expected.sha256:
+        raise ValueError(f"UniST distributed asset failed integrity check: {path}.")
+
+
+def ensure_published(*, split: str, revision: str) -> None:
+    """Ensure one selection is present locally, downloading a verified copy if needed."""
+
+    root = _root(split, revision)
+    manifest_path = root / _MANIFEST_NAME
+    index_path = root / _INDEX_NAME
+    asset_manifest_path = _asset_manifest_path()
+    local_complete = manifest_path.is_file() and index_path.is_file()
+    payload: dict[str, Any] | None = None
+    if not asset_manifest_path.is_file():
+        if local_complete:
+            return
+        _download_file(_ASSET_MANIFEST_NAME, destination=asset_manifest_path)
+    elif local_complete:
+        payload = _read_asset_manifest()
+        if payload.get("source_revision") != revision:
+            return
+    else:
+        payload = None
+    if payload is None:
+        payload = _read_asset_manifest()
+    if payload.get("source_revision") != revision:
+        raise ValueError("UniST distributed asset source revision does not match the loader.")
+    expected_manifest, expected_index = _asset_files(payload, split)
+    for expected in (expected_manifest, expected_index):
+        target = datasets_home() / "unist" / UNIST_FILTER_REVISION / expected.path
+        if not target.is_file():
+            _download_file(expected.path, destination=target)
+        _validate_asset_file(target, expected)
+    if expected_manifest.path != str(manifest_path.relative_to(datasets_home() / "unist" / UNIST_FILTER_REVISION)):
+        raise ValueError("UniST distributed asset manifest path does not match the loader layout.")
+    if expected_index.path != str(index_path.relative_to(datasets_home() / "unist" / UNIST_FILTER_REVISION)):
+        raise ValueError("UniST distributed asset index path does not match the loader layout.")
+
+
 def _dataset(*, split: str, revision: str, parsed: bool) -> Any:
     from .unist import _dataset as create_dataset
 
@@ -178,7 +328,18 @@ def _dataset(*, split: str, revision: str, parsed: bool) -> Any:
 
 
 def read_manifest(*, split: str, revision: str) -> PublishedManifest:
+    ensure_published(split=split, revision=revision)
+    return read_local_manifest(split=split, revision=revision)
+
+
+def read_local_manifest(*, split: str, revision: str) -> PublishedManifest:
+    """Read one local selection manifest without triggering a download."""
+
     path = _root(split, revision) / _MANIFEST_NAME
+    return _parse_manifest(path, split=split, revision=revision)
+
+
+def _parse_manifest(path: Path, *, split: str, revision: str) -> PublishedManifest:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
@@ -284,6 +445,53 @@ def publish(*, split: str, revision: str) -> PublishedManifest:
         dataset.close()
 
 
+def build_asset_manifest(*, revision: str, splits: Iterable[str] = ("train", "validation")) -> dict[str, Any]:
+    """Build the Hub manifest for already-produced local selections."""
+
+    selected = tuple(splits)
+    entries: dict[str, Any] = {}
+    root = datasets_home() / "unist" / UNIST_FILTER_REVISION
+    for split in selected:
+        manifest_path = _root(split, revision) / _MANIFEST_NAME
+        index_path = _root(split, revision) / _INDEX_NAME
+        _parse_manifest(manifest_path, split=split, revision=revision)
+        if not manifest_path.is_file() or not index_path.is_file():
+            raise FileNotFoundError(f"UniST selection is missing for split={split!r}.")
+        entries[split] = {
+            "manifest": _asset_file(manifest_path, str(manifest_path.relative_to(root))).as_dict(),
+            "index": _asset_file(index_path, str(index_path.relative_to(root))).as_dict(),
+        }
+    return {
+        "format_version": _FORMAT_VERSION,
+        "asset": "unist-filter-selection",
+        "filter_revision": UNIST_FILTER_REVISION,
+        "source_revision": revision,
+        "splits": entries,
+    }
+
+
+def write_asset_manifest(*, revision: str, splits: Iterable[str] = ("train", "validation")) -> Path:
+    """Write and return the top-level manifest used for Hub publication."""
+
+    path = _asset_manifest_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(
+            json.dumps(
+                build_asset_manifest(revision=revision, splits=splits),
+                ensure_ascii=True,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return path
+
+
 def _selection_columns(column_names: Any) -> list[str] | None:
     names = set(column_names or ())
     columns: list[str] = []
@@ -322,9 +530,15 @@ def _batch_row_nonempty(
 __all__ = [
     "PublishedManifest",
     "PublishedSelection",
+    "UNIST_ASSET_REPOSITORY",
+    "UNIST_ASSET_REVISION",
     "UNIST_FILTER_REVISION",
     "all_fields_nonempty",
+    "build_asset_manifest",
+    "ensure_published",
+    "write_asset_manifest",
     "open_published",
     "publish",
+    "read_local_manifest",
     "read_manifest",
 ]

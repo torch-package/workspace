@@ -1,6 +1,6 @@
 # Fudan Asset Registry
 
-Last audited: 2026-08-18.
+Last audited: 2026-08-22.
 
 This registry separates assets used by current workspace loaders from staging and scratch outputs.
 Consumer defaults should point only at **Current Published** assets. **Legacy
@@ -16,6 +16,7 @@ Paths in this registry are canonical logical paths; filesystem symlinks own any 
 | Qwen-TTS BiCodec tokenizer grid v1 | `/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/bicodec/train_0_10000` | ready, `semantic/global`, manifest present | current `qwen_speaker_grid(tokenizer="bicodec")` read default |
 | Qwen-TTS LongCat tokenizer grid v1 | `/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/longcat/train_0_10000` | ready, manifest present | current `qwen_speaker_grid(tokenizer="longcat")` read default |
 | WMT19 Qwen cycle-v3 translation speech | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1/branches/{direction}/text_to_speech/qwen/cycle-v3/waveform/train` | published growing prefixes; vLLM-Omni production active | default `translations(...).direction(source=..., target=...).synthesize("qwen")` |
+| UniST all-fields-nonempty-v2 selection | `/mnt/pami202/zhuyin/datasets/unist/all-fields-nonempty-v2/e0691e81bcd09002/{train,validation}` | Fudan local selections published; train 19,286,004 accepted / validation 10,349 accepted; Hub upload is prepared but awaits repository credentials | `UniST(split=...).load()` |
 
 ## Legacy Published
 
@@ -51,7 +52,6 @@ consumer defaults, and every loader call must name its lineage explicitly.
 | Qwen-TTS speaker grid v2 family | `$STATIC_HOME/datasets/wmt19/qwen_tts/speaker_grid/{waveform,tokenizer/<name>}/train_0_10000_v2_<digest>` | new production identity binds source filter, roles, speakers, provider and output | produce waveform first, then tokenizer/BPE siblings with the shared `--variant`; verify each manifest before changing loader defaults |
 | Qwen-TTS GLM4 tokenizer grid v2 | `$STATIC_HOME/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/glm4/train_0_10000_v2_<digest>` | new tokenizer resource over the matching v2 waveform | produce with `jobs/wmt19/qwen_tts/speaker_grid/glm4.sh`, then verify the manifest |
 | WMT19 native Qwen validation speech | `$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation` | 3,981 paired source/target validation samples without generated translation; production is active through the old physical store | run `jobs/wmt19/qwen_tts/source_validation_speech.sh`, then verify sealed fixed read |
-| UniST all-fields static selection | `$STATIC_HOME/datasets/unist/all-fields-nonempty-v2/<revision-hash>/<split>` | **missing on last Fudan audit**; no canonical `indices.u32`/`manifest.json` was found | run `jobs/unist/filter.sh produce --split train --revision 9bf56fcbe6ab930e94b95152a42a0bfb994ebe8f`, then verify `status` before training |
 
 ## Promotion Rules
 
