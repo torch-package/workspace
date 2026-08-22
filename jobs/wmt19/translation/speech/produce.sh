@@ -13,7 +13,7 @@ branch="$1"
 shift
 
 launcher="jobs/wmt19/translation/speech/produce.sh"
-provider="$(jobs_option_value "$launcher" --provider cosyvoice3 "$@")"
+provider="$(jobs_option_value "$launcher" --provider moss "$@")"
 load_vllm=0
 for argument in "$@"; do
   if [[ "$argument" == --load-vllm ]]; then
@@ -21,7 +21,10 @@ for argument in "$@"; do
   fi
 done
 case "$provider" in
-  cosyvoice2|cosyvoice3) profile=cosyvoice_vllm ;;
+  cosyvoice2|cosyvoice3)
+    echo "$launcher: $provider is retired; use --provider moss" >&2
+    exit 2
+    ;;
   qwen)
     qwen_lineage="$(jobs_option_value \
       "$launcher" \

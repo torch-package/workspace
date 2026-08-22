@@ -116,14 +116,14 @@ job 明确失败；不要把它临时指向下表中的历史 combined instance�
 | --- | --- | --- | --- |
 | `py39-cu121` | `stable_codec` (legacy) | `/mnt/pami202/zhuyin/dynamic/envs/py39-cu121/conda` | `121` A100、`122` RTX 2080 Ti、`144` RTX 4090 |
 | `py312-cu124` | historical `bicodec` instance | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda` | `121` A100、`144` RTX 4090、`145` RTX 4090 D |
-| `py312-cu128-cosyvoice-vllm` | `cosyvoice_vllm` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu128-cosyvoice-vllm/conda` | `145` RTX 4090 D real provider smoke and concurrency sweep |
+| `py312-cu128-cosyvoice-vllm` | retired | removed; no `by-profile/cosyvoice_vllm` index | CosyVoice source checkout was unavailable; environment removed on 2026-08-22 |
 | `py312-cu130-vllm-omni` | `vllm_omni`; `moss_vllm_omni` remains probe | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu130-vllm-omni/conda` | `121` A100 MOSS stage probe、`144` RTX 4090 Qwen3-TTS sweep |
 | `py312-cu129-torch` | `bicodec`, `s2s_bicodec`, `longcat`, `qwen_translation`, `qwen_torch`, `speech_quality` | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu129-torch/conda` | `144` RTX 4090、`145` RTX 4090 D |
 | `py312-cu129-translation-quality` | `translation_quality` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-translation-quality/conda` | `145` RTX 4090 D real Bicleaner inference |
 | `py312-cu129-dac` | `dac`, `dac_training` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-dac/conda` | `144`/`145` activation、`145` RTX 4090 D producer/training-consumer smoke |
 | `py312-cu129` | `qwen_torch`, `longcat`, `speech_quality` historical combined instance | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129/venv` | `125` RTX 3090、`144` RTX 4090 |
 | `py312-cu129-qwen-torch` | `qwen_torch` | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu129-qwen-torch/venv` | `144` RTX 4090 real FlashAttention2 kernel and translation-speech production smoke |
-| `py312-cu129-moss-tts` | `moss_torch` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda` | `121` A100、`144` RTX 4090 import smoke |
+| `py312-cu129-moss-tts` | `moss_torch` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda` | `121` A100、`144` RTX 4090; schema 2 verifier and `jobs/env.sh` activation passed |
 
 额外的明确隔离入口包括 `py39-cu121-stable-train` 和
 `py312-cu124-bicodec-glm4-debug`。
@@ -133,6 +133,11 @@ job 明确失败；不要把它临时指向下表中的历史 combined instance�
 `torch_cuda129` schema 2 prefix；`translation_quality` 已切到独立
 `translation_quality_cuda129` prefix；`dac` 和 `dac_training` 已切到独立
 `dac_cuda129` prefix。三组索引均在 144 和 145 通过真实 `jobs/env.sh` 激活校验。
+
+2026-08-22 已将 MOSS-TTS 迁移到干净的 `moss_torch_cuda129` schema 2 prefix，固定
+Python 3.12.13、Torch/TorchAudio 2.9.1+cu129、TorchCodec 0.8.1、Transformers 5.0.0
+和 ffmpeg 6.1.1；`by-profile/moss_torch` 已在 121 和 144 通过 verifier 与真实
+`jobs/env.sh` 激活校验。旧的冲突 prefix 已删除。
 
 共享 prefix 使用 Python 3.12.13、Torch/TorchAudio 2.9.1+cu129、TorchCodec 0.8.1、
 Transformers 4.57.3、NumPy 2.5.2、FlashAttention 2.8.3、Qwen-TTS 0.1.1、
@@ -148,11 +153,11 @@ Protobuf 3.19.6，并通过 manifest、`pip check` 和 145 encode/decode。AnyTr
 产出 `[87, 9]` 码流，audio-representation-generator 训练消费者产出
 `[1, 87, 1024]` 特征。`dac` 和 `dac_training` 的 `by-profile` 索引已原子发布。
 
-The schema 1 `qwen_torch` prefix was published on 2026-08-15 through
+The `qwen_torch` prefix is now a schema 2 manifest through
 `by-profile/qwen_torch`, which points directly to the prefix above. Its verified
-closure contains Python 3.12, Torch 2.9.0+cu129, Transformers 4.57.3,
-Accelerate 1.12.0, Qwen-TTS 0.1.1 at the registry revision, and
-FlashAttention 2.8.3. The matching official cp312/Torch 2.9/CUDA 12 wheel is
+closure contains Python 3.12.13, Torch 2.9.1+cu129, CUDA NVCC 12.9.86,
+Transformers 4.57.3, Accelerate 1.12.0, Qwen-TTS 0.1.1 at the registry revision,
+and FlashAttention 2.8.3. The matching official cp312/Torch 2.9/CUDA 12 wheel is
 retained under the family `wheels/` directory with SHA256
 `4e2f9e39313266b1544b68138b15b91ee6221eccf14f7902b7c6620351340810`;
 its filename is normalized to the wheel metadata version so current pip accepts

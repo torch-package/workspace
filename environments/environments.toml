@@ -355,10 +355,11 @@ external_sources = []
 [[profiles]]
 id = "cosyvoice_vllm"
 name = "CosyVoice vLLM producer"
-status = "production"
+status = "legacy"
 scope = "producer"
 runtime = "cosyvoice_vllm_cuda128"
 external_sources = ["cosyvoice@074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc", "vllm==0.11.0", "onnxruntime-gpu==1.20.2"]
+blocker = "CosyVoice vLLM environment was retired and removed on 2026-08-22; keep this profile only for historical registry compatibility."
 
 [[profiles]]
 id = "vllm_omni"

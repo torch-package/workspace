@@ -440,13 +440,11 @@ reject rows。各 tokenizer 的生产参数和实测建议维护在 [`../../jobs
 
 #### Alternative providers
 
-provider-neutral 入口仍可显式生产 CosyVoice、MOSS 或 Spark。例如 CosyVoice3：
+provider-neutral 入口当前可生产 MOSS 或 Spark；CosyVoice 环境已 retired。MOSS 示例：
 
 ```bash
-COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
-  jobs/wmt19/translation/speech/produce.sh zh-en \
-  --reference-id speaker-a-v1 \
-  --load-vllm --max-concurrency 4 --device cuda:1
+jobs/wmt19/translation/speech/produce.sh zh-en \
+  --provider moss --device cuda:1
 ```
 
 这些资源使用各自独立的 provider、dataset 和 store identity，不属于 `cycle_v3`。多设备列表会

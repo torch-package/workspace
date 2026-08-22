@@ -303,7 +303,7 @@ def test_speaker_grid_dac_job_uses_one_sample_batches(tmp_path: Path) -> None:
         (TOKENIZER_JOB, ["glm4"], "glm4"),
         (SPEECH_JOB, ["zh-en"], "vllm_omni"),
         (SPEECH_JOB, ["zh-en", "--qwen-lineage", "cycle_v2"], "qwen_torch"),
-        (SPEECH_PRODUCE_JOB, ["zh-en"], "cosyvoice_vllm"),
+        (SPEECH_PRODUCE_JOB, ["zh-en"], "moss_torch"),
         (SPEECH_PRODUCE_JOB, ["zh-en", "--provider", "qwen"], "vllm_omni"),
         (
             SPEECH_PRODUCE_JOB,
@@ -352,3 +352,13 @@ def test_workflow_job_rejects_conflicting_requested_profile(tmp_path: Path) -> N
 
     assert result.returncode == 2
     assert "conflicts with required profile qwen_translation" in result.stderr
+
+
+@pytest.mark.parametrize("provider", ["cosyvoice2", "cosyvoice3"])
+def test_translation_speech_producer_rejects_retired_cosyvoice(
+    provider: str, tmp_path: Path
+) -> None:
+    result = _run(SPEECH_PRODUCE_JOB, ["zh-en", "--provider", provider], tmp_path)
+
+    assert result.returncode == 2
+    assert f"{provider} is retired" in result.stderr

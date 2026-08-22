@@ -118,7 +118,7 @@ LOCATION / WORKSPACE_PROFILE_ID
 - WMT19 当前主线使用 `qwen_translation` 生成翻译、`translation_quality` 生成 model-v2 decision、
   `vllm_omni` 生成 Qwen `cycle_v3` paired speech、`speech_quality` 发布 waveform quality decision，
   再使用 `longcat`/`bicodec`/`dac`/`glm4` 生成 tokenizer view。`qwen_torch` 只用于显式
-  `cycle_v2` rollback 或历史 lineage，`cosyvoice_vllm` 属于 provider-neutral 替代路径。完整阶段
+  `cycle_v2` rollback 或历史 lineage，`cosyvoice_vllm` 已 retired；MOSS 使用 `moss_torch`。完整阶段
   矩阵和 decision/tokenizer 边界见 [`../WORKFLOW.md`](../WORKFLOW.md)。
 - 安装器完成后必须通过 `pip check`、runtime 中声明的全部 AnyTrain contract 和 verifier，并保留 prefix 根下的
   `.workspace-environment.json`；安装后在另一台兼容服务器验证真实 import/GPU 路径。

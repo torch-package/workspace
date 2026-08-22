@@ -116,9 +116,10 @@ jobs/wmt19/translation/speech/audit.sh follow --branch zh-en \
 jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec --device cuda:0
 ```
 
-The provider-neutral speech wrappers remain supported for explicit CosyVoice,
-MOSS, and Spark resources. They are not the default production path documented
-above.
+The provider-neutral speech wrapper defaults to the maintained MOSS-TTS profile;
+Spark remains available explicitly. CosyVoice is retired with its Fudan
+environment and is rejected by the wrapper. These providers are not the Qwen
+`cycle_v3` production path documented above.
 
 ## Supporting Workflows
 
@@ -187,8 +188,8 @@ to `environments/profiles/<id>/install.sh`. The WMT19 stage mapping is
 decision job, `vllm_omni` for Qwen `cycle_v3` speech synthesis,
 `speech_quality` for the audit, and `longcat`/`bicodec`/`glm4` for tokenizer
 production. `qwen_torch` is used only when an explicit `cycle_v2`, `cycle_v1`, or
-`random_v2` lineage is selected; `cosyvoice_vllm` belongs to the provider-neutral
-alternative path. See [`WORKFLOW.md`](../WORKFLOW.md) for inputs, outputs, and
+`random_v2` lineage is selected; the retired `cosyvoice_vllm` profile is kept
+only for historical registry compatibility. See [`WORKFLOW.md`](../WORKFLOW.md) for inputs, outputs, and
 access requirements.
 
 ## Translation And Quality Decisions
@@ -330,19 +331,13 @@ jobs/wmt19/qwen_tts/speaker_grid/glm4.sh
 
 ## Translation Speech Providers And Tokenizers
 
-The provider-neutral translation-speech producer defaults to CosyVoice3. It
-uses one seed prompt for source speech and the generated source waveform plus
-source text for the paired target. Supply the audio through
-`COSYVOICE_PROMPT_AUDIO` or `--reference-audio`; identify its content with a
-stable `--reference-id` and change that id when the audio changes:
+The provider-neutral translation-speech producer defaults to MOSS-TTS. MOSS
+generates source speech without a reference, then uses the generated source
+waveform and source text for the paired target:
 
 ```bash
-COSYVOICE_PROMPT_AUDIO=/path/to/seed.wav \
-  jobs/wmt19/translation/speech/produce.sh zh-en \
-  --reference-id speaker-a-v1 \
-  --load-vllm \
-  --max-concurrency 4 \
-  --device cuda:0
+jobs/wmt19/translation/speech/produce.sh zh-en \
+  --provider moss --device cuda:0
 ```
 
 Pass `--devices cuda:0 cuda:1` to run one isolated full-model replica per GPU;
@@ -353,7 +348,7 @@ The default Qwen `cycle_v3` lineage uses this replica contract with vLLM-Omni co
 `gpu_memory_utilization=0.45`, and pair batch 4. It does not set
 `max_new_tokens`, so production does not truncate speech to the benchmark limit.
 
-Pass `--provider cosyvoice2` for CosyVoice2. The canonical
+CosyVoice2/3 provider selection is retired with the removed environment. The canonical
 `jobs/wmt19/qwen_tts/translation_speech.sh` wrapper always passes
 `--provider qwen`; the resource contract owns the canonical selected-input
 `cycle_v3` vLLM-Omni lineage. Select `cycle_v2` for the retained PyTorch
@@ -368,7 +363,8 @@ still wins. On a dedicated RTX 4090 D, use `--max-concurrency 4` for both
 CosyVoice2 and CosyVoice3; concurrency 8 regressed despite ample memory. Re-run
 the sweep before carrying this value to a different GPU or runtime. Measurements
 and boundaries are recorded in
-[`014-wmt19-cosyvoice-vllm-concurrency.md`](../docs/experiments/results/014-wmt19-cosyvoice-vllm-concurrency.md).
+[`014-wmt19-cosyvoice-vllm-concurrency.md`](../docs/experiments/results/014-wmt19-cosyvoice-vllm-concurrency.md)
+remains historical only.
 Both Qwen-specific wrappers reject a caller-supplied `--provider`; use the
 provider-neutral wrappers when provider selection is required.
 
@@ -380,7 +376,7 @@ the Qwen speech stores already inherit the generated-translation selection:
 
 ```bash
 jobs/wmt19/translation/speech/tokenize.sh zh-en longcat \
-  --provider cosyvoice3 --device cuda:0
+  --provider moss --device cuda:0
 jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh bicodec \
   --device cuda:0 --batch-size 24
 jobs/wmt19/qwen_tts/translation_speech_tokenizer.sh glm4 \

@@ -26,7 +26,7 @@ genuinely conflicting closures remain separate runtimes.
 | `translation_quality` | production | producer | `translation_quality_cuda129` | WMT19 model-v2 decisions with Bicleaner, NumPy 1.x and TensorFlow 2.20 |
 | `qwen_torch` | production | producer | `torch_cuda129` | Qwen3-TTS PyTorch, FlashAttention 2.8.3, Transformers 4.57.3 |
 | `moss_torch` | production | producer | `moss_torch_cuda129` | MOSS-TTS PyTorch, Transformers 5.0.0 |
-| `cosyvoice_vllm` | production | producer | `cosyvoice_vllm_cuda128` | CosyVoice embedded vLLM 0.11 |
+| `cosyvoice_vllm` | legacy | producer | `cosyvoice_vllm_cuda128` | retired; environment removed 2026-08-22 |
 | `vllm_omni` | production | producer | `vllm_omni_cuda130` | Qwen3-TTS through vLLM-Omni 0.26 |
 | `moss_vllm_omni` | probe | producer | `vllm_omni_cuda130` | runtime-compatible; blocked on 1600/1606 codec weights |
 | `speech_quality` | production | sidecar | `torch_cuda129` | pinned Whisper and UTMOS audit job |
@@ -123,9 +123,9 @@ build tags. Profiles requiring a source checkout also require:
 
 - `GLM4_VOICE_SOURCE_ROOT`, pinned at
   `eb00ce9142e8d98b0ed7c57cd47e0d6d5dce9a1a`;
-- `COSYVOICE_SOURCE_ROOT`, recursively pinned at
-  `074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc`, with Matcha-TTS pinned at
-  `dd9105b34bf2be2230f4aa1e4769fb586a3c824e`.
+
+The retired `cosyvoice_vllm` profile retains its historical source-tree
+contract in the registry but has no supported installer.
 
 The verifier checks those Git revisions as well as distribution versions,
 Torch's CUDA runtime, AnyTrain's public TTS contract and `pip check`.
