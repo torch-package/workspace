@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import io
 import json
 import tarfile
 import zipfile
@@ -8,6 +9,7 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from urllib.error import URLError
 
 import pytest
 import torch
@@ -240,6 +242,80 @@ def test_release_archive_materializes_without_source_checkout(
     )
     assert (canonical / "manifest.json").read_bytes() == manifest_path.read_bytes()
     assert (canonical / "indices.u32").read_bytes() == index_path.read_bytes()
+
+
+class _BytesResponse(io.BytesIO):
+    def __enter__(self) -> _BytesResponse:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+
+def test_private_release_resolves_named_asset_with_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests: list[Any] = []
+    monkeypatch.setenv("GH_TOKEN", "release-token")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(
+        _unist_filter,
+        "_release_url",
+        lambda: "https://github.com/torch-package/workspace/releases/download/asset.zip",
+    )
+    monkeypatch.setattr(
+        _unist_filter,
+        "_release_api_url",
+        lambda: "https://api.github.test/releases/tag",
+    )
+
+    def open_api(request: Any, *, timeout: float) -> _BytesResponse:
+        assert timeout == 120
+        requests.append(request)
+        return _BytesResponse(
+            json.dumps(
+                {
+                    "tag_name": _unist_filter.UNIST_RELEASE_TAG,
+                    "assets": [
+                        {
+                            "name": "other.zip",
+                            "url": "https://api.github.test/assets/other",
+                        },
+                        {
+                            "name": _unist_filter.UNIST_RELEASE_ASSET,
+                            "url": "https://api.github.test/assets/unist",
+                        },
+                    ],
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(_unist_filter, "urlopen", open_api)
+
+    assert _unist_filter._release_asset_url() == "https://api.github.test/assets/unist"
+    assert requests[0].full_url == "https://api.github.test/releases/tag"
+    assert requests[0].headers["Authorization"] == "Bearer release-token"
+    assert requests[0].headers["Accept"] == "application/vnd.github+json"
+
+
+def test_private_release_without_token_explains_auth_requirement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(
+        _unist_filter,
+        "_release_url",
+        lambda: "https://github.com/torch-package/workspace/releases/download/asset.zip",
+    )
+    monkeypatch.setattr(
+        _unist_filter,
+        "urlopen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(URLError("private release")),
+    )
+
+    with pytest.raises(RuntimeError, match="GH_TOKEN or GITHUB_TOKEN"):
+        _unist_filter._release_asset_url()
 
 
 def test_published_filter_supports_len_and_random_access_without_predicate(
