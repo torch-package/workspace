@@ -77,8 +77,11 @@ _ALLOWED_PRIVATE_IMPORTS: dict[Path, set[tuple[str, str]]] = {
         ("zhuyin._model_factories", "audio_tokenizer_factory"),
     },
     Path("scripts/unist/filter.py"): {
+        ("zhuyin.datasets._unist_filter", "UNIST_RELEASE_ASSET"),
+        ("zhuyin.datasets._unist_filter", "ensure_published"),
+        ("zhuyin.datasets._unist_filter", "package_asset"),
         ("zhuyin.datasets._unist_filter", "publish"),
-        ("zhuyin.datasets._unist_filter", "read_manifest"),
+        ("zhuyin.datasets._unist_filter", "read_local_manifest"),
     },
     Path("scripts/wmt19/translation_filter.py"): {
         ("zhuyin.datasets.wmt19._filter_policy", "DEFAULT_DECISION_PERMISSIONS"),

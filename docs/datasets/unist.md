@@ -44,10 +44,9 @@ map-style 读取视图；训练入口不会执行过滤 predicate，也不提供
 ## 自动加载
 
 `UniST(...).load()` 首先检查已发布固定 selection 的 manifest，然后打开静态索引。首次访问仍可能
-准备 `Source.HF` 的 raw source cache，但不会执行过滤扫描。selection 缺失时，入口从
-`zhuyin/unist-filter-assets` dataset repository 下载版本化索引，校验源 revision、文件大小和
-SHA256 后原子写入本地 canonical root；下载失败会给出明确错误。Hub endpoint、token 和
-download policy 由运行环境控制；入口不会静默切换镜像或本地兼容布局。
+准备 `Source.HF` 的 raw source cache，但不会执行过滤扫描。selection 缺失时，入口从 workspace
+GitHub Release 的版本化 `.zip` 资产下载，校验源 revision、文件大小和 SHA256 后原子写入
+本地 canonical root；下载失败会给出明确网络或 release 错误。
 
 ## 离线过滤发布
 
@@ -72,28 +71,42 @@ train 和 validation selection；不要把 AnyDataset 历史 filter cache 或 ra
 
 ## 资产发布
 
-selection 二进制不进入 Git。生产机完成 `produce` 后，用 upload 命令生成带 SHA256 的顶层
-`manifest.json` 并上传到 Hugging Face dataset repository：
+当前生产 selection 不进入 workspace Git 历史，而作为 GitHub Release 资产发布：
+
+```text
+torch-package/workspace
+tag: unist-filter-all-fields-nonempty-v2
+asset: unist-filter-all-fields-nonempty-v2.zip
+```
+
+使用者只需 clone workspace 并调用 `UniST().load()`，入口会自动下载并物化，不需要手动复制。
+selection 二进制不应放入 workspace Git、原始 Arrow cache 或 debug 目录。
+
+生产机完成 `produce` 后，用 package 命令生成 Release 附件：
 
 ```bash
-jobs/unist/filter.sh upload \
+jobs/unist/filter.sh package \
   --split train \
   --split validation \
+  --output /tmp/unist-filter-all-fields-nonempty-v2.zip \
   --revision 9bf56fcbe6ab930e94b95152a42a0bfb994ebe8f
 ```
 
-该命令使用运行环境中的 Hugging Face 登录凭据（例如 `HF_TOKEN`）；凭据不写入仓库。
-`upload` 需要能访问官方 `https://huggingface.co` 的网络，`hf-mirror.com` 当前只提供读取，
-不能创建仓库或写入文件。
+然后在有 GitHub 发布权限的机器执行：
+
+```bash
+gh release create unist-filter-all-fields-nonempty-v2 \
+  --target main \
+  --title "UniST all-fields-nonempty-v2 selections" \
+  --notes "Verified UniST train/validation selections." \
+  /tmp/unist-filter-all-fields-nonempty-v2.zip
+```
 
 其他物理位置只需执行一次预取（也可完全交给 `UniST().load()` 的惰性下载）：
 
 ```bash
-HF_ENDPOINT=https://hf-mirror.com \
-  jobs/unist/filter.sh fetch --split train --split validation
+jobs/unist/filter.sh fetch --split train --split validation
 ```
 
-`HF_ENDPOINT` 也可以写入复旦 job 环境；缺省 loader 会沿用 `huggingface-hub` 的标准 endpoint。
-
-Hub 仓库保存 `manifest.json`、每个 split 的 `manifest.json` 和 `indices.u32`；原始 Arrow
-cache、过滤中间文件和 debug JSONL 均不发布。
+Release archive 保存顶层 `manifest.json`、每个 split 的 `manifest.json` 和 `indices.u32`；
+原始 Arrow cache、过滤中间文件和 debug JSONL 均不发布。

@@ -16,7 +16,7 @@ Paths in this registry are canonical logical paths; filesystem symlinks own any 
 | Qwen-TTS BiCodec tokenizer grid v1 | `/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/bicodec/train_0_10000` | ready, `semantic/global`, manifest present | current `qwen_speaker_grid(tokenizer="bicodec")` read default |
 | Qwen-TTS LongCat tokenizer grid v1 | `/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/longcat/train_0_10000` | ready, manifest present | current `qwen_speaker_grid(tokenizer="longcat")` read default |
 | WMT19 Qwen cycle-v3 translation speech | `/mnt/pami202/zhuyin/datasets/wmt19/machine_translation/qwen3-0.6b/model-v2-selection-v1/branches/{direction}/text_to_speech/qwen/cycle-v3/waveform/train` | published growing prefixes; vLLM-Omni production active | default `translations(...).direction(source=..., target=...).synthesize("qwen")` |
-| UniST all-fields-nonempty-v2 selection | `/mnt/pami202/zhuyin/datasets/unist/all-fields-nonempty-v2/e0691e81bcd09002/{train,validation}` | Fudan local selections published; train 19,286,004 accepted / validation 10,349 accepted; Hub upload waits for official Hub write access, consumers may use `HF_ENDPOINT=https://hf-mirror.com` | `UniST(split=...).load()` |
+| UniST all-fields-nonempty-v2 selection | `/mnt/pami202/zhuyin/datasets/unist/all-fields-nonempty-v2/e0691e81bcd09002/{train,validation}` | Fudan selections verified; release asset `unist-filter-all-fields-nonempty-v2` is the distribution target | `UniST(split=...).load()` |
 
 ## Legacy Published
 
