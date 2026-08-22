@@ -3,11 +3,12 @@ from __future__ import annotations
 import inspect
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 import torch
-from anydataset import Lang, Source, Spec
+from anydataset import Lang, Source
 from anydataset.dataset.source import huggingface as hf_source
 from anydataset.types import (
     AudioItem,
@@ -19,8 +20,9 @@ from anydataset.types import (
     TextMeta,
     TextView,
 )
+from datasets import Dataset
 
-from zhuyin.datasets import unist
+from zhuyin.datasets import _unist_filter, unist
 
 
 def _row() -> dict[str, Any]:
@@ -37,6 +39,33 @@ def _row() -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        "source_glm",
+        "target_glm",
+        "source_bicodec",
+        "target_bicodec",
+        "bicodec_global",
+        "transcription",
+        "translation",
+        "src_lang",
+        "tgt_lang",
+    ],
+)
+def test_final_filter_requires_each_unist_field(field: str) -> None:
+    missing = _row()
+    missing.pop(field)
+    assert not _unist_filter.all_fields_nonempty(missing)
+
+    empty = _row()
+    empty[field] = ""
+    assert not _unist_filter.all_fields_nonempty(empty)
+
+    valid = _row()
+    assert _unist_filter.all_fields_nonempty(valid)
+
+
 def _audio(sample: Sample, role: Role) -> AudioItem:
     return cast(AudioItem, sample[role, Modality.AUDIO])
 
@@ -45,41 +74,53 @@ def _text(sample: Sample, role: Role) -> TextItem:
     return cast(TextItem, sample[role, Modality.TEXT])
 
 
-def test_default_resource_is_frozen_and_constructs_upstream_lazy_dataset() -> None:
+def test_default_resource_is_frozen_and_exposes_only_published_loading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     resource = unist.UniST()
-    dataset = resource.load()
+    marker = object()
+    monkeypatch.setattr(
+        "zhuyin.datasets._unist_filter.open_published",
+        lambda **_kwargs: marker,
+    )
 
     assert resource.split == "train"
     assert resource.revision == unist.DEFAULT_DATASET_REVISION
-    assert dataset.dataset.spec.source is Source.HF
-    assert dataset.dataset.spec.path == "cmots/UniST"
-    assert dataset.dataset.spec.split == "train"
-    assert dataset.dataset.spec.load_options == {
-        "revision": unist.DEFAULT_DATASET_REVISION,
-    }
+    assert resource.load() is marker
+    assert not hasattr(resource, "raw")
+    assert not hasattr(resource, "filter")
     with pytest.raises(FrozenInstanceError):
         resource.split = "dev"  # type: ignore[misc]
 
 
 def test_public_resource_hides_hugging_face_load_options() -> None:
-    assert set(inspect.signature(unist.UniST).parameters) == {
-        "split",
-        "revision",
-        "filter_revision",
-    }
+    assert set(inspect.signature(unist.UniST).parameters) == {"split", "revision"}
     assert not hasattr(unist, "load")
 
 
 @pytest.mark.parametrize("split", ["validation", "test"])
-def test_resource_selects_split_and_revision(split: str) -> None:
-    dataset = unist.UniST(split=split, revision="revision-1").load()
+def test_resource_selects_split_and_revision(
+    split: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        "zhuyin.datasets._unist_filter.open_published",
+        lambda **kwargs: calls.append(kwargs),
+    )
 
-    assert dataset.dataset.spec.split == split
-    assert dataset.dataset.spec.load_options == {"revision": "revision-1"}
+    unist.UniST(split=split, revision="revision-1").load()
+
+    assert calls == [{"split": split, "revision": "revision-1"}]
 
 
 def test_default_parser_returns_paired_text_and_codec_tokens() -> None:
-    sample = unist.UniST().load().parse_fn(_row())
+    dataset = unist._dataset(
+        split="train",
+        revision=unist.DEFAULT_DATASET_REVISION,
+        parsed=True,
+    )
+    sample = dataset.parse_fn(_row())
 
     assert set(sample) == {
         (Role.SOURCE, Modality.AUDIO),
@@ -117,42 +158,170 @@ def test_default_parser_returns_paired_text_and_codec_tokens() -> None:
     assert torch.equal(source_bicodec["global"], target_bicodec["global"])
 
 
-def test_first_index_access_prepares_hugging_face_source_once(
+def test_missing_published_filter_fails_without_online_fallback(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    calls: list[tuple[Spec, Path]] = []
-
-    def prepare(spec: Spec, cache_path: Path) -> list[dict[str, Any]]:
-        calls.append((spec, cache_path))
-        return [_row()]
-
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path))
-    monkeypatch.setattr(hf_source, "_prepare_hf", prepare)
-    dataset = unist.UniST().load()
+    monkeypatch.setattr(hf_source, "_prepare_hf", lambda _spec, _cache: [_row()])
 
-    assert calls == []
-    assert _text(dataset[0], Role.TARGET).views[TextView.TEXT] == "你好。"
-    assert _text(dataset[0], Role.TARGET).views[TextView.TEXT] == "你好。"
-    assert len(calls) == 1
-    assert calls[0][0] is dataset.dataset.spec
-    assert calls[0][1].is_dir()
+    with pytest.raises(FileNotFoundError, match="published filter is missing"):
+        unist.UniST().load()
 
 
-def test_default_filter_drops_empty_target_bicodec_rows(
+def test_published_filter_supports_len_and_random_access_without_predicate(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     invalid = _row()
     invalid["target_bicodec"] = []
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path))
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
     monkeypatch.setattr(hf_source, "_prepare_hf", lambda _spec, _cache: [_row(), invalid])
 
-    filtered = unist.UniST().load()
-    raw = unist.UniST().raw()
+    manifest = _unist_filter.publish(
+        split="train",
+        revision=unist.DEFAULT_DATASET_REVISION,
+    )
+    assert manifest.total_count == 2
+    assert manifest.accepted_count == 1
+
+    def fail_if_called(_row: object) -> bool:
+        raise AssertionError("training must not run the UniST filter predicate")
+
+    monkeypatch.setattr(_unist_filter, "all_fields_nonempty", fail_if_called)
+    filtered = cast(_unist_filter.PublishedSelection, unist.UniST().load())
 
     assert len(filtered) == 1
-    assert len(raw) == 2
+    assert _text(filtered[0], Role.TARGET).views[TextView.TEXT] == "你好。"
+    assert filtered.global_index(0) == 0
+    assert filtered.dataset.spec.source is Source.HF
+    with pytest.raises(TypeError):
+        filtered["0"]  # type: ignore[index]
+    with pytest.raises(IndexError):
+        filtered[1]
+    filtered.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        len(filtered)
+
+
+class _BatchSource:
+    def __init__(self, dataset: Dataset) -> None:
+        self._dataset = dataset
+        self.column_names = dataset.column_names
+        self.selected_columns: tuple[str, ...] | None = None
+
+    def select_columns(self, columns: list[str]) -> Dataset:
+        self.selected_columns = tuple(columns)
+        return self._dataset.select_columns(columns)
+
+    def __len__(self) -> int:
+        return len(self._dataset)
+
+    def __getitem__(self, index: int) -> Any:
+        raise AssertionError(f"batch filtering must not index raw row {index}")
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "source_glm",
+        "target_glm",
+        "source_bicodec",
+        "target_bicodec",
+        "bicodec_global",
+        "transcription",
+        "translation",
+        "src_lang",
+        "tgt_lang",
+    ],
+)
+def test_publish_batch_path_requires_each_field(
+    field: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    valid = _row()
+    invalid = _row()
+    sidecar_fields = _unist_filter._TOKEN_FIELDS[:-1]
+    for token_field in sidecar_fields:
+        valid[f"{token_field}_len"] = len(valid[token_field])
+        invalid[f"{token_field}_len"] = len(invalid[token_field])
+    if field in sidecar_fields:
+        invalid[f"{field}_len"] = 0
+    elif field == "bicodec_global":
+        invalid[field] = []
+    else:
+        invalid[field] = ""
+
+    source = _BatchSource(Dataset.from_list([valid, invalid]))
+    prepared = SimpleNamespace(
+        dataset=source,
+        spec=SimpleNamespace(id="fake-unist-batch"),
+        close=lambda: None,
+    )
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path))
+    monkeypatch.setattr(_unist_filter, "_dataset", lambda **_kwargs: prepared)
+
+    manifest = _unist_filter.publish(
+        split="train",
+        revision=unist.DEFAULT_DATASET_REVISION,
+    )
+
+    assert manifest.total_count == 2
+    assert manifest.accepted_count == 1
+    assert source.selected_columns == (
+        "source_glm_len",
+        "target_glm_len",
+        "source_bicodec_len",
+        "target_bicodec_len",
+        "bicodec_global",
+        "transcription",
+        "translation",
+        "src_lang",
+        "tgt_lang",
+    )
+
+
+def test_published_filter_supports_empty_selection(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    invalid = _row()
+    invalid["target_bicodec"] = []
+    monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path))
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path / "static"))
+    monkeypatch.setattr(hf_source, "_prepare_hf", lambda _spec, _cache: [invalid])
+
+    manifest = _unist_filter.publish(
+        split="validation",
+        revision=unist.DEFAULT_DATASET_REVISION,
+    )
+    assert manifest.accepted_count == 0
+    index_path = _unist_filter._root(
+        "validation",
+        unist.DEFAULT_DATASET_REVISION,
+    ) / "indices.u32"
+    index_path.write_bytes(b"\x00\x00\x00\x00")
+    with pytest.raises(ValueError, match="index file size"):
+        unist.UniST(split="validation").load()
+    index_path.write_bytes(b"")
+
+    filtered = cast(
+        _unist_filter.PublishedSelection,
+        unist.UniST(split="validation").load(),
+    )
+    assert len(filtered) == 0
+    with pytest.raises(IndexError):
+        filtered[0]
+    filtered.close()
+
+
+def test_published_filter_rejects_path_traversal_split(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path))
+
+    with pytest.raises(ValueError, match="UniST split"):
+        _unist_filter.read_manifest(split="../outside", revision=unist.DEFAULT_DATASET_REVISION)
 
 
 @pytest.mark.parametrize("split", ["dev", "clean_test", "", 3])

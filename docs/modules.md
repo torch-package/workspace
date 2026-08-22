@@ -115,8 +115,8 @@ Qwen lineage 见 [`datasets/wmt19/qwen_tts.md`](datasets/wmt19/qwen_tts.md)。
 `zhuyin.datasets.covost2.CoVoST2` 提供 pinned S2TT 验证集，默认 `zh -> en validation`；
 `zhuyin.datasets.libritts.LibriTTS` 提供 pinned TTS 验证集，默认 `dev-clean`；
 `zhuyin.datasets.emilia.Emilia` 提供官方 gated Emilia 多语言语音入口；
-`zhuyin.datasets.unist.UniST` 提供英中配对 GLM4/BiCodec token 入口。这些资源的 `load()` 都返回
-惰性 AnyDataset，不生产派生 store。
+`zhuyin.datasets.unist.UniST` 提供英中配对 GLM4/BiCodec token 入口。UniST 的 `load()` 只打开
+已经发布的固定 selection；在线入口不执行过滤，也不提供 raw/随机过滤 API。
 
 ```python
 from zhuyin.datasets.covost2 import CoVoST2

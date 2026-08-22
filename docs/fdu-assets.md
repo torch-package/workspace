@@ -51,6 +51,7 @@ consumer defaults, and every loader call must name its lineage explicitly.
 | Qwen-TTS speaker grid v2 family | `$STATIC_HOME/datasets/wmt19/qwen_tts/speaker_grid/{waveform,tokenizer/<name>}/train_0_10000_v2_<digest>` | new production identity binds source filter, roles, speakers, provider and output | produce waveform first, then tokenizer/BPE siblings with the shared `--variant`; verify each manifest before changing loader defaults |
 | Qwen-TTS GLM4 tokenizer grid v2 | `$STATIC_HOME/datasets/wmt19/qwen_tts/speaker_grid/tokenizer/glm4/train_0_10000_v2_<digest>` | new tokenizer resource over the matching v2 waveform | produce with `jobs/wmt19/qwen_tts/speaker_grid/glm4.sh`, then verify the manifest |
 | WMT19 native Qwen validation speech | `$STATIC_HOME/datasets/wmt19/text_to_speech/qwen/cycle-v3/waveform/validation` | 3,981 paired source/target validation samples without generated translation; production is active through the old physical store | run `jobs/wmt19/qwen_tts/source_validation_speech.sh`, then verify sealed fixed read |
+| UniST all-fields static selection | `$STATIC_HOME/datasets/unist/all-fields-nonempty-v2/<revision-hash>/<split>` | **missing on last Fudan audit**; no canonical `indices.u32`/`manifest.json` was found | run `jobs/unist/filter.sh produce --split train --revision 9bf56fcbe6ab930e94b95152a42a0bfb994ebe8f`, then verify `status` before training |
 
 ## Promotion Rules
 

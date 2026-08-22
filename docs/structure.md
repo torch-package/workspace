@@ -206,8 +206,8 @@ Emilia(language="zh", subset="emilia").load()
 UniST().load()  # paired source/target codec tokens
 ```
 
-这些入口都返回惰性 `AnyDataset`。首次访问时由 anydataset 的 Hugging Face source 自动准备物理分发并
-写入 `$ANYDATASET_HOME` source cache；repo、物理 config / shard pattern 和 cache 路径不进入公开
+这些入口通常返回惰性 `AnyDataset`。UniST 是例外：首次打开时会准备 Hugging Face raw source，
+但必须先存在完整的静态 selection；repo、物理 config / shard pattern 和 cache 路径不进入公开
 参数。CoVoST 2 返回 source audio/source transcript/target translation，LibriTTS 和 Emilia 返回
 default audio/text，UniST 返回 source/target text 与 codec token；waveform 资源都由 AnyDataset row
 mapping 携带真实 duration。完整契约见
