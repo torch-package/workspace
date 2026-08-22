@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from anydataset.dataset import MapStyleABC
@@ -228,6 +229,72 @@ def _release_url() -> str:
     )
 
 
+def _release_api_url() -> str:
+    return (
+        f"https://api.github.com/repos/{UNIST_RELEASE_REPOSITORY}/releases/tags/"
+        f"{UNIST_RELEASE_TAG}"
+    )
+
+
+def _release_token() -> str | None:
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token is None:
+        return None
+    token = token.strip()
+    return token or None
+
+
+def _github_headers(*, accept: str) -> dict[str, str]:
+    headers = {
+        "Accept": accept,
+        "User-Agent": "zhuyin-workspace",
+    }
+    token = _release_token()
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _release_asset_url() -> str:
+    """Resolve the named asset through GitHub's API for private releases."""
+
+    direct_url = _release_url()
+    if urlparse(direct_url).scheme != "https":
+        return direct_url
+    request = Request(
+        _release_api_url(),
+        headers=_github_headers(accept="application/vnd.github+json"),
+    )
+    try:
+        with urlopen(request, timeout=120) as response:
+            payload = json.load(response)
+    except (HTTPError, URLError, TimeoutError) as exc:
+        token_hint = (
+            " Set GH_TOKEN or GITHUB_TOKEN for this private release."
+            if _release_token() is None
+            else " Check that GH_TOKEN or GITHUB_TOKEN can read this repository."
+        )
+        raise RuntimeError(
+            f"Unable to resolve UniST GitHub Release {UNIST_RELEASE_TAG!r}."
+            f"{token_hint}"
+        ) from exc
+    if not isinstance(payload, Mapping) or payload.get("tag_name") != UNIST_RELEASE_TAG:
+        raise RuntimeError("GitHub returned an unexpected UniST Release metadata response.")
+    assets = payload.get("assets")
+    if not isinstance(assets, list):
+        raise RuntimeError("GitHub UniST Release metadata has no asset list.")
+    for asset in assets:
+        if not isinstance(asset, Mapping) or asset.get("name") != UNIST_RELEASE_ASSET:
+            continue
+        asset_url = asset.get("url")
+        if not isinstance(asset_url, str) or not asset_url:
+            raise RuntimeError("GitHub UniST Release asset has no download URL.")
+        return asset_url
+    raise RuntimeError(
+        f"GitHub Release {UNIST_RELEASE_TAG!r} has no {UNIST_RELEASE_ASSET!r} asset."
+    )
+
+
 def _validate_asset_payload(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("UniST distributed asset manifest must be a JSON object.")
@@ -243,7 +310,11 @@ def _validate_asset_payload(payload: Any) -> dict[str, Any]:
 def _download_release_asset(*, destination_root: Path, revision: str) -> None:
     """Download and atomically materialize the versioned GitHub Release archive."""
 
-    request = Request(_release_url(), headers={"User-Agent": "zhuyin-workspace"})
+    archive_url = _release_asset_url()
+    request = Request(
+        archive_url,
+        headers=_github_headers(accept="application/octet-stream"),
+    )
     destination_root.parent.mkdir(parents=True, exist_ok=True)
     archive_path: Path | None = None
     payload_path: Path | None = None
@@ -312,8 +383,9 @@ def _download_release_asset(*, destination_root: Path, revision: str) -> None:
                 _copy_file(source, destination=destination_root / expected.path)
     except (HTTPError, URLError, TimeoutError) as exc:
         raise RuntimeError(
-            f"Unable to download UniST release asset from {_release_url()}. "
-            "Check network access or run the release prefetch on a connected machine."
+            f"Unable to download UniST release asset {UNIST_RELEASE_ASSET!r}. "
+            "Check network access, release permissions, or run the release prefetch "
+            "on a connected machine."
         ) from exc
     finally:
         if archive_path is not None:

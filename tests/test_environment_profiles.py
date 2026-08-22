@@ -303,6 +303,8 @@ def test_nonproduction_profiles_expose_their_blocker() -> None:
     assert profiles["moss_vllm_omni"]["status"] == "probe"
     assert profiles["moss_vllm_omni"]["anytrain_extras"] == ["tts-vllm-omni"]
     assert "1600/1606" in profiles["moss_vllm_omni"]["blocker"]
+    assert profiles["cosyvoice_vllm"]["status"] == "legacy"
+    assert "retired" in profiles["cosyvoice_vllm"]["blocker"]
     assert profiles["stable_codec"]["status"] == "legacy"
     assert profiles["stable_codec"]["python"] == ">=3.9,<3.10"
     assert profiles["stable_codec"]["kind"] == "sidecar"

@@ -46,7 +46,9 @@ map-style 读取视图；训练入口不会执行过滤 predicate，也不提供
 `UniST(...).load()` 首先检查已发布固定 selection 的 manifest，然后打开静态索引。首次访问仍可能
 准备 `Source.HF` 的 raw source cache，但不会执行过滤扫描。selection 缺失时，入口从 workspace
 GitHub Release 的版本化 `.zip` 资产下载，校验源 revision、文件大小和 SHA256 后原子写入
-本地 canonical root；下载失败会给出明确网络或 release 错误。
+本地 canonical root；该仓库为 private 时，需要在运行环境中设置具有仓库读取权限的
+`GH_TOKEN` 或 `GITHUB_TOKEN`，入口会通过 GitHub Release API 解析并下载 asset，不会把 token
+写入 cache 或日志。下载失败会给出明确网络、权限或 release 错误。
 
 ## 离线过滤发布
 
