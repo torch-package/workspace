@@ -202,54 +202,21 @@ def follow_many(
         made_progress = False
         statuses = {}
         for target in selected:
-            _raise_if_stopped(stop_requested)
-            upstream = target.upstream_status()
-            before = target.derived_status()
-            available = upstream.completed_samples - before.completed_samples
-            if available < 0:
-                raise RuntimeError(
-                    f"derived coverage for {target.key!r} exceeds upstream coverage: "
-                    f"{before.completed_samples} > {upstream.completed_samples}."
-                )
-
             remaining = (
                 None
                 if options.max_new_samples is None
                 else max(options.max_new_samples - requested_total, 0)
             )
-            requested = min(available, step_samples)
-            if remaining is not None:
-                requested = min(requested, remaining)
-            should_seal = upstream.sealed and not before.sealed and available == 0
-            after = (
-                target.produce(requested if requested > 0 else 1)
-                if requested or should_seal
-                else before
+            after, requested, target_progress, event = _follow_many_target(
+                target,
+                step_samples=step_samples,
+                remaining=remaining,
+                iteration=iteration,
+                stop_requested=stop_requested,
             )
-            _raise_if_stopped(stop_requested)
-            if requested > 0 and after.completed_samples <= before.completed_samples:
-                raise RuntimeError(
-                    f"derived materialization for {target.key!r} made no progress: "
-                    f"completed_samples stayed at {before.completed_samples}."
-                )
-            if should_seal and not after.sealed:
-                raise RuntimeError(
-                    f"derived materialization for {target.key!r} did not seal "
-                    "after sealed upstream."
-                )
-
             requested_total += requested
-            made_progress = made_progress or requested > 0 or should_seal
+            made_progress = made_progress or target_progress
             statuses[target.key] = after
-            event = {
-                **target.event_fields,
-                "target": target.key,
-                "iteration": iteration,
-                "upstream": status_value(upstream),
-                "before": status_value(before),
-                "after": status_value(after),
-                "requested_samples": requested,
-            }
             recent.append(event)
             emit(event)
 
@@ -271,6 +238,59 @@ def follow_many(
         elapsed_seconds=clock() - started,
         recent_events=tuple(recent),
     )
+
+
+def _follow_many_target(
+    target: FollowTarget,
+    *,
+    step_samples: int,
+    remaining: int | None,
+    iteration: int,
+    stop_requested: Callable[[], bool] | None,
+) -> tuple[MaterializationStatus, int, bool, Mapping[str, object]]:
+    """Advance one target by at most one fair scheduling quantum."""
+
+    _raise_if_stopped(stop_requested)
+    upstream = target.upstream_status()
+    before = target.derived_status()
+    available = upstream.completed_samples - before.completed_samples
+    if available < 0:
+        raise RuntimeError(
+            f"derived coverage for {target.key!r} exceeds upstream coverage: "
+            f"{before.completed_samples} > {upstream.completed_samples}."
+        )
+
+    requested = min(available, step_samples)
+    if remaining is not None:
+        requested = min(requested, remaining)
+    should_seal = upstream.sealed and not before.sealed and available == 0
+    after = (
+        target.produce(requested if requested > 0 else 1)
+        if requested or should_seal
+        else before
+    )
+    _raise_if_stopped(stop_requested)
+    if requested > 0 and after.completed_samples <= before.completed_samples:
+        raise RuntimeError(
+            f"derived materialization for {target.key!r} made no progress: "
+            f"completed_samples stayed at {before.completed_samples}."
+        )
+    if should_seal and not after.sealed:
+        raise RuntimeError(
+            f"derived materialization for {target.key!r} did not seal "
+            "after sealed upstream."
+        )
+
+    event = {
+        **target.event_fields,
+        "target": target.key,
+        "iteration": iteration,
+        "upstream": status_value(upstream),
+        "before": status_value(before),
+        "after": status_value(after),
+        "requested_samples": requested,
+    }
+    return after, requested, requested > 0 or should_seal, event
 
 
 def follow_decisions(

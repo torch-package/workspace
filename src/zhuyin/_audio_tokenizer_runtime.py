@@ -60,13 +60,14 @@ class ArtifactAudioTokenizerFactory:
             from anytrain.audio.codec.bicodec.codec import BiCodec
             from anytrain.audio.codec.bicodec.tokenizer import represent_tokenizer
 
-            backend = BiCodec.from_pretrained(
-                model_dir=source,
-                revision=self.artifact.revision,
-                device=device,
-                local_files_only=True,
-                non_blocking=self.non_blocking,
-            )
+            bicodec_options: dict[str, Any] = {
+                "model_dir": source,
+                "revision": self.artifact.revision,
+                "device": device,
+                "local_files_only": True,
+                "non_blocking": self.non_blocking,
+            }
+            backend = BiCodec.from_pretrained(**bicodec_options)
         elif self.descriptor.preset == "longcat":
             from anytrain.audio.codec.longcat.codec import LongCat
             from anytrain.audio.codec.longcat.tokenizer import represent_tokenizer

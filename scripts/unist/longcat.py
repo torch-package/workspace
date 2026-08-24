@@ -14,10 +14,11 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import torch
-from anydataset import AnyDataset
+from anydataset.dataset import MapStyleABC
+from anydataset.store import MaterializationStatus
 from anydataset.store.materialize.materializer import SampleMaterializer
 from anydataset.types import (
     AudioItem,
@@ -33,7 +34,7 @@ from anydataset.types import (
 )
 
 from scripts._audio_tokenizers import audio_tokenizer_factory
-from zhuyin.datasets.unist import UniST
+from zhuyin.datasets.unist import DEFAULT_DATASET_REVISION, UniST
 from zhuyin.env import datasets_home
 from zhuyin.models import BICODEC
 
@@ -51,8 +52,11 @@ class UniSTSourceFactory:
     split: str
     revision: str | None
 
-    def __call__(self) -> AnyDataset:
-        return UniST(split=self.split, revision=self.revision).load()
+    def __call__(self) -> MapStyleABC:
+        return UniST(
+            split=self.split,
+            revision=self.revision or DEFAULT_DATASET_REVISION,
+        ).load()
 
 
 @dataclass
@@ -74,7 +78,7 @@ class UniSTLongCatProvider:
     def __call__(self, sample: Sample) -> Sample:
         result: Sample = {}
         for role in _ROLES:
-            audio = sample[role, Modality.AUDIO]
+            audio = cast(AudioItem, sample[role, Modality.AUDIO])
             codes = _bicodec_codes(audio)
             waveform = self._detokenizer.detokenize(codes)
             if not isinstance(waveform, torch.Tensor) or waveform.ndim != 3:
@@ -170,8 +174,9 @@ def run(config: Config) -> dict[str, object]:
 
     if config.batch_size != 1:
         raise ValueError("UniST BiCodec decode to LongCat currently requires batch_size=1.")
-    source_factory = UniSTSourceFactory(config.split, config.revision)
-    input_id = f"cmots-UniST:{config.revision or 'cached'}:{config.split}"
+    revision = config.revision or DEFAULT_DATASET_REVISION
+    source_factory = UniSTSourceFactory(config.split, revision)
+    input_id = f"cmots-UniST:{revision}:{config.split}"
     materializer = SampleMaterializer(
         config.output_root,
         split=config.split,
@@ -194,9 +199,9 @@ def run(config: Config) -> dict[str, object]:
         max_new_samples=config.max_new_samples,
         finalize=config.finalize,
     )
-    if not hasattr(result, "to_dict"):
+    if not isinstance(result, MaterializationStatus):
         raise TypeError(f"Unexpected materializer result: {type(result).__name__}.")
-    return result.to_dict()
+    return cast(dict[str, object], result.to_dict())
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:

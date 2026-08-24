@@ -13,9 +13,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
-from anydataset.quality.rules import QualityChain, Rule
+from anydataset.quality.rules import QualityChain, QualityLabel, Rule
 from anydataset.quality.text import TextQuality, TextQualityProfile
 from anydataset.quality.translation import TranslationQuality, TranslationQualityProfile
 from anydataset.types import Lang, Modality, Role, Sample, TextItem, TextMeta, TextView
@@ -148,7 +148,7 @@ def filter_rows(
     for index in range(len(dataset)):
         decision = chain(_sample_from_row(dataset[index]))
         flags = _flags(decision.metrics)
-        label = decision.label.value
+        label = cast(QualityLabel, decision.label).value
         metrics.append(
             {
                 "index": index,

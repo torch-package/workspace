@@ -28,7 +28,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from anydataset import AnyDataset, Spec
 from anydataset.dataset import MapStyleABC
@@ -40,6 +40,7 @@ from anydataset.types import (
     Modality,
     Role,
     Sample,
+    TextItem,
     TextMeta,
     TextView,
 )
@@ -116,7 +117,7 @@ class IndexedHistoricalDataset(MapStyleABC):
         identity = getattr(self.native, "universe_id", None)
         if not callable(identity):
             raise TypeError("native WMT19-clean dataset must provide universe_id().")
-        return identity()
+        return cast(str, identity())
 
     @property
     def migrated_indexes(self) -> tuple[int, ...]:
@@ -295,8 +296,8 @@ def _verify_all_rows(dataset: IndexedHistoricalDataset) -> None:
 
 def _verify_text_alignment(index: int, native: Sample, legacy: Sample) -> None:
     for role in (Role.SOURCE, Role.TARGET):
-        native_text = native[role, Modality.TEXT]
-        legacy_text = legacy[role, Modality.TEXT]
+        native_text = cast(TextItem, native[role, Modality.TEXT])
+        legacy_text = cast(TextItem, legacy[role, Modality.TEXT])
         native_value = native_text.views[TextView.TEXT]
         legacy_value = legacy_text.views[TextView.TEXT]
         native_lang = native_text.meta[TextMeta.LANG]
@@ -312,7 +313,7 @@ def _verify_text_alignment(index: int, native: Sample, legacy: Sample) -> None:
 def _with_duration(sample: Sample) -> Sample:
     result = dict(sample)
     for role in (Role.SOURCE, Role.TARGET):
-        audio = sample[role, Modality.AUDIO]
+        audio = cast(AudioItem, sample[role, Modality.AUDIO])
         waveform, sample_rate = audio.views[AudioView.WAVEFORM]
         duration = float(waveform.shape[-1]) / float(sample_rate)
         result[role, Modality.AUDIO] = AudioItem(
@@ -325,8 +326,12 @@ def _with_duration(sample: Sample) -> Sample:
 def _audio_only(sample: Sample, output: AudioView) -> Sample:
     return {
         (role, Modality.AUDIO): AudioItem(
-            views={output: sample[role, Modality.AUDIO].views[AudioView.WAVEFORM]},
-            meta=sample[role, Modality.AUDIO].meta,
+            views={
+                output: cast(AudioItem, sample[role, Modality.AUDIO]).views[
+                    AudioView.WAVEFORM
+                ]
+            },
+            meta=cast(AudioItem, sample[role, Modality.AUDIO]).meta,
         )
         for role in (Role.SOURCE, Role.TARGET)
     }
@@ -665,15 +670,21 @@ def _newest_duplicate_position(
     legacy_audio_root: Path,
 ) -> tuple[int, tuple[int, int]]:
     candidates = (previous, current)
-    mtimes = tuple(
+    mtimes = (
         min(
             _audio_mtime_ns(
-                rows[position],
+                rows[previous],
                 audio_root=audio_root,
                 legacy_audio_root=legacy_audio_root,
             )
-        )
-        for position in candidates
+        ),
+        min(
+            _audio_mtime_ns(
+                rows[current],
+                audio_root=audio_root,
+                legacy_audio_root=legacy_audio_root,
+            )
+        ),
     )
     selected = max(
         candidates,

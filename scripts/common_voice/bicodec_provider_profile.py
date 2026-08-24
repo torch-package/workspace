@@ -14,12 +14,21 @@ import json
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import anydataset.provider.audio_tokenizer as audio_tokenizer_module
 import torch
 from anydataset.dataset.collate import SchemaBatch, collate_fn
-from anydataset.types import AudioView, Modality, Role
+from anydataset.types import (
+    AudioItem,
+    AudioMeta,
+    AudioReq,
+    AudioView,
+    Modality,
+    Role,
+    Sample,
+    Schema,
+)
 
 from scripts._argparse import positive_int
 from scripts._io import write_json
@@ -288,15 +297,15 @@ def _config(args: argparse.Namespace) -> ProfileConfig:
     )
 
 
-def _collate(samples: Sequence[Any], *, reader_pinned: bool = False) -> Any:
+def _collate(samples: Sequence[Sample], *, reader_pinned: bool = False) -> SchemaBatch:
     ref = (Role.DEFAULT, Modality.AUDIO)
-    views: set[Any] = set()
-    meta: set[Any] = set()
+    views: set[AudioView] = set()
+    meta: set[AudioMeta] = set()
     for sample in samples:
-        item = sample[ref]
+        item = cast(AudioItem, sample[ref])
         views.update(item.views)
         meta.update(item.meta)
-    schema = {ref: Modality.AUDIO.requirement(views, meta)}
+    schema: Schema = {ref: AudioReq(views=frozenset(views), meta=frozenset(meta))}
     batch = collate_fn(schema)(samples)
     if reader_pinned:
         batch = _pin_waveform(batch)
@@ -305,7 +314,8 @@ def _collate(samples: Sequence[Any], *, reader_pinned: bool = False) -> Any:
 
 def _batch_size(batch: Any) -> int:
     ref = (Role.DEFAULT, Modality.AUDIO)
-    waveform, _ = batch.sample[ref].views[AudioView.WAVEFORM]
+    item = cast(AudioItem, batch.sample[ref])
+    waveform, _ = item.views[AudioView.WAVEFORM]
     return int(waveform.size(0))
 
 
@@ -315,6 +325,7 @@ def _pin_waveform(batch: SchemaBatch) -> SchemaBatch:
     for ref, item in sample.items():
         if ref[1] is not Modality.AUDIO or AudioView.WAVEFORM not in item.views:
             continue
+        item = cast(AudioItem, item)
         waveform, sample_rate = item.views[AudioView.WAVEFORM]
         if isinstance(waveform, torch.Tensor) and waveform.device.type == "cpu":
             if not waveform.is_pinned():

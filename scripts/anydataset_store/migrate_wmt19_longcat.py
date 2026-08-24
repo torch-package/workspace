@@ -23,14 +23,24 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, cast
 
 from anydataset.dataset import MapStyleABC
 from anydataset.store import DatasetWriter
 from anydataset.store.materialize.materializer import ViewMaterializer
 from anydataset.store.reader import StoreDataset, read_store_dataset
-from anydataset.types import AudioItem, AudioMeta, AudioView, Modality, Role, Sample
-from anydataset.types.item import Requirement, TextItem
+from anydataset.types import (
+    AudioItem,
+    AudioMeta,
+    AudioReq,
+    AudioView,
+    Modality,
+    Role,
+    Sample,
+    TextItem,
+    TextReq,
+)
+from anydataset.types.item import Requirement
 
 from zhuyin.datasets._longcat_migration import convert_sample
 from zhuyin.datasets.wmt19 import WMT19
@@ -234,7 +244,12 @@ def _select_current_schema(
                 stats=stats,
             )
         try:
-            selected = item.select_by(requirement)
+            if isinstance(item, AudioItem):
+                selected = item.select_by(cast(AudioReq, requirement))
+            elif isinstance(item, TextItem):
+                selected = item.select_by(cast(TextReq, requirement))
+            else:
+                raise TypeError(f"migrated sample {sample_index} has invalid item at {ref!r}.")
         except KeyError as exc:
             raise ValueError(
                 f"migrated sample {sample_index} does not satisfy schema at {ref!r}."

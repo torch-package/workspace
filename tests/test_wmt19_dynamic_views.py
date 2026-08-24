@@ -448,7 +448,7 @@ def test_source_and_post_synthesis_filters_each_scan_the_complete_universe(
     resource.produce(write_workers=0)
     speech_status = speech_rule.bind(
         dataset_factory=resource._complete_factory(),
-    ).produce(device="cpu", write_workers=0)
+    ).produce(device="cpu", num_workers=0, write_workers=0)
     assert speech_status.completed_samples == speech_status.total_samples
     dataset = cast(Any, resource.load())
     try:
@@ -677,7 +677,7 @@ def test_complete_filtered_chain_materializes_every_stage_before_returning_inter
     view.source.produce(write_workers=0)
     speech_status = speech_rule.bind(
         dataset_factory=view.source._complete_factory(),
-    ).produce(device="cpu", write_workers=0)
+    ).produce(device="cpu", num_workers=0, write_workers=0)
     assert speech_status.completed_samples == speech_status.total_samples
     view.produce(write_workers=0)
     dataset = cast(Any, view.load())
@@ -759,7 +759,7 @@ def test_token_filter_scans_complete_token_universe_and_only_changes_returned_se
     unfiltered.produce(write_workers=0)
     token_status = token_rule.bind(
         dataset_factory=unfiltered.load,
-    ).produce(device="cpu", write_workers=0)
+    ).produce(device="cpu", num_workers=0, write_workers=0)
     assert token_status.completed_samples == token_status.total_samples
     dataset = cast(Any, filtered.load())
     try:

@@ -7,9 +7,10 @@ import json
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import cast
 
 import torch
-from anydataset.types import AudioView, Modality, Role
+from anydataset.types import AudioItem, AudioView, Modality, Role
 
 from scripts._telemetry import gpu_monitor
 from scripts.unist.longcat import Config, UniSTSourceFactory
@@ -68,7 +69,7 @@ def _valid_audio_seconds(source_factory: UniSTSourceFactory, samples: int) -> fl
         for index in range(min(samples, len(source))):
             sample = source[index]
             for role in (Role.SOURCE, Role.TARGET):
-                audio = sample[role, Modality.AUDIO]
+                audio = cast(AudioItem, sample[role, Modality.AUDIO])
                 value = audio.views[AudioView.BICODEC]
                 if not isinstance(value, Mapping):
                     raise TypeError("UniST BiCodec view must be a mapping.")

@@ -22,7 +22,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from anydataset.dataset import MapStyleABC
 from anydataset.types import AudioItem, AudioView, Modality, Role, TextItem, TextView
@@ -207,13 +207,14 @@ def _report_rows(
 def _sample_rows(dataset: MapStyleABC, limit: int) -> list[dict[str, object]]:
     """Read at most ``limit`` rows and retain only stable validation fields."""
 
-    count = min(len(dataset), limit)
+    indexed = cast(Any, dataset)
+    count = min(len(indexed), limit)
     return [
         {
-            "global_index": dataset.global_index(index),
+            "global_index": indexed.global_index(index),
             "index": index,
-            "sample_id": dataset.sample_id(index),
-            "sample": dataset[index],
+            "sample_id": indexed.sample_id(index),
+            "sample": indexed[index],
         }
         for index in range(count)
     ]
@@ -269,6 +270,7 @@ def _validate_text_alignment(
     tts: Sequence[Mapping[str, object]],
     branch_id: str,
 ) -> None:
+    indexed = cast(Any, translation_dataset)
     text_by_id = {row["sample_id"]: row for row in translation}
     checked = 0
     for row in tts:
@@ -276,10 +278,10 @@ def _validate_text_alignment(
         global_index = row["global_index"]
         if (
             isinstance(global_index, int)
-            and 0 <= global_index < len(translation_dataset)
-            and translation_dataset.sample_id(global_index) == row["sample_id"]
+            and 0 <= global_index < len(indexed)
+            and indexed.sample_id(global_index) == row["sample_id"]
         ):
-            value = translation_dataset[global_index]
+            value = indexed[global_index]
             if isinstance(value, Mapping):
                 translation_sample = value
         if translation_sample is None:

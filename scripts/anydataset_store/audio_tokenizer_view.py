@@ -22,8 +22,10 @@ import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 from anydataset import AnyDataset, Spec
+from anydataset.provider import PinnedAudioTokenizerFactory
 from anydataset.store.materialize.materializer import ViewMaterializer
 from anydataset.types import (
     AudioItem,
@@ -80,7 +82,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         config.legacy_audio_root,
         config.split,
     )
-    materializer_options: dict[str, object] = {
+    materializer_options: dict[str, Any] = {
         "split": config.split,
         "max_shard_samples": config.max_shard_samples,
         "batch_size": config.batch_size,
@@ -249,8 +251,8 @@ def config_from_args(args: argparse.Namespace) -> AudioTokenizerViewConfig:
 
 def _online_contract(
     config: AudioTokenizerViewConfig,
-    descriptor: object,
-) -> dict[str, object]:
+    descriptor: PinnedAudioTokenizerFactory,
+) -> dict[str, Any]:
     """Return the provenance and output contract required by ``produce``."""
 
     binding = (
@@ -337,7 +339,7 @@ def _audio_path(
     return Path(value.replace("/rank", "/train/shard", 1))
 
 
-def _load_audio(path: Path) -> object:
+def _load_audio(path: Path) -> Any:
     """Decode one export FLAC into AnyDataset's waveform payload contract."""
 
     import torchaudio

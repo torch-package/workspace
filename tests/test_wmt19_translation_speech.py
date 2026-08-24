@@ -393,6 +393,7 @@ def test_cycle_v2_physically_materializes_only_translation_accept_rows(
             device="cpu",
             batch_size=1,
             commit_samples=2,
+            num_workers=0,
             write_workers=0,
         )
 
@@ -482,6 +483,7 @@ def test_cycle_v2_interleaves_sparse_filter_tts_and_token_materialization(
                 device="cpu",
                 batch_size=1,
                 commit_samples=1,
+                num_workers=0,
                 write_workers=0,
             )
             speech_status = speech.produce(
@@ -623,6 +625,7 @@ def test_selected_input_speech_quality_keeps_sparse_physical_ids(
             device="cpu",
             batch_size=1,
             commit_samples=1,
+            num_workers=0,
             write_workers=0,
         )
 
@@ -645,6 +648,7 @@ def test_selected_input_speech_quality_keeps_sparse_physical_ids(
         device="cpu",
         batch_size=1,
         commit_samples=1,
+        num_workers=0,
         write_workers=0,
     )
     assert quality_status.total_samples == 1
@@ -807,12 +811,14 @@ def test_quality_gated_longcat_projects_shared_full_token_store(
         device="cpu",
         batch_size=1,
         commit_samples=1,
+        num_workers=0,
         write_workers=0,
     )
     quality_status = quality_decisions.produce(
         device="cpu",
         batch_size=1,
         commit_samples=1,
+        num_workers=0,
         write_workers=0,
     )
     assert quality_status.completed_samples == quality_status.total_samples == 2
@@ -827,6 +833,7 @@ def test_quality_gated_longcat_projects_shared_full_token_store(
         device="cpu",
         batch_size=1,
         commit_samples=1,
+        num_workers=0,
         write_workers=0,
     )
     assert quality_token_status.completed_samples == 2
@@ -1024,6 +1031,7 @@ def test_quality_token_projection_keeps_growing_after_decisions_catch_up(
         device="cpu",
         batch_size=1,
         commit_samples=1,
+        num_workers=0,
         write_workers=0,
     )
     first_tokens = quality_tokens.produce(
@@ -1056,6 +1064,7 @@ def test_quality_token_projection_keeps_growing_after_decisions_catch_up(
         device="cpu",
         batch_size=1,
         commit_samples=1,
+        num_workers=0,
         write_workers=0,
     )
     second_tokens = quality_tokens.produce(
@@ -1656,6 +1665,7 @@ def test_moss_translation_speech_materializes_reverse_pair_atomically(
         device="cpu",
         batch_size=1,
         commit_samples=1,
+        num_workers=0,
         write_workers=0,
     )
 

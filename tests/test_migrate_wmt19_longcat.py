@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 
 import pytest
 import torch
@@ -53,7 +54,7 @@ def test_migration_writes_current_longcat_contract_without_changing_source(
     }
     with read_store_dataset(output) as dataset:
         for role in (Role.SOURCE, Role.TARGET):
-            item = dataset[0][role, Modality.AUDIO]
+            item = cast(AudioItem, dataset[0][role, Modality.AUDIO])
             assert torch.equal(
                 item.views[AudioView.LONGCAT],
                 torch.tensor([[1, 3, 4, 5], [2, 6, 7, 8]]),

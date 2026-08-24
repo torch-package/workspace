@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import torch
 from anydataset.types import (
@@ -87,8 +87,8 @@ def test_provider_decodes_both_roles_and_returns_longcat_items() -> None:
     assert len(detokenizer.calls) == 2
     assert len(tokenizer.calls) == 2
     for role in (Role.SOURCE, Role.TARGET):
-        item = output[role, Modality.AUDIO]
-        codes = item.tokenizer_codes(AudioView.LONGCAT)
+        item = cast(AudioItem, output[role, Modality.AUDIO])
+        codes = cast(dict[str, torch.Tensor], item.tokenizer_codes(AudioView.LONGCAT))
         assert torch.equal(
             codes["semantic"], torch.tensor([[10], [11]], dtype=torch.long)
         )

@@ -285,13 +285,20 @@ class GpuTelemetry:
             self._finish_stop()
 
     def _poll_once(self) -> bool:
-        if self._binary is None:
+        binary = self._binary
+        if binary is None:
             self._set_reason(f"{self._command} not found")
             return False
+        rows = self._query_rows(binary)
+        return False if rows is None else self._record_rows(rows)
+
+    def _query_rows(self, binary: str) -> list[_Sample] | None:
+        """Run one bounded ``nvidia-smi`` query and parse visible rows."""
+
         try:
             completed = subprocess.run(
                 [
-                    self._binary,
+                    binary,
                     f"--query-gpu={','.join(_QUERY_FIELDS)}",
                     "--format=csv,noheader,nounits",
                 ],
@@ -302,20 +309,24 @@ class GpuTelemetry:
             )
         except Exception as error:
             self._record_failure(str(error))
-            return False
+            return None
         if completed.returncode != 0:
             reason = completed.stderr.strip() or completed.stdout.strip()
             self._record_failure(f"{self._command} failed: {reason}")
-            return False
+            return None
 
         try:
             rows = _filter_visible_rows(_parse_rows(completed.stdout), self._visible)
         except Exception as error:
             self._record_failure(f"GPU telemetry output parsing failed: {error}")
-            return False
+            return None
         if not rows:
             self._record_failure(f"{self._command} returned no visible GPU rows")
-            return False
+            return None
+        return rows
+
+    def _record_rows(self, rows: list[_Sample]) -> bool:
+        """Append parsed rows to the CSV and in-memory aggregate."""
 
         sample_time = time.time()
         stream: TextIO | None = None
