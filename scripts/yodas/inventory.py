@@ -12,6 +12,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
@@ -21,6 +24,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from anydataset.presets import YODASArchive, YODASCatalog
+from huggingface_hub.errors import HfHubHTTPError
 
 from scripts._io import write_json
 from zhuyin.datasets.yodas import DEFAULT_REVISION, YODAS
@@ -47,12 +51,32 @@ class _DurationSummary:
     sha256: str
 
 
+class _RateLimiter:
+    """Bound aggregate request starts while allowing downloads to overlap."""
+
+    def __init__(self, requests_per_second: float) -> None:
+        if not math.isfinite(requests_per_second) or requests_per_second <= 0:
+            raise ValueError("YODAS requests_per_second must be finite and positive.")
+        self._interval = 1.0 / requests_per_second
+        self._lock = threading.Lock()
+        self._next_start = 0.0
+
+    def wait(self) -> None:
+        with self._lock:
+            now = time.monotonic()
+            delay = max(0.0, self._next_start - now)
+            self._next_start = max(now, self._next_start) + self._interval
+        if delay > 0:
+            time.sleep(delay)
+
+
 def produce(
     *,
     resource: YODAS | None = None,
     output: str | Path | None = None,
     cache_dir: str | Path | None = None,
     workers: int = 16,
+    requests_per_second: float = 8.0,
     archive_limit: int | None = None,
     progress_every: int = 100,
 ) -> InventoryResult:
@@ -65,6 +89,7 @@ def produce(
         selection=_selection(selected),
         cache_dir=None if cache_dir is None else Path(cache_dir),
         workers=workers,
+        requests_per_second=requests_per_second,
         archive_limit=archive_limit,
         progress=_progress(progress_every),
     )
@@ -87,6 +112,7 @@ def create_inventory(
     selection: Mapping[str, Any],
     cache_dir: Path | None = None,
     workers: int = 16,
+    requests_per_second: float = 8.0,
     archive_limit: int | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
@@ -111,6 +137,7 @@ def create_inventory(
         revision=catalog.resolved_revision,
         cache_dir=cache_dir,
         workers=workers,
+        requests_per_second=requests_per_second,
         progress=progress,
     )
     rows = tuple(
@@ -176,13 +203,16 @@ def _duration_summaries(
     revision: str,
     cache_dir: Path | None,
     workers: int,
+    requests_per_second: float,
     progress: Callable[[int, int], None] | None,
 ) -> tuple[_DurationSummary, ...]:
+    limiter = _RateLimiter(requests_per_second)
     inspect = partial(
         _inspect_duration,
         repository=repository,
         revision=revision,
         cache_dir=cache_dir,
+        limiter=limiter,
     )
     total = len(archives)
     if workers == 1:
@@ -234,12 +264,14 @@ def _inspect_duration(
     repository: str,
     revision: str,
     cache_dir: Path | None,
+    limiter: _RateLimiter,
 ) -> _DurationSummary:
     local_path = _download_file(
         repository=repository,
         revision=revision,
         filename=archive.duration_path,
         cache_dir=cache_dir,
+        limiter=limiter,
     )
     payload = Path(local_path).read_bytes()
     sidecar_rows, rows, invalid_sample_ids, seconds = _parse_duration(
@@ -262,6 +294,7 @@ def _download_file(
     revision: str,
     filename: str,
     cache_dir: Path | None,
+    limiter: _RateLimiter,
 ) -> str:
     from huggingface_hub import hf_hub_download
 
@@ -273,7 +306,49 @@ def _download_file(
     }
     if cache_dir is not None:
         kwargs["cache_dir"] = str(cache_dir)
-    return hf_hub_download(**kwargs)
+    for attempt in range(1, 13):
+        limiter.wait()
+        try:
+            return hf_hub_download(**kwargs)
+        except HfHubHTTPError as error:
+            delay = _retry_delay(error, attempt=attempt, filename=filename)
+            if delay is None or attempt == 12:
+                raise
+            response = error.response
+            if response is None:
+                raise RuntimeError("retryable Hub error lost its HTTP response") from error
+            print(
+                "yodas_inventory_retry "
+                f"filename={filename} status={response.status_code} "
+                f"attempt={attempt} delay_seconds={delay:.3f}",
+                flush=True,
+            )
+            time.sleep(delay)
+    raise RuntimeError("unreachable YODAS download retry state")
+
+
+def _retry_delay(
+    error: HfHubHTTPError,
+    *,
+    attempt: int,
+    filename: str,
+) -> float | None:
+    response = error.response
+    if response is None:
+        return None
+    if response.status_code != 429 and not 500 <= response.status_code < 600:
+        return None
+    retry_after = response.headers.get("Retry-After")
+    if retry_after is not None:
+        try:
+            parsed = float(retry_after)
+        except ValueError:
+            parsed = -1.0
+        if math.isfinite(parsed) and parsed >= 0:
+            return min(parsed, 60.0)
+    base = min(2.0 ** (attempt - 1), 30.0)
+    jitter = int(hashlib.sha256(filename.encode("utf-8")).hexdigest()[:4], 16)
+    return base + base * 0.25 * jitter / 0xFFFF
 
 
 def _parse_duration(
@@ -407,6 +482,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         output=args.output,
         cache_dir=args.cache_dir,
         workers=args.workers,
+        requests_per_second=args.requests_per_second,
         archive_limit=args.archive_limit,
         progress_every=args.progress_every,
     )
@@ -436,6 +512,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--workers", type=_positive_int, default=16)
+    parser.add_argument("--requests-per-second", type=_positive_float, default=8.0)
     parser.add_argument("--archive-limit", type=_positive_int)
     parser.add_argument("--progress-every", type=_positive_int, default=100)
     return parser.parse_args(argv)
@@ -445,6 +522,13 @@ def _positive_int(value: str) -> int:
     parsed = int(value)
     if parsed <= 0:
         raise argparse.ArgumentTypeError("value must be positive")
+    return parsed
+
+
+def _positive_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("value must be finite and positive")
     return parsed
 
 

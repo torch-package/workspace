@@ -7,8 +7,11 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import huggingface_hub
 import pytest
 from anydataset.presets import YODASArchive, YODASCatalog
+from huggingface_hub.errors import HfHubHTTPError
+from requests import Response
 
 from scripts.yodas import inventory
 from zhuyin.datasets.yodas import YODAS
@@ -216,3 +219,72 @@ def test_default_output_separates_selection_and_partial_canary(
     assert all_path.name == "inventory.json"
     assert canary_path.name == "inventory.limit-1.json"
     assert _REVISION in all_path.parts
+
+
+def _http_error(status: int, *, retry_after: str | None = None) -> HfHubHTTPError:
+    response = Response()
+    response.status_code = status
+    if retry_after is not None:
+        response.headers["Retry-After"] = retry_after
+    return HfHubHTTPError(f"status {status}", response=response)
+
+
+def test_retry_delay_is_limited_to_transient_http_statuses() -> None:
+    delay = inventory._retry_delay(
+        _http_error(429),
+        attempt=1,
+        filename="data/en000/duration/00000000.txt",
+    )
+
+    assert delay is not None
+    assert 1.0 <= delay <= 1.25
+    assert inventory._retry_delay(
+        _http_error(503, retry_after="7"),
+        attempt=4,
+        filename="duration.txt",
+    ) == 7.0
+    assert (
+        inventory._retry_delay(
+            _http_error(403),
+            attempt=1,
+            filename="duration.txt",
+        )
+        is None
+    )
+
+
+def test_download_retries_429_then_returns_cached_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = tmp_path / "duration.txt"
+    result.write_text("sample 1\n", encoding="utf-8")
+    attempts = 0
+    waits = 0
+    sleeps: list[float] = []
+
+    class Limiter:
+        def wait(self) -> None:
+            nonlocal waits
+            waits += 1
+
+    def download(**kwargs: Any) -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise _http_error(429, retry_after="0")
+        return str(result)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    monkeypatch.setattr(inventory.time, "sleep", sleeps.append)
+
+    assert inventory._download_file(
+        repository="espnet/yodas",
+        revision=_REVISION,
+        filename="data/en000/duration/00000000.txt",
+        cache_dir=tmp_path / "cache",
+        limiter=Limiter(),  # type: ignore[arg-type]
+    ) == str(result)
+    assert attempts == 2
+    assert waits == 2
+    assert sleeps == [0.0]

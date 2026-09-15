@@ -21,7 +21,8 @@ Run the location-neutral wrapper after selecting a normal workspace runtime:
 jobs/yodas/inventory.sh
 ```
 
-The default scans the entire pinned catalog with 16 sidecar workers and writes
+The default scans the entire pinned catalog with 16 sidecar workers, globally
+limits request starts to 8/s, and writes
 under:
 
 ```text
@@ -45,7 +46,10 @@ jobs/yodas/inventory.sh --subset en000 --archive-limit 1
 `--language` and `--subset` may be repeated. The upstream preset rejects
 ambiguous combinations, such as explicit subsets plus languages. `--output`
 and `--cache-dir` override the location-neutral defaults when a staging or
-isolated validation path is required.
+isolated validation path is required. `--requests-per-second` can be lowered
+for a stricter mirror limit; HTTP 429/5xx responses honor numeric
+`Retry-After` and otherwise use bounded exponential backoff with stable jitter.
+Authentication/permission errors and malformed sidecars are not retried.
 
 ## Storage and resume boundary
 
