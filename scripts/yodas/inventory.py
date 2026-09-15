@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from anydataset.presets import YODASArchive, YODASCatalog
-from huggingface_hub.errors import HfHubHTTPError
+from huggingface_hub.errors import HfHubHTTPError, LocalEntryNotFoundError
 
 from scripts._io import write_json
 from zhuyin.datasets.yodas import DEFAULT_REVISION, YODAS
@@ -76,7 +76,7 @@ def produce(
     output: str | Path | None = None,
     cache_dir: str | Path | None = None,
     workers: int = 16,
-    requests_per_second: float = 8.0,
+    requests_per_second: float = 4.0,
     archive_limit: int | None = None,
     progress_every: int = 100,
 ) -> InventoryResult:
@@ -112,7 +112,7 @@ def create_inventory(
     selection: Mapping[str, Any],
     cache_dir: Path | None = None,
     workers: int = 16,
-    requests_per_second: float = 8.0,
+    requests_per_second: float = 4.0,
     archive_limit: int | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
@@ -310,13 +310,16 @@ def _download_file(
         limiter.wait()
         try:
             return hf_hub_download(**kwargs)
-        except HfHubHTTPError as error:
-            delay = _retry_delay(error, attempt=attempt, filename=filename)
-            if delay is None or attempt == 12:
+        except (HfHubHTTPError, LocalEntryNotFoundError) as error:
+            http_error = _transient_http_error(error)
+            if http_error is None or attempt == 12:
                 raise
-            response = error.response
+            delay = _retry_delay(http_error, attempt=attempt, filename=filename)
+            if delay is None:
+                raise RuntimeError("transient Hub error has no retry delay") from http_error
+            response = http_error.response
             if response is None:
-                raise RuntimeError("retryable Hub error lost its HTTP response") from error
+                raise RuntimeError("retryable Hub error lost its HTTP response") from http_error
             print(
                 "yodas_inventory_retry "
                 f"filename={filename} status={response.status_code} "
@@ -349,6 +352,21 @@ def _retry_delay(
     base = min(2.0 ** (attempt - 1), 30.0)
     jitter = int(hashlib.sha256(filename.encode("utf-8")).hexdigest()[:4], 16)
     return base + base * 0.25 * jitter / 0xFFFF
+
+
+def _transient_http_error(error: BaseException) -> HfHubHTTPError | None:
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, HfHubHTTPError):
+            response = current.response
+            if response is not None and (
+                response.status_code == 429 or 500 <= response.status_code < 600
+            ):
+                return current
+        current = current.__cause__ or current.__context__
+    return None
 
 
 def _parse_duration(
@@ -512,7 +530,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--workers", type=_positive_int, default=16)
-    parser.add_argument("--requests-per-second", type=_positive_float, default=8.0)
+    parser.add_argument("--requests-per-second", type=_positive_float, default=4.0)
     parser.add_argument("--archive-limit", type=_positive_int)
     parser.add_argument("--progress-every", type=_positive_int, default=100)
     return parser.parse_args(argv)

@@ -22,7 +22,7 @@ jobs/yodas/inventory.sh
 ```
 
 The default scans the entire pinned catalog with 16 sidecar workers, globally
-limits request starts to 8/s, and writes
+limits request starts to 4/s, and writes
 under:
 
 ```text
@@ -49,7 +49,9 @@ and `--cache-dir` override the location-neutral defaults when a staging or
 isolated validation path is required. `--requests-per-second` can be lowered
 for a stricter mirror limit; HTTP 429/5xx responses honor numeric
 `Retry-After` and otherwise use bounded exponential backoff with stable jitter.
-Authentication/permission errors and malformed sidecars are not retried.
+The workflow also follows Hugging Face's exception cause chain when a transient
+HEAD failure is wrapped as `LocalEntryNotFoundError`; a plain local-miss,
+authentication/permission error, 404, or malformed sidecar is not retried.
 
 ## Storage and resume boundary
 

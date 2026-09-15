@@ -10,7 +10,7 @@ from unittest import mock
 import huggingface_hub
 import pytest
 from anydataset.presets import YODASArchive, YODASCatalog
-from huggingface_hub.errors import HfHubHTTPError
+from huggingface_hub.errors import HfHubHTTPError, LocalEntryNotFoundError
 from requests import Response
 
 from scripts.yodas import inventory
@@ -272,7 +272,10 @@ def test_download_retries_429_then_returns_cached_file(
         nonlocal attempts
         attempts += 1
         if attempts == 1:
-            raise _http_error(429, retry_after="0")
+            try:
+                raise _http_error(429, retry_after="0")
+            except HfHubHTTPError as cause:
+                raise LocalEntryNotFoundError("wrapped transient HEAD failure") from cause
         return str(result)
 
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
