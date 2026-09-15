@@ -75,8 +75,8 @@ def produce(
     resource: YODAS | None = None,
     output: str | Path | None = None,
     cache_dir: str | Path | None = None,
-    workers: int = 16,
-    requests_per_second: float = 4.0,
+    workers: int = 4,
+    requests_per_second: float = 1.0,
     archive_limit: int | None = None,
     progress_every: int = 100,
 ) -> InventoryResult:
@@ -111,8 +111,8 @@ def create_inventory(
     *,
     selection: Mapping[str, Any],
     cache_dir: Path | None = None,
-    workers: int = 16,
-    requests_per_second: float = 4.0,
+    workers: int = 4,
+    requests_per_second: float = 1.0,
     archive_limit: int | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
@@ -529,8 +529,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--caption", choices=("all", "manual", "automatic"), default="all")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--cache-dir", type=Path)
-    parser.add_argument("--workers", type=_positive_int, default=16)
-    parser.add_argument("--requests-per-second", type=_positive_float, default=4.0)
+    parser.add_argument("--workers", type=_positive_int, default=4)
+    parser.add_argument("--requests-per-second", type=_positive_float, default=1.0)
     parser.add_argument("--archive-limit", type=_positive_int)
     parser.add_argument("--progress-every", type=_positive_int, default=100)
     return parser.parse_args(argv)

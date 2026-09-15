@@ -21,8 +21,8 @@ Run the location-neutral wrapper after selecting a normal workspace runtime:
 jobs/yodas/inventory.sh
 ```
 
-The default scans the entire pinned catalog with 16 sidecar workers, globally
-limits request starts to 4/s, and writes
+The default scans the entire pinned catalog with 4 sidecar workers, globally
+limits file-download starts to 1/s, and writes
 under:
 
 ```text
@@ -47,7 +47,9 @@ jobs/yodas/inventory.sh --subset en000 --archive-limit 1
 ambiguous combinations, such as explicit subsets plus languages. `--output`
 and `--cache-dir` override the location-neutral defaults when a staging or
 isolated validation path is required. `--requests-per-second` can be lowered
-for a stricter mirror limit; HTTP 429/5xx responses honor numeric
+for a stricter mirror limit. One `hf_hub_download` start may produce multiple
+HTTP requests (HEAD, redirect, cache resolution, and GET), so this bound is not
+raw HTTP QPS. HTTP 429/5xx responses honor numeric
 `Retry-After` and otherwise use bounded exponential backoff with stable jitter.
 The workflow also follows Hugging Face's exception cause chain when a transient
 HEAD failure is wrapped as `LocalEntryNotFoundError`; a plain local-miss,

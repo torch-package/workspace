@@ -291,3 +291,10 @@ def test_download_retries_429_then_returns_cached_file(
     assert attempts == 2
     assert waits == 2
     assert sleeps == [0.0]
+
+
+def test_cli_defaults_bound_mirror_request_amplification() -> None:
+    args = inventory._parse_args([])
+
+    assert args.workers == 4
+    assert args.requests_per_second == 1.0
