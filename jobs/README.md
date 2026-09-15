@@ -7,6 +7,11 @@ speaker-grid BiCodec semantic stream uses `scripts.wmt19.qwen_tts.bpe`. Common V
 `scripts.common_voice.tokenizer_view`. Jobs select subcommands where needed and
 supply concrete launch defaults. `jobs/` contains location-neutral shell
 launchers grouped by logical resource, processing stage, and launch variant.
+
+`jobs/yodas/inventory.sh` builds the pinned metadata-only YODAS catalog. It
+downloads only duration sidecars through the shared Hugging Face cache and
+atomically reports acoustic versus text-sidecar-eligible coverage; it never
+downloads audio archives.
 Location profiles define path prefixes, `jobs/env.sh` resolves the actual
 runtime environment, and each wrapper runs one shared Python entry point.
 US and Fudan shared-runtime validation and physical defaults live in private
