@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -101,13 +102,17 @@ def test_produce_writes_atomic_deterministic_acoustic_and_ctc_inventory(
     assert report["coverage"] == {
         "acoustic": {
             "archives": 2,
+            "sidecar_rows": 3,
             "rows": 3,
+            "invalid_duration_rows": 0,
             "seconds": "7",
             "hours": "0.001944444444",
         },
         "ctc_archive_sidecar": {
             "archives": 1,
+            "sidecar_rows": 2,
             "rows": 2,
+            "invalid_duration_rows": 0,
             "seconds": "3.5",
             "hours": "0.000972222222",
         },
@@ -119,6 +124,7 @@ def test_produce_writes_atomic_deterministic_acoustic_and_ctc_inventory(
     assert report["archives"][0]["duration_sha256"] == hashlib.sha256(
         sidecars["data/en000/duration/00000000.txt"].read_bytes()
     ).hexdigest()
+    assert report["archives"][0]["invalid_duration_sample_ids"] == []
     assert {call["filename"] for call in calls} == set(sidecars)
     assert all(call["cache_dir"] == cache for call in calls)
     assert all(call["revision"] == _REVISION for call in calls)
@@ -177,13 +183,20 @@ def test_invalid_duration_does_not_replace_existing_inventory(
     [
         (b"", "empty"),
         (b"missing-duration\n", "Malformed"),
-        (b"sample-a 0\n", "finite and positive"),
+        (b"sample-a NaN\n", "must be finite"),
         (b"sample-a 1\nsample-a 2\n", "Duplicate YODAS sample id"),
     ],
 )
 def test_duration_parser_fails_closed(payload: bytes, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         inventory._parse_duration(payload, "duration.txt")
+
+
+def test_non_positive_durations_are_explicitly_excluded_from_usable_rows() -> None:
+    assert inventory._parse_duration(
+        b"zero 0.00\nnegative -1.0\nvalid 2.50\n",
+        "duration.txt",
+    ) == (3, 1, ("zero", "negative"), Decimal("2.50"))
 
 
 def test_default_output_separates_selection_and_partial_canary(

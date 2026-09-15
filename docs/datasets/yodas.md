@@ -61,9 +61,14 @@ budget is therefore roughly 10--15 GB, far below the repository's approximately
 cache rather than a small checkout disk. The cache is reconstructible; the
 published inventory JSON is the durable, content-addressed training input.
 
-Each archive row records stable paths, language/caption tier, duration-sidecar
-bytes and SHA-256, row count, seconds, hours, and optional text path. Aggregate
-coverage is reported separately as:
+Each schema-v2 archive row records stable paths, language/caption tier,
+duration-sidecar bytes and SHA-256, sidecar row count, usable positive-duration
+row count, non-positive-duration sample IDs, seconds, hours, and optional text
+path. Non-positive rows are not silently counted as trainable data: they remain
+auditable in `invalid_duration_sample_ids`, while hours and `rows` include only
+positive-duration samples. Malformed, non-numeric, non-finite, duplicate-ID,
+or non-UTF-8 sidecars still fail the entire publication. Aggregate coverage is
+reported separately as:
 
 - `acoustic`: every validated audio+duration archive;
 - `ctc_archive_sidecar`: only archives with a text sidecar.

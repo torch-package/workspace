@@ -39,7 +39,9 @@ class InventoryResult:
 @dataclass(frozen=True)
 class _DurationSummary:
     archive_id: str
+    sidecar_rows: int
     rows: int
+    invalid_sample_ids: tuple[str, ...]
     seconds: Decimal
     size_bytes: int
     sha256: str
@@ -116,7 +118,7 @@ def create_inventory(
         for archive, summary in zip(selected, summaries, strict=True)
     )
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "dataset": "YODAS",
         "source": {
             "repository": catalog.repository,
@@ -240,10 +242,14 @@ def _inspect_duration(
         cache_dir=cache_dir,
     )
     payload = Path(local_path).read_bytes()
-    rows, seconds = _parse_duration(payload, archive.duration_path)
+    sidecar_rows, rows, invalid_sample_ids, seconds = _parse_duration(
+        payload, archive.duration_path
+    )
     return _DurationSummary(
         archive_id=archive.archive_id,
+        sidecar_rows=sidecar_rows,
         rows=rows,
+        invalid_sample_ids=invalid_sample_ids,
         seconds=seconds,
         size_bytes=len(payload),
         sha256=hashlib.sha256(payload).hexdigest(),
@@ -270,7 +276,10 @@ def _download_file(
     return hf_hub_download(**kwargs)
 
 
-def _parse_duration(payload: bytes, filename: str) -> tuple[int, Decimal]:
+def _parse_duration(
+    payload: bytes,
+    filename: str,
+) -> tuple[int, int, tuple[str, ...], Decimal]:
     try:
         text = payload.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -279,6 +288,7 @@ def _parse_duration(payload: bytes, filename: str) -> tuple[int, Decimal]:
     if not lines:
         raise ValueError(f"YODAS duration sidecar is empty: {filename}.")
     sample_ids: set[str] = set()
+    invalid_sample_ids: list[str] = []
     seconds = Decimal(0)
     for line_number, line in enumerate(lines, start=1):
         fields = line.rsplit(maxsplit=1)
@@ -297,14 +307,21 @@ def _parse_duration(payload: bytes, filename: str) -> tuple[int, Decimal]:
             raise ValueError(
                 f"Invalid YODAS duration at {filename}:{line_number}."
             ) from exc
-        if not duration.is_finite() or duration <= 0:
+        if not duration.is_finite():
             raise ValueError(
-                f"YODAS duration must be finite and positive at "
-                f"{filename}:{line_number}."
+                f"YODAS duration must be finite at {filename}:{line_number}."
             )
         sample_ids.add(sample_id)
-        seconds += duration
-    return len(lines), seconds
+        if duration <= 0:
+            invalid_sample_ids.append(sample_id)
+        else:
+            seconds += duration
+    return (
+        len(lines),
+        len(lines) - len(invalid_sample_ids),
+        tuple(invalid_sample_ids),
+        seconds,
+    )
 
 
 def _archive_row(
@@ -321,7 +338,10 @@ def _archive_row(
         "duration_path": archive.duration_path,
         "duration_bytes": summary.size_bytes,
         "duration_sha256": summary.sha256,
+        "sidecar_rows": summary.sidecar_rows,
         "rows": summary.rows,
+        "invalid_duration_rows": len(summary.invalid_sample_ids),
+        "invalid_duration_sample_ids": list(summary.invalid_sample_ids),
         "seconds": _decimal_text(summary.seconds),
         "hours": _hours_text(summary.seconds),
         "text_path": archive.text_path,
@@ -332,7 +352,11 @@ def _coverage(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     seconds = sum((Decimal(str(row["seconds"])) for row in rows), start=Decimal(0))
     return {
         "archives": len(rows),
+        "sidecar_rows": sum(int(row["sidecar_rows"]) for row in rows),
         "rows": sum(int(row["rows"]) for row in rows),
+        "invalid_duration_rows": sum(
+            int(row["invalid_duration_rows"]) for row in rows
+        ),
         "seconds": _decimal_text(seconds),
         "hours": _hours_text(seconds),
     }
