@@ -1,4 +1,4 @@
-"""Open prepared, bounded waveform chunks without preparing their source.
+"""Open prepared waveform chunks and optionally manage their producer process.
 
 The workspace workflow publishes selection.json, a canonical store, durations.npy
 and finally receipt.json. A VirtualDisk lease protects this directory; this loader
@@ -12,7 +12,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import socket
+import subprocess
+import threading
+from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass
+from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +26,141 @@ import numpy as np
 from anydataset import AnyDataset
 
 from zhuyin.env import datasets_home
+
+
+class Producer:
+    """Lazy, single-request client for the audio-chunk workflow's ``serve`` action.
+
+    The command includes the workflow and selections path; this client adds a
+    private inherited descriptor, not a network endpoint. No preparation runs
+    in the caller. Implements the anytrain managed-service lifecycle structurally
+    without importing a trainer. POSIX only; failure closes permanently, no retry.
+    """
+
+    def __init__(self, command: Sequence[str], *, timeout_seconds: float = 3600) -> None:
+        if (
+            isinstance(command, (str, bytes))
+            or not command
+            or any(not isinstance(arg, str) or not arg for arg in command)
+        ):
+            raise ValueError("producer command must contain nonempty strings")
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise ValueError("producer timeout must be finite and positive")
+        self.command = tuple(command)
+        self.timeout_seconds = timeout_seconds
+        self._process: subprocess.Popen[bytes] | None = None
+        self._channel: Connection | None = None
+        self._state = threading.Lock()
+        self._request = threading.Lock()
+        self._closed = False
+
+    @property
+    def pid(self) -> int | None:
+        return None if self._process is None else self._process.pid
+
+    def start(self, *, owner: bool = True) -> None:
+        # First demand starts the child: a terminal resume must not prepare data.
+        if owner and self._closed:
+            raise RuntimeError("audio producer is closed")
+
+    def check(self, *, owner: bool = True) -> None:
+        if owner and not self._closed and self._process is not None:
+            code = self._process.poll()
+            if code is not None:
+                raise RuntimeError(f"audio producer exited with status {code}")
+
+    def __call__(self, chunk_id: str, output_dir: Path) -> None:
+        if not chunk_id or Path(chunk_id).name != chunk_id or chunk_id in {".", ".."}:
+            raise ValueError("chunk ID must be a single path component")
+        if not self._request.acquire(blocking=False):
+            raise RuntimeError("audio producer permits only one in-flight request")
+        expired = threading.Event()
+
+        def expire() -> None:
+            expired.set()
+            self.close()
+
+        deadline = threading.Timer(self.timeout_seconds, expire)
+        deadline.daemon = True
+        deadline.start()
+        try:
+            with self._state:
+                self.start()
+                if self._process is None:
+                    local, child = socket.socketpair()
+                    try:
+                        self._process = subprocess.Popen(
+                            (*self.command, "--connection-fd", str(child.fileno())),
+                            pass_fds=(child.fileno(),),
+                            stdin=subprocess.PIPE,
+                        )
+                        self._channel = Connection(local.detach())
+                    finally:
+                        local.close()
+                        child.close()
+                channel = self._channel
+            assert channel is not None
+            request = {"chunk_id": chunk_id, "output_dir": str(output_dir.resolve())}
+            encoded = json.dumps(request).encode()
+            if len(encoded) > 65536:
+                raise ValueError("audio producer request exceeds 64 KiB")
+            channel.send_bytes(encoded)
+            if not channel.poll(self.timeout_seconds):
+                raise TimeoutError(f"audio producer timed out for {chunk_id}")
+            result = json.loads(channel.recv_bytes(65536))
+            if (
+                result.get("chunk_id") != chunk_id
+                or result.get("output_dir") != request["output_dir"]
+            ):
+                raise RuntimeError("audio producer response does not match request")
+            if result.get("error") is not None:
+                raise RuntimeError(f"audio producer failed for {chunk_id}: {result['error']}")
+            if result.get("ready") is not True:
+                raise RuntimeError("audio producer did not acknowledge a completed chunk")
+        except BaseException as error:
+            self.close()
+            if expired.is_set():
+                raise TimeoutError(f"audio producer timed out for {chunk_id}") from error
+            raise
+        finally:
+            deadline.cancel()
+            deadline.join()
+            self._request.release()
+
+    def close(self, *, owner: bool = True) -> None:
+        if not owner:
+            return
+        with self._state:
+            if self._closed:
+                return
+            self._closed = True
+            process, channel = self._process, self._channel
+            if process is not None:
+                # Close must interrupt an active NAS write, not wait on the request
+                # mutex or the potentially hour-long production deadline.
+                if process.poll() is None:
+                    process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+                finally:
+                    if process.stdin is not None:
+                        process.stdin.close()
+            if channel is not None:
+                channel.close()
+
+    def __enter__(self) -> Producer:
+        self.start()
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        with suppress(Exception):
+            self.close()
 
 
 @dataclass(frozen=True)

@@ -79,3 +79,37 @@ additionally tests a subprocess producer, five real-store chunks, partial resume
 and append-only publication. The source waveforms in these tests are synthetic;
 natural-audio and formal GPU acceptance remain open. See
 `anycodec/docs/experiments/schedules/025-rolling-resume.md`.
+
+## Optional persistent process
+
+`zhuyin.datasets.audio_chunks.Producer(command, timeout_seconds=3600)` is a lazy
+process client. Configure its command as Python plus this workflow's `serve
+--selections <path>` action; the client supplies a private inherited descriptor.
+The existing `produce` CLI remains the one-shot baseline. Call the client with
+`(chunk_id, empty_staging_path)` and close it before joining pending VirtualDisk
+prefetch. It structurally implements AnyTrain's managed service lifecycle; the
+resource loader itself still never launches preparation.
+
+One request may be in flight. Only imports/process are reused: source and output
+dataset handles close before each success response, including on exceptions.
+Each request reopens the sealed source and verifies identity/IDs. No decoded
+payload crosses IPC, no persistent source cache, no trainer imports and no new
+slot or GC owner. A deadline covers response framing as well as production;
+errors/EOF/timeout close permanently, without retry. Parent-pipe EOF terminates
+the child even during a blocked read; POSIX `pass_fds` is required. The command
+must be this serial workflow, which starts no descendant producer processes.
+
+Close terminates/reaps the owned child before the caller joins prefetch. Only
+unpublished slot staging can be interrupted: the child never holds VirtualDisk's
+ready-publication lock; that transition happens in the parent after success.
+If interrupted after receipt creation but before acknowledgement, the chunk is
+still not ready. VirtualDisk owns abandoned staging: callback failure resets it
+to empty, the next stage clears it, and startup recovers orphaned staging under
+its exclusive lease. No retry-delete or extra temporary payload tree is added.
+Normal per-chunk output close is separately covered by five real-store ring
+rotations in AnyCodec; parent crash recovery beyond this child lifetime is not
+certified by the producer tests.
+
+Source reopen, canonical write/fsync and metadata checks remain genuine costs.
+026 compares process reuse first, then first64/later128-row chunks at identical
+source coverage. It does not certify raw YODAS ingestion or LongCat scale.

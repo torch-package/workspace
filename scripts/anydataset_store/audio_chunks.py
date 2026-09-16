@@ -14,9 +14,12 @@ import json
 import logging
 import math
 import os
+import sys
+import threading
 import time
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict
+from multiprocessing.connection import Connection
 from pathlib import Path
 
 import numpy as np
@@ -177,14 +180,49 @@ def produce(selection_path: Path, output: Path) -> dict[str, object]:
         _publish(output / "selection.json", encoded)
         _publish(output / "receipt.json", (json.dumps(receipt, sort_keys=True) + "\n").encode())
         LOG.info(
-            "chunk ready: rows=%s hours=%.6f seconds=%.3f",
+            "chunk ready: rows=%s hours=%.6f seconds=%.3f pid=%s",
             receipt["rows"],
             receipt["unique_hours"],
             time.perf_counter() - started,
+            os.getpid(),
         )
         return receipt
     finally:
         source.close()
+
+
+def serve(selections: Path, connection: Connection) -> None:
+    """Reuse imports/process, but close all source/output handles per request."""
+    try:
+        while True:
+            try:
+                request = json.loads(connection.recv_bytes(65536))
+            except EOFError:
+                return
+            chunk_id, output = request["chunk_id"], request["output_dir"]
+            response = {"chunk_id": chunk_id, "output_dir": output}
+            try:
+                if not chunk_id or Path(chunk_id).name != chunk_id or chunk_id in {".", ".."}:
+                    raise ValueError("chunk ID must be a single path component")
+                path = selections / f"{chunk_id}.json"
+                produce(path, Path(output))
+            except Exception as error:
+                LOG.exception("audio chunk production failed: %s", chunk_id)
+                connection.send_bytes(
+                    json.dumps({**response, "error": f"{type(error).__name__}: {error}"}).encode()
+                )
+                return
+            connection.send_bytes(json.dumps({**response, "ready": True}).encode())
+    finally:
+        connection.close()
+
+
+def _parent_lifetime() -> None:
+    # The parent exclusively holds stdin's write end. EOF also detects SIGKILL
+    # during production; exiting leaves partial staging to VirtualDisk, never
+    # publishing it or running a second cleanup/lease policy here.
+    sys.stdin.buffer.read(1)
+    os._exit(1)
 
 
 def _publish(path: Path, encoded: bytes) -> None:
@@ -287,6 +325,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     producer.add_argument("--selections", type=Path, required=True)
     producer.add_argument("--chunk-id", required=True)
     producer.add_argument("--output-dir", type=Path, required=True)
+    server = sub.add_parser("serve")
+    server.add_argument("--selections", type=Path, required=True)
+    server.add_argument("--connection-fd", type=int, required=True)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     if args.action == "plan":
@@ -307,6 +348,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             rows=args.rows,
             sample_rate=args.sample_rate,
         )
+    elif args.action == "serve":
+        threading.Thread(target=_parent_lifetime, daemon=True).start()
+        serve(args.selections, Connection(args.connection_fd))
     else:
         if Path(args.chunk_id).name != args.chunk_id or args.chunk_id in {".", ".."}:
             raise ValueError("chunk ID must be a single path component")
