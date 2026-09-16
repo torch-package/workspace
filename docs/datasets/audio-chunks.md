@@ -19,6 +19,15 @@ selection must be explicit, and partial output must never become consumer-visibl
 
 ## Implemented bounded store path
 
+For a bounded natural-speech acceptance source, the same workflow provides
+`import-common-voice --start 0 --rows 384 --language zh-CN --output-dir <new-store>`.
+It uses `CommonVoice.freeze().load()` and an upstream ordered selection, decodes
+only those rows, preserves their IDs, and measures normalized waveform durations.
+The one-time source TSV index preparation can scan metadata; its latency is logged
+separately. It is not a complete-corpus import or raw YODAS implementation. The
+result can then be planned/rotated with the commands below. No waveform clipping
+or synthetic substitution is used.
+
 `zhuyin.datasets.audio_chunks.AudioChunks(root).load()` returns an opened
 AnyDataset, a precomputed duration sidecar, measured unique hours, sample rate,
 selection SHA and receipt identity. It does not import a trainer. It checks

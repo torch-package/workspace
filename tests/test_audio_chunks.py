@@ -6,10 +6,11 @@ from pathlib import Path
 
 import pytest
 import torch
+from anydataset import AnyDataset
 from anydataset.store import DatasetWriter
 from anydataset.types import AudioItem, AudioMeta, AudioView, Modality, Role
 
-from scripts.anydataset_store.audio_chunks import plan, produce
+from scripts.anydataset_store.audio_chunks import import_common_voice, plan, produce
 from zhuyin.datasets.audio_chunks import AudioChunks
 
 
@@ -111,3 +112,22 @@ def test_plan_reads_only_bounded_metadata(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(AudioItem, "waveform", forbidden)
     selection = plan(source, tmp_path / "selection.json", start=7, rows=2)
     assert selection.sample_ids == ("recording-7", "recording-8")
+
+
+def test_bounded_common_voice_import_preserves_ids_and_measures_audio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from zhuyin.datasets.common_voice import CommonVoice
+
+    source = source_store(tmp_path / "source", wrong_duration=True)
+    monkeypatch.setattr(CommonVoice, "freeze", lambda self: self)
+    monkeypatch.setattr(CommonVoice, "load", lambda self: AnyDataset.from_store(source))
+    output = import_common_voice(tmp_path / "bounded", start=3, rows=2)
+    with AnyDataset.from_store(output) as dataset:
+        assert len(dataset) == 2
+        assert dataset.sample_ids(range(2)) == ("recording-3", "recording-4")
+        item = dataset[0][Role.DEFAULT, Modality.AUDIO]
+        assert isinstance(item, AudioItem)
+        assert item.duration() == 1040 / 16000
+    with pytest.raises(FileExistsError):
+        import_common_voice(output, start=3, rows=2)

@@ -85,8 +85,14 @@ def plan(
 class _Waveforms:
     """Workflow-specific audio transform; index projection remains upstream."""
 
-    def __init__(self, source: OrderedIndexView, selection: Selection) -> None:
-        self.source, self.selection = source, selection
+    def __init__(
+        self,
+        source: OrderedIndexView,
+        sample_rate: int,
+        expected_durations: Sequence[float] | None = None,
+    ) -> None:
+        self.source, self.sample_rate = source, sample_rate
+        self.expected_durations = expected_durations
         self.durations: list[float] = []
         self.digest = hashlib.sha256()
 
@@ -95,25 +101,23 @@ class _Waveforms:
 
     def __iter__(self) -> Iterator[Sample]:
         for index in range(len(self.source)):
-            batch = audio_collate(
-                [self.source[index]], sample_rate=self.selection.sample_rate, channels=1
-            )
+            batch = audio_collate([self.source[index]], sample_rate=self.sample_rate, channels=1)
             waveform = batch.waveform[0].contiguous()
-            duration = waveform.shape[-1] / self.selection.sample_rate
-            if not math.isclose(
-                duration, self.selection.durations[index], rel_tol=1e-9, abs_tol=1e-12
+            duration = waveform.shape[-1] / self.sample_rate
+            if duration <= 0:
+                raise ValueError(f"empty source waveform: {self.sample_id(index)}")
+            if self.expected_durations is not None and not math.isclose(
+                duration, self.expected_durations[index], rel_tol=1e-9, abs_tol=1e-12
             ):
                 raise ValueError(f"source duration mismatch for {self.sample_id(index)}")
             self.durations.append(duration)
             self.digest.update(
-                json.dumps(
-                    [self.sample_id(index), list(waveform.shape), self.selection.sample_rate]
-                ).encode()
+                json.dumps([self.sample_id(index), list(waveform.shape), self.sample_rate]).encode()
             )
             self.digest.update(waveform.numpy().tobytes())
             yield {
                 AUDIO: AudioItem(
-                    views={AudioView.WAVEFORM: (waveform, self.selection.sample_rate)},
+                    views={AudioView.WAVEFORM: (waveform, self.sample_rate)},
                     meta={AudioMeta.DURATION: duration},
                 )
             }
@@ -136,7 +140,7 @@ def produce(selection_path: Path, output: Path) -> dict[str, object]:
         selected = OrderedIndexView(source, selection.indices)
         if selected.sample_ids(range(len(selected))) != selection.sample_ids:
             raise ValueError("source sample IDs differ from selection")
-        waveforms = _Waveforms(selected, selection)
+        waveforms = _Waveforms(selected, selection.sample_rate, selection.durations)
         selection_hash = hashlib.sha256(encoded).hexdigest()
         # The store lineage binds the selection; receipt additionally binds the
         # measured content digest, duration file and resulting store identity.
@@ -197,9 +201,82 @@ def _publish(path: Path, encoded: bytes) -> None:
         os.close(directory)
 
 
+def import_common_voice(
+    output: Path,
+    *,
+    root: Path | None = None,
+    language: str = "en",
+    split: str = "train",
+    start: int,
+    rows: int,
+    sample_rate: int = 16000,
+) -> Path:
+    """Bootstrap a bounded natural-audio source store, not a whole-corpus import.
+
+    TSV index preparation is source-owned and may scan metadata once; log that
+    latency separately. Only the explicit selected rows cross the audio boundary.
+    """
+    from zhuyin.datasets.common_voice import CommonVoice
+
+    if start < 0 or rows <= 0 or sample_rate <= 0:
+        raise ValueError("start must be nonnegative; rows and sample_rate positive")
+    if output.exists():
+        raise FileExistsError(f"source output already exists: {output}")
+    started = time.perf_counter()
+    resource = CommonVoice(root=root, language=language, split=split).freeze()
+    source = resource.load()
+    try:
+        if not isinstance(source, AnyDataset):
+            raise TypeError("unfiltered Common Voice must expose its physical Spec")
+        LOG.info("preparing Common Voice metadata index for bounded import")
+        if start + rows > len(source):
+            raise ValueError("selection extends beyond Common Voice split")
+        selected = OrderedIndexView(source, tuple(range(start, start + rows)))
+        LOG.info("source metadata ready: seconds=%.3f", time.perf_counter() - started)
+        waveforms = _Waveforms(selected, sample_rate)
+        identity = hashlib.sha256(
+            json.dumps(
+                {
+                    "spec": source.spec.id,
+                    "start": start,
+                    "rows": rows,
+                },
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+        DatasetWriter(
+            output,
+            dataset_id="common-voice-audio-selection",
+            split=split,
+            provenance={
+                "input_id": identity,
+                "provider_id": "workspace-audio-chunks-v1",
+                "output_id": f"waveform:{sample_rate}:mono",
+            },
+        ).write(waveforms)
+        LOG.info(
+            "source ready: rows=%s hours=%.6f max_seconds=%.3f total_seconds=%.3f",
+            rows,
+            math.fsum(waveforms.durations) / 3600,
+            max(waveforms.durations),
+            time.perf_counter() - started,
+        )
+        return output
+    finally:
+        source.close()
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
+    importer = sub.add_parser("import-common-voice")
+    importer.add_argument("--root", type=Path)
+    importer.add_argument("--language", default="en")
+    importer.add_argument("--split", default="train")
+    importer.add_argument("--start", type=int, required=True)
+    importer.add_argument("--rows", type=int, required=True)
+    importer.add_argument("--sample-rate", type=int, default=16000)
+    importer.add_argument("--output-dir", type=Path, required=True)
     planner = sub.add_parser("plan")
     planner.add_argument("--source", type=Path, required=True)
     planner.add_argument("--selection", type=Path, required=True)
@@ -216,6 +293,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         plan(
             args.source,
             args.selection,
+            start=args.start,
+            rows=args.rows,
+            sample_rate=args.sample_rate,
+        )
+    elif args.action == "import-common-voice":
+        import_common_voice(
+            args.output_dir,
+            root=args.root,
+            language=args.language,
+            split=args.split,
             start=args.start,
             rows=args.rows,
             sample_rate=args.sample_rate,
