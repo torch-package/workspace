@@ -18,7 +18,9 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from datetime import UTC
 from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -52,7 +54,7 @@ class _DurationSummary:
 
 
 class _RateLimiter:
-    """Bound aggregate request starts while allowing downloads to overlap."""
+    """Pace SDK starts and share HTTP cooldowns within one inventory process."""
 
     def __init__(self, requests_per_second: float) -> None:
         if not math.isfinite(requests_per_second) or requests_per_second <= 0:
@@ -62,12 +64,19 @@ class _RateLimiter:
         self._next_start = 0.0
 
     def wait(self) -> None:
+        # Do not reserve future starts: a later 429 must delay sleeping workers too.
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                delay = self._next_start - now
+                if delay <= 0:
+                    self._next_start = now + self._interval
+                    return
+            time.sleep(min(delay, 60.0))
+
+    def defer(self, seconds: float) -> None:
         with self._lock:
-            now = time.monotonic()
-            delay = max(0.0, self._next_start - now)
-            self._next_start = max(now, self._next_start) + self._interval
-        if delay > 0:
-            time.sleep(delay)
+            self._next_start = max(self._next_start, time.monotonic() + seconds)
 
 
 def produce(
@@ -83,7 +92,11 @@ def produce(
     """Download selected duration sidecars and atomically publish inventory JSON."""
 
     selected = YODAS() if resource is None else resource
-    catalog = selected.catalog()
+    catalog = _request(
+        selected.catalog,
+        limiter=_RateLimiter(requests_per_second),
+        label="catalog",
+    )
     report = create_inventory(
         catalog,
         selection=_selection(selected),
@@ -297,7 +310,6 @@ def _download_file(
     limiter: _RateLimiter,
 ) -> str:
     from huggingface_hub import hf_hub_download, try_to_load_from_cache
-    from requests.exceptions import ChunkedEncodingError, ConnectionError, Timeout
 
     kwargs: dict[str, Any] = {
         "repo_id": repository,
@@ -312,10 +324,16 @@ def _download_file(
         cached = try_to_load_from_cache(**kwargs)
         if isinstance(cached, str):
             return cached
+    return _request(partial(hf_hub_download, **kwargs), limiter=limiter, label=filename)
+
+
+def _request[T](call: Callable[[], T], *, limiter: _RateLimiter, label: str) -> T:
+    from requests.exceptions import ChunkedEncodingError, ConnectionError, Timeout
+
     for attempt in range(1, 13):
         limiter.wait()
         try:
-            return hf_hub_download(**kwargs)
+            return call()
         except (
             HfHubHTTPError,
             LocalEntryNotFoundError,
@@ -324,20 +342,30 @@ def _download_file(
             Timeout,
         ) as error:
             retryable = _transient_download_error(error)
-            if retryable is None or attempt == 12:
+            if retryable is None:
                 raise
-            delay = _retry_delay(retryable, attempt=attempt, filename=filename)
+            delay = _retry_delay(retryable, attempt=attempt, filename=label)
             if delay is None:
                 raise RuntimeError("transient download error has no retry delay") from retryable
             response = retryable.response if isinstance(retryable, HfHubHTTPError) else None
             status = response.status_code if response is not None else "transport"
+            shared = response is not None and (
+                status == 429 or (status == 503 and "Retry-After" in response.headers)
+            )
+            if shared:
+                # Even the final failed attempt must hold back sibling workers.
+                limiter.defer(delay)
             print(
                 "yodas_inventory_retry "
-                f"filename={filename} status={status} error={type(retryable).__name__} "
-                f"attempt={attempt} delay_seconds={delay:.3f}",
+                f"filename={label} status={status} error={type(retryable).__name__} "
+                f"attempt={attempt} delay_seconds={delay:.3f} "
+                f"scope={'shared' if shared else 'worker'} exhausted={attempt == 12}",
                 flush=True,
             )
-            time.sleep(delay)
+            if attempt == 12:
+                raise
+            if not shared:
+                time.sleep(delay)
     raise RuntimeError("unreachable YODAS download retry state")
 
 
@@ -356,9 +384,25 @@ def _retry_delay(
         try:
             parsed = float(retry_after)
         except ValueError:
-            parsed = -1.0
+            try:
+                date = parsedate_to_datetime(retry_after)
+                if date.tzinfo is None:
+                    date = date.replace(tzinfo=UTC)
+                now = time.time()
+                server_date = response.headers.get("Date") if response is not None else None
+                if server_date is not None:
+                    try:
+                        server = parsedate_to_datetime(server_date)
+                        if server.tzinfo is None:
+                            server = server.replace(tzinfo=UTC)
+                        now = server.timestamp()
+                    except (ValueError, TypeError, OverflowError):
+                        pass  # An invalid server clock leaves the local-clock estimate.
+                parsed = max(0.0, date.timestamp() - now)
+            except (ValueError, TypeError, OverflowError):
+                parsed = -1.0
         if math.isfinite(parsed) and parsed >= 0:
-            return min(parsed, 60.0)
+            return parsed
     base = min(2.0 ** (attempt - 1), 30.0)
     jitter = int(hashlib.sha256(filename.encode("utf-8")).hexdigest()[:4], 16)
     return base + base * 0.25 * jitter / 0xFFFF

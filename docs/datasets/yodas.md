@@ -49,16 +49,27 @@ and `--cache-dir` override the location-neutral defaults when a staging or
 isolated validation path is required. `--requests-per-second` can be lowered
 for a stricter mirror limit. One `hf_hub_download` start may produce multiple
 HTTP requests (HEAD, redirect, cache resolution, and GET), so this bound is not
-raw HTTP QPS. HTTP 429/5xx responses honor numeric
-`Retry-After` and otherwise use bounded exponential backoff with stable jitter.
+raw HTTP QPS. HTTP 429 and HTTP 503 with `Retry-After` defer all workers in this process,
+including workers already waiting for a start. Cooldowns extend the shared
+deadline by maximum, not by summing waits, and starts remain paced after release.
+Numeric and HTTP-date `Retry-After` values are honored without truncating the
+server's wait; HTTP dates use a valid response `Date` to avoid client-clock skew,
+or the local clock when unavailable. Invalid/missing waits use bounded exponential backoff with stable
+jitter. Catalog discovery also uses the bounded retry policy. Already in-flight
+requests and SDK-internal retries/redirects cannot be retracted by this gate;
+independent inventory processes do not share the cooldown. Keep a single launcher.
 The workflow also follows Hugging Face's exception cause chain when a transient
 HEAD failure is wrapped as `LocalEntryNotFoundError`; a plain local-miss,
 authentication/permission error, 404, or malformed sidecar is not retried.
 
 Interrupted response bodies, connection failures, and timeouts in the requests
 transport also retry, including causes wrapped by Hub local-cache errors. TLS
-errors fail immediately. Each file has at most 12 attempts; retry logs distinguish
-HTTP status from transport failure and record the exception class and delay.
+errors fail immediately. Each catalog query or file has at most 12 SDK attempts;
+retry logs distinguish HTTP status from transport failure, record the exception
+class and delay, and label shared versus worker-local waits and exhaustion.
+Transport failures and other 5xx retain worker-local backoff. The final 429/503
+cooldown still defers siblings before propagating. An outer job timeout bounds very long server
+cooldowns; the workflow must not retry early to fit that wall-clock budget.
 Only a completed cache entry at the exact immutable commit bypasses the network
 limiter. Mutable revisions, missing entries, and incomplete downloads still use
 the bounded download path; every cached payload is parsed and hashed again.

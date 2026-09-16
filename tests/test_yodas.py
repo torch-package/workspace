@@ -22,6 +22,7 @@ def test_default_resource_is_frozen_and_pinned() -> None:
     assert isinstance(dataset, AnyDataset)
     assert dataset.spec.source is Source.HF
     assert dataset.spec.load_options == {
+        "decode_audio": False,
         "data_files": {
             "train": (
                 "hf://datasets/espnet/yodas"

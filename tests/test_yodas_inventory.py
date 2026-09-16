@@ -262,11 +262,15 @@ def test_download_retries_429_then_returns_cached_file(
     attempts = 0
     waits = 0
     sleeps: list[float] = []
+    cooldowns: list[float] = []
 
     class Limiter:
         def wait(self) -> None:
             nonlocal waits
             waits += 1
+
+        def defer(self, seconds: float) -> None:
+            cooldowns.append(seconds)
 
     def download(**kwargs: Any) -> str:
         nonlocal attempts
@@ -290,7 +294,8 @@ def test_download_retries_429_then_returns_cached_file(
     ) == str(result)
     assert attempts == 2
     assert waits == 2
-    assert sleeps == [0.0]
+    assert sleeps == []
+    assert cooldowns == [0.0]
 
 
 def test_cli_defaults_bound_mirror_request_amplification() -> None:
