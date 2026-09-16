@@ -55,6 +55,14 @@ The workflow also follows Hugging Face's exception cause chain when a transient
 HEAD failure is wrapped as `LocalEntryNotFoundError`; a plain local-miss,
 authentication/permission error, 404, or malformed sidecar is not retried.
 
+Interrupted response bodies, connection failures, and timeouts in the requests
+transport also retry, including causes wrapped by Hub local-cache errors. TLS
+errors fail immediately. Each file has at most 12 attempts; retry logs distinguish
+HTTP status from transport failure and record the exception class and delay.
+Only a completed cache entry at the exact immutable commit bypasses the network
+limiter. Mutable revisions, missing entries, and incomplete downloads still use
+the bounded download path; every cached payload is parsed and hashed again.
+
 ## Storage and resume boundary
 
 The workflow first resolves the repository to an exact commit, then downloads

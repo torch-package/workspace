@@ -296,7 +296,8 @@ def _download_file(
     cache_dir: Path | None,
     limiter: _RateLimiter,
 ) -> str:
-    from huggingface_hub import hf_hub_download
+    from huggingface_hub import hf_hub_download, try_to_load_from_cache
+    from requests.exceptions import ChunkedEncodingError, ConnectionError, Timeout
 
     kwargs: dict[str, Any] = {
         "repo_id": repository,
@@ -306,23 +307,33 @@ def _download_file(
     }
     if cache_dir is not None:
         kwargs["cache_dir"] = str(cache_dir)
+    # Only immutable snapshots may bypass resolution and network rate limiting.
+    if len(revision) == 40 and all(char in "0123456789abcdef" for char in revision):
+        cached = try_to_load_from_cache(**kwargs)
+        if isinstance(cached, str):
+            return cached
     for attempt in range(1, 13):
         limiter.wait()
         try:
             return hf_hub_download(**kwargs)
-        except (HfHubHTTPError, LocalEntryNotFoundError) as error:
-            http_error = _transient_http_error(error)
-            if http_error is None or attempt == 12:
+        except (
+            HfHubHTTPError,
+            LocalEntryNotFoundError,
+            ChunkedEncodingError,
+            ConnectionError,
+            Timeout,
+        ) as error:
+            retryable = _transient_download_error(error)
+            if retryable is None or attempt == 12:
                 raise
-            delay = _retry_delay(http_error, attempt=attempt, filename=filename)
+            delay = _retry_delay(retryable, attempt=attempt, filename=filename)
             if delay is None:
-                raise RuntimeError("transient Hub error has no retry delay") from http_error
-            response = http_error.response
-            if response is None:
-                raise RuntimeError("retryable Hub error lost its HTTP response") from http_error
+                raise RuntimeError("transient download error has no retry delay") from retryable
+            response = retryable.response if isinstance(retryable, HfHubHTTPError) else None
+            status = response.status_code if response is not None else "transport"
             print(
                 "yodas_inventory_retry "
-                f"filename={filename} status={response.status_code} "
+                f"filename={filename} status={status} error={type(retryable).__name__} "
                 f"attempt={attempt} delay_seconds={delay:.3f}",
                 flush=True,
             )
@@ -331,17 +342,16 @@ def _download_file(
 
 
 def _retry_delay(
-    error: HfHubHTTPError,
+    error: BaseException,
     *,
     attempt: int,
     filename: str,
 ) -> float | None:
-    response = error.response
-    if response is None:
+    retryable = _transient_download_error(error)
+    if retryable is None:
         return None
-    if response.status_code != 429 and not 500 <= response.status_code < 600:
-        return None
-    retry_after = response.headers.get("Retry-After")
+    response = retryable.response if isinstance(retryable, HfHubHTTPError) else None
+    retry_after = response.headers.get("Retry-After") if response is not None else None
     if retry_after is not None:
         try:
             parsed = float(retry_after)
@@ -354,17 +364,25 @@ def _retry_delay(
     return base + base * 0.25 * jitter / 0xFFFF
 
 
-def _transient_http_error(error: BaseException) -> HfHubHTTPError | None:
+def _transient_download_error(error: BaseException) -> BaseException | None:
+    from requests.exceptions import ChunkedEncodingError, ConnectionError, SSLError, Timeout
+
     current: BaseException | None = error
     seen: set[int] = set()
     while current is not None and id(current) not in seen:
         seen.add(id(current))
+        if isinstance(current, SSLError):
+            return None
         if isinstance(current, HfHubHTTPError):
             response = current.response
-            if response is not None and (
-                response.status_code == 429 or 500 <= response.status_code < 600
-            ):
-                return current
+            if response is not None:
+                if response.status_code == 429 or 500 <= response.status_code < 600:
+                    return current
+                # An actual HTTP response is authoritative, but Hub cache-miss
+                # wrappers without a response must still expose their cause.
+                return None
+        if isinstance(current, (ChunkedEncodingError, ConnectionError, Timeout)):
+            return current
         current = current.__cause__ or current.__context__
     return None
 
