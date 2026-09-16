@@ -165,7 +165,12 @@ class Producer:
 
 @dataclass(frozen=True)
 class Selection:
-    """Immutable bounded source selection, distinct from the produced artifact."""
+    """Immutable canonical-store selection, distinct from the produced artifact.
+
+    ``source`` is normally a store path. A producer may use a logical canonical
+    resource reference with an explicit runtime source_root, provided the same
+    source_identity and sample IDs are verified. It is never a raw-archive store.
+    """
 
     source: str
     source_identity: str
@@ -249,6 +254,14 @@ class AudioChunks:
         receipt: dict[str, Any] = json.loads((root / "receipt.json").read_bytes())
         if receipt.get("version") != 1 or receipt.get("selection_sha256") != selection_hash:
             raise ValueError("audio chunk receipt does not match selection")
+        if "audit_sha256" in receipt and (
+            hashlib.sha256((root / "audit.json").read_bytes()).hexdigest() != receipt["audit_sha256"]
+        ):
+            raise ValueError("audio chunk audit hash differs")
+        if selection.source.startswith("yodas-canonical:") and (
+            selection.source != f"yodas-canonical:{receipt.get('audit_sha256')}"
+        ):
+            raise ValueError("YODAS canonical selection requires its bound audit")
         durations = root / "durations.npy"
         if hashlib.sha256(durations.read_bytes()).hexdigest() != receipt["durations_sha256"]:
             raise ValueError("audio chunk duration sidecar hash differs")

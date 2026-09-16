@@ -128,7 +128,10 @@ class _Waveforms:
                 LOG.info("normalized %s/%s rows", index + 1, len(self.source))
 
 
-def produce(selection_path: Path, output: Path) -> dict[str, object]:
+def produce(
+    selection_path: Path, output: Path, *, source_root: Path | None = None,
+    audit_path: Path | None = None,
+) -> dict[str, object]:
     """Write a fresh staging directory. Failure never publishes a receipt."""
     started = time.perf_counter()
     encoded = selection_path.read_bytes()
@@ -136,7 +139,7 @@ def produce(selection_path: Path, output: Path) -> dict[str, object]:
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise FileExistsError(f"producer requires an empty staging directory: {output}")
-    source = AnyDataset.from_store(selection.source)
+    source = AnyDataset.from_store(selection.source if source_root is None else source_root)
     try:
         if source.universe_id() != selection.source_identity:
             raise ValueError("source store identity differs from selection")
@@ -177,6 +180,10 @@ def produce(selection_path: Path, output: Path) -> dict[str, object]:
             "unique_hours": float(np.sum(waveforms.durations)) / 3600,
             "rows": len(waveforms.durations),
         }
+        if audit_path is not None:
+            audit_bytes = audit_path.read_bytes()
+            _publish(output / "audit.json", audit_bytes)
+            receipt["audit_sha256"] = hashlib.sha256(audit_bytes).hexdigest()
         _publish(output / "selection.json", encoded)
         _publish(output / "receipt.json", (json.dumps(receipt, sort_keys=True) + "\n").encode())
         LOG.info(

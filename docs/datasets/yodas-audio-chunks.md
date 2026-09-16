@@ -1,0 +1,47 @@
+# Audited bounded YODAS audio chunks
+
+`python -m scripts.yodas.audio_chunks` consumes one selected archive from a
+SHA-pinned schema-v2 inventory and a matching local duration sidecar. It does
+not enumerate the Hub or download metadata. Supply `--root`, `--inventory`,
+`--inventory-sha256`, `--archive` and `--sidecar`; optional `--sample-rate`
+(default 16000), `--slot-bytes` (default 64 MiB for the bounded gate) and
+`--rounds` are explicit experiment controls. Run after sourcing `jobs/env.sh`.
+
+Only the upstream `EmptyAudio` classification (proven empty PCM) is excluded.
+Unknown decode/network/integrity errors abort. Native member keys must exactly
+cover sidecar keys after validating the selected archive prefix; duplicate,
+missing or extra keys abort. Nonempty silence, short audio and duplicate content
+are retained. No crop/pad to metadata duration or generic quality filtering.
+
+Stable IDs bind repository/revision/archive/native key, not row position or a
+leased path. Mono waveform normalization uses AnyDataset morphology. Durations
+are measured from integer normalized sample counts; metadata estimates and
+their delta remain separate in the audit. This is sample-summed audio, not
+unique-content hours or recipe eligibility. Existing `unique_hours` fields in
+the AudioChunks protocol refer to selected sample coverage, not content dedup.
+
+The deterministic complete audit is content-addressed in VirtualDisk's fixed
+metadata slot before ready publication. Repeated imports reuse it; an audit
+write/mismatch error aborts publication. A hash-bound audit copy is included
+with the chunk receipt, checked without decoding by `AudioChunks.load()`.
+Audit selection/policy affects lineage. Operational paths/times do not.
+An audit surviving failed later publication records a completed examination,
+not proof that a training chunk was committed; the ring ready state is decisive.
+
+The initial bridge intentionally retains a normalized canonical store plus a
+second AudioChunks store under the same leased staging tree. Both count toward
+the slot budget and are reclaimed by the normal ring lifecycle, with no second
+cache manager. `active_path/chunk` is the reader entry. Source/Arrow scratch is
+closed and reclaimed before commit. This extra copy and the logged preparation,
+normalization, audit/copy and cleanup times must be counted in performance work.
+Phase quotas are not hard filesystem reservations.
+
+`produce(..., source_root=..., audit_path=...)` reuses the existing strict
+canonical-store producer. A logical canonical source reference can be separated
+from its runtime path; source universe and selected IDs are still verified.
+No raw Hub archive is treated as a canonical store. The optional audit is copied
+and hashed in the final receipt; the YODAS logical reference binds that hash.
+
+Tests: `python -m pytest tests/test_yodas_audio_chunks.py tests/test_audio_chunks.py`.
+See AnyCodec experiments 031/032 for approval, real-source evidence and remaining
+scale/consumer gates. This command is not a trainer or a full-corpus importer.
