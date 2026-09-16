@@ -307,7 +307,9 @@ def import_common_voice(
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    importer = sub.add_parser("import-common-voice")
+    cpu = argparse.ArgumentParser(add_help=False)
+    cpu.add_argument("--torch-threads", type=int, default=1)
+    importer = sub.add_parser("import-common-voice", parents=[cpu])
     importer.add_argument("--root", type=Path)
     importer.add_argument("--language", default="en")
     importer.add_argument("--split", default="train")
@@ -321,15 +323,24 @@ def main(argv: Sequence[str] | None = None) -> None:
     planner.add_argument("--start", type=int, required=True)
     planner.add_argument("--rows", type=int, required=True)
     planner.add_argument("--sample-rate", type=int, default=16000)
-    producer = sub.add_parser("produce")
+    producer = sub.add_parser("produce", parents=[cpu])
     producer.add_argument("--selections", type=Path, required=True)
     producer.add_argument("--chunk-id", required=True)
     producer.add_argument("--output-dir", type=Path, required=True)
-    server = sub.add_parser("serve")
+    server = sub.add_parser("serve", parents=[cpu])
     server.add_argument("--selections", type=Path, required=True)
     server.add_argument("--connection-fd", type=int, required=True)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
+    if args.action != "plan":
+        import torch
+
+        if args.torch_threads <= 0:
+            parser.error("--torch-threads must be positive")
+        # This serial CPU workflow owns its process. Never alter the caller's
+        # runtime from produce(), a resource loader, or a generic collate.
+        torch.set_num_threads(args.torch_threads)
+        LOG.info("audio preparation runtime: torch_threads=%s", torch.get_num_threads())
     if args.action == "plan":
         plan(
             args.source,

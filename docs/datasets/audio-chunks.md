@@ -113,3 +113,13 @@ certified by the producer tests.
 Source reopen, canonical write/fsync and metadata checks remain genuine costs.
 026 compares process reuse first, then first64/later128-row chunks at identical
 source coverage. It does not certify raw YODAS ingestion or LongCat scale.
+
+CPU-only preparation commands (`produce`, `serve`, `import-common-voice`) now
+default to `--torch-threads 1`; override explicitly for a different measured
+workload. This only configures the workflow-owned process. Calling `produce()`
+as a library, opening a resource, and generic AnyDataset collates do not mutate
+global thread settings. Fudan144 defaults to64 Torch threads, which was much
+slower for tiny waveform pad/copy operations: an identical64-row fixture took
+4.49/4.72s to prepare versus0.97/0.78s with one thread; receipts match exactly.
+This is not a universal compute-model thread policy. Loader/runtime CPU threads
+must be separately selected by their owning entry point. See AnyCodec result027.

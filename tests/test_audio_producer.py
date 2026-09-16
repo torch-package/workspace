@@ -45,7 +45,9 @@ def test_reuses_process_and_identical_receipt(tmp_path: Path, runtime, capfd) ->
     assert pid is not None
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
-    assert capfd.readouterr().err.count(f"pid={pid}") == 2
+    logs = capfd.readouterr().err
+    assert logs.count(f"pid={pid}") == 2
+    assert "torch_threads=1" in logs
     producer.close()
     with pytest.raises(RuntimeError, match="closed"):
         producer("chunk-0", tmp_path / "again")
