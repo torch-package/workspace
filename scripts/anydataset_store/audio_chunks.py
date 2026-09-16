@@ -225,9 +225,9 @@ def import_common_voice(
     started = time.perf_counter()
     resource = CommonVoice(root=root, language=language, split=split).freeze()
     source = resource.load()
+    if not isinstance(source, AnyDataset):
+        raise TypeError("unfiltered Common Voice must expose its physical Spec")
     try:
-        if not isinstance(source, AnyDataset):
-            raise TypeError("unfiltered Common Voice must expose its physical Spec")
         LOG.info("preparing Common Voice metadata index for bounded import")
         if start + rows > len(source):
             raise ValueError("selection extends beyond Common Voice split")
