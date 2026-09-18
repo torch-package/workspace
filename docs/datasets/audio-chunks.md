@@ -2,6 +2,15 @@
 
 Implementation plan approved by the AnyCodec user on 2026-09-16.
 
+On 2026-09-18 the user additionally approved a separate, explicit training
+selection excluding measured 16kHz waveforms shorter than400 samples (25ms).
+Exactly400 samples remain eligible. Source data and its complete audit must
+remain unchanged; this does not authorize decoder-error suppression, padding
+or cropping. Implementation must bind the selected order/costs and policy into
+the training identity and rolling cursor, without training-start corpus scans.
+The explicit view is implemented below; real-source remote acceptance is still
+required before training uses it.
+
 Workspace owns the prepared audio-chunk loading entrance and source-specific
 production workflow. AnyDataset owns canonical store writing, stable sample IDs,
 cost planning and VirtualDisk storage; consumers own training cursors and rotation.
@@ -123,3 +132,59 @@ slower for tiny waveform pad/copy operations: an identical64-row fixture took
 4.49/4.72s to prepare versus0.97/0.78s with one thread; receipts match exactly.
 This is not a universal compute-model thread policy. Loader/runtime CPU threads
 must be separately selected by their owning entry point. See AnyCodec result027.
+
+## Explicit minimum-length training view
+
+`AudioChunks(root).load(minimum_samples=400)` opens a pre-published training view;
+omitting the argument still opens **all** raw rows. It never creates or filters
+the view while loading. The requested minimum must exactly match its policy.
+The selected dataset is AnyDataset's `OrderedIndexView`; no waveforms are copied.
+Its duration path, identity, selection SHA and measured hours all describe the
+selected order. Source receipt/store/audit identity remains unchanged.
+
+The producer can opt in with `produce --minimum-samples 400` or
+`serve --minimum-samples 400`; YODAS's archive workflow accepts the same flag.
+It first finishes the complete raw chunk, then adds `training-durations.npy`
+and finally `training.json` **beside** the store, before the existing VirtualDisk
+ready transition. A raw receipt can exist in failed staging; it does not make
+that staging ready. All-short chunks fail the operation, not silently skip to
+the next chunk; original source audit remains intact.
+
+For a sealed offline chunk (or while still holding producer staging protection),
+the metadata-only workflow can create the view and a durable feed-manifest copy:
+
+```bash
+python scripts/anydataset_store/audio_chunks.py select \
+  --chunk /path/to/stable-chunk --minimum-samples 400 \
+  --manifest /path/to/training-manifests/chunk-000.json
+```
+
+Stop consumers/rotation and hold the existing protection for the operation;
+this CLI does not acquire leases and must not mutate live ready slots. Feed
+copies belong outside the rotating slots and must be named with their chunk ID.
+Only identical retries are accepted; a different policy needs a fresh staging
+artifact and explicit feed identity, not an overwrite or cursor migration.
+
+Manifest v1 kind `audio-minimum-samples` means inclusive integer minimum on
+normalized **mono waveform samples**, at the recorded sample rate. Source
+durations must exactly round-trip from integer sample counts; approximate
+sidecar estimates are rejected. The manifest binds raw receipt/selection hashes,
+original source universe, ordered store-local indices/stable IDs/integer samples,
+every excluded row and its closed `below_minimum_samples` reason, complete source
+row/sample totals, and the selected duration hash. It contains no runtime path
+or timestamp. Source = selected + excluded is checked without gaps/duplicates.
+
+Loading checks hashes, source/policy identity, ID/cost projection and exclusions
+using bounded chunk metadata only. This remains O(chunk rows), with extra small
+metadata reads/hashes; it is not zero-cost and not a corpus scan. Opened metadata
+arrays do not retain mmap handles. Cost sorting/batch packing remains upstream.
+Deleting derived view files invalidates the training view, not the raw chunk;
+regeneration is an offline producer action and must match the committed hash.
+
+The downstream rolling feed/checkpoint must commit **training.json's** hash,
+selected rows and selected hours, never the source selection hash/count.
+AnyCodec's `chunk_feed.py --training` and `data=rolling_selected` implement this
+choice; its validation resource is not automatically filtered. Local tests cover
+boundary/partition/source immutability, exact costs, unknown-error failure,
+deterministic regeneration, typed policy drift and all-short publication refusal.
+No Fudan throughput or full-data acceptance is implied by those fixture tests.

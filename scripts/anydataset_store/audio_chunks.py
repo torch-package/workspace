@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import logging
 import math
@@ -29,7 +30,7 @@ from anydataset.dataset.morphology import audio_collate
 from anydataset.store import DatasetWriter
 from anydataset.types import AudioItem, AudioMeta, AudioView, Modality, Role, Sample
 
-from zhuyin.datasets.audio_chunks import Selection
+from zhuyin.datasets.audio_chunks import AudioChunks, ExcludedRow, Selection, TrainingSelection
 
 LOG = logging.getLogger(__name__)
 AUDIO = (Role.DEFAULT, Modality.AUDIO)
@@ -129,10 +130,14 @@ class _Waveforms:
 
 
 def produce(
-    selection_path: Path, output: Path, *, source_root: Path | None = None,
+    selection_path: Path,
+    output: Path,
+    *,
+    source_root: Path | None = None,
     audit_path: Path | None = None,
+    minimum_samples: int | None = None,
 ) -> dict[str, object]:
-    """Write a fresh staging directory. Failure never publishes a receipt."""
+    """Write staging; the caller publishes the slot only after full success."""
     started = time.perf_counter()
     encoded = selection_path.read_bytes()
     selection = Selection.load(selection_path)
@@ -186,6 +191,8 @@ def produce(
             receipt["audit_sha256"] = hashlib.sha256(audit_bytes).hexdigest()
         _publish(output / "selection.json", encoded)
         _publish(output / "receipt.json", (json.dumps(receipt, sort_keys=True) + "\n").encode())
+        if minimum_samples is not None:
+            select_training(output, minimum_samples=minimum_samples)
         LOG.info(
             "chunk ready: rows=%s hours=%.6f seconds=%.3f pid=%s",
             receipt["rows"],
@@ -198,7 +205,82 @@ def produce(
         source.close()
 
 
-def serve(selections: Path, connection: Connection) -> None:
+def select_training(root: Path, *, minimum_samples: int = 400) -> TrainingSelection:
+    """Publish an immutable metadata-only training view of one complete chunk.
+
+    Run in producer staging, or with consumers/rotation stopped under existing
+    protection. Never modify source files; no source waveform is accessed.
+    """
+    started = time.perf_counter()
+    source = AudioChunks(root).load()
+    try:
+        base = Selection.load(root / "selection.json")
+        values = np.load(source.durations, allow_pickle=False)
+        samples = tuple(round(float(d) * source.sample_rate) for d in values)
+        if any(n <= 0 or n / source.sample_rate != d for n, d in zip(samples, values, strict=True)):
+            raise ValueError("training selection requires exact measured sample-clock durations")
+        indices = tuple(i for i, n in enumerate(samples) if n >= minimum_samples)
+        if not indices:
+            raise ValueError(
+                "no samples meet training minimum; no training selection can be published"
+            )
+        excluded: tuple[ExcludedRow, ...] = tuple(
+            {
+                "index": i,
+                "sample_id": base.sample_ids[i],
+                "samples": n,
+                "reason": "below_minimum_samples",
+            }
+            for i, n in enumerate(samples)
+            if n < minimum_samples
+        )
+        durations = io.BytesIO()
+        np.save(durations, values[list(indices)], allow_pickle=False)
+        cost_bytes = durations.getvalue()
+        selection = TrainingSelection(
+            source.identity,
+            source.selection_sha256,
+            base.source_identity,
+            source.sample_rate,
+            minimum_samples,
+            indices,
+            tuple(base.sample_ids[i] for i in indices),
+            tuple(samples[i] for i in indices),
+            excluded,
+            len(samples),
+            sum(samples),
+            hashlib.sha256(cost_bytes).hexdigest(),
+        )
+        encoded = (
+            json.dumps(
+                {"version": 1, "kind": "audio-minimum-samples", **asdict(selection)}, sort_keys=True
+            )
+            + "\n"
+        ).encode()
+        files = ((root / "training-durations.npy", cost_bytes), (root / "training.json", encoded))
+        # Check both before publishing either: retries may only reproduce bytes.
+        for path, content in files:
+            if path.exists() and path.read_bytes() != content:
+                raise FileExistsError(f"training selection already differs: {path}")
+        for path, content in files:
+            if not path.exists():
+                _publish(path, content)
+        LOG.info(
+            "training selection ready: source_rows=%s rows=%s excluded=%s hours=%.9f "
+            "excluded_samples=%s seconds=%.3f",
+            selection.source_rows,
+            len(indices),
+            len(excluded),
+            selection.unique_hours,
+            sum(row["samples"] for row in excluded),
+            time.perf_counter() - started,
+        )
+        return selection
+    finally:
+        source.dataset.close()
+
+
+def serve(selections: Path, connection: Connection, *, minimum_samples: int | None = None) -> None:
     """Reuse imports/process, but close all source/output handles per request."""
     try:
         while True:
@@ -212,7 +294,7 @@ def serve(selections: Path, connection: Connection) -> None:
                 if not chunk_id or Path(chunk_id).name != chunk_id or chunk_id in {".", ".."}:
                     raise ValueError("chunk ID must be a single path component")
                 path = selections / f"{chunk_id}.json"
-                produce(path, Path(output))
+                produce(path, Path(output), minimum_samples=minimum_samples)
             except Exception as error:
                 LOG.exception("audio chunk production failed: %s", chunk_id)
                 connection.send_bytes(
@@ -330,16 +412,24 @@ def main(argv: Sequence[str] | None = None) -> None:
     planner.add_argument("--start", type=int, required=True)
     planner.add_argument("--rows", type=int, required=True)
     planner.add_argument("--sample-rate", type=int, default=16000)
+    selector = sub.add_parser("select")
+    selector.add_argument("--chunk", type=Path, required=True)
+    selector.add_argument("--minimum-samples", type=int, required=True)
+    selector.add_argument(
+        "--manifest", type=Path, help="immutable feed copy outside rotating slots"
+    )
     producer = sub.add_parser("produce", parents=[cpu])
     producer.add_argument("--selections", type=Path, required=True)
     producer.add_argument("--chunk-id", required=True)
     producer.add_argument("--output-dir", type=Path, required=True)
+    producer.add_argument("--minimum-samples", type=int)
     server = sub.add_parser("serve", parents=[cpu])
     server.add_argument("--selections", type=Path, required=True)
     server.add_argument("--connection-fd", type=int, required=True)
+    server.add_argument("--minimum-samples", type=int)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
-    if args.action != "plan":
+    if args.action not in {"plan", "select"}:
         import torch
 
         if args.torch_threads <= 0:
@@ -356,6 +446,16 @@ def main(argv: Sequence[str] | None = None) -> None:
             rows=args.rows,
             sample_rate=args.sample_rate,
         )
+    elif args.action == "select":
+        select_training(args.chunk, minimum_samples=args.minimum_samples)
+        if args.manifest is not None:
+            encoded = (args.chunk / "training.json").read_bytes()
+            if args.manifest.exists():
+                if args.manifest.read_bytes() != encoded:
+                    raise FileExistsError("immutable training manifest copy differs")
+            else:
+                args.manifest.parent.mkdir(parents=True, exist_ok=True)
+                _publish(args.manifest, encoded)
     elif args.action == "import-common-voice":
         import_common_voice(
             args.output_dir,
@@ -368,11 +468,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
     elif args.action == "serve":
         threading.Thread(target=_parent_lifetime, daemon=True).start()
-        serve(args.selections, Connection(args.connection_fd))
+        serve(args.selections, Connection(args.connection_fd), minimum_samples=args.minimum_samples)
     else:
         if Path(args.chunk_id).name != args.chunk_id or args.chunk_id in {".", ".."}:
             raise ValueError("chunk ID must be a single path component")
-        produce(args.selections / f"{args.chunk_id}.json", args.output_dir)
+        produce(
+            args.selections / f"{args.chunk_id}.json",
+            args.output_dir,
+            minimum_samples=args.minimum_samples,
+        )
 
 
 if __name__ == "__main__":

@@ -138,7 +138,9 @@ class Normalized:
         # preserve the raw native path in the audit and stable-ID digest.
         match = re.fullmatch(r"\./[0-9]{8}/([^/\\]+)", native)
         if match is None or match[1] in {".", ".."}:
-            raise ValueError(f"unsupported native member path: archive={archive!r} native={native!r}")
+            raise ValueError(
+                f"unsupported native member path: archive={archive!r} native={native!r}"
+            )
         key = match[1]
         if key not in self.estimates or key in self.seen:
             raise ValueError(
@@ -219,6 +221,7 @@ def stage_archive(
     archive: str,
     sidecar: Path,
     sample_rate: int = 16000,
+    minimum_samples: int | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     identity, estimates = read_selection(inventory, inventory_sha256, archive, sidecar)
@@ -289,9 +292,13 @@ def stage_archive(
         selection_path = stage.path / "selection.json"
         write_json(selection_path, {"version": 1, **asdict(selection)})
         receipt = produce(
-            selection_path, stage.path / "chunk", source_root=canonical, audit_path=audit_path
+            selection_path,
+            stage.path / "chunk",
+            source_root=canonical,
+            audit_path=audit_path,
+            minimum_samples=minimum_samples,
         )
-        with_source = AudioChunks(stage.path / "chunk").load()
+        with_source = AudioChunks(stage.path / "chunk").load(minimum_samples=minimum_samples)
         with_source.dataset.close()
         produced = time.perf_counter()
     return {
@@ -319,6 +326,7 @@ def main() -> None:
     parser.add_argument("--archive", required=True)
     parser.add_argument("--sidecar", type=Path, required=True)
     parser.add_argument("--sample-rate", type=int, default=16000)
+    parser.add_argument("--minimum-samples", type=int)
     parser.add_argument("--slot-bytes", type=int, default=64 * 1024**2)
     parser.add_argument("--rounds", type=int, default=1)
     args = parser.parse_args()
@@ -336,6 +344,7 @@ def main() -> None:
                 archive=args.archive,
                 sidecar=args.sidecar,
                 sample_rate=args.sample_rate,
+                minimum_samples=args.minimum_samples,
             )
             if expected is not None and expected != result["audit_sha256"]:
                 raise ValueError("repeated archive changed audit identity")

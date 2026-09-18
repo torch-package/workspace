@@ -5,6 +5,10 @@ and finally receipt.json. A VirtualDisk lease protects this directory; this load
 does not own rotation, start producers or infer chunk order. Only chunk metadata
 is inspected at open time. Payload integrity is checked by the producer, not by
 decoding the complete chunk again in the training process.
+
+An explicitly requested minimum-length training view is published separately
+as training.json and training-durations.npy beside the raw store. Opening it
+verifies source/policy/coverage and projects indices; it never filters or writes.
 """
 
 from __future__ import annotations
@@ -20,10 +24,11 @@ from contextlib import suppress
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import numpy as np
 from anydataset import AnyDataset
+from anydataset.dataset import OrderedIndexView
 
 from zhuyin.env import datasets_home
 
@@ -229,8 +234,116 @@ class Selection:
 
 
 @dataclass(frozen=True)
+class TrainingSelection:
+    """Immutable minimum-length view of a complete prepared chunk.
+
+    Indices are local to the prepared store, not the original source selection.
+    The original source universe is retained for cross-chunk ID deduplication.
+    Every omitted row is accounted; unknown errors are never exclusion reasons.
+    """
+
+    source_receipt_sha256: str
+    source_selection_sha256: str
+    source_identity: str
+    sample_rate: int
+    minimum_samples: int
+    indices: tuple[int, ...]
+    sample_ids: tuple[str, ...]
+    samples: tuple[int, ...]
+    excluded: tuple[ExcludedRow, ...]
+    source_rows: int
+    source_samples: int
+    durations_sha256: str
+
+    def __post_init__(self) -> None:
+        for value in (
+            self.source_receipt_sha256,
+            self.source_selection_sha256,
+            self.durations_sha256,
+        ):
+            if (
+                not isinstance(value, str)
+                or len(value) != 64
+                or any(c not in "0123456789abcdef" for c in value)
+            ):
+                raise ValueError("training selection requires lowercase SHA256 identities")
+        if type(self.sample_rate) is not int or self.sample_rate <= 0:
+            raise ValueError("training sample_rate must be positive")
+        if type(self.minimum_samples) is not int or self.minimum_samples <= 0:
+            raise ValueError("training minimum_samples must be positive")
+        if any(type(n) is not int or n < self.minimum_samples for n in self.samples):
+            raise ValueError("selected samples must meet the explicit minimum")
+        # Reuse the existing bounded index/ID/clock contract, not a new dataset wrapper.
+        Selection(
+            f"prepared:{self.source_receipt_sha256}",
+            self.source_identity,
+            self.indices,
+            self.sample_ids,
+            self.durations,
+            self.sample_rate,
+        )
+        if tuple(sorted(self.indices)) != self.indices:
+            raise ValueError("training selection must preserve source order")
+        for row in self.excluded:
+            if (
+                set(row) != {"index", "sample_id", "samples", "reason"}
+                or type(row["index"]) is not int
+                or row["index"] < 0
+                or not isinstance(row["sample_id"], str)
+                or not row["sample_id"]
+                or type(row["samples"]) is not int
+                or not 0 < row["samples"] < self.minimum_samples
+                or row["reason"] != "below_minimum_samples"
+            ):
+                raise ValueError("invalid short-row exclusion evidence")
+        excluded_indices = tuple(row["index"] for row in self.excluded)
+        if tuple(sorted(excluded_indices)) != excluded_indices:
+            raise ValueError("exclusion evidence must preserve source order")
+        indices = self.indices + excluded_indices
+        ids = self.sample_ids + tuple(row["sample_id"] for row in self.excluded)
+        if (
+            type(self.source_rows) is not int
+            or self.source_rows != len(indices)
+            or sorted(indices) != list(range(self.source_rows))
+            or len(set(ids)) != self.source_rows
+            or type(self.source_samples) is not int
+            or self.source_samples
+            != sum(self.samples) + sum(row["samples"] for row in self.excluded)
+        ):
+            raise ValueError("training selection must completely partition source rows/samples")
+
+    @property
+    def durations(self) -> tuple[float, ...]:
+        return tuple(n / self.sample_rate for n in self.samples)
+
+    @property
+    def unique_hours(self) -> float:
+        return sum(self.samples) / self.sample_rate / 3600
+
+    @classmethod
+    def load(cls, path: str | Path) -> TrainingSelection:
+        payload = json.loads(Path(path).read_bytes())
+        if (
+            not isinstance(payload, dict)
+            or payload.pop("version", None) != 1
+            or (payload.pop("kind", None) != "audio-minimum-samples")
+        ):
+            raise ValueError("unsupported training selection format")
+        for name in ("indices", "sample_ids", "samples", "excluded"):
+            payload[name] = tuple(payload[name])
+        return cls(**payload)
+
+
+class ExcludedRow(TypedDict):
+    index: int
+    sample_id: str
+    samples: int
+    reason: str
+
+
+@dataclass(frozen=True)
 class PreparedAudio:
-    dataset: AnyDataset
+    dataset: AnyDataset | OrderedIndexView
     durations: Path
     identity: str
     selection_sha256: str
@@ -242,8 +355,12 @@ class PreparedAudio:
 class AudioChunks:
     root: str | Path | None = None
 
-    def load(self) -> PreparedAudio:
-        """Open one explicitly named completed chunk, never a corpus directory."""
+    def load(self, *, minimum_samples: int | None = None) -> PreparedAudio:
+        """Open a completed chunk, optionally requiring its exact training policy.
+
+        None opens all raw rows; an integer requires an already-published view.
+        This loader never creates a selection or discovers a corpus directory.
+        """
         root = (
             datasets_home() / "audio_chunks" / "current" if self.root is None else Path(self.root)
         )
@@ -255,7 +372,8 @@ class AudioChunks:
         if receipt.get("version") != 1 or receipt.get("selection_sha256") != selection_hash:
             raise ValueError("audio chunk receipt does not match selection")
         if "audit_sha256" in receipt and (
-            hashlib.sha256((root / "audit.json").read_bytes()).hexdigest() != receipt["audit_sha256"]
+            hashlib.sha256((root / "audit.json").read_bytes()).hexdigest()
+            != receipt["audit_sha256"]
         ):
             raise ValueError("audio chunk audit hash differs")
         if selection.source.startswith("yodas-canonical:") and (
@@ -265,7 +383,9 @@ class AudioChunks:
         durations = root / "durations.npy"
         if hashlib.sha256(durations.read_bytes()).hexdigest() != receipt["durations_sha256"]:
             raise ValueError("audio chunk duration sidecar hash differs")
-        values = np.load(durations, mmap_mode="r", allow_pickle=False)
+        # Chunk-local metadata is already hashed above; do not retain an mmap
+        # across errors or ring lease release.
+        values = np.load(durations, allow_pickle=False)
         if (
             values.shape != (len(selection.indices),)
             or not np.isfinite(values).all()
@@ -295,6 +415,47 @@ class AudioChunks:
             ):
                 raise ValueError("audio chunk artifact hash is invalid")
             identity = hashlib.sha256((root / "receipt.json").read_bytes()).hexdigest()
+            if minimum_samples is not None:
+                manifest = root / "training.json"
+                training = TrainingSelection.load(manifest)
+                if (
+                    type(minimum_samples) is not int
+                    or minimum_samples != training.minimum_samples
+                    or training.sample_rate != selection.sample_rate
+                    or training.source_identity != selection.source_identity
+                    or training.source_receipt_sha256 != identity
+                    or training.source_selection_sha256 != selection_hash
+                    or training.source_rows != len(dataset)
+                ):
+                    raise ValueError("training selection source identity or policy differs")
+                for index, sid, samples in zip(
+                    training.indices, training.sample_ids, training.samples, strict=True
+                ):
+                    if (
+                        selection.sample_ids[index] != sid
+                        or values[index] != samples / selection.sample_rate
+                    ):
+                        raise ValueError("training selection IDs or measured costs differ")
+                for row in training.excluded:
+                    if selection.sample_ids[row["index"]] != row["sample_id"] or (
+                        values[row["index"]] != row["samples"] / selection.sample_rate
+                    ):
+                        raise ValueError("training exclusion evidence differs from source")
+                durations = root / "training-durations.npy"
+                if hashlib.sha256(durations.read_bytes()).hexdigest() != training.durations_sha256:
+                    raise ValueError("training duration sidecar hash differs")
+                selected_values = np.load(durations, allow_pickle=False)
+                if not np.array_equal(selected_values, training.durations):
+                    raise ValueError("training duration sidecar order or values differ")
+                training_hash = hashlib.sha256(manifest.read_bytes()).hexdigest()
+                return PreparedAudio(
+                    OrderedIndexView(dataset, training.indices),
+                    durations,
+                    training_hash,
+                    training_hash,
+                    training.sample_rate,
+                    training.unique_hours,
+                )
             return PreparedAudio(
                 dataset, durations, identity, selection_hash, selection.sample_rate, hours
             )

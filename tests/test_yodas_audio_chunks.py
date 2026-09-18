@@ -14,7 +14,7 @@ from anydataset.types import AudioItem
 from anydataset.virtual_disk import VirtualDisk
 
 from scripts.yodas.audio_chunks import Normalized, digest, read_selection, stage_archive
-from zhuyin.datasets.audio_chunks import AudioChunks
+from zhuyin.datasets.audio_chunks import AudioChunks, TrainingSelection
 
 
 def wav(frames: int) -> bytes:
@@ -92,6 +92,44 @@ def selected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         }
 
     return build
+
+
+def test_training_view_keeps_native_source_and_audit_across_regeneration(tmp_path, selected):
+    args = selected(
+        members={"short": wav(399), "boundary": wav(400), "empty": wav(0), "long": wav(800)}
+    )
+    with VirtualDisk(tmp_path / "ring", slot_bytes=16 * 1024**2) as disk:
+        first = stage_archive(disk, **args)
+        status = disk.rotate()
+        raw = AudioChunks(status.active_path / "chunk").load()
+        raw_ids = raw.dataset.sample_ids(range(3))
+        raw.dataset.close()
+        audit = disk.get_metadata(first["audit_key"])
+        second = stage_archive(disk, **args, minimum_samples=400)
+        assert second["audit_sha256"] == first["audit_sha256"]
+        assert second["receipt"] == first["receipt"]
+        assert disk.get_metadata(first["audit_key"]) == audit
+        status = disk.rotate()
+        chunk = status.active_path / "chunk"
+        manifest = (chunk / "training.json").read_bytes()
+        training = TrainingSelection.load(chunk / "training.json")
+        assert training.samples == (400, 800)
+        assert training.excluded[0]["samples"] == 399
+        view = AudioChunks(chunk).load(minimum_samples=400)
+        assert view.dataset.sample_ids(range(2)) == raw_ids[1:]
+        view.dataset.close()
+        third = stage_archive(disk, **args, minimum_samples=400)
+        assert third["receipt"] == first["receipt"]
+        status = disk.rotate()
+        assert (status.active_path / "chunk/training.json").read_bytes() == manifest
+
+
+def test_all_short_training_archive_fails_without_ready_slot(tmp_path, selected):
+    args = selected(members={"short": wav(160), "still_short": wav(399)})
+    with VirtualDisk(tmp_path / "ring", slot_bytes=16 * 1024**2) as disk:
+        with pytest.raises(ValueError, match="no samples meet training minimum"):
+            stage_archive(disk, **args, minimum_samples=400)
+        assert not disk.status().prefetch_ready
 
 
 @pytest.mark.parametrize("directory", ["00000000", "00000003"])
