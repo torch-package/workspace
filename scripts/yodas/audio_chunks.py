@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Iterator
 from dataclasses import asdict
@@ -127,12 +128,23 @@ class Normalized:
         return self.ids[index]
 
     def member(self, archive: str, native: str, sha256: str) -> dict[str, Any]:
-        prefix = f"./{self.identity['archive'].split('/')[1]}/"
-        if archive != self.identity["audio_path"] or not native.startswith(prefix):
-            raise ValueError("native archive/key differs from frozen selection")
-        key = native[len(prefix) :]
+        if archive != self.identity["audio_path"]:
+            raise ValueError(
+                f"native archive differs from frozen selection: actual={archive!r} "
+                f"expected={self.identity['audio_path']!r} native={native!r}"
+            )
+        # Native directory numbers need not match the outer archive number.
+        # The frozen archive and complete sidecar join bind IDs;
+        # preserve the raw native path in the audit and stable-ID digest.
+        match = re.fullmatch(r"\./[0-9]{8}/([^/\\]+)", native)
+        if match is None or match[1] in {".", ".."}:
+            raise ValueError(f"unsupported native member path: archive={archive!r} native={native!r}")
+        key = match[1]
         if key not in self.estimates or key in self.seen:
-            raise ValueError("missing, extra or duplicate native member key")
+            raise ValueError(
+                f"missing, extra or duplicate native member key: archive={archive!r} "
+                f"native={native!r} sidecar_key={key!r}"
+            )
         if len(sha256) != 64 or any(char not in "0123456789abcdef" for char in sha256):
             raise ValueError("member requires a content SHA-256")
         self.seen.add(key)

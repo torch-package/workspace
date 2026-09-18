@@ -6,13 +6,14 @@ import json
 import tarfile
 import wave
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from anydataset.types import AudioItem
 from anydataset.virtual_disk import VirtualDisk
 
-from scripts.yodas.audio_chunks import read_selection, stage_archive
+from scripts.yodas.audio_chunks import Normalized, digest, read_selection, stage_archive
 from zhuyin.datasets.audio_chunks import AudioChunks
 
 
@@ -28,7 +29,7 @@ def wav(frames: int) -> bytes:
 
 @pytest.fixture
 def selected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    def build(members=None, estimates=None):
+    def build(members=None, estimates=None, directory="00000000", native_paths=None):
         members = (
             members
             if members is not None
@@ -39,7 +40,8 @@ def selected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
             for name, payload in members.items():
-                info = tarfile.TarInfo(f"./00000000/{name}.wav")
+                native = (native_paths or {}).get(name, f"./{directory}/{name}.wav")
+                info = tarfile.TarInfo(native)
                 info.size = len(payload)
                 archive.addfile(info, io.BytesIO(payload))
         payload = buffer.getvalue()
@@ -92,10 +94,11 @@ def selected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return build
 
 
+@pytest.mark.parametrize("directory", ["00000000", "00000003"])
 def test_real_tar_audited_roundtrip_repeat_identity_and_metadata_only_load(
-    tmp_path, selected, monkeypatch
+    tmp_path, selected, monkeypatch, directory
 ):
-    args = selected()
+    args = selected(directory=directory)
     disk = VirtualDisk(tmp_path / "ring", slot_bytes=16 * 1024**2)
     first = stage_archive(disk, **args)
     assert (first["examined"], first["retained"], first["rejected"]) == (4, 3, 1)
@@ -104,6 +107,7 @@ def test_real_tar_audited_roundtrip_repeat_identity_and_metadata_only_load(
     assert audit["records"][1]["reason"] == "empty_pcm_v1"
     assert audit["records"][2]["sha256"] == audit["records"][3]["sha256"]
     assert audit["records"][2]["sample_id"] != audit["records"][3]["sample_id"]
+    assert all(row["native_key"].startswith(f"./{directory}/") for row in audit["records"])
     status = disk.rotate()
     initial = AudioChunks(status.active_path / "chunk").load()
     ids = initial.dataset.sample_ids(range(3))
@@ -184,3 +188,76 @@ def test_duplicate_duration_keys_fail_before_source_prepare(tmp_path, selected):
     args["inventory_sha256"] = hashlib.sha256(args["inventory"].read_bytes()).hexdigest()
     with pytest.raises(ValueError, match="duplicate"):
         read_selection(**args)
+
+
+def test_member_joins_sidecar_without_rewriting_native_identity():
+    identity = {
+        "repository": "espnet/yodas",
+        "revision": "a" * 40,
+        "archive": "ar000/00000015",
+        "audio_path": "data/ar000/audio/00000015.tar.gz",
+    }
+    normalized = Normalized(Mock(), identity, {"a": "1"}, 16000)
+    native = "./00000003/a"
+    record = normalized.member(identity["audio_path"], native, "b" * 64)
+    assert record["native_key"] == native
+    assert record["sidecar_key"] == "a"
+    assert record["sample_id"] == "yodas:" + digest(
+        [identity["repository"], identity["revision"], identity["audio_path"], native]
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        normalized.member(identity["audio_path"], "./00000004/a", "b" * 64)
+
+
+@pytest.mark.parametrize(
+    "native",
+    [
+        "a",
+        "00000003/a",
+        "./3/a",
+        "/00000003/a",
+        "./00000003/",
+        "./00000003/../a",
+        "./00000003/nested/a",
+        "./00000003/..",
+        "./00000003/a\\b",
+        "./abcdefgh/a",
+    ],
+)
+def test_member_rejects_unsupported_native_paths(native):
+    identity = {"archive": "ar000/00000015", "audio_path": "data/ar000/audio/00000015.tar.gz"}
+    normalized = Normalized(Mock(), identity, {"a": "1"}, 16000)
+    with pytest.raises(ValueError, match="unsupported native member path"):
+        normalized.member(identity["audio_path"], native, "b" * 64)
+    assert not normalized.seen
+
+
+def test_member_rejects_wrong_outer_archive_with_diagnostic_context():
+    identity = {"archive": "ar000/00000015", "audio_path": "data/ar000/audio/00000015.tar.gz"}
+    normalized = Normalized(Mock(), identity, {"a": "1"}, 16000)
+    with pytest.raises(ValueError, match="actual=.*00000003.*expected=.*00000015"):
+        normalized.member("data/ar000/audio/00000003.tar.gz", "./00000003/a", "b" * 64)
+    assert not normalized.seen
+
+
+@pytest.mark.parametrize("damage", ["missing", "extra", "duplicate", "nested"])
+def test_repacked_archive_still_requires_complete_unique_sidecar_join(tmp_path, selected, damage):
+    members = {"a": wav(160), "b": wav(160)}
+    estimates = {"a": 1, "b": 1}
+    native_paths = None
+    if damage == "missing":
+        del members["b"]
+    elif damage == "extra":
+        members["c"] = wav(160)
+    elif damage == "duplicate":
+        native_paths = {"b": "./00000004/a.wav"}
+    else:
+        members["nested/c"] = wav(160)
+    args = selected(
+        members=members, estimates=estimates, directory="00000003", native_paths=native_paths
+    )
+    disk = VirtualDisk(tmp_path / "ring", slot_bytes=16 * 1024**2)
+    with pytest.raises(ValueError):
+        stage_archive(disk, **args)
+    assert not disk.status().prefetch_ready
+    assert disk.status().active_chunk is None
