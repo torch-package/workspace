@@ -12,14 +12,15 @@ import argparse
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import torch
 from anydataset import AnyDataset
@@ -222,14 +223,20 @@ def stage_archive(
     sidecar: Path,
     sample_rate: int = 16000,
     minimum_samples: int | None = None,
+    manifests: Path | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     identity, estimates = read_selection(inventory, inventory_sha256, archive, sidecar)
     if type(sample_rate) is not int or sample_rate <= 0:
         raise ValueError("sample_rate must be positive")
+    if manifests is not None and minimum_samples is None:
+        raise ValueError("durable training manifests require an explicit minimum_samples")
+    if manifests is not None and manifests.resolve().is_relative_to(disk.root):
+        raise ValueError("durable manifests must be outside the rotating ring")
     identity = {**identity, "sample_rate": sample_rate, "channels": 1}
     input_id = digest(identity)
     with disk.staging(input_id) as stage:
+        LOG.info("staging archive=%s chunk=%s pid=%s", archive, input_id, os.getpid())
         source = stage.prepare(
             YODAS(archive=archive, repository=identity["repository"], revision=identity["revision"])
         )
@@ -300,8 +307,31 @@ def stage_archive(
         )
         with_source = AudioChunks(stage.path / "chunk").load(minimum_samples=minimum_samples)
         with_source.dataset.close()
+        if manifests is not None:
+            # The copy alone does not certify readiness: scoped close/quota checks
+            # still run on exit. Consumers must observe the matching ready slot.
+            manifests.mkdir(parents=True, exist_ok=True)
+            target = manifests / f"{input_id}.json"
+            content = (stage.path / "chunk/training.json").read_bytes()
+            if target.exists():
+                if target.read_bytes() != content:
+                    raise ValueError("durable training manifest differs")
+            else:
+                with target.open("xb") as stream:
+                    stream.write(content)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                directory = os.open(manifests, os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
         produced = time.perf_counter()
     return {
+        "chunk_id": input_id,
+        "archive": archive,
+        "pid": os.getpid(),
+        "stage_seconds": time.perf_counter() - started,
         "audit_key": audit_key,
         "audit_sha256": audit_sha,
         "examined": audit["examined"],
@@ -318,31 +348,116 @@ def stage_archive(
     }
 
 
+def stage_archives(
+    disk: VirtualDisk,
+    *,
+    inventory: Path,
+    inventory_sha256: str,
+    archives: Sequence[str],
+    sidecars: Sequence[Path],
+    manifests: Path,
+    minimum_samples: int,
+    wait_timeout_seconds: float,
+    sample_rate: int = 16000,
+    poll_seconds: float = 1,
+) -> Iterator[dict[str, Any]]:
+    """Finite external-consumer gate: reuse this process, never rotate a slot.
+
+    Exactly one producer and one consumer must own a fresh ring. External job
+    supervision bounds production/cancellation; this iterator only bounds the
+    wait for consumer rotation. A failed stage never yields a success record.
+    """
+    if not archives or len(archives) != len(sidecars) or len(set(archives)) != len(archives):
+        raise ValueError("archives must be nonempty, unique and paired with sidecars")
+    if any(not math.isfinite(x) or x <= 0 for x in (wait_timeout_seconds, poll_seconds)):
+        raise ValueError("consumer wait and poll bounds must be positive and finite")
+    state = disk.status()
+    if state.generation != 0 or state.active_chunk is not None or state.prefetch_chunk is not None:
+        raise ValueError("external-consumer production requires a fresh empty ring")
+    previous: str | None = None
+    for index, (archive, sidecar) in enumerate(zip(archives, sidecars, strict=True)):
+        waiting = time.perf_counter()
+        if previous is not None:
+            LOG.info("waiting for consumer rotation: chunk=%s", previous)
+            while True:
+                state = disk.status()
+                if state.active_chunk == previous and state.generation == index:
+                    if state.prefetch_ready:
+                        raise ValueError("unexpected second producer in external-consumer ring")
+                    break
+                if state.generation != index - 1 or (
+                    state.prefetch_ready and state.prefetch_chunk != previous
+                ):
+                    raise ValueError("external-consumer ring changed outside the declared sequence")
+                remaining = wait_timeout_seconds - (time.perf_counter() - waiting)
+                if remaining <= 0:
+                    raise TimeoutError(f"consumer did not rotate chunk {previous}")
+                time.sleep(min(poll_seconds, remaining))
+        wait_seconds = time.perf_counter() - waiting
+        result = stage_archive(
+            disk,
+            inventory=inventory,
+            inventory_sha256=inventory_sha256,
+            archive=archive,
+            sidecar=sidecar,
+            sample_rate=sample_rate,
+            minimum_samples=minimum_samples,
+            manifests=manifests,
+        )
+        previous = result["chunk_id"]
+        yield {**result, "index": index, "consumer_wait_seconds": wait_seconds}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--inventory", type=Path, required=True)
     parser.add_argument("--inventory-sha256", required=True)
-    parser.add_argument("--archive", required=True)
-    parser.add_argument("--sidecar", type=Path, required=True)
+    parser.add_argument("--archive", action="append", required=True)
+    parser.add_argument("--sidecar", type=Path, action="append", required=True)
     parser.add_argument("--sample-rate", type=int, default=16000)
     parser.add_argument("--minimum-samples", type=int)
     parser.add_argument("--slot-bytes", type=int, default=64 * 1024**2)
     parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument("--external-consumer", action="store_true")
+    parser.add_argument("--manifests", type=Path)
+    parser.add_argument("--consumer-timeout-seconds", type=float, default=1800)
     args = parser.parse_args()
     if args.rounds <= 0:
         parser.error("rounds must be positive")
+    if args.external_consumer:
+        if args.rounds != 1 or args.manifests is None or args.minimum_samples is None:
+            parser.error("external-consumer requires rounds1, manifests and minimum-samples")
+    elif len(args.archive) != 1 or len(args.sidecar) != 1 or args.manifests is not None:
+        parser.error("multiple archives/durable manifests require external-consumer mode")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     torch.set_num_threads(1)
-    with VirtualDisk(args.root, slot_bytes=args.slot_bytes) as disk:
+    LOG.info(
+        "producer runtime ready: pid=%s torch_threads=%s", os.getpid(), torch.get_num_threads()
+    )
+    with VirtualDisk(args.root, slot_bytes=args.slot_bytes, lock_wait_timeout=30) as disk:
+        if args.external_consumer:
+            for result in stage_archives(
+                disk,
+                inventory=args.inventory,
+                inventory_sha256=args.inventory_sha256,
+                archives=args.archive,
+                sidecars=args.sidecar,
+                manifests=cast(Path, args.manifests),
+                sample_rate=args.sample_rate,
+                minimum_samples=args.minimum_samples,
+                wait_timeout_seconds=args.consumer_timeout_seconds,
+            ):
+                print(json.dumps(result, sort_keys=True), flush=True)
+            return
         expected = None
         for _ in range(args.rounds):
             result = stage_archive(
                 disk,
                 inventory=args.inventory,
                 inventory_sha256=args.inventory_sha256,
-                archive=args.archive,
-                sidecar=args.sidecar,
+                archive=args.archive[0],
+                sidecar=args.sidecar[0],
                 sample_rate=args.sample_rate,
                 minimum_samples=args.minimum_samples,
             )

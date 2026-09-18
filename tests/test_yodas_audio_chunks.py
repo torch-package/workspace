@@ -6,6 +6,7 @@ import json
 import tarfile
 import wave
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import numpy as np
@@ -13,7 +14,13 @@ import pytest
 from anydataset.types import AudioItem
 from anydataset.virtual_disk import VirtualDisk
 
-from scripts.yodas.audio_chunks import Normalized, digest, read_selection, stage_archive
+from scripts.yodas.audio_chunks import (
+    Normalized,
+    digest,
+    read_selection,
+    stage_archive,
+    stage_archives,
+)
 from zhuyin.datasets.audio_chunks import AudioChunks, TrainingSelection
 
 
@@ -130,6 +137,113 @@ def test_all_short_training_archive_fails_without_ready_slot(tmp_path, selected)
         with pytest.raises(ValueError, match="no samples meet training minimum"):
             stage_archive(disk, **args, minimum_samples=400)
         assert not disk.status().prefetch_ready
+
+
+def test_external_manifest_is_exact_and_failed_copy_never_ready(tmp_path, selected):
+    args = selected()
+    manifests = tmp_path / "manifests"
+    with VirtualDisk(tmp_path / "ring", slot_bytes=16 * 1024**2) as disk:
+        result = stage_archive(disk, **args, minimum_samples=400, manifests=manifests)
+        status = disk.status()
+        assert status.active_chunk is None and status.prefetch_ready
+        target = manifests / f"{result['chunk_id']}.json"
+        content = target.read_bytes()
+        assert content == (status.prefetch_path / "chunk/training.json").read_bytes()
+        disk.rotate()
+        stage_archive(disk, **args, minimum_samples=400, manifests=manifests)
+        assert target.read_bytes() == content
+        disk.rotate()
+        target.write_text("{}")
+        with pytest.raises(ValueError, match="durable training manifest differs"):
+            stage_archive(disk, **args, minimum_samples=400, manifests=manifests)
+        assert not disk.status().prefetch_ready
+
+
+def test_external_manifest_cannot_live_in_ring(tmp_path, selected):
+    with VirtualDisk(tmp_path / "ring", slot_bytes=16 * 1024**2) as disk:
+        with pytest.raises(ValueError, match="outside"):
+            stage_archive(disk, **selected(), minimum_samples=400, manifests=disk.root / "copies")
+        assert not disk.status().prefetch_ready
+
+
+def test_external_sequence_wait_releases_locks_and_preserves_order(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    calls = []
+    waiting = Event()
+    with VirtualDisk(tmp_path / "ring", slot_bytes=1024**2) as disk:
+        status = disk.status
+
+        def observed():
+            current = status()
+            if current.prefetch_ready:
+                waiting.set()
+            return current
+
+        monkeypatch.setattr(disk, "status", observed)
+
+        def produce(disk, *, archive, **kwargs):
+            calls.append(archive)
+            with disk.staging(archive) as stage:
+                (stage.path / "payload").write_text(archive)
+            return {"chunk_id": archive}
+
+        monkeypatch.setattr("scripts.yodas.audio_chunks.stage_archive", produce)
+        stream = stage_archives(
+            disk,
+            inventory=tmp_path / "unused",
+            inventory_sha256="a" * 64,
+            archives=["first", "second", "third"],
+            sidecars=[tmp_path] * 3,
+            manifests=tmp_path / "manifests",
+            minimum_samples=400,
+            wait_timeout_seconds=2,
+            poll_seconds=0.01,
+        )
+        assert next(stream)["chunk_id"] == "first"
+        assert status().active_chunk is None
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = executor.submit(next, stream)
+            assert waiting.wait(1) and not pending.done()
+            disk.rotate()
+            # Producer can stage next while the consumer holds an active lease.
+            with disk.acquire_active():
+                assert pending.result(timeout=2)["chunk_id"] == "second"
+            disk.rotate()
+            assert next(stream)["chunk_id"] == "third"
+        assert calls == ["first", "second", "third"]
+        with pytest.raises(StopIteration):
+            next(stream)
+
+
+def test_external_sequence_duplicate_nonempty_and_timeout_fail_closed(tmp_path, monkeypatch):
+    with VirtualDisk(tmp_path / "ring", slot_bytes=1024**2) as disk:
+        kwargs: dict[str, Any] = dict(
+            inventory=tmp_path / "unused",
+            inventory_sha256="a" * 64,
+            sidecars=[tmp_path] * 2,
+            manifests=tmp_path / "manifests",
+            minimum_samples=400,
+            wait_timeout_seconds=0.02,
+            poll_seconds=0.01,
+        )
+        with pytest.raises(ValueError, match="unique"):
+            next(stage_archives(disk, archives=["same", "same"], **kwargs))
+
+        def produce(disk, *, archive, **kwargs):
+            with disk.staging(archive) as stage:
+                (stage.path / "payload").write_text(archive)
+            return {"chunk_id": archive}
+
+        monkeypatch.setattr("scripts.yodas.audio_chunks.stage_archive", produce)
+        stream = stage_archives(disk, archives=["first", "second"], **kwargs)
+        next(stream)
+        with pytest.raises(TimeoutError, match="consumer did not rotate"):
+            next(stream)
+        assert disk.status().prefetch_chunk == "first"
+        with pytest.raises(ValueError, match="fresh empty ring"):
+            next(stage_archives(disk, archives=["first", "second"], **kwargs))
 
 
 @pytest.mark.parametrize("directory", ["00000000", "00000003"])

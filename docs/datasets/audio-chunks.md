@@ -188,3 +188,41 @@ choice; its validation resource is not automatically filtered. Local tests cover
 boundary/partition/source immutability, exact costs, unknown-error failure,
 deterministic regeneration, typed policy drift and all-short publication refusal.
 No Fudan throughput or full-data acceptance is implied by those fixture tests.
+
+## Finite raw-YODAS persistent supply gate
+
+The existing `scripts.yodas.audio_chunks` CLI accepts repeated `--archive` and
+matching repeated `--sidecar` arguments with `--external-consumer`,
+`--minimum-samples 400`, `--manifests <durable-directory>` and explicit
+`--consumer-timeout-seconds`. This is a bounded workflow experiment, not a new
+public dataset format or training-managed service. The ordinary one-archive
+`--rounds` mode remains independent; external mode requires rounds1, unique
+archives, one producer, one consumer and a fresh ring.
+
+One process calls `stage_archive` for each requested source. All raw/Arrow/store
+handles still close through the original upstream staging context before ready.
+The complete measured training manifest is copied byte-for-byte outside the
+ring, named `<chunk_id>.json`, before staging exits. It is only a durable copy,
+not an independent ready marker. A failed close/quota check can leave an orphan
+copy which consumers must ignore. Different existing bytes are an error.
+
+The producer **never rotates** in this mode. Between stages it waits for the
+previous ID to become active at the next exact generation, with no held slot
+lease or state lock. Consumer rotation releases backpressure; read leases on
+the active chunk do not stop staging the next. Unexpected generations or ready
+IDs fail closed. No directory listing discovers work. The consumer owns its
+explicit order, compares durable and chunk-local manifest bytes after matching
+ready, publishes its existing feed, then leases/reads through the coordinator.
+
+Run both processes under an external job time bound; producer wait timeout,
+consumer starvation timeout and source/decode failure are distinct failures.
+The final producer can exit once its final chunk is ready, before final
+consumption. A successful producer exit alone is not a completed supply gate.
+No automatic restart, extra cleanup manager, multi-producer claim, cooperative
+training cancellation or crash-resume certification is added. Upstream leases,
+atomic state replacement and abandoned-staging recovery remain the sole owners;
+the bounded experiment uses a new ring on failure rather than claiming resume.
+Single-owner launch/preflight is a requirement, not a concurrency proof against
+another supervisor using the same ring. Reports expose one PID, per-stage time,
+consumer-backpressure wait and the existing write/prepare/cleanup phases;
+launcher-to-runtime-ready startup must be recorded separately.
