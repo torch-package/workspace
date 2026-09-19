@@ -36,6 +36,44 @@ closed and reclaimed before commit. This extra copy and the logged preparation,
 normalization, audit/copy and cleanup times must be counted in performance work.
 Phase quotas are not hard filesystem reservations.
 
+For bounded diagnosis, `--profile` logs aggregate `perf_counter` wall spans,
+counts, first-call and maximum-call seconds. It is off by default; logs never
+enter the store, audit, receipt, duration file or training manifest. Each log
+is emitted only after that workflow succeeds; an `audio-chunk` success is not
+proof that the enclosing VirtualDisk stage subsequently committed.
+
+The timing containment is:
+
+```text
+yodas.stage
+  prepare (selection validation, staging entry, source prepare)
+  normalize_store
+    store (DatasetWriter construction through write return)
+      row: source_read + normalize + row_other
+      store_other
+    normalize_store_other
+  audit_selection (capacity check, first-store identity, audit, selection)
+  chunk (entire produce call including its timing-log emission)
+    source_setup + store + finalize + source_close + total_other
+      store: row + store_other
+        row: lookup + payload_normalize + digest + row_other
+  verify_manifest (metadata-only load, optional durable manifest)
+  cleanup (VirtualDisk exit, source cleanup and ready publication)
+```
+
+Sum siblings, never parents plus children. The six top-level stages reconcile
+to `stage`; `chunk` also includes call/log overhead beyond `audio-chunk.total`.
+Each writer span includes its normal synchronous finalization before `write`
+returns. Row spans stop before `yield`, including early iterator close. Source
+read contains whatever eager source decode occurs there; `payload_normalize`
+contains lazy payload load and morphology together. Neither separates CPU from
+I/O. Every residual is uninstrumented orchestration/serialization/indexing/I/O
+and instrumentation combined, **not exclusive disk time**. First/max values
+describe individual instrumented calls; aggregate minus first gives the
+remaining calls, not a proven steady state. Command wall includes imports and
+shutdown outside `stage`. Compare profile off/on with matched fresh rings and
+cache conditions; enabling diagnostics itself is not a speed optimization.
+
 `produce(..., source_root=..., audit_path=...)` reuses the existing strict
 canonical-store producer. A logical canonical source reference can be separated
 from its runtime path; source universe and selected IDs are still verified.

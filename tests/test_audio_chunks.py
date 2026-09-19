@@ -8,10 +8,13 @@ import numpy as np
 import pytest
 import torch
 from anydataset import AnyDataset
+from anydataset.dataset import OrderedIndexView
 from anydataset.store import DatasetWriter
 from anydataset.types import AudioItem, AudioMeta, AudioView, Modality, Role
 
 from scripts.anydataset_store.audio_chunks import (
+    ProductionTiming,
+    _Waveforms,
     import_common_voice,
     main,
     plan,
@@ -122,6 +125,56 @@ def test_plan_reads_only_bounded_metadata(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(AudioItem, "waveform", forbidden)
     selection = plan(source, tmp_path / "selection.json", start=7, rows=2)
     assert selection.sample_ids == ("recording-7", "recording-8")
+
+
+def test_chunk_row_timing_excludes_writer_wait(tmp_path, monkeypatch):
+    root = source_store(tmp_path / "source", lengths=[800, 960])
+    clock = [0.0]
+    monkeypatch.setattr("scripts.anydataset_store.audio_chunks.time.perf_counter", lambda: clock[0])
+    timing = ProductionTiming(True)
+    with AnyDataset.from_store(root) as source:
+        rows = iter(_Waveforms(OrderedIndexView(source, (0, 1)), 16000, timing=timing))
+        with timing.measure("store"):
+            next(rows)
+            clock[0] += 100
+            next(rows)
+            clock[0] += 100
+            with pytest.raises(StopIteration):
+                next(rows)
+    assert timing.seconds == {
+        "row": 0,
+        "lookup": 0,
+        "payload_normalize": 0,
+        "digest": 0,
+        "store": 200,
+    }
+    assert timing.calls == {"row": 2, "lookup": 2, "payload_normalize": 2, "digest": 2, "store": 1}
+
+
+def test_timing_disabled_does_not_read_clock_and_failures_close_spans(monkeypatch):
+    def forbidden():
+        raise AssertionError("disabled profile read clock")
+
+    monkeypatch.setattr("scripts.anydataset_store.audio_chunks.time.perf_counter", forbidden)
+    disabled = ProductionTiming()
+    with disabled.measure("row"):
+        pass
+    disabled.log("unused", other=("missing",))
+    assert (
+        disabled.seconds == disabled.calls == disabled.first_seconds == disabled.max_seconds == {}
+    )
+    clock = [0.0]
+    monkeypatch.setattr("scripts.anydataset_store.audio_chunks.time.perf_counter", lambda: clock[0])
+    timing = ProductionTiming(True)
+    with (
+        pytest.raises(ValueError, match="row failed"),
+        timing.measure("store"),
+        timing.measure("row"),
+    ):
+        clock[0] += 2
+        raise ValueError("row failed")
+    assert timing.seconds == {"row": 2, "store": 2}
+    assert timing.calls == {"row": 1, "store": 1}
 
 
 def test_bounded_common_voice_import_preserves_ids_and_measures_audio(

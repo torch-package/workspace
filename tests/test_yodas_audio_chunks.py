@@ -3,17 +3,20 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import tarfile
 import wave
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import numpy as np
 import pytest
 from anydataset.types import AudioItem
 from anydataset.virtual_disk import VirtualDisk
 
+from scripts.anydataset_store.audio_chunks import ProductionTiming
 from scripts.yodas.audio_chunks import (
     Normalized,
     digest,
@@ -287,7 +290,8 @@ def test_real_tar_audited_roundtrip_repeat_identity_and_metadata_only_load(
 @pytest.mark.parametrize(
     "damage", ["inventory", "sidecar", "missing", "extra", "unknown", "audit-write"]
 )
-def test_failure_never_publishes_chunk(tmp_path, selected, monkeypatch, damage):
+@pytest.mark.parametrize("profile", [False, True])
+def test_failure_never_publishes_chunk(tmp_path, selected, monkeypatch, damage, profile, caplog):
     args = selected(
         members={"a": b"not audio"} if damage == "unknown" else None,
         estimates={"a": 2}
@@ -303,10 +307,109 @@ def test_failure_never_publishes_chunk(tmp_path, selected, monkeypatch, damage):
             raise OSError("audit write failed")
 
         monkeypatch.setattr(disk, "put_metadata", fail)
-    with pytest.raises((ValueError, RuntimeError, OSError)):
-        stage_archive(disk, **args)
+    with caplog.at_level(logging.INFO), pytest.raises((ValueError, RuntimeError, OSError)):
+        stage_archive(disk, **args, profile=profile)
     assert not disk.status().prefetch_ready
     assert disk.status().active_chunk is None
+    assert "production timing:" not in caplog.text
+
+
+def test_profile_preserves_artifact_bytes_and_accounts_for_rows(tmp_path, selected, caplog):
+    args = selected()
+    names = (
+        "selection.json",
+        "audit.json",
+        "receipt.json",
+        "durations.npy",
+        "training.json",
+        "training-durations.npy",
+    )
+    with (
+        caplog.at_level(logging.INFO),
+        VirtualDisk(tmp_path / "ring", slot_bytes=16 * 1024**2) as disk,
+    ):
+        baseline = stage_archive(disk, **args, minimum_samples=400)
+        status = disk.rotate()
+        artifacts = {name: (status.active_path / "chunk" / name).read_bytes() for name in names}
+        assert "production timing:" not in caplog.text
+        profiled = stage_archive(disk, **args, minimum_samples=400, profile=True)
+        status = disk.rotate()
+        assert artifacts == {
+            name: (status.active_path / "chunk" / name).read_bytes() for name in names
+        }
+        for key in ("receipt", "audit_sha256", "examined", "retained", "rejected"):
+            assert baseline[key] == profiled[key]
+    profiles = {
+        value["workflow"]: value
+        for record in caplog.records
+        if record.getMessage().startswith("production timing: ")
+        for value in [json.loads(record.getMessage().removeprefix("production timing: "))]
+    }
+    assert set(profiles) == {"yodas", "audio-chunk"}
+    assert profiles["yodas"]["calls"] == {
+        "store": 1,
+        "row": 4,
+        "source_read": 4,
+        "normalize": 3,
+    }
+    assert profiles["audio-chunk"]["calls"] == {
+        "store": 1,
+        "row": 3,
+        "lookup": 3,
+        "payload_normalize": 3,
+        "digest": 3,
+    }
+    for profile in profiles.values():
+        assert min(profile["residual_seconds"].values()) >= -1e-8
+        for name in profile["calls"]:
+            assert 0 <= profile["first_seconds"][name] <= profile["max_seconds"][name]
+            assert profile["max_seconds"][name] <= profile["seconds"][name]
+    seconds = profiles["yodas"]["seconds"]
+    assert seconds["stage"] == pytest.approx(
+        sum(
+            seconds[name]
+            for name in (
+                "prepare",
+                "normalize_store",
+                "audit_selection",
+                "chunk",
+                "verify_manifest",
+                "cleanup",
+            )
+        )
+    )
+
+
+@pytest.mark.parametrize("early_close", [False, True])
+def test_normalized_row_timing_excludes_writer_and_generator_close(monkeypatch, early_close):
+    clock = [0.0]
+    monkeypatch.setattr("scripts.anydataset_store.audio_chunks.time.perf_counter", lambda: clock[0])
+    source = MagicMock()
+    source.__len__.return_value = 2
+    timing = ProductionTiming(True)
+    rows = Normalized(source, {}, {"a": "1", "b": "1"}, 16000, timing)
+    rows.ids = ["a", "b"]
+    rows.seen = {"a", "b"}
+
+    def read(index):
+        clock[0] += 2.0
+        return {}
+
+    monkeypatch.setattr(rows, "read", read)
+    iterator = iter(rows)
+    assert isinstance(iterator, Generator)
+    with timing.measure("store"):
+        next(iterator)
+        clock[0] += 100
+        if early_close:
+            iterator.close()
+        else:
+            next(iterator)
+            clock[0] += 100
+            with pytest.raises(StopIteration):
+                next(iterator)
+    assert timing.seconds == {"row": 2 if early_close else 4, "store": 102 if early_close else 204}
+    assert timing.first_seconds["row"] == timing.max_seconds["row"] == 2
 
 
 def test_source_based_ids_do_not_depend_on_exclusion_position(tmp_path, selected):

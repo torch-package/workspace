@@ -31,7 +31,7 @@ from anydataset.store import DatasetWriter
 from anydataset.types import AudioItem, AudioMeta, AudioView, Modality, Role, Sample
 from anydataset.virtual_disk import VirtualDisk
 
-from scripts.anydataset_store.audio_chunks import produce
+from scripts.anydataset_store.audio_chunks import ProductionTiming, produce
 from zhuyin.datasets.audio_chunks import AudioChunks, Selection
 
 LOG = logging.getLogger(__name__)
@@ -117,6 +117,7 @@ class Normalized:
         identity: dict[str, Any],
         estimates: dict[str, str],
         sample_rate: int,
+        timing: ProductionTiming | None = None,
     ) -> None:
         self.dataset, self.identity, self.estimates = dataset, identity, estimates
         self.sample_rate = sample_rate
@@ -124,6 +125,7 @@ class Normalized:
         self.durations: list[float] = []
         self.records: list[dict[str, Any]] = []
         self.seen: set[str] = set()
+        self.timing = timing if timing is not None else ProductionTiming()
 
     def sample_id(self, index: int) -> str:
         return self.ids[index]
@@ -167,45 +169,52 @@ class Normalized:
             "estimated_seconds": self.estimates[key],
         }
 
-    def __iter__(self) -> Iterator[Sample]:
-        for index in range(len(self.dataset)):
-            try:
+    def read(self, index: int) -> Sample | None:
+        try:
+            with self.timing.measure("source_read"):
                 sample = self.dataset[index]
-            except EmptyAudio as error:
-                record = self.member(error.archive, error.key, error.sha256)
-                self.records.append(
-                    {
-                        **record,
-                        "status": "rejected",
-                        "reason": error.reason,
-                        "evidence": error.evidence,
-                    }
-                )
-                continue
-            item = sample[AUDIO]
-            if not isinstance(item, AudioItem):
-                raise TypeError("YODAS requires canonical default audio")
-            labels = item.meta[AudioMeta.LABELS]
-            record = self.member(
-                labels["yodas_archive"], labels["yodas_key"], labels["yodas_sha256"]
+        except EmptyAudio as error:
+            record = self.member(error.archive, error.key, error.sha256)
+            self.records.append(
+                {
+                    **record,
+                    "status": "rejected",
+                    "reason": error.reason,
+                    "evidence": error.evidence,
+                }
             )
+            return None
+        item = sample[AUDIO]
+        if not isinstance(item, AudioItem):
+            raise TypeError("YODAS requires canonical default audio")
+        labels = item.meta[AudioMeta.LABELS]
+        record = self.member(labels["yodas_archive"], labels["yodas_key"], labels["yodas_sha256"])
+        with self.timing.measure("normalize"):
             batch = audio_collate([sample], sample_rate=self.sample_rate, channels=1)
             waveform = batch.waveform[0].contiguous()
-            frames = waveform.shape[-1]
-            if frames <= 0:
-                raise ValueError("normalization produced empty audio")
-            duration = frames / self.sample_rate
-            self.ids.append(record["sample_id"])
-            self.durations.append(duration)
-            self.records.append(
-                {**record, "status": "retained", "frames": frames, "sample_rate": self.sample_rate}
+        frames = waveform.shape[-1]
+        if frames <= 0:
+            raise ValueError("normalization produced empty audio")
+        duration = frames / self.sample_rate
+        self.ids.append(record["sample_id"])
+        self.durations.append(duration)
+        self.records.append(
+            {**record, "status": "retained", "frames": frames, "sample_rate": self.sample_rate}
+        )
+        return {
+            AUDIO: AudioItem(
+                views={AudioView.WAVEFORM: (waveform, self.sample_rate)},
+                meta={AudioMeta.DURATION: duration},
             )
-            yield {
-                AUDIO: AudioItem(
-                    views={AudioView.WAVEFORM: (waveform, self.sample_rate)},
-                    meta={AudioMeta.DURATION: duration},
-                )
-            }
+        }
+
+    def __iter__(self) -> Iterator[Sample]:
+        for index in range(len(self.dataset)):
+            with self.timing.measure("row"):
+                sample = self.read(index)
+            if sample is None:
+                continue
+            yield sample
             if (index + 1) % 100 == 0:
                 LOG.info("archive rows examined=%s retained=%s", index + 1, len(self.ids))
         if self.seen != set(self.estimates):
@@ -224,8 +233,10 @@ def stage_archive(
     sample_rate: int = 16000,
     minimum_samples: int | None = None,
     manifests: Path | None = None,
+    profile: bool = False,
 ) -> dict[str, Any]:
     started = time.perf_counter()
+    timing = ProductionTiming(profile)
     identity, estimates = read_selection(inventory, inventory_sha256, archive, sidecar)
     if type(sample_rate) is not int or sample_rate <= 0:
         raise ValueError("sample_rate must be positive")
@@ -241,17 +252,18 @@ def stage_archive(
             YODAS(archive=archive, repository=identity["repository"], revision=identity["revision"])
         )
         prepared = time.perf_counter()
-        waveforms = Normalized(source, identity, estimates, sample_rate)
+        waveforms = Normalized(source, identity, estimates, sample_rate, timing)
         canonical = stage.path / "canonical"
-        DatasetWriter(
-            canonical,
-            dataset_id="yodas-normalized",
-            provenance={
-                "input_id": input_id,
-                "provider_id": POLICY,
-                "output_id": f"waveform:{sample_rate}:mono",
-            },
-        ).write(waveforms)
+        with timing.measure("store"):
+            DatasetWriter(
+                canonical,
+                dataset_id="yodas-normalized",
+                provenance={
+                    "input_id": input_id,
+                    "provider_id": POLICY,
+                    "output_id": f"waveform:{sample_rate}:mono",
+                },
+            ).write(waveforms)
         normalized = time.perf_counter()
         stage.check_capacity()
         with AnyDataset.from_store(canonical) as stored:
@@ -298,13 +310,16 @@ def stage_archive(
         )
         selection_path = stage.path / "selection.json"
         write_json(selection_path, {"version": 1, **asdict(selection)})
+        audited = time.perf_counter()
         receipt = produce(
             selection_path,
             stage.path / "chunk",
             source_root=canonical,
             audit_path=audit_path,
             minimum_samples=minimum_samples,
+            profile=profile,
         )
+        copied = time.perf_counter()
         with_source = AudioChunks(stage.path / "chunk").load(minimum_samples=minimum_samples)
         with_source.dataset.close()
         if manifests is not None:
@@ -327,11 +342,28 @@ def stage_archive(
                 finally:
                     os.close(directory)
         produced = time.perf_counter()
+    finished = time.perf_counter()
+    if profile:
+        timing.seconds.update(
+            stage=finished - started,
+            prepare=prepared - started,
+            normalize_store=normalized - prepared,
+            audit_selection=audited - normalized,
+            chunk=copied - audited,
+            verify_manifest=produced - copied,
+            cleanup=finished - produced,
+        )
+        timing.log(
+            "yodas",
+            store_other=("store", "row"),
+            row_other=("row", "source_read", "normalize"),
+            normalize_store_other=("normalize_store", "store"),
+        )
     return {
         "chunk_id": input_id,
         "archive": archive,
         "pid": os.getpid(),
-        "stage_seconds": time.perf_counter() - started,
+        "stage_seconds": finished - started,
         "audit_key": audit_key,
         "audit_sha256": audit_sha,
         "examined": audit["examined"],
@@ -343,7 +375,7 @@ def stage_archive(
         "prepare_seconds": prepared - started,
         "normalize_store_seconds": normalized - prepared,
         "chunk_copy_audit_seconds": produced - normalized,
-        "cleanup_seconds": time.perf_counter() - produced,
+        "cleanup_seconds": finished - produced,
         "peak_observed_bytes": stage.peak_observed_bytes,
     }
 
@@ -360,6 +392,7 @@ def stage_archives(
     wait_timeout_seconds: float,
     sample_rate: int = 16000,
     poll_seconds: float = 1,
+    profile: bool = False,
 ) -> Iterator[dict[str, Any]]:
     """Finite external-consumer gate: reuse this process, never rotate a slot.
 
@@ -403,6 +436,7 @@ def stage_archives(
             sample_rate=sample_rate,
             minimum_samples=minimum_samples,
             manifests=manifests,
+            profile=profile,
         )
         previous = result["chunk_id"]
         yield {**result, "index": index, "consumer_wait_seconds": wait_seconds}
@@ -419,6 +453,9 @@ def main() -> None:
     parser.add_argument("--minimum-samples", type=int)
     parser.add_argument("--slot-bytes", type=int, default=64 * 1024**2)
     parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument(
+        "--profile", action="store_true", help="log inclusive production wall spans"
+    )
     parser.add_argument("--external-consumer", action="store_true")
     parser.add_argument("--manifests", type=Path)
     parser.add_argument("--consumer-timeout-seconds", type=float, default=1800)
@@ -447,6 +484,7 @@ def main() -> None:
                 sample_rate=args.sample_rate,
                 minimum_samples=args.minimum_samples,
                 wait_timeout_seconds=args.consumer_timeout_seconds,
+                profile=args.profile,
             ):
                 print(json.dumps(result, sort_keys=True), flush=True)
             return
@@ -460,6 +498,7 @@ def main() -> None:
                 sidecar=args.sidecar[0],
                 sample_rate=args.sample_rate,
                 minimum_samples=args.minimum_samples,
+                profile=args.profile,
             )
             if expected is not None and expected != result["audit_sha256"]:
                 raise ValueError("repeated archive changed audit identity")

@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -34,6 +35,58 @@ from zhuyin.datasets.audio_chunks import AudioChunks, ExcludedRow, Selection, Tr
 
 LOG = logging.getLogger(__name__)
 AUDIO = (Role.DEFAULT, Modality.AUDIO)
+
+
+class ProductionTiming:
+    """Opt-in workflow wall spans; never persisted into artifact identities.
+
+    Spans may nest, so inclusive seconds must not be summed. Residuals include
+    Python orchestration, instrumentation and unobserved work, not just I/O.
+    A row span must finish before yielding control to DatasetWriter.
+    """
+
+    def __init__(self, enabled: bool = False) -> None:
+        self.enabled = enabled
+        self.seconds: dict[str, float] = {}
+        self.calls: dict[str, int] = {}
+        self.first_seconds: dict[str, float] = {}
+        self.max_seconds: dict[str, float] = {}
+
+    @contextmanager
+    def measure(self, name: str) -> Iterator[None]:
+        if not self.enabled:
+            yield
+            return
+        started = time.perf_counter()
+        try:
+            yield
+        finally:
+            elapsed = time.perf_counter() - started
+            self.seconds[name] = self.seconds.get(name, 0.0) + elapsed
+            self.calls[name] = self.calls.get(name, 0) + 1
+            self.first_seconds.setdefault(name, elapsed)
+            self.max_seconds[name] = max(self.max_seconds.get(name, 0.0), elapsed)
+
+    def log(self, workflow: str, **residuals: tuple[str, ...]) -> None:
+        if self.enabled:
+            remainder = {
+                name: self.seconds[parent] - sum(self.seconds.get(child, 0.0) for child in children)
+                for name, (parent, *children) in residuals.items()
+            }
+            LOG.info(
+                "production timing: %s",
+                json.dumps(
+                    {
+                        "workflow": workflow,
+                        "seconds": self.seconds,
+                        "calls": self.calls,
+                        "first_seconds": self.first_seconds,
+                        "max_seconds": self.max_seconds,
+                        "residual_seconds": remainder,
+                    },
+                    sort_keys=True,
+                ),
+            )
 
 
 def plan(
@@ -94,37 +147,47 @@ class _Waveforms:
         source: OrderedIndexView,
         sample_rate: int,
         expected_durations: Sequence[float] | None = None,
+        timing: ProductionTiming | None = None,
     ) -> None:
         self.source, self.sample_rate = source, sample_rate
         self.expected_durations = expected_durations
         self.durations: list[float] = []
         self.digest = hashlib.sha256()
+        self.timing = timing if timing is not None else ProductionTiming()
 
     def sample_id(self, index: int) -> str:
         return self.source.sample_id(index)
 
     def __iter__(self) -> Iterator[Sample]:
         for index in range(len(self.source)):
-            batch = audio_collate([self.source[index]], sample_rate=self.sample_rate, channels=1)
-            waveform = batch.waveform[0].contiguous()
-            duration = waveform.shape[-1] / self.sample_rate
-            if duration <= 0:
-                raise ValueError(f"empty source waveform: {self.sample_id(index)}")
-            if self.expected_durations is not None and not math.isclose(
-                duration, self.expected_durations[index], rel_tol=1e-9, abs_tol=1e-12
-            ):
-                raise ValueError(f"source duration mismatch for {self.sample_id(index)}")
-            self.durations.append(duration)
-            self.digest.update(
-                json.dumps([self.sample_id(index), list(waveform.shape), self.sample_rate]).encode()
-            )
-            self.digest.update(waveform.numpy().tobytes())
-            yield {
-                AUDIO: AudioItem(
-                    views={AudioView.WAVEFORM: (waveform, self.sample_rate)},
-                    meta={AudioMeta.DURATION: duration},
-                )
-            }
+            with self.timing.measure("row"):
+                with self.timing.measure("lookup"):
+                    sample = self.source[index]
+                with self.timing.measure("payload_normalize"):
+                    batch = audio_collate([sample], sample_rate=self.sample_rate, channels=1)
+                    waveform = batch.waveform[0].contiguous()
+                duration = waveform.shape[-1] / self.sample_rate
+                if duration <= 0:
+                    raise ValueError(f"empty source waveform: {self.sample_id(index)}")
+                if self.expected_durations is not None and not math.isclose(
+                    duration, self.expected_durations[index], rel_tol=1e-9, abs_tol=1e-12
+                ):
+                    raise ValueError(f"source duration mismatch for {self.sample_id(index)}")
+                self.durations.append(duration)
+                with self.timing.measure("digest"):
+                    self.digest.update(
+                        json.dumps(
+                            [self.sample_id(index), list(waveform.shape), self.sample_rate]
+                        ).encode()
+                    )
+                    self.digest.update(waveform.numpy().tobytes())
+                result: Sample = {
+                    AUDIO: AudioItem(
+                        views={AudioView.WAVEFORM: (waveform, self.sample_rate)},
+                        meta={AudioMeta.DURATION: duration},
+                    )
+                }
+            yield result
             if (index + 1) % 100 == 0:
                 LOG.info("normalized %s/%s rows", index + 1, len(self.source))
 
@@ -136,9 +199,11 @@ def produce(
     source_root: Path | None = None,
     audit_path: Path | None = None,
     minimum_samples: int | None = None,
+    profile: bool = False,
 ) -> dict[str, object]:
     """Write staging; the caller publishes the slot only after full success."""
     started = time.perf_counter()
+    timing = ProductionTiming(profile)
     encoded = selection_path.read_bytes()
     selection = Selection.load(selection_path)
     output.mkdir(parents=True, exist_ok=True)
@@ -151,19 +216,22 @@ def produce(
         selected = OrderedIndexView(source, selection.indices)
         if selected.sample_ids(range(len(selected))) != selection.sample_ids:
             raise ValueError("source sample IDs differ from selection")
-        waveforms = _Waveforms(selected, selection.sample_rate, selection.durations)
+        waveforms = _Waveforms(selected, selection.sample_rate, selection.durations, timing)
         selection_hash = hashlib.sha256(encoded).hexdigest()
         # The store lineage binds the selection; receipt additionally binds the
         # measured content digest, duration file and resulting store identity.
-        DatasetWriter(
-            output / "store",
-            dataset_id="audio-chunk",
-            provenance={
-                "input_id": selection_hash,
-                "provider_id": "workspace-audio-chunks-v1",
-                "output_id": f"waveform:{selection.sample_rate}:mono",
-            },
-        ).write(waveforms)
+        writing = time.perf_counter()
+        with timing.measure("store"):
+            DatasetWriter(
+                output / "store",
+                dataset_id="audio-chunk",
+                provenance={
+                    "input_id": selection_hash,
+                    "provider_id": "workspace-audio-chunks-v1",
+                    "output_id": f"waveform:{selection.sample_rate}:mono",
+                },
+            ).write(waveforms)
+        written = time.perf_counter()
         np.save(
             output / "durations.npy",
             np.asarray(waveforms.durations, dtype=np.float64),
@@ -200,9 +268,24 @@ def produce(
             time.perf_counter() - started,
             os.getpid(),
         )
-        return receipt
     finally:
+        closing = time.perf_counter()
         source.close()
+    closed = time.perf_counter()
+    if profile:
+        timing.seconds.update(
+            total=closed - started,
+            source_setup=writing - started,
+            finalize=closing - written,
+            source_close=closed - closing,
+        )
+        timing.log(
+            "audio-chunk",
+            store_other=("store", "row"),
+            row_other=("row", "lookup", "payload_normalize", "digest"),
+            total_other=("total", "source_setup", "store", "finalize", "source_close"),
+        )
+    return receipt
 
 
 def select_training(root: Path, *, minimum_samples: int = 400) -> TrainingSelection:
