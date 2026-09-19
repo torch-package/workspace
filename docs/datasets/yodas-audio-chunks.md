@@ -42,6 +42,16 @@ enter the store, audit, receipt, duration file or training manifest. Each log
 is emitted only after that workflow succeeds; an `audio-chunk` success is not
 proof that the enclosing VirtualDisk stage subsequently committed.
 
+The same flag also enables the public AnyDataset `write(..., profile=True)`
+diagnostic on both synchronous writers. Each emits `writer timing:` on the
+`anydataset.store.writer` Python logger, tagged by `dataset_id`. Fixed span
+paths separate source iteration, serialization, tar append/open/close, manifests,
+Parquet flushes, payload index/groups and atomic publication/fsync. Inclusive
+and child-subtracted wall seconds are distinct; only complete summaries are
+usable for attribution. Failure summaries are explicitly marked as errors,
+unlike the success-only workflow summaries above. Profiling remains log-only;
+no private AnyDataset implementation is imported by this workflow.
+
 The timing containment is:
 
 ```text

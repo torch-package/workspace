@@ -230,7 +230,7 @@ def produce(
                     "provider_id": "workspace-audio-chunks-v1",
                     "output_id": f"waveform:{selection.sample_rate}:mono",
                 },
-            ).write(waveforms)
+            ).write(waveforms, profile=profile)
         written = time.perf_counter()
         np.save(
             output / "durations.npy",

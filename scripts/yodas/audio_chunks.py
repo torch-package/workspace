@@ -263,7 +263,7 @@ def stage_archive(
                     "provider_id": POLICY,
                     "output_id": f"waveform:{sample_rate}:mono",
                 },
-            ).write(waveforms)
+            ).write(waveforms, profile=profile)
         normalized = time.perf_counter()
         stage.check_capacity()
         with AnyDataset.from_store(canonical) as stored:

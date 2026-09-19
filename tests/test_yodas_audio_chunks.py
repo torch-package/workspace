@@ -332,6 +332,7 @@ def test_profile_preserves_artifact_bytes_and_accounts_for_rows(tmp_path, select
         status = disk.rotate()
         artifacts = {name: (status.active_path / "chunk" / name).read_bytes() for name in names}
         assert "production timing:" not in caplog.text
+        assert "writer timing:" not in caplog.text
         profiled = stage_archive(disk, **args, minimum_samples=400, profile=True)
         status = disk.rotate()
         assert artifacts == {
@@ -346,6 +347,16 @@ def test_profile_preserves_artifact_bytes_and_accounts_for_rows(tmp_path, select
         for value in [json.loads(record.getMessage().removeprefix("production timing: "))]
     }
     assert set(profiles) == {"yodas", "audio-chunk"}
+    writers = [
+        json.loads(record.getMessage().removeprefix("writer timing: "))
+        for record in caplog.records
+        if record.getMessage().startswith("writer timing: ")
+    ]
+    assert [value["dataset_id"] for value in writers] == ["yodas-normalized", "audio-chunk"]
+    for value in writers:
+        assert value["status"] == "ok" and value["complete"]
+        assert value["spans"]["write/records/serialize"]["calls"] == 3
+        assert value["spans"]["write/records/tar_append"]["calls"] == 3
     assert profiles["yodas"]["calls"] == {
         "store": 1,
         "row": 4,
