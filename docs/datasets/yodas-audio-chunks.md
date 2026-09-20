@@ -28,7 +28,7 @@ Audit selection/policy affects lineage. Operational paths/times do not.
 An audit surviving failed later publication records a completed examination,
 not proof that a training chunk was committed; the ring ready state is decisive.
 
-The initial bridge intentionally retains a normalized canonical store plus a
+The default comparison path retains a normalized canonical store plus a
 second AudioChunks store under the same leased staging tree. Both count toward
 the slot budget and are reclaimed by the normal ring lifecycle, with no second
 cache manager. `active_path/chunk` is the reader entry. Source/Arrow scratch is
@@ -93,3 +93,28 @@ and hashed in the final receipt; the YODAS logical reference binds that hash.
 Tests: `python -m pytest tests/test_yodas_audio_chunks.py tests/test_audio_chunks.py`.
 See AnyCodec experiments 031/032 for approval, real-source evidence and remaining
 scale/consumer gates. This command is not a trainer or a full-corpus importer.
+
+
+## Single-store candidate
+
+`--single-store` writes normalized rows directly into `chunk/store`, then uses the
+same workflow `seal()` finalization as the two-store producer. It reuses DatasetWriter,
+AudioChunks v1 receipt/selection/training schemas and the existing loader. There is
+no intermediate canonical sibling, second waveform read/write, extra cache or new
+lease owner. `stage.prepare()` and source cleanup remain unchanged.
+
+The flag adds `production: single-store-v1` to the chunk/audit identity, and uses
+`yodas-single-store` / `yodas-empty-pcm-v1:single-store-v1` as store dataset/provider.
+The source audit binds that store's universe, so selection, receipt and training
+identities are deliberately different. Existing checkpoint/feed identities must not
+be remapped. Source-key sample IDs, normalized waveform bytes, measured durations,
+rejection evidence and minimum-length eligibility are unchanged. Artifact SHA uses
+the same ordered ID/shape/rate/float32-byte digest computed during normalization.
+It adds no digest pass to the default two-store path.
+
+In profile logs, `normalize_store.row` additionally includes `digest`;
+`chunk` is metadata finalization only and no `audio-chunk` copy timing is emitted.
+The historical `chunk_copy_audit_seconds` field remains the inclusive finalization
+span for both modes; it must not be interpreted as exclusive copy or I/O time.
+Local parity/failure tests pass; target-runtime real-archive performance acceptance
+is tracked in AnyCodec experiment054. No production default is changed yet.

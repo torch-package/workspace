@@ -2,7 +2,7 @@
 
 The existing VirtualDisk owns all source/output lifetimes. Fixed-slot metadata
 retains the deterministic audit; AudioChunks holds a hash-bound copy. This first
-bridge deliberately writes an intermediate normalized store plus a final chunk.
+bridge can write a final store directly or retain the two-store comparison path.
 No corpus discovery, training, quality filtering or implicit retry occurs here.
 """
 
@@ -31,7 +31,7 @@ from anydataset.store import DatasetWriter
 from anydataset.types import AudioItem, AudioMeta, AudioView, Modality, Role, Sample
 from anydataset.virtual_disk import VirtualDisk
 
-from scripts.anydataset_store.audio_chunks import ProductionTiming, produce
+from scripts.anydataset_store.audio_chunks import ProductionTiming, produce, seal
 from zhuyin.datasets.audio_chunks import AudioChunks, Selection
 
 LOG = logging.getLogger(__name__)
@@ -118,12 +118,15 @@ class Normalized:
         estimates: dict[str, str],
         sample_rate: int,
         timing: ProductionTiming | None = None,
+        *,
+        content_digest: bool = False,
     ) -> None:
         self.dataset, self.identity, self.estimates = dataset, identity, estimates
         self.sample_rate = sample_rate
         self.ids: list[str] = []
         self.durations: list[float] = []
         self.records: list[dict[str, Any]] = []
+        self.digest = hashlib.sha256() if content_digest else None
         self.seen: set[str] = set()
         self.timing = timing if timing is not None else ProductionTiming()
 
@@ -192,6 +195,14 @@ class Normalized:
         with self.timing.measure("normalize"):
             batch = audio_collate([sample], sample_rate=self.sample_rate, channels=1)
             waveform = batch.waveform[0].contiguous()
+        if self.digest is not None:
+            with self.timing.measure("digest"):
+                self.digest.update(
+                    json.dumps(
+                        [record["sample_id"], list(waveform.shape), self.sample_rate]
+                    ).encode()
+                )
+                self.digest.update(waveform.numpy().tobytes())
         frames = waveform.shape[-1]
         if frames <= 0:
             raise ValueError("normalization produced empty audio")
@@ -234,6 +245,7 @@ def stage_archive(
     minimum_samples: int | None = None,
     manifests: Path | None = None,
     profile: bool = False,
+    single_store: bool = False,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     timing = ProductionTiming(profile)
@@ -245,6 +257,8 @@ def stage_archive(
     if manifests is not None and manifests.resolve().is_relative_to(disk.root):
         raise ValueError("durable manifests must be outside the rotating ring")
     identity = {**identity, "sample_rate": sample_rate, "channels": 1}
+    if single_store:
+        identity["production"] = "single-store-v1"
     input_id = digest(identity)
     with disk.staging(input_id) as stage:
         LOG.info("staging archive=%s chunk=%s pid=%s", archive, input_id, os.getpid())
@@ -252,15 +266,17 @@ def stage_archive(
             YODAS(archive=archive, repository=identity["repository"], revision=identity["revision"])
         )
         prepared = time.perf_counter()
-        waveforms = Normalized(source, identity, estimates, sample_rate, timing)
-        canonical = stage.path / "canonical"
+        waveforms = Normalized(
+            source, identity, estimates, sample_rate, timing, content_digest=single_store
+        )
+        canonical = stage.path / "chunk/store" if single_store else stage.path / "canonical"
         with timing.measure("store"):
             DatasetWriter(
                 canonical,
-                dataset_id="yodas-normalized",
+                dataset_id="yodas-single-store" if single_store else "yodas-normalized",
                 provenance={
                     "input_id": input_id,
-                    "provider_id": POLICY,
+                    "provider_id": f"{POLICY}:single-store-v1" if single_store else POLICY,
                     "output_id": f"waveform:{sample_rate}:mono",
                 },
             ).write(waveforms, profile=profile)
@@ -311,14 +327,25 @@ def stage_archive(
         selection_path = stage.path / "selection.json"
         write_json(selection_path, {"version": 1, **asdict(selection)})
         audited = time.perf_counter()
-        receipt = produce(
-            selection_path,
-            stage.path / "chunk",
-            source_root=canonical,
-            audit_path=audit_path,
-            minimum_samples=minimum_samples,
-            profile=profile,
-        )
+        if single_store:
+            assert waveforms.digest is not None
+            receipt = seal(
+                selection_path,
+                stage.path / "chunk",
+                durations=waveforms.durations,
+                artifact_sha256=waveforms.digest.hexdigest(),
+                audit_path=audit_path,
+                minimum_samples=minimum_samples,
+            )
+        else:
+            receipt = produce(
+                selection_path,
+                stage.path / "chunk",
+                source_root=canonical,
+                audit_path=audit_path,
+                minimum_samples=minimum_samples,
+                profile=profile,
+            )
         copied = time.perf_counter()
         with_source = AudioChunks(stage.path / "chunk").load(minimum_samples=minimum_samples)
         with_source.dataset.close()
@@ -356,7 +383,7 @@ def stage_archive(
         timing.log(
             "yodas",
             store_other=("store", "row"),
-            row_other=("row", "source_read", "normalize"),
+            row_other=("row", "source_read", "normalize", "digest"),
             normalize_store_other=("normalize_store", "store"),
         )
     return {
@@ -393,6 +420,7 @@ def stage_archives(
     sample_rate: int = 16000,
     poll_seconds: float = 1,
     profile: bool = False,
+    single_store: bool = False,
 ) -> Iterator[dict[str, Any]]:
     """Finite external-consumer gate: reuse this process, never rotate a slot.
 
@@ -437,6 +465,7 @@ def stage_archives(
             minimum_samples=minimum_samples,
             manifests=manifests,
             profile=profile,
+            single_store=single_store,
         )
         previous = result["chunk_id"]
         yield {**result, "index": index, "consumer_wait_seconds": wait_seconds}
@@ -455,6 +484,11 @@ def main() -> None:
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument(
         "--profile", action="store_true", help="log inclusive production wall spans"
+    )
+    parser.add_argument(
+        "--single-store",
+        action="store_true",
+        help="write one final store with distinct production identity",
     )
     parser.add_argument("--external-consumer", action="store_true")
     parser.add_argument("--manifests", type=Path)
@@ -485,6 +519,7 @@ def main() -> None:
                 minimum_samples=args.minimum_samples,
                 wait_timeout_seconds=args.consumer_timeout_seconds,
                 profile=args.profile,
+                single_store=args.single_store,
             ):
                 print(json.dumps(result, sort_keys=True), flush=True)
             return
@@ -499,6 +534,7 @@ def main() -> None:
                 sample_rate=args.sample_rate,
                 minimum_samples=args.minimum_samples,
                 profile=args.profile,
+                single_store=args.single_store,
             )
             if expected is not None and expected != result["audit_sha256"]:
                 raise ValueError("repeated archive changed audit identity")

@@ -33,7 +33,7 @@ def wav(frames: int) -> bytes:
         stream.setnchannels(1)
         stream.setsampwidth(2)
         stream.setframerate(16000)
-        stream.writeframes(b"\0\0" * frames)
+        stream.writeframes(((np.arange(frames) * 7919 % 65536) - 32768).astype("<i2").tobytes())
     return buffer.getvalue()
 
 
@@ -104,18 +104,21 @@ def selected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return build
 
 
-def test_training_view_keeps_native_source_and_audit_across_regeneration(tmp_path, selected):
+@pytest.mark.parametrize("single_store", [False, True])
+def test_training_view_keeps_native_source_and_audit_across_regeneration(
+    tmp_path, selected, single_store
+):
     args = selected(
         members={"short": wav(399), "boundary": wav(400), "empty": wav(0), "long": wav(800)}
     )
     with VirtualDisk(tmp_path / "ring", slot_bytes=16 * 1024**2) as disk:
-        first = stage_archive(disk, **args)
+        first = stage_archive(disk, **args, single_store=single_store)
         status = disk.rotate()
         raw = AudioChunks(status.active_path / "chunk").load()
         raw_ids = raw.dataset.sample_ids(range(3))
         raw.dataset.close()
         audit = disk.get_metadata(first["audit_key"])
-        second = stage_archive(disk, **args, minimum_samples=400)
+        second = stage_archive(disk, **args, single_store=single_store, minimum_samples=400)
         assert second["audit_sha256"] == first["audit_sha256"]
         assert second["receipt"] == first["receipt"]
         assert disk.get_metadata(first["audit_key"]) == audit
@@ -128,37 +131,45 @@ def test_training_view_keeps_native_source_and_audit_across_regeneration(tmp_pat
         view = AudioChunks(chunk).load(minimum_samples=400)
         assert view.dataset.sample_ids(range(2)) == raw_ids[1:]
         view.dataset.close()
-        third = stage_archive(disk, **args, minimum_samples=400)
+        third = stage_archive(disk, **args, single_store=single_store, minimum_samples=400)
         assert third["receipt"] == first["receipt"]
         status = disk.rotate()
         assert (status.active_path / "chunk/training.json").read_bytes() == manifest
 
 
-def test_all_short_training_archive_fails_without_ready_slot(tmp_path, selected):
+@pytest.mark.parametrize("single_store", [False, True])
+def test_all_short_training_archive_fails_without_ready_slot(tmp_path, selected, single_store):
     args = selected(members={"short": wav(160), "still_short": wav(399)})
     with VirtualDisk(tmp_path / "ring", slot_bytes=16 * 1024**2) as disk:
         with pytest.raises(ValueError, match="no samples meet training minimum"):
-            stage_archive(disk, **args, minimum_samples=400)
+            stage_archive(disk, **args, single_store=single_store, minimum_samples=400)
         assert not disk.status().prefetch_ready
 
 
-def test_external_manifest_is_exact_and_failed_copy_never_ready(tmp_path, selected):
+@pytest.mark.parametrize("single_store", [False, True])
+def test_external_manifest_is_exact_and_failed_copy_never_ready(tmp_path, selected, single_store):
     args = selected()
     manifests = tmp_path / "manifests"
     with VirtualDisk(tmp_path / "ring", slot_bytes=16 * 1024**2) as disk:
-        result = stage_archive(disk, **args, minimum_samples=400, manifests=manifests)
+        result = stage_archive(
+            disk, **args, single_store=single_store, minimum_samples=400, manifests=manifests
+        )
         status = disk.status()
         assert status.active_chunk is None and status.prefetch_ready
         target = manifests / f"{result['chunk_id']}.json"
         content = target.read_bytes()
         assert content == (status.prefetch_path / "chunk/training.json").read_bytes()
         disk.rotate()
-        stage_archive(disk, **args, minimum_samples=400, manifests=manifests)
+        stage_archive(
+            disk, **args, single_store=single_store, minimum_samples=400, manifests=manifests
+        )
         assert target.read_bytes() == content
         disk.rotate()
         target.write_text("{}")
         with pytest.raises(ValueError, match="durable training manifest differs"):
-            stage_archive(disk, **args, minimum_samples=400, manifests=manifests)
+            stage_archive(
+                disk, **args, single_store=single_store, minimum_samples=400, manifests=manifests
+            )
         assert not disk.status().prefetch_ready
 
 
@@ -250,12 +261,13 @@ def test_external_sequence_duplicate_nonempty_and_timeout_fail_closed(tmp_path, 
 
 
 @pytest.mark.parametrize("directory", ["00000000", "00000003"])
+@pytest.mark.parametrize("single_store", [False, True])
 def test_real_tar_audited_roundtrip_repeat_identity_and_metadata_only_load(
-    tmp_path, selected, monkeypatch, directory
+    tmp_path, selected, monkeypatch, directory, single_store
 ):
     args = selected(directory=directory)
     disk = VirtualDisk(tmp_path / "ring", slot_bytes=16 * 1024**2)
-    first = stage_archive(disk, **args)
+    first = stage_archive(disk, **args, single_store=single_store)
     assert (first["examined"], first["retained"], first["rejected"]) == (4, 3, 1)
     assert first["measured_seconds"] == (1000 + 860 + 860) / 16000
     audit = disk.get_metadata(first["audit_key"])
@@ -268,7 +280,7 @@ def test_real_tar_audited_roundtrip_repeat_identity_and_metadata_only_load(
     ids = initial.dataset.sample_ids(range(3))
     np.testing.assert_array_equal(np.load(initial.durations), np.array([1000, 860, 860]) / 16000)
     initial.dataset.close()
-    second = stage_archive(disk, **args)
+    second = stage_archive(disk, **args, single_store=single_store)
     assert second["audit_sha256"] == first["audit_sha256"]
     assert second["receipt"] == first["receipt"]
     status = disk.rotate()
@@ -291,7 +303,10 @@ def test_real_tar_audited_roundtrip_repeat_identity_and_metadata_only_load(
     "damage", ["inventory", "sidecar", "missing", "extra", "unknown", "audit-write"]
 )
 @pytest.mark.parametrize("profile", [False, True])
-def test_failure_never_publishes_chunk(tmp_path, selected, monkeypatch, damage, profile, caplog):
+@pytest.mark.parametrize("single_store", [False, True])
+def test_failure_never_publishes_chunk(
+    tmp_path, selected, monkeypatch, damage, profile, caplog, single_store
+):
     args = selected(
         members={"a": b"not audio"} if damage == "unknown" else None,
         estimates={"a": 2}
@@ -308,7 +323,7 @@ def test_failure_never_publishes_chunk(tmp_path, selected, monkeypatch, damage, 
 
         monkeypatch.setattr(disk, "put_metadata", fail)
     with caplog.at_level(logging.INFO), pytest.raises((ValueError, RuntimeError, OSError)):
-        stage_archive(disk, **args, profile=profile)
+        stage_archive(disk, **args, single_store=single_store, profile=profile)
     assert not disk.status().prefetch_ready
     assert disk.status().active_chunk is None
     assert "production timing:" not in caplog.text
@@ -527,3 +542,64 @@ def test_repacked_archive_still_requires_complete_unique_sidecar_join(tmp_path, 
         stage_archive(disk, **args)
     assert not disk.status().prefetch_ready
     assert disk.status().active_chunk is None
+
+
+def test_single_store_matches_waveforms_and_costs_with_distinct_lineage(
+    tmp_path, selected, monkeypatch
+):
+    from anydataset.store import DatasetWriter
+
+    from scripts.yodas.audio_chunks import AUDIO
+
+    args = selected(
+        members={"short": wav(399), "boundary": wav(400), "empty": wav(0), "long": wav(800)}
+    )
+    writes = []
+    original = DatasetWriter.write
+
+    def observed(self, *args, **kwargs):
+        writes.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(DatasetWriter, "write", observed)
+    artifacts = []
+    for single in (False, True):
+        before = len(writes)
+        with VirtualDisk(tmp_path / str(single), slot_bytes=16 * 1024**2) as disk:
+            result = stage_archive(disk, **args, minimum_samples=400, single_store=single)
+            status = disk.rotate()
+            assert (status.active_path / "canonical").exists() != single
+            assert len(writes) - before == (1 if single else 2)
+            chunk = status.active_path / "chunk"
+            raw = AudioChunks(chunk).load()
+            try:
+                payloads = []
+                for i in range(len(raw.dataset)):
+                    item = raw.dataset[i][AUDIO]
+                    assert isinstance(item, AudioItem)
+                    payloads.append(item.waveform()[0].numpy().tobytes())
+                ids = raw.dataset.sample_ids(range(len(raw.dataset)))
+                costs = raw.durations.read_bytes()
+            finally:
+                raw.dataset.close()
+            artifacts.append(
+                (
+                    result,
+                    payloads,
+                    ids,
+                    costs,
+                    TrainingSelection.load(chunk / "training.json"),
+                    json.loads((chunk / "audit.json").read_text()),
+                )
+            )
+    dual, single = artifacts
+    assert dual[1:4] == single[1:4]
+    assert any(dual[1][0])  # Non-silent PCM fixture exercises payload parity.
+    assert dual[0]["receipt"]["artifact_sha256"] == single[0]["receipt"]["artifact_sha256"]
+    assert dual[5]["records"] == single[5]["records"]
+    assert dual[4].sample_ids == single[4].sample_ids
+    assert dual[4].samples == single[4].samples == (400, 800)
+    assert dual[4].excluded == single[4].excluded
+    for key in ("chunk_id", "audit_sha256", "receipt"):
+        assert dual[0][key] != single[0][key]
+    assert dual[4] != single[4]

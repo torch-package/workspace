@@ -232,35 +232,14 @@ def produce(
                 },
             ).write(waveforms, profile=profile)
         written = time.perf_counter()
-        np.save(
-            output / "durations.npy",
-            np.asarray(waveforms.durations, dtype=np.float64),
-            allow_pickle=False,
+        receipt = seal(
+            selection_path,
+            output,
+            durations=waveforms.durations,
+            artifact_sha256=waveforms.digest.hexdigest(),
+            audit_path=audit_path,
+            minimum_samples=minimum_samples,
         )
-        prepared = AnyDataset.from_store(output / "store")
-        try:
-            if prepared.sample_ids(range(len(prepared))) != selection.sample_ids:
-                raise ValueError("canonical writer did not preserve selected sample IDs")
-            store_identity = prepared.universe_id()
-        finally:
-            prepared.close()
-        receipt: dict[str, object] = {
-            "version": 1,
-            "selection_sha256": selection_hash,
-            "artifact_sha256": waveforms.digest.hexdigest(),
-            "store_identity": store_identity,
-            "durations_sha256": hashlib.sha256((output / "durations.npy").read_bytes()).hexdigest(),
-            "unique_hours": float(np.sum(waveforms.durations)) / 3600,
-            "rows": len(waveforms.durations),
-        }
-        if audit_path is not None:
-            audit_bytes = audit_path.read_bytes()
-            _publish(output / "audit.json", audit_bytes)
-            receipt["audit_sha256"] = hashlib.sha256(audit_bytes).hexdigest()
-        _publish(output / "selection.json", encoded)
-        _publish(output / "receipt.json", (json.dumps(receipt, sort_keys=True) + "\n").encode())
-        if minimum_samples is not None:
-            select_training(output, minimum_samples=minimum_samples)
         LOG.info(
             "chunk ready: rows=%s hours=%.6f seconds=%.3f pid=%s",
             receipt["rows"],
@@ -285,6 +264,55 @@ def produce(
             row_other=("row", "lookup", "payload_normalize", "digest"),
             total_other=("total", "source_setup", "store", "finalize", "source_close"),
         )
+    return receipt
+
+
+def seal(
+    selection_path: Path,
+    output: Path,
+    *,
+    durations: Sequence[float],
+    artifact_sha256: str,
+    audit_path: Path | None = None,
+    minimum_samples: int | None = None,
+) -> dict[str, object]:
+    """Finalize an already-written canonical chunk inside caller-owned staging.
+
+    The writer's content digest and measured durations bind the receipt. The
+    enclosing stage remains responsible for readiness after all checks succeed.
+    """
+    encoded = selection_path.read_bytes()
+    selection = Selection.load(selection_path)
+    selection_hash = hashlib.sha256(encoded).hexdigest()
+    np.save(
+        output / "durations.npy",
+        np.asarray(durations, dtype=np.float64),
+        allow_pickle=False,
+    )
+    prepared = AnyDataset.from_store(output / "store")
+    try:
+        if prepared.sample_ids(range(len(prepared))) != selection.sample_ids:
+            raise ValueError("canonical writer did not preserve selected sample IDs")
+        store_identity = prepared.universe_id()
+    finally:
+        prepared.close()
+    receipt: dict[str, object] = {
+        "version": 1,
+        "selection_sha256": selection_hash,
+        "artifact_sha256": artifact_sha256,
+        "store_identity": store_identity,
+        "durations_sha256": hashlib.sha256((output / "durations.npy").read_bytes()).hexdigest(),
+        "unique_hours": float(np.sum(durations)) / 3600,
+        "rows": len(durations),
+    }
+    if audit_path is not None:
+        audit_bytes = audit_path.read_bytes()
+        _publish(output / "audit.json", audit_bytes)
+        receipt["audit_sha256"] = hashlib.sha256(audit_bytes).hexdigest()
+    _publish(output / "selection.json", encoded)
+    _publish(output / "receipt.json", (json.dumps(receipt, sort_keys=True) + "\n").encode())
+    if minimum_samples is not None:
+        select_training(output, minimum_samples=minimum_samples)
     return receipt
 
 
