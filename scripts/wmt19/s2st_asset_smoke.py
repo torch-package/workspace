@@ -195,9 +195,7 @@ def _report_rows(
         }
         if include_audio:
             value["audio_views"] = {
-                role.value: sorted(
-                    view.value for view in _audio_item(sample, role, "report").views
-                )
+                role.value: sorted(view.value for view in _audio_item(sample, role, "report").views)
                 for role in (Role.SOURCE, Role.TARGET)
             }
         result.append(value)
@@ -257,8 +255,7 @@ def _validate_subset(
     invalid = [
         (row["sample_id"], row["global_index"])
         for row in child
-        if not isinstance(row["global_index"], int)
-        or not 0 <= row["global_index"] < parent_size
+        if not isinstance(row["global_index"], int) or not 0 <= row["global_index"] < parent_size
     ]
     if invalid:
         raise ValueError(f"{label} is not a subset of its unfiltered view: {invalid!r}.")

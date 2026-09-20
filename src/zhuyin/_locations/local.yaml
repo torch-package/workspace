@@ -1,0 +1,14 @@
+# Local workstation location (macOS).
+#
+# Local work keeps its own roots outside any shared mount. Keep `location`,
+# `marker`, `static` and `dynamic` at column 0 as flat, unquoted scalars: the
+# shell bootstrap in jobs/_locations reads exactly those lines before any
+# Python is available. Cluster locations are matched first by detection
+# priority, so these roots only apply to a workstation.
+location: local
+marker: /Users
+static: /Users/zhuyin/Desktop/static_home
+dynamic: /Users/zhuyin/Desktop/dynamic_home
+code: "{dynamic}/repos"
+filter_cache_roots:
+  - "{static}/anydataset/cache/filters"

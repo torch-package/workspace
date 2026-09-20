@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Prepare the US shared runtime for AnyTrain Qwen/MOSS vLLM-Omni jobs.
+# Prepare the shared runtime for AnyTrain Qwen/MOSS vLLM-Omni jobs.
 # This is a one-time maintenance entry; benchmark jobs must only consume the
 # resulting environment and must not install packages at launch time.
 umask 000
 
-base_python="${QWEN_VLLM_OMNI_BASE_PYTHON:-/share5_video/users/yin.zhu/envs/py312/bin/python}"
-target_env="${QWEN_VLLM_OMNI_ENV:-/share5_video/users/yin.zhu/envs/py312-cu130-vllm-omni}"
+base_python="${QWEN_VLLM_OMNI_BASE_PYTHON:?set QWEN_VLLM_OMNI_BASE_PYTHON to the base runtime python}"
+target_env="${QWEN_VLLM_OMNI_ENV:?set QWEN_VLLM_OMNI_ENV to the prefix to build}"
 use_system_site_packages="${QWEN_VLLM_OMNI_USE_SYSTEM_SITE_PACKAGES:-1}"
-anytrain_root="${QWEN_VLLM_OMNI_ANYTRAIN_ROOT:-/repos/third_party/anytrain}"
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+anytrain_root="${QWEN_VLLM_OMNI_ANYTRAIN_ROOT:-$repo_root/third_party/anytrain}"
 required_anytrain_revision="${QWEN_VLLM_OMNI_ANYTRAIN_REVISION:-17f1d819877bdea3f2747f18c0762ee357ec3e61}"
 
 if [[ ! -x "$base_python" ]]; then

@@ -22,7 +22,7 @@ from urllib.request import Request, urlopen
 
 from anydataset.dataset import MapStyleABC
 
-from zhuyin.env import datasets_home
+from zhuyin.env import asset_root
 
 UNIST_FILTER_REVISION = "all-fields-nonempty-v2"
 UNIST_RELEASE_REPOSITORY = "torch-package/workspace"
@@ -188,11 +188,17 @@ class PublishedSelection(MapStyleABC):
             raise RuntimeError("UniST published selection is closed.")
 
 
+def _filter_home() -> Path:
+    """Return the published UniST filter revision root."""
+
+    return asset_root("unist/filter") / UNIST_FILTER_REVISION
+
+
 def _root(split: str, revision: str) -> Path:
     if split not in {"train", "validation", "test"}:
         raise ValueError("UniST split must be one of: test, train, validation.")
     digest = hashlib.sha256(revision.encode("utf-8")).hexdigest()[:16]
-    return datasets_home() / "unist" / UNIST_FILTER_REVISION / digest / split
+    return _filter_home() / digest / split
 
 
 def _sha256(path: Path) -> str:
@@ -204,7 +210,7 @@ def _sha256(path: Path) -> str:
 
 
 def _asset_manifest_path() -> Path:
-    return datasets_home() / "unist" / UNIST_FILTER_REVISION / _ASSET_MANIFEST_NAME
+    return _filter_home() / _ASSET_MANIFEST_NAME
 
 
 def _asset_file(path: Path, relative: str) -> AssetFile:
@@ -455,7 +461,7 @@ def ensure_published(*, split: str, revision: str) -> None:
             return
         expected_manifest, expected_index = _asset_files(payload, split)
         for expected in (expected_manifest, expected_index):
-            target = datasets_home() / "unist" / UNIST_FILTER_REVISION / expected.path
+            target = _filter_home() / expected.path
             _validate_asset_file(target, expected)
         return
     _download_release_asset(
@@ -467,13 +473,13 @@ def ensure_published(*, split: str, revision: str) -> None:
         raise ValueError("UniST distributed asset source revision does not match the loader.")
     expected_manifest, expected_index = _asset_files(payload, split)
     for expected in (expected_manifest, expected_index):
-        target = datasets_home() / "unist" / UNIST_FILTER_REVISION / expected.path
+        target = _filter_home() / expected.path
         if not target.is_file():
             raise ValueError(f"UniST release did not materialize {expected.path!r}.")
         _validate_asset_file(target, expected)
-    if expected_manifest.path != str(manifest_path.relative_to(datasets_home() / "unist" / UNIST_FILTER_REVISION)):
+    if expected_manifest.path != str(manifest_path.relative_to(_filter_home())):
         raise ValueError("UniST distributed asset manifest path does not match the loader layout.")
-    if expected_index.path != str(index_path.relative_to(datasets_home() / "unist" / UNIST_FILTER_REVISION)):
+    if expected_index.path != str(index_path.relative_to(_filter_home())):
         raise ValueError("UniST distributed asset index path does not match the loader layout.")
 
 
@@ -606,7 +612,7 @@ def build_asset_manifest(*, revision: str, splits: Iterable[str] = ("train", "va
 
     selected = tuple(splits)
     entries: dict[str, Any] = {}
-    root = datasets_home() / "unist" / UNIST_FILTER_REVISION
+    root = _filter_home()
     for split in selected:
         manifest_path = _root(split, revision) / _MANIFEST_NAME
         index_path = _root(split, revision) / _INDEX_NAME

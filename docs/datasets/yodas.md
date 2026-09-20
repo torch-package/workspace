@@ -1,9 +1,9 @@
 # YODAS metadata inventory
 
 `zhuyin.datasets.yodas.YODAS` is the pinned workspace entrance for the public
-`espnet/yodas` broad-speech corpus. AnyDataset owns repository discovery,
-archive selection, and canonical audio mapping; workspace owns the durable
-inventory and cache policy used by training orchestration.
+`espnet/yodas` broad-speech corpus. AnyDataset owns lazy WebDataset selection
+and canonical audio mapping; the workspace inventory workflow owns Hub metadata
+discovery, the durable report, and cache policy used by training orchestration.
 
 The default revision is
 `52c5a1b9730a136bfd7c4513d4962c70d4e50530` (`cc-by-3.0`). A real Hub catalog

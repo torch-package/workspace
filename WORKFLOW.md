@@ -2,7 +2,7 @@
 
 This document is the execution contract for the WMT19 translation-to-speech
 pipeline. Package versions and profile installation remain defined by
-[`environments/environments.toml`](environments/environments.toml); jobs never
+[`environments/default.yaml`](environments/default.yaml); jobs never
 install dependencies.
 
 ## Current Mainline

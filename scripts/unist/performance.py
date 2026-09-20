@@ -12,6 +12,7 @@ from typing import cast
 import torch
 from anydataset.types import AudioItem, AudioView, Modality, Role
 
+from scripts._argparse import positive_int
 from scripts._telemetry import gpu_monitor
 from scripts.unist.longcat import Config, UniSTSourceFactory
 from scripts.unist.longcat import run as materialize
@@ -35,9 +36,7 @@ def run(config: argparse.Namespace) -> dict[str, object]:
         finalize=False,
     )
     started = time.perf_counter()
-    with gpu_monitor(
-        telemetry_root, "unist-longcat", config.telemetry_interval
-    ):
+    with gpu_monitor(telemetry_root, "unist-longcat", config.telemetry_interval):
         result = materialize(materializer_config)
     elapsed = time.perf_counter() - started
     semantic_tokens = valid_audio_seconds * _BICODEC_SEMANTIC_RATE
@@ -97,19 +96,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split", default="train")
     parser.add_argument("--revision")
-    parser.add_argument("--samples", type=_positive_int, default=1024)
-    parser.add_argument("--commit-samples", type=_positive_int, default=64)
+    parser.add_argument("--samples", type=positive_int, default=1024)
+    parser.add_argument("--commit-samples", type=positive_int, default=64)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--telemetry-interval", type=float, default=1.0)
     return parser.parse_args(argv)
-
-
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("value must be positive")
-    return parsed
 
 
 def main(argv: Sequence[str] | None = None) -> int:

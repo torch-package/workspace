@@ -2,11 +2,11 @@
 set -Eeuo pipefail
 
 umask 000
-log_path="${QWEN_VLLM_OMNI_PROBE_LOG:-/share5_video/users/yin.zhu/debug/qwen-vllm-omni-import-probe.log}"
+log_path="${QWEN_VLLM_OMNI_PROBE_LOG:-${DYNAMIC_HOME}/debug/qwen-vllm-omni-import-probe.log}"
 mkdir -p "$(dirname -- "$log_path")"
 exec >"$log_path" 2>&1
 
-python_bin="${QWEN_VLLM_OMNI_PYTHON:-/share5_video/users/yin.zhu/envs/py312-cu130-vllm-omni/bin/python}"
+python_bin="${QWEN_VLLM_OMNI_PYTHON:?QWEN_VLLM_OMNI_PYTHON must point at the vLLM-Omni runtime python}"
 export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 echo "started=$(date -u +%FT%TZ)"
 echo "python=$python_bin"

@@ -1,10 +1,11 @@
 """Resolve workspace machine locations, physical roots and environment injection.
 
-This module owns the public `Location` values and loads each location's homes
-and filesystem markers from private location profile modules. Path helpers
-resolve environment values or location defaults without modifying the process
-environment. `context()` temporarily injects the same resolved values for code
-that requires environment variables.
+This module owns the public `Location` values. Each location's homes, markers
+and logical asset paths come from the YAML documents beside
+`zhuyin._locations`, which are the single source of truth for physical paths.
+Path helpers resolve explicit arguments, environment overrides or location
+defaults without modifying the process environment. `context()` temporarily
+injects the same resolved values for code that requires environment variables.
 """
 
 from __future__ import annotations
@@ -16,8 +17,20 @@ from contextlib import contextmanager
 from enum import StrEnum, auto
 from os import PathLike
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from ._locations import DEFAULT_LOCATION, implemented_profiles, markers, names
+from ._locations import (
+    DEFAULT_LOCATION,
+    implemented_profiles,
+    markers,
+    names,
+)
+from ._locations import (
+    asset as _asset,
+)
+
+if TYPE_CHECKING:
+    from ._locations._types import AssetParameter
 
 LOCATION_ENV = "LOCATION"
 STATIC_HOME_ENV = "STATIC_HOME"
@@ -36,7 +49,7 @@ class Location(StrEnum):
 
     FUDAN = auto()
     HZ = auto()
-    US = auto()
+    LOCAL = auto()
 
     @property
     def static_home(self) -> Path:
@@ -59,7 +72,7 @@ _FILTER_CACHE_ROOTS = {
     for name, profile in implemented_profiles().items()
 }
 
-# Detection markers checked in order; FUDAN is also the fallback.
+# Detection markers are checked in order; unmatched hosts use the YAML default.
 _MARKERS = tuple((marker, Location(name)) for marker, name in markers())
 
 
@@ -129,6 +142,60 @@ def datasets_home() -> Path:
     """Return the root containing prepared datasets."""
 
     return static_home() / "datasets"
+
+
+def asset_root(name: str, *, root: str | PathLike[str] | None = None) -> Path:
+    """Resolve one logical asset's physical root.
+
+    An explicit ``root`` keeps the documented manual entrance and wins over an
+    exported ``STATIC_HOME``/``DYNAMIC_HOME``, which in turn wins over the
+    location's YAML default. A declared absolute path bypasses the home, which
+    is how one location keeps an asset outside both homes.
+    """
+
+    if root is not None:
+        return Path(root).expanduser()
+    declaration = _asset(name, location().value)
+    path = Path(declaration["relative"]).expanduser()
+    if path.is_absolute():
+        return path
+    home = {"static": static_home, "dynamic": dynamic_home}[declaration["parent"]]
+    return home() / path
+
+
+def asset_format(name: str) -> str | None:
+    """Return the storage variant the current location keeps for one asset.
+
+    ``None`` means the resource's default entrance; callers own how a named
+    variant is read.
+    """
+
+    return _asset(name, location().value)["format"]
+
+
+def asset_entrance(name: str) -> str | None:
+    """Return the declared workspace entrance for one logical asset.
+
+    The entrance is the dotted method a producer calls to obtain or publish this
+    asset (for example ``zhuyin.datasets.emilia.Emilia.tokenize``). ``None``
+    means the asset is a plain physical root such as a cache or a model
+    directory, declared without a data entrance.
+    """
+
+    return _asset(name, location().value)["entrance"]
+
+
+def asset_parameters(name: str) -> dict[str, AssetParameter] | None:
+    """Return the declared call parameters for one asset's entrance.
+
+    Keys are the entrance's parameter names; a value is the fixed argument used
+    for this asset, or ``None`` when the caller supplies it. ``None`` means the
+    asset declares no entrance parameters; the actual values used by a producer
+    stay in its job or config.
+    """
+
+    parameters = _asset(name, location().value)["parameters"]
+    return None if parameters is None else dict(parameters)
 
 
 def filter_cache_roots() -> tuple[Path, ...]:
@@ -239,6 +306,10 @@ __all__ = [
     "STATIC_HOME_ENV",
     "EnvValue",
     "Location",
+    "asset_entrance",
+    "asset_format",
+    "asset_parameters",
+    "asset_root",
     "context",
     "datasets_home",
     "dynamic_home",

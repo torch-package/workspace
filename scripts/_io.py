@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -104,3 +104,8 @@ def _fsync_directory(path: Path) -> None:
 
 
 __all__ = ["write_bytes", "write_json", "write_jsonl"]
+
+
+def print_event(value: Mapping[str, object]) -> None:
+    """Flush one strict JSON progress event to stdout."""
+    print(json.dumps(value, allow_nan=False, ensure_ascii=False, sort_keys=True), flush=True)

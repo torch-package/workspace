@@ -1306,11 +1306,11 @@ def test_published_generated_speech_quality_pipeline_reuses_general_quality() ->
 
     assert quality.rule == speech_quality_rule()
     assert isinstance(quality.rule.factory, SpeechQualityFactory)
-    assert quality.rule.name == "workspace_speech_quality_v2"
+    assert quality.rule.name == "workspace_speech_quality_v3"
     assert quality.rule.rule_id == "workspace_speech_quality"
-    assert quality.rule.version == "2"
+    assert quality.rule.version == "3"
     assert quality.rule.content_id == (
-        "speech-quality-v2:15368af13e2b3f4100156cbc49363cdba00b6daf76b732b768d4bb59eb49b2f3"
+        "speech-quality-v3:614aaf7faebb329eff91cc9989e9a0f6c8dbefb9ce450a178b42794b257a39ae"
     )
     assert length.rule == speech_length_rule()
     assert isinstance(length.rule.factory, SpeechLengthFactory)
@@ -1577,8 +1577,8 @@ def test_spark_translation_speech_uses_v3_resource_and_reference_identity(
         tmp_path / "static/datasets/wmt19/spark_tts/machine_translation/"
         "qwen3-0.6b-reference-v3/waveform/train/branches/zh-en"
     )
-    assert first._dataset_id() == "wmt19-spark-translation-speech-v3"
-    assert first._input_schema() == "workspace-wmt19-translation-spark-speech-input-v3"
+    assert first._provider_binding.dataset_id == "wmt19-spark-translation-speech-v3"
+    assert first._provider_binding.input_schema == "workspace-wmt19-translation-spark-speech-input-v3"
     assert first._input_id().startswith("wmt19-translation-spark-speech-v3:")
     assert first._input_id() == relocated._input_id()
     assert first._input_id() != changed._input_id()
@@ -1807,23 +1807,15 @@ def test_qwen_translation_speech_uses_canonical_lineage_default(
     monkeypatch,
 ) -> None:
     monkeypatch.delenv("LOCATION", raising=False)
-    monkeypatch.setattr(
-        translation_speech_module,
-        "datasets_home",
-        lambda: tmp_path / "datasets",
-    )
-    monkeypatch.setattr(
-        translation_speech_module,
-        "dynamic_home",
-        lambda: tmp_path / "dynamic",
-    )
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path))
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
     speech = (
         translations(root=tmp_path / "translation", split="train", filter=None)
         .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen")
     )
 
-    assert speech._qwen_resource().lineage == "cycle_v3"
+    assert speech._provider_binding.qwen_resource.lineage == "cycle_v3"
     assert speech.output_dir == (
         tmp_path / "datasets/wmt19/machine_translation/qwen3-0.6b/"
         "model-v2-selection-v1/branches/zh-en/"
@@ -1843,7 +1835,7 @@ def test_qwen_translation_speech_uses_canonical_lineage_default(
     quality_tokenized = speech.quality("generated").tokenize("bicodec")._binding()
     assert quality_tokenized.output_dir == tokenized.output_dir
     assert quality_tokenized.staging_dir == tokenized.staging_dir
-    assert speech._dataset_id() == "wmt19-qwen-translation-speech-v4"
+    assert speech._provider_binding.dataset_id == "wmt19-qwen-translation-speech-v4"
     assert speech._input_id().startswith("wmt19-translation-speech-v4:")
     input_factory = cast(Any, speech._input_factory())
     assert input_factory.speaker_mode == "cycle"
@@ -1862,8 +1854,8 @@ def test_explicit_qwen_lineage_is_independent_of_physical_root(tmp_path) -> None
     random = language.synthesize("qwen", root=root, qwen_lineage="random_v2")
 
     assert cycle.output_dir == random.output_dir
-    assert cycle._dataset_id() == "wmt19-qwen-translation-speech-v1"
-    assert random._dataset_id() == "wmt19-qwen-translation-speech-v2"
+    assert cycle._provider_binding.dataset_id == "wmt19-qwen-translation-speech-v1"
+    assert random._provider_binding.dataset_id == "wmt19-qwen-translation-speech-v2"
     assert cycle._input_id() != random._input_id()
 
 
@@ -2023,7 +2015,7 @@ def test_translation_speech_work_metrics_sum_role_audio() -> None:
     assert _speech_codec_token_equivalent(sample) == 39
 
 
-def test_translation_speech_produce_forwards_cost_options(tmp_path, monkeypatch) -> None:
+def test_translation_speech_produce_forwards_cost_options(cost_source, tmp_path, monkeypatch) -> None:
     captured: dict[str, Any] = {}
     expected = object()
 
@@ -2067,12 +2059,11 @@ def test_translation_speech_produce_forwards_cost_options(tmp_path, monkeypatch)
         .direction(source=Lang.ZH, target=Lang.EN)
         .synthesize("qwen", root=tmp_path / "speech")
     )
-    costs = (13, 21)
+    costs = cost_source(13, 21)
     cost_batching = CostBatching(
         cost_aggregation="padded_max",
         planning_window=64,
         max_padding_ratio=0.1,
-        oldest_pending_policy="include",
     )
 
     result = speech.produce(
@@ -2102,7 +2093,8 @@ def test_translation_speech_produce_forwards_cost_options(tmp_path, monkeypatch)
     assert captured["provider_factory"] is captured["provider"]
 
 
-def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
+def test_translation_speech_uses_anydataset3_default_cost_batching(
+    cost_source,
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -2150,13 +2142,13 @@ def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
 
     speech.produce(
         max_new_samples=2,
-        costs=(13, 21),
+        costs=cost_source(13, 21),
         max_batch_memory=800,
     )
 
     options = captured["options"]
     assert isinstance(options, ViewMaterializationOptions)
-    assert options.cost_batching == CostBatching(oldest_pending_policy="include")
+    assert options.cost_batching == CostBatching()
     assert captured["produce"]["device"] == ("cpu",)
 
     captured.clear()
@@ -2173,13 +2165,13 @@ def test_translation_speech_defaults_include_only_for_qwen_cost_batches(
     moss.produce(
         device="cpu",
         max_new_samples=2,
-        costs=(13, 21),
+        costs=cost_source(13, 21),
         max_batch_memory=800,
     )
 
     moss_options = captured["options"]
     assert isinstance(moss_options, ViewMaterializationOptions)
-    assert moss_options.cost_batching == CostBatching()
+    assert moss_options.cost_batching == CostBatching(ordered=True)
 
 
 def test_translation_speech_status_does_not_open_source(tmp_path, monkeypatch) -> None:
@@ -2303,11 +2295,7 @@ def test_translation_speech_dataset_propagates_explicit_qwen_lineage(
         opened.append(resource)
         return _LoadedDirection(resource.source.branch_id)
 
-    monkeypatch.setattr(
-        translation_speech_module,
-        "datasets_home",
-        lambda: tmp_path / "datasets",
-    )
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path))
     resource = translation_speech_dataset(
         provider="qwen",
         translation_root=tmp_path / "translation",

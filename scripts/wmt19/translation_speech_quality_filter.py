@@ -118,18 +118,17 @@ def produce(args: argparse.Namespace) -> dict[str, object]:
         iteration += 1
         translation_status = translation.status()
         speech_status = speech.status()
-        before = (
-            decisions.status()
-            if speech_status.completed_samples
-            else None
-        )
+        before = decisions.status() if speech_status.completed_samples else None
         requested = 0
         after = before
         while before is not None:
-            available = min(
-                speech_status.completed_samples,
-                before.total_samples,
-            ) - before.completed_samples
+            available = (
+                min(
+                    speech_status.completed_samples,
+                    before.total_samples,
+                )
+                - before.completed_samples
+            )
             if available <= 0:
                 break
             previous = before

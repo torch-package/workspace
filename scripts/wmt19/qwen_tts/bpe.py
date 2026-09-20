@@ -161,15 +161,18 @@ def source_contract(
 
     store = inspect_store(store_root)
     provenance = store.provenance
-    missing = [name for name in ("input_id", "provider_id", "output_id") if not provenance.get(name)]
+    missing = [
+        name for name in ("input_id", "provider_id", "output_id") if not provenance.get(name)
+    ]
     if missing:
         raise ValueError(
-            "BiCodec speaker grid requires complete provenance; missing "
-            f"{', '.join(missing)}."
+            f"BiCodec speaker grid requires complete provenance; missing {', '.join(missing)}."
         )
     provider_id = audio_tokenizer_binding("bicodec").provider_id
     if provenance["provider_id"] != provider_id:
-        raise ValueError("BiCodec speaker-grid provider identity does not match the pinned binding.")
+        raise ValueError(
+            "BiCodec speaker-grid provider identity does not match the pinned binding."
+        )
     if store.split != split:
         raise ValueError("BiCodec speaker-grid split does not match the BPE source.")
 
@@ -183,9 +186,7 @@ def source_contract(
         raise ValueError("speaker-grid manifest cell count does not match the store.")
     selected_cells = expected_cells if cell_limit is None else cell_limit
     if selected_cells < 1 or selected_cells > expected_cells:
-        raise ValueError(
-            f"cell_limit must be within [1, {expected_cells}], got {selected_cells}."
-        )
+        raise ValueError(f"cell_limit must be within [1, {expected_cells}], got {selected_cells}.")
 
     path = speaker_grid_manifest_path(store_root)
     payload = path.read_bytes()
@@ -249,9 +250,7 @@ def semantic_frames_for(sample: Sample) -> list[list[int]]:
         raise ValueError("BiCodec semantic stream must have one codebook.")
     vocab_size = _semantic_vocab_size()
     if bool((semantic >= vocab_size).any()):
-        raise ValueError(
-            f"BiCodec semantic ids must be smaller than {vocab_size}."
-        )
+        raise ValueError(f"BiCodec semantic ids must be smaller than {vocab_size}.")
     return [[int(value)] for value in semantic[:, 0].detach().cpu().tolist()]
 
 

@@ -1,0 +1,19 @@
+# Fudan location defaults.
+#
+# Fudan roots live on shared /mnt storage. Individual servers may keep
+# independent Python/conda environments, but workspace code and assets resolve
+# through mounted roots instead of local home directories.
+#
+# Keep `location`, `marker`, `static` and `dynamic` at column 0 as flat,
+# unquoted scalars: the shell bootstrap in jobs/_locations reads exactly those
+# lines before any Python is available.
+location: fudan
+marker: /mnt
+static: /mnt/pami202/zhuyin
+dynamic: /mnt/pami202/zhuyin/dynamic
+code: "{dynamic}/repos"
+filter_cache_roots:
+  - "{static}/anydataset/cache/filters"
+  # Historical source-owned filter root; read-only fallback beside the
+  # canonical root above.
+  - /mnt/pami201/zhuyin/anydataset/cache/filters

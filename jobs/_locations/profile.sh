@@ -2,10 +2,33 @@
 
 # Dispatch the private shell profile matching the runtime or logical location.
 
-source "$WORKSPACE_JOBS_DIR/_locations/us.sh"
 source "$WORKSPACE_JOBS_DIR/_locations/fudan.sh"
+source "$WORKSPACE_JOBS_DIR/_locations/local.sh"
 
-WORKSPACE_LOCATION_PROFILES=("us" "fudan")
+WORKSPACE_LOCATION_PROFILES=("fudan" "local")
+
+# Read one top-level scalar from a location document.
+#
+# The YAML documents under ``src/zhuyin/_locations`` are the single source of
+# truth for the homes and the detection marker, but location selection and
+# runtime bootstrap run before any Python is available. This reads only the
+# flat, unquoted ``key: value`` lines those documents keep at column 0 for
+# exactly that purpose, so the shell never restates a physical path.
+workspace_location_field() {
+  local location="$1" field="$2"
+  local file="$WORKSPACE_ROOT/src/zhuyin/_locations/${location}.yaml"
+  local value
+  if [[ ! -f "$file" ]]; then
+    echo "workspace location document is missing: $file" >&2
+    return 2
+  fi
+  value="$(sed -n "s/^${field}:[[:space:]]*//p" "$file" | head -n 1)"
+  if [[ -z "$value" ]]; then
+    echo "workspace location document $file does not declare '$field'" >&2
+    return 2
+  fi
+  printf '%s\n' "$value"
+}
 
 workspace_location_detect() {
   local profile

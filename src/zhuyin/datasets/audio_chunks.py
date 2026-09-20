@@ -30,7 +30,7 @@ import numpy as np
 from anydataset import AnyDataset
 from anydataset.dataset import OrderedIndexView
 
-from zhuyin.env import datasets_home
+from zhuyin.env import asset_root
 
 
 class Producer:
@@ -361,9 +361,7 @@ class AudioChunks:
         None opens all raw rows; an integer requires an already-published view.
         This loader never creates a selection or discovers a corpus directory.
         """
-        root = (
-            datasets_home() / "audio_chunks" / "current" if self.root is None else Path(self.root)
-        )
+        root = asset_root("audio_chunks/current") if self.root is None else Path(self.root)
         root = root.expanduser().resolve()
         selection_bytes = (root / "selection.json").read_bytes()
         selection_hash = hashlib.sha256(selection_bytes).hexdigest()

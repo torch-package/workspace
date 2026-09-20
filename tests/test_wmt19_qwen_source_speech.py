@@ -12,7 +12,6 @@ from anydataset.store import (
 from anydataset.types import AudioMeta, AudioView, Modality, Role, Sample, TextItem, TextView
 
 from scripts.wmt19.qwen_tts import source_speech as script
-from zhuyin.datasets.wmt19 import synthesis as synthesis_module
 from zhuyin.datasets.wmt19 import wmt19 as wmt19_module
 from zhuyin.datasets.wmt19.wmt19 import WMT19
 
@@ -69,8 +68,8 @@ def test_qwen_source_speech_has_an_isolated_validation_contract(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(synthesis_module, "datasets_home", lambda: tmp_path / "datasets")
-    monkeypatch.setattr(synthesis_module, "dynamic_home", lambda: tmp_path / "dynamic")
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path))
+    monkeypatch.setenv("DYNAMIC_HOME", str(tmp_path / "dynamic"))
     speech = WMT19(split="validation").synthesize(
         "qwen",
         local_files_only=True,

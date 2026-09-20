@@ -223,7 +223,7 @@ def test_parser_uses_typed_commands_and_resource_roots(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(resource, "datasets_home", lambda: tmp_path / "datasets")
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path))
 
     args = script.parse_args(
         [

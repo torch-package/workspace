@@ -20,7 +20,7 @@ from scripts._argparse import non_negative_float, non_negative_int, positive_int
 from scripts._io import write_json, write_jsonl
 from scripts._telemetry import gpu_monitor
 from zhuyin.datasets.wmt19 import wmt19
-from zhuyin.env import dynamic_home
+from zhuyin.env import asset_root
 
 
 @dataclass(frozen=True)
@@ -94,10 +94,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 def produce(resolved: wmt19.Policy, resource: wmt19.WMT19, config: Config) -> Production:
     """Complete every policy stage, then open the committed intersection."""
 
-    runtimes = {
-        stage.key: _stage_runtime(stage, config)
-        for stage in resolved.stages
-    }
+    runtimes = {stage.key: _stage_runtime(stage, config) for stage in resolved.stages}
     decisions = resource.decisions(
         resolved.name,
         max_new_samples=wmt19.DEFAULT_DECISION_SAMPLES,
@@ -231,7 +228,7 @@ def config_from_args(args: argparse.Namespace) -> Config:
     reports_dir = (
         args.reports_dir
         if args.reports_dir is not None
-        else dynamic_home() / "debug" / "wmt19" / args.filter.value / split_name(args.split)
+        else asset_root("debug") / "wmt19" / args.filter.value / split_name(args.split)
     )
     return Config(
         split=args.split,

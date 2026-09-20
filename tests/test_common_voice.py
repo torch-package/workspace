@@ -8,7 +8,7 @@ import pytest
 from anydataset import AnyDataset
 from anydataset.types import AudioItem, AudioMeta, Modality, Role
 
-from zhuyin._locations import fudan
+from zhuyin import _locations
 from zhuyin.datasets.common_voice import CommonVoice, dataset_root
 from zhuyin.datasets.speech_quality import (
     SPEECH_FILTER_LABELS,
@@ -110,13 +110,17 @@ def test_dataset_root_uses_static_home(monkeypatch: pytest.MonkeyPatch) -> None:
     assert dataset_root() == Path("/data/static/datasets/common_voice")
 
 
-def test_dataset_root_defaults_to_fudan(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("LOCATION", raising=False)
+def test_dataset_root_uses_fudan_location_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCATION", "fudan")
     monkeypatch.delenv("STATIC_HOME", raising=False)
     monkeypatch.setattr(Path, "exists", lambda _path: False)
 
     with pytest.warns(RuntimeWarning, match="STATIC_HOME"):
-        assert dataset_root() == fudan.STATIC_HOME / "datasets/common_voice"
+        assert dataset_root() == _locations.profile("fudan")["static_home"] / (
+            "datasets/common_voice"
+        )
 
     assert "STATIC_HOME" not in os.environ
 

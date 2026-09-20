@@ -16,12 +16,12 @@ def test_parser_does_not_resolve_default_root_when_output_dirs_are_supplied(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def fail_dynamic_home() -> Path:
-        raise AssertionError("dynamic_home should not be called.")
+    def fail_asset_root(*_args: object, **_kwargs: object) -> Path:
+        raise AssertionError("asset_root should not be called.")
 
     output_dir = tmp_path / "store"
     export_dir = tmp_path / "wavs"
-    monkeypatch.setattr(speaker_grid, "dynamic_home", fail_dynamic_home)
+    monkeypatch.setattr(speaker_grid, "asset_root", fail_asset_root)
 
     args = speaker_grid.parse_args(
         ["--output-dir", str(output_dir), "--export-dir", str(export_dir)]

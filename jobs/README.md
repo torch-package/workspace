@@ -14,9 +14,8 @@ atomically reports acoustic versus text-sidecar-eligible coverage; it never
 downloads audio archives.
 Location profiles define path prefixes, `jobs/env.sh` resolves the actual
 runtime environment, and each wrapper runs one shared Python entry point.
-US and Fudan shared-runtime validation and physical defaults live in private
-`jobs/_locations/<location>.sh` profiles; both locations may expose a
-profile-to-runtime index. Callers do not source those files directly.
+Fudan shared-runtime validation and physical defaults live in private
+`jobs/_locations/<location>.sh` profiles; Fudan exposes a profile-to-runtime index. Callers do not source those files directly.
 
 ## Environment
 
@@ -26,12 +25,17 @@ Common variables:
 | --- | --- |
 | `WORKSPACE_ROOT` | The `workspace/` project root. |
 | `REPOS_ROOT` | Parent directory containing `workspace/`, `third_party`, and experiment repos. |
-| `LOCATION` | Resolved machine profile; when unset, `jobs/location.sh` follows the registry priority `us > hz > fudan`; US and Fudan have concrete markers/profile defaults. |
-| `WORKSPACE_CONDA_ENV` | Explicit Conda runtime override. Local runs default to `py312`; US defaults to the verified shared `torch_cuda129` prefix `/share5_video/users/yin.zhu/envs/py312-cu129-torch/conda`, while profile-bound jobs normally resolve it from the location-owned profile index. |
-| `WORKSPACE_PROFILE_ID` | Optional for generic interactive work; profile-bound wrappers set their required value. US and Fudan resolve this ID before activation when no explicit runtime override is supplied, then validate the matching manifest. |
+| `LOCATION` | Resolved machine profile; when unset, the shell registry follows its detection priority (`hz > fudan > local`). `fudan` declares the shared `/mnt` homes and `local` (the workstation default) declares its own local homes, so both resolve without extra overrides; explicit `STATIC_HOME` / `DYNAMIC_HOME` still win. Each location has its own document under `src/zhuyin/_locations/`. |
+| `WORKSPACE_CONDA_ENV` | Explicit Conda runtime override. Local runs default to `py312`; a shared-runtime location resolves it from its own `by-profile/<id>` index, and only its `docs/<env>-remote.md` records concrete prefixes. |
+| `WORKSPACE_PROFILE_ID` | Optional for generic interactive work; profile-bound wrappers set their required value. A shared-runtime location resolves this ID before activation when no explicit runtime override is supplied, then validates the matching manifest. |
 | `STATIC_HOME` | Resolved stable asset root. |
 | `DYNAMIC_HOME` | Resolved training/debug output root. |
 | `PYTHONPATH` | Prepends `workspace/src` and required `third_party` packages. |
+
+Every concrete prefix below comes from `src/zhuyin/_locations/<location>.yaml`.
+`jobs/_locations/*.sh` reads the flat `marker` / `static` / `dynamic` scalars from
+that document (the shell bootstrap runs before Python is available) instead of
+restating any physical path.
 
 At Fudan, `STATIC_HOME` and `DYNAMIC_HOME` are shared location roots on `/mnt`,
 not per-server pami201/pami202 homes. Code checkout should also live on `/mnt`,
@@ -42,31 +46,30 @@ optional purpose suffix only for a confirmed dependency conflict, not by server 
 contract.
 
 Fudan does not have one implicit default family. Profile-bound jobs resolve
-`/mnt/pami202/zhuyin/dynamic/envs/by-profile/<WORKSPACE_PROFILE_ID>`, which must
+the location's `by-profile/<WORKSPACE_PROFILE_ID>` index (Fudan's concrete prefix is
+recorded in `docs/fdu-remote.md`), which must
 be a symlink directly to one verified Conda or venv prefix. Missing or malformed
 entries fail before activation. Unprofiled jobs and explicit maintenance overrides
 still select a full shared `WORKSPACE_CONDA_ENV`, or set
 `WORKSPACE_SKIP_CONDA_ACTIVATE=1` with an executable shared `WORKSPACE_PYTHON`.
 `jobs/env.sh` derives `WORKSPACE_ENV_HOME` from the selected runtime path.
 An explicit `LOCATION=fudan` always selects this shared-runtime contract.
-When `LOCATION` is unset, only a `/mnt` dynamic home or the concrete shared
-environment marker selects it; a local fallback to the Fudan logical profile
-continues to use the local `py312` runtime.
+When `LOCATION` is unset, only the cluster markers select it; otherwise the
+resolved location is `local`, which has no shared runtime and uses the local
+`py312` environment.
 
-US profile-bound jobs use
-`/share5_video/users/yin.zhu/envs/by-profile/<WORKSPACE_PROFILE_ID>` by default,
-overridable with `US_WORKSPACE_ENV_ROOT`. Each entry must be a symlink directly
-to exactly one verified Conda or venv prefix. Unprofiled US jobs use the shared
-`torch_cuda129` prefix; explicit `WORKSPACE_PYTHON` and
+Profile-bound shared-runtime jobs resolve
+`<location env root>/by-profile/<WORKSPACE_PROFILE_ID>`. Each entry must be a
+symlink directly to exactly one verified Conda or venv prefix. Unprofiled Fudan jobs require an explicit runtime override; explicit `WORKSPACE_PYTHON` and
 `WORKSPACE_SKIP_CONDA_ACTIVATE=1` remain supported for maintenance and debug
-jobs. The old `/share5_video/users/yin.zhu/envs/py312` interpreter is only the
-base Python used to build a fresh runtime and is not a production job runtime.
+jobs. Concrete prefixes, mirrors and per-location overrides are documented in
+the matching `docs/<env>-remote.md`.
 
 Root `jobs/env.sh` is the only shared workspace environment entry. It resolves
 and exports `LOCATION` through the shell-only `jobs/location.sh` before choosing
 or activating the selected conda environment, then delegates runtime lookup,
 validation, checkout fallback, mirrors, and workspace-owned dataset defaults to
-the private location profile; `LOCATION=us` and `LOCATION=fudan` each have one.
+the private location profile; every implemented location has one.
 It does not choose visible GPUs or
 define downstream-project helpers. Each downstream project composes this entry
 through its own `jobs/env.sh` and owns those launch defaults.
@@ -403,3 +406,16 @@ translation-speech input identity and can be opened independently through
 fixed committed snapshot at each epoch boundary. Consumers that must observe
 new commits within one long-lived reader use `open_live()`; `load()` remains a
 compatibility alias for `open()`.
+
+## Cost production and store maintenance
+
+WMT19 and Common Voice cost-aware producers consume independently published
+read-only plans. Generate them first with `jobs/wmt19/translation/costs.sh` or
+`jobs/common_voice/tokenizer/costs.sh`; use the same resource parameters as the
+materializer. The producer accepts `--costs-file` for an explicit plan.
+
+Permission, paired-feature recovery and staging quarantine wrappers now call
+`scripts.anydataset_store.maintenance`. Ownership uses explicit `--uid`/`--gid`;
+locks are retained, feature recovery preserves payloads, and staging cleanup
+quarantines a sealed store's staging. Full commands and compatibility changes
+are documented in [the repository refactor record](../docs/refactor/repository.md).

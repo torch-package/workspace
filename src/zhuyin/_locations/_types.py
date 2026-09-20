@@ -1,9 +1,15 @@
-"""Shared contracts for workspace location modules."""
+"""Shared contracts for the workspace location and asset registry."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Protocol, TypedDict
+from typing import TypedDict
+
+ASSET_PARENTS = ("static", "dynamic")
+
+# A declared call parameter: a fixed value, or ``None`` when the caller supplies it.
+AssetParameter = str | int | float | bool | None
 
 
 class LocationProfile(TypedDict):
@@ -11,21 +17,52 @@ class LocationProfile(TypedDict):
 
     static_home: Path
     dynamic_home: Path
+    code_home: Path
     filter_cache_roots: tuple[Path, ...]
 
 
-class LocationModule(Protocol):
-    """Public shape implemented by each location module."""
+class AssetDeclaration(TypedDict, total=False):
+    """One logical asset's physical declaration.
 
-    LOCATION: str
+    ``parent`` names the workspace home the asset hangs under and ``relative``
+    is the path below it (absolute when a location keeps the asset elsewhere);
+    both are required unless ``locations`` restricts the asset to locations that
+    supply them. ``format`` optionally names the storage variant a location
+    keeps, and ``locations`` marks an asset that only exists on some machines.
 
-    def profile(self) -> LocationProfile:
-        """Return default workspace roots for this location."""
-        ...
+    ``entrance`` optionally names the workspace entrance that produces or reads
+    this asset (a dotted method name); ``parameters`` records that entrance's
+    call parameters, keyed by parameter name, with the fixed value used for this
+    asset or ``None`` when the caller must supply it.
+    """
 
-    def markers(self) -> tuple[Path, ...]:
-        """Return filesystem markers used to detect this location."""
-        ...
+    parent: str
+    relative: str
+    format: str | None
+    locations: tuple[str, ...]
+    entrance: str
+    parameters: Mapping[str, AssetParameter]
 
 
-__all__ = ["LocationModule", "LocationProfile"]
+class ResolvedAsset(TypedDict):
+    """One logical asset resolved for a location.
+
+    ``parent`` and ``relative`` are guaranteed present, so consumers never
+    re-check the declaration's optional fields.
+    """
+
+    parent: str
+    relative: str
+    format: str | None
+    locations: tuple[str, ...] | None
+    entrance: str | None
+    parameters: Mapping[str, AssetParameter] | None
+
+
+__all__ = [
+    "ASSET_PARENTS",
+    "AssetDeclaration",
+    "AssetParameter",
+    "LocationProfile",
+    "ResolvedAsset",
+]

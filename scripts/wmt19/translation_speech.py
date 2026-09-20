@@ -5,10 +5,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from anydataset.dataset import CostBatching
 from anydataset.store import MaterializationStatus
@@ -20,15 +20,16 @@ from scripts._argparse import (
     positive_float,
     positive_int,
 )
+from scripts._io import print_event as _event
 from scripts._io import write_json
 from scripts._materialization import FollowOptions, follow, status_value
 from scripts.wmt19._workspace import DEFAULT_PROMPT_ID
+from scripts.wmt19.costs import PromptCostPlan, read_costs
 from zhuyin.datasets.wmt19 import translations, wmt19
 from zhuyin.datasets.wmt19.translation import DIRECTIONS, Direction, direction_for_branch
 from zhuyin.datasets.wmt19.translation_speech import (
     DEFAULT_FRAGMENT_SAMPLES,
     DEFAULT_PROVIDER,
-    DEFAULT_QWEN_COST_BATCHING,
     DEFAULT_SPEAKER_SEED,
     DEFAULT_SPEAKERS,
     QWEN_LINEAGES,
@@ -139,6 +140,7 @@ class SpeechProduceOptions:
     batch_size: int | None = None
     fragment_samples: int = DEFAULT_FRAGMENT_SAMPLES
     max_batch_memory: int | None = None
+    costs_file: Path | None = None
     cost_batching: CostBatching | None = None
     num_workers: int = 0
     prefetch_factor: int | None = None
@@ -160,12 +162,6 @@ class SpeechProduceConfig:
 
 
 SpeechConfig = SpeechStatusConfig | SpeechProduceConfig
-
-
-class PromptCosts(Protocol):
-    identity: str
-
-    def __call__(self, row: object) -> int: ...
 
 
 class SpeechReportResource(Protocol):
@@ -225,17 +221,14 @@ def produce(config: SpeechProduceConfig) -> dict[str, object]:
 
     _translation, speech = config.resource.resources()
     options = config.options
-    costs: PromptCosts | None = (
-        cast(
-            PromptCosts,
-            speech.prompt_costs(
-                cache_dir=options.cache_dir,
-                local_files_only=options.local_files_only,
-            ),
+    costs: PromptCostPlan | None = None
+    if options.max_batch_memory is not None:
+        costs = read_costs(
+            options.costs_file, input_id=speech.input_id,
+            estimator_id=speech.prompt_costs(
+                cache_dir=options.cache_dir, local_files_only=options.local_files_only,
+            ).identity,
         )
-        if config.resource.provider == "qwen" and options.max_batch_memory is not None
-        else None
-    )
 
     def produce_samples(samples: int) -> MaterializationStatus:
         return speech.produce(
@@ -337,7 +330,6 @@ def config_from_args(args: argparse.Namespace) -> SpeechConfig:
             cost_aggregation=args.cost_aggregation,
             planning_window=args.planning_window,
             max_padding_ratio=args.max_padding_ratio,
-            oldest_pending_policy=args.oldest_pending_policy,
         )
     )
     if args.provider != "qwen" and args.max_batch_memory is not None:
@@ -350,6 +342,7 @@ def config_from_args(args: argparse.Namespace) -> SpeechConfig:
             batch_size=args.batch_size,
             fragment_samples=args.fragment_samples,
             max_batch_memory=args.max_batch_memory,
+            costs_file=args.costs_file,
             cost_batching=cost_batching,
             num_workers=args.num_workers,
             prefetch_factor=(None if args.num_workers == 0 else args.prefetch_factor),
@@ -535,6 +528,7 @@ def _produce_arguments(parser: argparse.ArgumentParser) -> None:
         type=positive_int,
         default=DEFAULT_FRAGMENT_SAMPLES,
     )
+    parser.add_argument("--costs-file", type=Path)
     parser.add_argument("--max-batch-memory", type=positive_int)
     parser.add_argument(
         "--cost-aggregation",
@@ -543,11 +537,6 @@ def _produce_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--planning-window", type=positive_int, default=256)
     parser.add_argument("--max-padding-ratio", type=non_negative_float, default=0.2)
-    parser.add_argument(
-        "--oldest-pending-policy",
-        choices=("singleton", "include", "defer"),
-        default=DEFAULT_QWEN_COST_BATCHING.oldest_pending_policy,
-    )
     parser.add_argument("--num-workers", type=non_negative_int, default=0)
     parser.add_argument("--prefetch-factor", type=optional_positive_int)
     parser.add_argument("--write-workers", type=non_negative_int, default=1)
@@ -556,18 +545,6 @@ def _produce_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--poll-interval", type=positive_float, default=30.0)
     parser.add_argument("--recent-events", type=positive_int, default=16)
-
-
-def _event(value: Mapping[str, object]) -> None:
-    print(
-        json.dumps(
-            value,
-            allow_nan=False,
-            ensure_ascii=False,
-            sort_keys=True,
-        ),
-        flush=True,
-    )
 
 
 def _branch_ids() -> tuple[str, ...]:

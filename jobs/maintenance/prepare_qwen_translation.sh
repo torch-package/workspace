@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Prepare the isolated Qwen3 WMT19 translation producer runtime on the US
-# shared mount. Production jobs consume this verified profile without installs.
+# Prepare the isolated Qwen3 WMT19 translation producer runtime prefix.
+# Production jobs consume the verified profile without installing at launch.
 umask 000
 
-base_python="${QWEN_TRANSLATION_BASE_PYTHON:-/share5_video/users/yin.zhu/envs/py312/bin/python}"
-target_env="${QWEN_TRANSLATION_ENV:-/share5_video/users/yin.zhu/envs/py312-cu129-qwen-translation}"
-workspace_root="${WORKSPACE_ROOT:-/repos/workspace}"
+base_python="${QWEN_TRANSLATION_BASE_PYTHON:?set QWEN_TRANSLATION_BASE_PYTHON to the base runtime python}"
+target_env="${QWEN_TRANSLATION_ENV:?set QWEN_TRANSLATION_ENV to the prefix to build}"
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+workspace_root="${WORKSPACE_ROOT:-$repo_root}"
 
 if [[ ! -x "$base_python" ]]; then
   echo "base Python is not executable: $base_python" >&2

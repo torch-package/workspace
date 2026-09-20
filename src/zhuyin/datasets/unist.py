@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from os import PathLike
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from anydataset.dataset import MapStyleABC
 
 if TYPE_CHECKING:
     from anydataset import AnyDataset
+
+    from .unist_reconstruction import UniSTDecodedWaveform
 
 
 DEFAULT_SPLIT = "train"
@@ -42,6 +46,17 @@ class UniST:
         from ._unist_filter import open_published
 
         return open_published(split=self.split, revision=self.revision)
+
+    def decode_bicodec(
+        self,
+        *,
+        root: str | PathLike[str] | None = None,
+    ) -> UniSTDecodedWaveform:
+        """Derive an independently materialized waveform view from BiCodec."""
+
+        from .unist_reconstruction import UniSTDecodedWaveform
+
+        return UniSTDecodedWaveform(self, None if root is None else Path(root).expanduser())
 
 
 def _dataset(*, split: str, revision: str, parsed: bool) -> AnyDataset:

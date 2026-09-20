@@ -5,9 +5,10 @@
 [`fdu-remote.md`](fdu-remote.md)。
 
 依赖版本、冲突闭包和安装/验证入口的唯一事实来源是
-[`../environments/environments.toml`](../environments/environments.toml)；profile 总览和使用方式见
-[`../environments/README.md`](../environments/README.md)。本文的 runtime family 只描述安装与激活位置，
-不再决定包版本。
+[`../environments/default.yaml`](../environments/default.yaml)；每个 location 的 pin 写在
+`environments/_locations/<location>.yaml`（例如 [`fudan.yaml`](../environments/_locations/fudan.yaml)）。
+profile 总览和使用方式见 [`../environments/README.md`](../environments/README.md)。本文的 runtime family
+只描述安装与激活位置，不再决定包版本。
 
 ## Scope
 
@@ -60,7 +61,7 @@ environment runtime ID。多个兼容 profile 可以指向同一 runtime：
 
 `jobs/env.sh` 在本地未指定环境时默认使用 `py312`。Fudan 没有跨 profile 的隐式默认
 family。profile-bound wrapper 会先设置 `WORKSPACE_PROFILE_ID`，随后由 Fudan location profile
-通过 `/mnt/pami202/zhuyin/dynamic/envs/by-profile/<id>` 解析精确 runtime prefix：
+通过 location 文档声明的 `by-profile/<id>` 索引解析精确 runtime prefix（具体 prefix 记录在 `docs/fdu-remote.md`）：
 
 ```text
 LOCATION / WORKSPACE_PROFILE_ID
@@ -74,10 +75,11 @@ LOCATION / WORKSPACE_PROFILE_ID
 不能指向 family 根目录。缺失、断链、同时像 Conda 和 venv，或没有可执行 Python 都在 Conda
 激活前 fail-fast。索引只表达部署位置；依赖闭包仍以 registry 和 prefix manifest 为准。
 
-- `LOCATION` 描述 location profile，不描述某台服务器。
+- `LOCATION` 描述 location profile，不描述某台服务器。已声明的 location 是 `fudan`（共享 `/mnt` 根）和 `local`（工作站，声明自己的 static/dynamic homes）；`hz` 是空占位。
+- 未显式设置 `LOCATION` 时按 marker 推断：先匹配集群 location（`hz`、`fudan`），都不匹配时回退到 `local`；本地机器因此使用 `local.yaml` 自己的 roots，不会静默落到集群挂载。显式 `STATIC_HOME` / `DYNAMIC_HOME` 仍然优先。
 - 所有 runtime/path override 必须在首次 source `jobs/env.sh` 前设置。同一 shell 后续重复 source 不重新配置 runtime；允许把 `WORKSPACE_PROFILE_ID` 切到当前 manifest 列出的同 runtime profile。
 - 显式 `LOCATION=fudan` 表示提交到 Fudan 共享 runtime，必须满足上述共享 prefix 契约；显式设置的本地 `STATIC_HOME` 或 `DYNAMIC_HOME` 不会把它降级成本地 runtime。
-- 未显式设置 `LOCATION` 时，`DYNAMIC_HOME` 位于 `/mnt` 或检测到共享环境目录才启用 Fudan 共享 runtime。没有这些物理证据时使用本地 `py312`，即使逻辑 location 最终回退为当前唯一已实现的 `fudan` profile。
+- `LOCATION=local` 没有共享 runtime profile，`jobs/env.sh` 直接使用本地 `py312`；这也是未匹配到任何集群 marker 时的默认行为。
 - profile-bound Fudan job 默认不需要传 `WORKSPACE_CONDA_ENV` 或 `WORKSPACE_PYTHON`。维护、迁移和
   尚未发布索引的环境仍可显式选择 runtime；Conda 使用共享 `/mnt` 完整 prefix，组合式 venv
   同时设置 `WORKSPACE_SKIP_CONDA_ACTIVATE=1` 和共享 `/mnt` 下的 `WORKSPACE_PYTHON`。
@@ -99,6 +101,9 @@ LOCATION / WORKSPACE_PROFILE_ID
 - `$ANYTRAIN_HOME/workspace-model-runtime` 只保存依赖运行时生成的派生模型配置。目前 LongCat
   的 YAML 和 checkpoint symlink 放在这里；原始 `$MODELS_HOME` artifact 不得被 loader 改写。
 - `ANYDATASET_HOME` 默认指向 `$STATIC_HOME/anydataset`，用于复用稳定的 prepare、filter 和 cache 产物。
+- `ZHUYIN_STORE_MIRROR_HOME` 是可选的本地镜像根：设置后 token view 在读取前把 store 的 manifest
+  元数据镜像到本地（`shards/` 负载仍符号链接回源 store），用于规避在 NFS 上读 parquet 的瞬时损坏；
+  未设置时完全惰性，不改变任何读取路径，也不影响写入与 `open_live()`。
 - `zhuyin.env.filter_cache_roots()` 是观察工具读取 filter generation 的 source-owned 根列表；
   `ANYDATASET_HOME` 仍是唯一规范写入根，列表中的后续路径不参与普通 AnyDataset 加载或发布。
 - job wrapper 不设置 `CUDA_VISIBLE_DEVICES`。已有值视为调度器或当前 shell 给出的可见范围；
@@ -109,9 +114,15 @@ LOCATION / WORKSPACE_PROFILE_ID
 
 ## Maintenance
 
-- 新建或维护环境时，先从 `environments.toml` 选择 profile，再调用对应
-  `environments/profiles/<id>/install.sh /absolute/path/to/python`。`LOCATION` 只决定 prefix 所在位置，
-  不能改变 runtime 中的依赖版本；该入口安装的是 profile 引用的完整 runtime closure。
+- 新建或维护环境时，先从 `environments/default.yaml` 或当前 location 的
+  `environments/_locations/<location>.yaml` 选择 profile，再调用对应
+  `environments/profiles/<id>/install.sh /absolute/path/to/python`。`LOCATION` 选择 overlay 并决定 prefix
+  所在位置，不能改变 runtime 中的依赖版本；该入口安装的是合并后 profile 引用的完整 runtime closure。
+- location overlay 的 `runtimes` / `profiles` 是按 entry id 组织的 mapping：同 id entry 逐字段合并到
+  default，`requirements`、`conda_requirements`、`no_build_isolation_requirements`、`anytrain_extras`、
+  `anytrain_contracts`、`source_trees`、`external_sources` 等 list 字段整体替换而不是拼接；default 中不存在
+  的 id 表示 location-only entry，必须自带全部必填字段。location 专属 pin 只写进 location 文件，不写进共享
+  default；registry 在合并后统一校验，坏 overlay 会像坏 default 一样明确报错。
 - verifier 成功并完成跨机器验证后，location maintainer 才把该 runtime 的各个
   `by-profile/<id>` 发布或原子切换到同一精确 prefix。不能把索引指向缺少匹配 manifest 的历史
   combined runtime。

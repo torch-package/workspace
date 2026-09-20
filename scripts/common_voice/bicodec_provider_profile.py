@@ -68,9 +68,7 @@ def run(config: ProfileConfig) -> dict[str, object]:
                 requested_samples,
                 config.measure_samples + config.warmup_batches * config.batch_size,
             )
-        samples = tuple(
-            dataset[index] for index in range(min(len(dataset), requested_samples))
-        )
+        samples = tuple(dataset[index] for index in range(min(len(dataset), requested_samples)))
         if not samples:
             raise RuntimeError("Common Voice profile found no samples.")
         if config.measure_samples is not None and len(samples) < config.measure_samples:
@@ -124,17 +122,18 @@ def run(config: ProfileConfig) -> dict[str, object]:
         csv_label = config.report.stem
         started = time.perf_counter()
         elapsed_by_batch: list[float] = []
-        with gpu_monitor(
-            config.report.parent, csv_label, config.telemetry_interval
-        ), torch.profiler.profile(
-            activities=[
-                torch.profiler.ProfilerActivity.CPU,
-                torch.profiler.ProfilerActivity.CUDA,
-            ],
-            record_shapes=True,
-            profile_memory=True,
-            with_stack=False,
-        ) as profiler:
+        with (
+            gpu_monitor(config.report.parent, csv_label, config.telemetry_interval),
+            torch.profiler.profile(
+                activities=[
+                    torch.profiler.ProfilerActivity.CPU,
+                    torch.profiler.ProfilerActivity.CUDA,
+                ],
+                record_shapes=True,
+                profile_memory=True,
+                with_stack=False,
+            ) as profiler,
+        ):
             if config.async_pipeline:
                 elapsed_by_batch = _run_async_pipeline(
                     provider,
@@ -161,7 +160,9 @@ def run(config: ProfileConfig) -> dict[str, object]:
             close()
 
     telemetry_path = config.report.parent / f"gpu-{csv_label}.csv"
-    telemetry = summarize_gpu_csv(telemetry_path) if telemetry_path.is_file() else {"available": False}
+    telemetry = (
+        summarize_gpu_csv(telemetry_path) if telemetry_path.is_file() else {"available": False}
+    )
     measured_samples = sum(_batch_size(batch) for batch in profile_batches)
     return {
         "schema": "common-voice-bicodec-provider-profile-v1",

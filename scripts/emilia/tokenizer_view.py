@@ -9,6 +9,7 @@ from pathlib import Path
 
 from anydataset import Lang
 
+from scripts._argparse import non_negative_int, positive_int
 from zhuyin.datasets.emilia import Emilia
 
 
@@ -52,35 +53,21 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--split", default="train")
     parser.add_argument("--output-root", type=Path)
     parser.add_argument("--device", default="auto")
-    parser.add_argument("--max-new-samples", type=_positive_int)
-    parser.add_argument("--max-shard-samples", type=_positive_int, default=100_000)
-    parser.add_argument("--batch-size", type=_positive_int)
-    parser.add_argument("--commit-samples", type=_positive_int, default=1024)
-    parser.add_argument("--max-batch-memory", type=_positive_int)
-    parser.add_argument("--num-workers", type=_non_negative_int, default=8)
-    parser.add_argument("--prefetch-factor", type=_positive_int, default=2)
-    parser.add_argument("--write-workers", type=_non_negative_int, default=1)
-    parser.add_argument("--write-prefetch", type=_positive_int, default=2)
+    parser.add_argument("--max-new-samples", type=positive_int)
+    parser.add_argument("--max-shard-samples", type=positive_int, default=100_000)
+    parser.add_argument("--batch-size", type=positive_int)
+    parser.add_argument("--commit-samples", type=positive_int, default=1024)
+    parser.add_argument("--max-batch-memory", type=positive_int)
+    parser.add_argument("--num-workers", type=non_negative_int, default=8)
+    parser.add_argument("--prefetch-factor", type=positive_int, default=2)
+    parser.add_argument("--write-workers", type=non_negative_int, default=1)
+    parser.add_argument("--write-prefetch", type=positive_int, default=2)
     args = parser.parse_args(argv)
     if args.batch_size is None:
         args.batch_size = 24 if args.tokenizer == "bicodec" else 32
     if args.max_batch_memory is None:
         args.max_batch_memory = 55_000 if args.tokenizer == "bicodec" else 1_000_000
     return args
-
-
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("value must be positive")
-    return parsed
-
-
-def _non_negative_int(value: str) -> int:
-    parsed = int(value)
-    if parsed < 0:
-        raise argparse.ArgumentTypeError("value must not be negative")
-    return parsed
 
 
 if __name__ == "__main__":

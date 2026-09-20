@@ -23,6 +23,7 @@ from scripts.wmt19._workspace import (
     qwen_translation_estimator,
     qwen_translation_factory,
 )
+from scripts.wmt19.costs import read_costs
 from zhuyin.datasets.wmt19 import translations
 from zhuyin.datasets.wmt19.translation import (
     DEFAULT_BATCH_SIZE,
@@ -33,6 +34,8 @@ from zhuyin.datasets.wmt19.translation import (
     DEFAULT_MODEL_REVISION,
     DIRECTIONS,
     Direction,
+    direction_for_branch,
+    qwen_spec,
 )
 
 
@@ -128,9 +131,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         local_files_only=args.local_files_only,
     )
     devices = resolve_devices(args.device)
+    direction = direction_for_branch(args.branch)
     source = resource.bind(
         TranslationProviderFactory(qwen_translation_factory(load_options)),
-        costs=_costs(load_options),
+        costs={args.branch: read_costs(
+            args.costs_file,
+            input_id=resource.direction(
+                source=direction.source_language,
+                target=direction.target_language,
+            ).qualified_id,
+            estimator_id=qwen_spec().semantic_id(),
+        )},
         cost_name="prompt_token_budget",
         work_metrics=_work_metrics(load_options),
         max_batch_memory=args.max_batch_memory,
@@ -195,6 +206,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     _resource_arguments(produce)
     produce.add_argument("--branch", choices=_branch_ids(), required=True)
     produce.add_argument("--report", type=Path)
+    produce.add_argument("--costs-file", type=Path, help="plan published by scripts.wmt19.costs translation")
     produce.add_argument("--device", default="auto")
     produce.add_argument("--cache-dir", type=Path)
     produce.add_argument(
@@ -231,7 +243,7 @@ def _resource_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--split", default="train")
 
 
-def _costs(
+def prompt_estimators(
     load_options: QwenTranslationLoadOptions,
 ) -> dict[str, QwenPromptCost]:
     return {

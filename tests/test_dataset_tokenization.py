@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import pytest
 from anydataset import FilterRule
+from anydataset.filter import DecisionSource
 from anydataset.provider import AudioTokenizerSpec
 from anydataset.store import (
     DatasetWriter,
@@ -125,6 +126,8 @@ def test_binding_lookup_requires_a_string() -> None:
 class _RecordingBinding:
     access: MaterializedViewAccess = MaterializedViewAccess.READ
     provider_factory: object = None
+    input_id: str | None = "tokenized-input-v1"
+    output_dir: str | Path = "/nonexistent-tokenized-store"
     opened: int = 0
     live_calls: list[tuple[float | None, float]] = field(default_factory=list)
     status_calls: int = 0
@@ -169,6 +172,7 @@ class _RecordingBinding:
 class _RecordingSource:
     binding: _RecordingBinding
     requests: list[tuple[str, str | Path | None]]
+    source_identity: DecisionSource | None = None
 
     def _tokenization_binding(
         self,
@@ -179,12 +183,20 @@ class _RecordingSource:
         self.requests.append((tokenizer, root))
         return cast(MaterializedViewBinding, self.binding)
 
+    def decision_source(self) -> DecisionSource:
+        """Return the resource-owned identity the filtered reads must pin."""
+
+        if self.source_identity is None:
+            raise RuntimeError("recording source has no decision identity")
+        return self.source_identity
+
 
 _OPENED = object()
 _OPENED_LIVE = object()
 
 
 def test_tokenized_view_delegates_shared_binding_and_execution_options(
+    cost_source,
     tmp_path: Path,
 ) -> None:
     binding = _RecordingBinding()
@@ -200,7 +212,7 @@ def test_tokenized_view_delegates_shared_binding_and_execution_options(
         max_shard_samples=64,
         batch_size=4,
         commit_samples=8,
-        costs=(3, 4, 5),
+        costs=cost_source(3, 4, 5),
         max_batch_memory=12,
         num_workers=2,
         prefetch_factor=3,
@@ -220,7 +232,8 @@ def test_tokenized_view_delegates_shared_binding_and_execution_options(
     assert options.max_shard_samples == 64
     assert options.batch_size == 4
     assert options.fragment_samples == 8
-    assert options.costs == (3, 4, 5)
+    assert options.costs is not None
+    assert tuple(options.costs.get(i) for i in range(3)) == (3, 4, 5)
     assert options.max_batch_memory == 12
     assert options.num_workers == 2
     assert options.prefetch_factor == 3
@@ -339,6 +352,75 @@ def test_tokenized_view_uses_shared_filter_pipeline(tmp_path: Path) -> None:
     assert len(filtered.filters.stages) == 1
     assert filtered.filters.stages[0].rule is rule
     assert filtered.filters.stages[0].labels == ("accept", "review")
+
+
+def _token_rule() -> FilterRule:
+    return FilterRule(
+        "token-quality",
+        lambda: lambda _sample: True,
+        version="v1",
+        content_id="token-quality-v1",
+    )
+
+
+def test_tokenized_view_filtered_readers_pin_input_and_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    identity = DecisionSource(type="dataset", catalog_id="raw-input-v1")
+    view = TokenizedView(
+        _RecordingSource(_RecordingBinding(), [], source_identity=identity), "longcat"
+    ).filter(_token_rule())
+    opened = object()
+    live = object()
+    bound: list[Any] = []
+
+    def fake_open(self: Any) -> object:
+        bound.append(self)
+        return opened
+
+    def fake_open_live(
+        self: Any,
+        *,
+        timeout: float | None = None,
+        poll_interval: float = 0.1,
+    ) -> object:
+        bound.append((self, timeout, poll_interval))
+        return live
+
+    monkeypatch.setattr(
+        "anydataset.filter.pipeline.BoundFilterPipeline.open",
+        fake_open,
+    )
+    monkeypatch.setattr(
+        "anydataset.filter.pipeline.BoundFilterPipeline.open_live",
+        fake_open_live,
+    )
+
+    assert view.open() is opened
+    assert view.open_live(timeout=3.0, poll_interval=0.25) is live
+    assert bound[0].input_id == "tokenized-input-v1"
+    assert bound[0].source is identity
+    assert bound[1][0].input_id == "tokenized-input-v1"
+    assert bound[1][0].source is identity
+    assert bound[1][1:] == (3.0, 0.25)
+
+
+def test_tokenized_view_filter_decisions_pins_input_and_source() -> None:
+    identity = DecisionSource(type="dataset", catalog_id="raw-input-v1")
+    view = TokenizedView(
+        _RecordingSource(_RecordingBinding(), [], source_identity=identity), "longcat"
+    )
+
+    decisions = view.filter_decisions(_token_rule())
+
+    assert decisions.input_id == "tokenized-input-v1"
+    assert decisions.source is identity
+
+
+def test_tokenized_view_exposes_materialization_root() -> None:
+    view = TokenizedView(_RecordingSource(_RecordingBinding(), []), "longcat")
+
+    assert view.output_dir == Path("/nonexistent-tokenized-store")
 
 
 def test_explicit_input_id_opens_ready_store_without_source_or_provider(

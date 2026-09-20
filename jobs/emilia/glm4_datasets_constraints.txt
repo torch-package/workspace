@@ -1,0 +1,4 @@
+# US glm4 profile only (py312-cu124-glm4). Do not apply to bicodec / torch 2.9 envs.
+# datasets 5+ prefers torchcodec.AudioDecoder; glm4's torchcodec 0.1 has video only.
+datasets==3.6.0
+huggingface-hub>=0.23.2,<1

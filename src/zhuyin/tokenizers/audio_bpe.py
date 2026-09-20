@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, cast
 
 from zhuyin._audio_tokenizer_bindings import audio_tokenizer_binding
-from zhuyin.env import static_home
+from zhuyin.env import asset_root
 
 if TYPE_CHECKING:
     from anytrain.audio.bpe import CodecBPE, CodecBPETrainerSpec
@@ -375,7 +375,7 @@ def _root(value: str | PathLike[str] | None) -> Path:
             f"{LEGACY_BPE_HOME_ENV} is no longer supported; migrate to "
             f"{AUDIO_BPE_HOME_ENV}."
         )
-    return static_home() / "bpe"
+    return asset_root("audio_bpe")
 
 
 def _identity(prefix: str, payload: object) -> str:

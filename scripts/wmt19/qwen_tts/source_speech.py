@@ -40,9 +40,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         cache_dir=args.cache_dir if args.command == "produce" else None,
         local_files_only=args.local_files_only if args.command == "produce" else True,
         max_concurrency=(
-            args.max_concurrency
-            if args.command == "produce"
-            else DEFAULT_MAX_CONCURRENCY
+            args.max_concurrency if args.command == "produce" else DEFAULT_MAX_CONCURRENCY
         ),
     )
     if args.command == "status":

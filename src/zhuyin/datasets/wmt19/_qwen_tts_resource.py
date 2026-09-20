@@ -13,7 +13,7 @@ from typing import Any, Literal, cast
 from anydataset.types import AudioView, Role
 
 from zhuyin.datasets.wmt19._qwen_translation_speech import qwen_speech_provider_id
-from zhuyin.env import datasets_home
+from zhuyin.env import asset_root
 
 SPEAKER_GRID_MANIFEST_NAME = "speaker_grid_manifest.jsonl"
 SPEAKER_GRID_SUMMARY_MANIFEST_NAME = "speaker_grid_manifest.json"
@@ -231,7 +231,7 @@ def translation_speech_resource(
 def speaker_grid_datasets_root() -> Path:
     """Resolve the canonical ``wmt19/qwen_tts`` datasets root."""
 
-    return datasets_home() / QWEN_TTS_RESOURCE_DIR
+    return asset_root("wmt19/datasets") / QWEN_TTS_RESOURCE_DIR
 
 
 def speaker_grid_root(

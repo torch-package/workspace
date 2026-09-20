@@ -82,9 +82,7 @@ class StoreDatasetFactory:
         grid = qwen_speaker_grid(root=self.root, split=self.split).load()
         try:
             if grid.cells.universe_id() != self.universe_id:
-                raise ValueError(
-                    "Qwen tokenizer source universe changed before materialization."
-                )
+                raise ValueError("Qwen tokenizer source universe changed before materialization.")
             return grid.cells
         except BaseException:
             grid.close()
@@ -247,8 +245,7 @@ def tokenizer_config(
     resolved_batch_size = (
         1
         if batch_size is None
-        and resolved_tokenizer
-        in {SpeakerGridTokenizer.DAC, SpeakerGridTokenizer.LONGCAT}
+        and resolved_tokenizer in {SpeakerGridTokenizer.DAC, SpeakerGridTokenizer.LONGCAT}
         else 8
         if batch_size is None
         else _positive_int(batch_size, name="batch_size")
@@ -366,9 +363,7 @@ def _manifest_contract(root: Path, *, split: str) -> dict[str, object]:
     store = inspect_store(root)
     speaker_ids, rows = load_speaker_grid_manifest(root)
     if any(row.sample_id is None for row in rows):
-        raise ValueError(
-            "Qwen tokenizer source manifest requires explicit sample_id values."
-        )
+        raise ValueError("Qwen tokenizer source manifest requires explicit sample_id values.")
     if store.split != split:
         raise ValueError("Qwen tokenizer source store split does not match.")
     path = speaker_grid_manifest_path(root)
@@ -431,10 +426,7 @@ def _read_recovery(path: Path) -> dict[str, object]:
     if isinstance(schema_version, bool) or not isinstance(schema_version, int):
         raise TypeError("Qwen tokenizer recovery schema_version must be an integer.")
     if schema_version != RECOVERY_SCHEMA_VERSION:
-        raise ValueError(
-            "unsupported Qwen tokenizer recovery schema_version: "
-            f"{schema_version!r}."
-        )
+        raise ValueError(f"unsupported Qwen tokenizer recovery schema_version: {schema_version!r}.")
     return observed
 
 
@@ -480,9 +472,7 @@ def _validate_tokenizer_grid(
         audio = sample.get((Role.DEFAULT, Modality.AUDIO))
         output = audio_tokenizer_binding(tokenizer.value).output
         if not isinstance(audio, AudioItem) or output not in audio.views:
-            raise ValueError(
-                f"Qwen TTS {tokenizer.value} grid does not expose {output.value!r}."
-            )
+            raise ValueError(f"Qwen TTS {tokenizer.value} grid does not expose {output.value!r}.")
 
 
 def _summary(

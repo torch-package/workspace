@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 umask 000
-target_env="${QWEN_VLLM_OMNI_ENV:-/share5_video/users/yin.zhu/envs/py312-cu130-vllm-omni}"
+target_env="${QWEN_VLLM_OMNI_ENV:?set QWEN_VLLM_OMNI_ENV to the prefix to repair}"
 python_bin="$target_env/bin/python"
 if [[ ! -x "$python_bin" ]]; then
   echo "runtime Python is missing: $python_bin" >&2

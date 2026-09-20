@@ -1,12 +1,24 @@
 # Reproducible Environments
 
-`environments.toml` is the dependency source of truth. A runtime is one
+`environments/default.yaml` is the dependency source of truth. A runtime is one
 installable dependency closure: it owns Python/CUDA and package constraints,
 native Conda requirements, AnyTrain extras and contracts, source trees, installer,
 and verifier. A profile is a workload capability with its own support status,
 consumer scope, and pinned external assets. Several profiles may reference one
-runtime and use the same verified prefix. `LOCATION` only selects where that
-prefix is installed and activated.
+runtime and use the same verified prefix.
+
+`environments/_locations/<location>.yaml` optionally overrides that shared default
+per location. Its `runtimes` and `profiles` are tables keyed by entry id; each
+entry merges field-by-field onto the same-id default entry, so a location pin
+changes only the fields it names. List-valued fields (`requirements`,
+`conda_requirements`, `no_build_isolation_requirements`, `anytrain_extras`,
+`anytrain_contracts`, `source_trees`, `external_sources`) replace the default list
+entirely instead of concatenating. An id that is absent from `default.yaml` adds a
+location-only entry and must then supply every required field, so location-specific
+pins live in the location file and not in the shared default. `LOCATION` selects the
+overlay (`fudan` by default) as well as where the prefix is installed and activated;
+every registry loader also accepts an explicit `location=` override. The registry
+validates the merged result, so an invalid overlay fails like an invalid default.
 
 Resolved profiles derive `incompatible` from differing runtime IDs. Profiles
 that reference the same runtime are compatible capabilities of the same prefix;
@@ -31,7 +43,6 @@ genuinely conflicting closures remain separate runtimes.
 | `moss_vllm_omni` | probe | producer | `vllm_omni_cuda130` | runtime-compatible; blocked on 1600/1606 codec weights |
 | `speech_quality` | production | sidecar | `torch_cuda129` | pinned Whisper and UTMOS audit job |
 | `stable_codec` | legacy | sidecar | `stable_codec_cuda121` | Python 3.9 historical closure only |
-| `tadicodec` | probe | sidecar | `tadicodec_cuda128` | TaDiCodec tokenizer/TTS; Python 3.10 and Transformers 4.42 closure |
 
 Versions follow “newest compatible and verified”, not newest distribution in
 isolation. For example, Qwen3-TTS fixes Transformers 4.57.3 and Accelerate 1.12.0,
@@ -42,7 +53,7 @@ latest AudioTools dependency requires Protobuf below 3.20 while Qwen-TTS's ONNX
 Runtime requires Protobuf 4.25.8 or newer, so DAC is also isolated. TaDiCodec
 also remains separate because it pins the older Python 3.10 / Torch 2.8 /
 Transformers 4.42 / FlashAttention 2.7 closure. These hard boundaries are why
-nine runtimes remain.
+several runtimes remain.
 
 `workspace` runtimes install the local projects in dependency order:
 AnyDataset, AnyTrain with every extra declared by the runtime, Workspace, and the optional

@@ -347,7 +347,7 @@ def test_default_output_uses_versioned_full_contract_variant(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(resource, "datasets_home", lambda: tmp_path / "datasets")
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path))
     first = script.config_from_args(script.parse_args(["status"]))
     changed = script.config_from_args(script.parse_args(["status", "--speaker-id", "vivian"]))
 

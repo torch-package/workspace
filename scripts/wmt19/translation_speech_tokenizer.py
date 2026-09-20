@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
@@ -24,6 +24,7 @@ from scripts._audio_tokenizers import (
     audio_tokenizer_service,
     produce_audio_tokens,
 )
+from scripts._io import print_event as _event
 from scripts._io import write_json
 from scripts._materialization import (
     FollowOptions,
@@ -147,9 +148,7 @@ def produce(config: TokenizerProduceConfig) -> dict[str, object]:
 
     options = config.options
     descriptor = audio_tokenizer_binding(config.tokenizer)
-    branches: list[
-        tuple[TranslationSpeechConfig, TokenizerSpeechResource, TokenizerView]
-    ] = []
+    branches: list[tuple[TranslationSpeechConfig, TokenizerSpeechResource, TokenizerView]] = []
     for resource in config.resources:
         _translation, speech = resource.resources()
         view = speech.tokenize(config.tokenizer, root=config.token_root)
@@ -268,16 +267,10 @@ def config_from_args(args: argparse.Namespace) -> TokenizerConfig:
         else ((args.branch,) if args.branch is not None else _branch_ids())
     )
     resources = tuple(
-        translation_speech_config(
-            argparse.Namespace(**{**vars(args), "branch": branch})
-        )
+        translation_speech_config(argparse.Namespace(**{**vars(args), "branch": branch}))
         for branch in branches
     )
-    device: Device = (
-        tuple(args.devices)
-        if args.devices is not None
-        else (args.device or "auto")
-    )
+    device: Device = tuple(args.devices) if args.devices is not None else (args.device or "auto")
     return TokenizerProduceConfig(
         resources,
         args.tokenizer,
@@ -338,18 +331,6 @@ def _status_report(
 
 def _device_value(value: Device) -> str | list[str]:
     return value if isinstance(value, str) else list(value)
-
-
-def _event(value: Mapping[str, object]) -> None:
-    print(
-        json.dumps(
-            value,
-            allow_nan=False,
-            ensure_ascii=False,
-            sort_keys=True,
-        ),
-        flush=True,
-    )
 
 
 def _production_device(value: str) -> bool:

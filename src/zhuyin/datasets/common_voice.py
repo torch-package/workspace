@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from os import PathLike
@@ -29,6 +30,7 @@ from anydataset.filter import (
     FilterLabel,
     FilterPipeline,
     FilterRule,
+    MaxAudioDuration,
 )
 from anydataset.store import MaterializedViewAccess, MaterializedViewBinding
 
@@ -42,7 +44,7 @@ from zhuyin.datasets.speech_quality import (
     SPEECH_FILTER_METRICS,
     speech_quality_rule,
 )
-from zhuyin.env import datasets_home, dynamic_home
+from zhuyin.env import asset_root
 
 if TYPE_CHECKING:
     from anydataset.dataset import MapStyleABC
@@ -56,7 +58,11 @@ DEFAULT_SPLIT = "train"
 DEFAULT_LANGUAGE = "en"
 DEFAULT_SPEECH_SAMPLE_RATE = 16_000
 DATASET_NAME = "common_voice"
-TOKENIZED_DATASET_NAME = "common_voice_tokenized"
+_TOKENIZED_DATASET_NAME = "common_voice_tokenized"
+_LONGCAT_PRESET = "longcat"
+_LONGCAT_DURATION_RULE_NAME = "common_voice_longcat_duration_v1"
+_LONGCAT_DURATION_RULE_ID = "common_voice_longcat_duration"
+_LONGCAT_DURATION_RULE_VERSION = "1"
 
 _SOURCE_ID_REVISION = 1
 # This is a Common Voice producer window, not part of the shared quality rule.
@@ -72,6 +78,45 @@ _SPLITS = frozenset(
         "other",
     }
 )
+
+
+@dataclass(frozen=True)
+class _LongCatDurationFactory:
+    """Construct the metadata-only LongCat duration predicate in workers."""
+
+    seconds: float
+
+    def __call__(self) -> MaxAudioDuration:
+        return MaxAudioDuration(self.seconds)
+
+
+def longcat_duration_rule(seconds: float = 30.0) -> FilterRule:
+    """Return the stable duration rule for a tokenized LongCat view."""
+
+    if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
+        raise TypeError("LongCat duration must be a number.")
+    seconds = float(seconds)
+    if not math.isfinite(seconds) or seconds <= 0.0:
+        raise ValueError("LongCat duration must be finite and positive.")
+    payload = {
+        "dataset": _TOKENIZED_DATASET_NAME,
+        "max_duration_seconds": seconds,
+        "tokenizer": _LONGCAT_PRESET,
+    }
+    content = json.dumps(
+        payload,
+        allow_nan=False,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return FilterRule(
+        _LONGCAT_DURATION_RULE_NAME,
+        _LongCatDurationFactory(seconds),
+        rule_id=_LONGCAT_DURATION_RULE_ID,
+        version=_LONGCAT_DURATION_RULE_VERSION,
+        content_id=f"sha256:{hashlib.sha256(content).hexdigest()}",
+    )
 
 
 @dataclass(frozen=True)
@@ -176,11 +221,9 @@ class CommonVoice:
         output_dir = (
             Path(root).expanduser()
             if root is not None
-            else datasets_home() / TOKENIZED_DATASET_NAME / relative
+            else asset_root("common_voice/tokenized") / relative
         )
-        staging_base = (
-            dynamic_home() / "anydataset" / "materialize" / TOKENIZED_DATASET_NAME / relative
-        )
+        staging_base = asset_root("common_voice/tokenized/staging") / relative
         source = self._dataset_factory(
             sample_rate=descriptor.spec.sample_rate,
         )
@@ -319,10 +362,7 @@ def _load_common_voice(
 def dataset_root(root: str | PathLike[str] | None = None) -> Path:
     """Resolve the Common Voice root."""
 
-    if root is not None:
-        return _expand(root)
-
-    return datasets_home() / DATASET_NAME
+    return asset_root("common_voice/source", root=root)
 
 
 def _expand(value: str | PathLike[str]) -> Path:
@@ -464,4 +504,5 @@ __all__ = [
     "CommonVoice",
     "DEFAULT_LANGUAGE",
     "dataset_root",
+    "longcat_duration_rule",
 ]

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root="${WHISPER_ROOT:-/zoomai/video/yin.zhu/models/whisper}"
+root="${WHISPER_ROOT:?set WHISPER_ROOT to the shared model directory}"
 checkpoint="$root/large-v3.pt"
 url="https://openaipublic.azureedge.net/main/whisper/models/e5b1a55b89c1367dacf97e3e19bfd829a01529dbfdeefa8caeb59b3f1b81dadb/large-v3.pt"
 expected_sha256="e5b1a55b89c1367dacf97e3e19bfd829a01529dbfdeefa8caeb59b3f1b81dadb"

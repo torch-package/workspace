@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import pytest
 from anydataset import AnyDataset, FilterRule, Lang, Preset
-from anydataset.dataset import MapStyleABC, SampleIdentity
+from anydataset.dataset import CostBatching, MapStyleABC, SampleIdentity
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import MaterializationStatus
 from anydataset.types import Modality, Role, Sample, TextItem, TextMeta, TextView
@@ -20,8 +20,8 @@ from scripts.wmt19 import translation as translation_script
 from scripts.wmt19.translation import (
     QwenDecodedTargetTokens,
     QwenPromptCost,
-    _costs,
     _new_sample_limit,
+    prompt_estimators,
 )
 from scripts.wmt19.translation import (
     parse_args as parse_translation_args,
@@ -104,11 +104,7 @@ def test_translation_default_root_uses_shared_dataset_home(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        resource_module,
-        "datasets_home",
-        lambda: tmp_path / "datasets",
-    )
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path))
 
     assert translations(split="train").output_dir == (
         tmp_path / "datasets/wmt19/machine_translation/qwen3-0.6b/train"
@@ -129,7 +125,7 @@ def test_resource_reads_fixed_flat_and_direction_views(tmp_path, monkeypatch) ->
         batch_size=2,
         fragment_samples=1,
     )
-    assert source.branch("zh-en")._options().cost_batching.oldest_pending_policy == "include"
+    assert source.branch("zh-en")._options().cost_batching == CostBatching()
     assert source.branch("zh-en")._options().shuffle is True
     assert source.branch("zh-en")._options().seed == 0
     source.branch("zh-en").produce(device="cpu", max_new_samples=2)
@@ -229,6 +225,7 @@ def test_default_fixed_reads_project_committed_decisions_without_opening_source(
             dataset_factory=prepared_source,
             input_id=native.spec.id,
             max_new_samples=resource_module.wmt19.DEFAULT_DECISION_SAMPLES,
+            allow_positional_sample_ids=True,
         )
     )
     decision_status = decisions.produce(
@@ -411,7 +408,7 @@ def test_translation_cost_estimator_uses_workspace_artifact(
         cache_dir=tmp_path / "cache",
         local_files_only=True,
     )
-    cost = _costs(load_options)["zh-en"]
+    cost = prompt_estimators(load_options)["zh-en"]
     transformers = ModuleType("transformers")
     transformers.AutoTokenizer = AutoTokenizer  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "transformers", transformers)
@@ -533,6 +530,8 @@ def test_translation_produce_resolves_once_and_passes_frozen_devices(
     monkeypatch.setattr(translation_script, "translations", lambda **_options: resource)
     monkeypatch.setattr(translation_script, "resolve_devices", resolve_devices)
     monkeypatch.setattr(translation_script, "qwen_translation_factory", builder)
+    monkeypatch.setattr(translation_script, "read_costs", lambda _path, **_kwargs: None)
+    monkeypatch.setattr(_ScriptResource, "direction", lambda self, **kwargs: translations().direction(**kwargs), raising=False)
 
     translation_script.main(
         [

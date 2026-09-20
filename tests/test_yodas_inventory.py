@@ -9,7 +9,6 @@ from unittest import mock
 
 import huggingface_hub
 import pytest
-from anydataset.presets import YODASArchive, YODASCatalog
 from huggingface_hub.errors import HfHubHTTPError, LocalEntryNotFoundError
 from requests import Response
 
@@ -23,9 +22,9 @@ def _archive(
     archive_id: str,
     *,
     text: bool,
-) -> YODASArchive:
+) -> inventory.YODASArchive:
     subset, name = archive_id.split("/")
-    return YODASArchive(
+    return inventory.YODASArchive(
         archive_id=archive_id,
         subset=subset,
         language=subset[:-3],
@@ -36,8 +35,8 @@ def _archive(
     )
 
 
-def _catalog() -> YODASCatalog:
-    return YODASCatalog(
+def _catalog() -> inventory.YODASCatalog:
+    return inventory.YODASCatalog(
         repository="espnet/yodas",
         requested_revision=_REVISION,
         resolved_revision=_REVISION,
@@ -60,6 +59,67 @@ def _sidecars(tmp_path: Path) -> dict[str, Path]:
     }
 
 
+def _hub_metadata(*paths: str, revision: str = _REVISION) -> dict[str, Any]:
+    return {
+        "sha": revision,
+        "card_data": {"license": "cc-by-3.0"},
+        "siblings": [{"rfilename": path} for path in paths],
+    }
+
+
+def test_catalog_resolves_snapshot_and_applies_logical_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    metadata = _hub_metadata(
+        "README.md",
+        "data/en000/audio/00000000.tar.gz",
+        "data/en000/duration/00000000.txt",
+        "data/en000/text/00000000.txt",
+        "data/en100/audio/00000001.tar.gz",
+        "data/en100/duration/00000001.txt",
+        "data/zh000/audio/00000002.tar.gz",
+        "data/zh000/duration/00000002.txt",
+    )
+    repo_info = mock.Mock(return_value=metadata)
+    monkeypatch.setattr(inventory, "_repo_info", repo_info)
+
+    catalog = inventory._catalog(
+        YODAS(languages=("en",), caption="manual", revision=_REVISION)
+    )
+
+    repo_info.assert_called_once_with("espnet/yodas", _REVISION)
+    assert catalog.resolved_revision == _REVISION
+    assert catalog.license == "cc-by-3.0"
+    assert catalog.archives == (_archive("en000/00000000", text=True),)
+
+
+def test_catalog_rejects_pinned_revision_drift(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        inventory,
+        "_repo_info",
+        lambda repository, revision: _hub_metadata(
+            "data/en000/audio/00000000.tar.gz",
+            "data/en000/duration/00000000.txt",
+            revision="b" * 40,
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="revision drifted"):
+        inventory._catalog(YODAS(revision=_REVISION))
+
+
+def test_catalog_rejects_unpaired_audio_and_duration_sidecars() -> None:
+    with pytest.raises(ValueError, match="not one-to-one"):
+        inventory._archives(
+            (
+                "data/en000/audio/00000000.tar.gz",
+                "data/en000/duration/00000001.txt",
+            )
+        )
+
+
 def test_produce_writes_atomic_deterministic_acoustic_and_ctc_inventory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -76,7 +136,7 @@ def test_produce_writes_atomic_deterministic_acoustic_and_ctc_inventory(
     resource = YODAS(languages=("en",), revision=_REVISION)
     output = tmp_path / "inventory" / "yodas.json"
     cache = tmp_path / "hub"
-    with mock.patch.object(YODAS, "catalog", return_value=catalog):
+    with mock.patch.object(inventory, "_catalog", return_value=catalog):
         result = inventory.produce(
             resource=resource,
             output=output,
@@ -169,7 +229,7 @@ def test_invalid_duration_does_not_replace_existing_inventory(
     output.write_text('{"state":"previous"}\n', encoding="utf-8")
 
     with (
-        mock.patch.object(YODAS, "catalog", return_value=_catalog()),
+        mock.patch.object(inventory, "_catalog", return_value=_catalog()),
         pytest.raises(ValueError, match="Invalid YODAS duration"),
     ):
         inventory.produce(
@@ -206,7 +266,7 @@ def test_default_output_separates_selection_and_partial_canary(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(inventory, "datasets_home", lambda: tmp_path)
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path))
     all_path = inventory.default_output(YODAS(revision=_REVISION))
     english_path = inventory.default_output(
         YODAS(languages=("en",), revision=_REVISION)

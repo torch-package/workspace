@@ -1,0 +1,12 @@
+# Fudan location overrides for the shared environment registry.
+#
+# Merge rule: every entry in `runtimes` / `profiles` is merged field-by-field
+# onto the same-id entry from `default.yaml`. List-valued fields (for example
+# `requirements`, `conda_requirements`, `no_build_isolation_requirements`,
+# `anytrain_extras`, `anytrain_contracts`, `source_trees`, `external_sources`)
+# replace the default list entirely; they never concatenate. An id that does not
+# exist in `default.yaml` adds a location-only entry and must then supply every
+# required field. Set `LOCATION=fudan` (also the default) to select this overlay.
+location: fudan
+runtimes: {}
+profiles: {}

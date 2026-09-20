@@ -28,6 +28,7 @@ from scripts._argparse import (
     positive_float,
     positive_int,
 )
+from scripts._io import print_event as _event
 from scripts._io import write_json
 from scripts._materialization import FollowOptions, status_value
 from scripts.wmt19._workspace import speech_quality_report_contract
@@ -40,7 +41,7 @@ from scripts.wmt19.translation_speech import (
 )
 from zhuyin.datasets.speech_quality import SpeechQualityProfile
 from zhuyin.datasets.wmt19.translation import DIRECTIONS, WMT19TranslationDirection
-from zhuyin.env import context, dynamic_home
+from zhuyin.env import asset_root, context
 
 if TYPE_CHECKING:
     from zhuyin.datasets.wmt19.translation_speech import (
@@ -332,7 +333,7 @@ def audit(config: AuditConfig) -> dict[str, object]:
     factories = config.resource.factories()
     options = config.options
     quality = speech_quality_report_contract(QUALITY_PROFILE)
-    root = options.reports_dir or dynamic_home() / "debug" / "wmt19-translation-speech-audit-v1"
+    root = options.reports_dir or asset_root("debug") / "wmt19-translation-speech-audit-v1"
     devices = resolve_devices(options.device)
     report: dict[str, object] = {}
     for branch, factory in factories.items():
@@ -506,7 +507,7 @@ def follow(
             "write_workers": options.write_workers,
         },
     }
-    root = options.reports_dir or dynamic_home() / "debug" / "wmt19-translation-speech-audit-v1"
+    root = options.reports_dir or asset_root("debug") / "wmt19-translation-speech-audit-v1"
     resource_ids = sorted(
         resource_id(factory.resource, factory.speech()) for factory in factories.values()
     )
@@ -565,18 +566,6 @@ def _decision_status_value(status: DecisionStatus) -> dict[str, object]:
         "completed_samples": status.completed_samples,
         "counts": dict(status.counts),
     }
-
-
-def _event(value: Mapping[str, object]) -> None:
-    print(
-        json.dumps(
-            value,
-            allow_nan=False,
-            ensure_ascii=False,
-            sort_keys=True,
-        ),
-        flush=True,
-    )
 
 
 def _resource_set_id(values: Sequence[str]) -> str:

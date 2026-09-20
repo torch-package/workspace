@@ -20,7 +20,7 @@ try:
 except ImportError:  # Python 3.10
     from datetime import timezone
 
-    UTC = timezone.utc
+    UTC = timezone.utc  # noqa: UP017
 
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet

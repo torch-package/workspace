@@ -145,7 +145,7 @@ workspace_export_pythonpath() {
 
 workspace_export_pythonpath
 
-eval "$("${WORKSPACE_PYTHON}" - <<'PY'
+workspace_resolved_env="$("${WORKSPACE_PYTHON}" - <<'PY'
 from __future__ import annotations
 
 import shlex
@@ -164,7 +164,12 @@ with warnings.catch_warnings():
 for name, value in values.items():
     print(f"export {name}={shlex.quote(value)}")
 PY
-)"
+)" || {
+  echo "jobs/env.sh: cannot resolve homes for LOCATION=${LOCATION:-unset}; this location declares no homes, so set STATIC_HOME and DYNAMIC_HOME explicitly." >&2
+  return 2 2>/dev/null || exit 2
+}
+eval "$workspace_resolved_env"
+unset workspace_resolved_env
 
 workspace_location_profile_adjust_root
 

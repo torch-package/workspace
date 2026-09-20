@@ -66,6 +66,7 @@ class Stage:
         factory: FilterFactory | None = None,
         permissions: WritePermissions | None = DEFAULT_DECISION_PERMISSIONS,
         source: DecisionSource | None = None,
+        allow_positional_sample_ids: bool = False,
     ) -> DecisionView:
         rule = self.rule if factory is None else self.with_factory(factory)
         return rule.bind(
@@ -76,6 +77,7 @@ class Stage:
             max_new_samples=max_new_samples,
             permissions=permissions,
             source=source,
+            allow_positional_sample_ids=allow_positional_sample_ids,
         )
 
 
@@ -96,6 +98,7 @@ class Policy:
         factories: Mapping[str, FilterFactory] | None = None,
         permissions: WritePermissions | None = DEFAULT_DECISION_PERMISSIONS,
         source: DecisionSource | None = None,
+        allow_positional_sample_ids: bool = False,
     ) -> tuple[DecisionView, ...]:
         if factories is not None:
             expected = {stage.key for stage in self.stages}
@@ -109,6 +112,7 @@ class Policy:
                 factory=None if factories is None else factories[stage.key],
                 permissions=permissions,
                 source=source,
+                allow_positional_sample_ids=allow_positional_sample_ids,
             )
             for stage in self.stages
         )

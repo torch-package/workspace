@@ -265,9 +265,7 @@ def _follow_many_target(
         requested = min(requested, remaining)
     should_seal = upstream.sealed and not before.sealed and available == 0
     after = (
-        target.produce(requested if requested > 0 else 1)
-        if requested or should_seal
-        else before
+        target.produce(requested if requested > 0 else 1) if requested or should_seal else before
     )
     _raise_if_stopped(stop_requested)
     if requested > 0 and after.completed_samples <= before.completed_samples:
@@ -277,8 +275,7 @@ def _follow_many_target(
         )
     if should_seal and not after.sealed:
         raise RuntimeError(
-            f"derived materialization for {target.key!r} did not seal "
-            "after sealed upstream."
+            f"derived materialization for {target.key!r} did not seal after sealed upstream."
         )
 
     event = {

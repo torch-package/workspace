@@ -164,18 +164,14 @@ def _validate_rebase(
         raise ValueError("duration rebase requires source_id.")
     actual_source_id = source.universe_id()
     if actual_source_id is None:
-        raise ValueError(
-            "duration rebase source store has no complete logical universe identity."
-        )
+        raise ValueError("duration rebase source store has no complete logical universe identity.")
     if actual_source_id != source_id:
         raise ValueError(
-            f"source_id {source_id!r} does not match source universe "
-            f"{actual_source_id!r}."
+            f"source_id {source_id!r} does not match source universe {actual_source_id!r}."
         )
     if len(target) != len(source):
         raise ValueError(
-            f"duration rebase sample count mismatch: target={len(target)}, "
-            f"source={len(source)}."
+            f"duration rebase sample count mismatch: target={len(target)}, source={len(source)}."
         )
     for index in range(len(target)):
         target_id = target.sample_id(index)

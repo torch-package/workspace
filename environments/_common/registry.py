@@ -4,24 +4,38 @@
 Profiles describe workflow capabilities and support status. Runtimes describe
 one installable dependency closure. Multiple profiles may therefore point to
 the same runtime while retaining separate workload names and probe gates.
+
+``default.yaml`` is the shared registry. ``_locations/<location>.yaml`` may
+override it per location: same-id entries merge field-by-field, and list-valued
+fields replace the default list instead of concatenating. ``LOCATION`` selects
+the overlay; it defaults to ``fudan``. Every public loader accepts an explicit
+keyword-only ``location`` so callers can compare locations without rewriting the
+environment.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10 bootstrap environments
-    import tomli as tomllib
+    import yaml
+except ModuleNotFoundError as exc:  # isolated runtimes bootstrap PyYAML via install.sh
+    raise RuntimeError(
+        "the environment registry requires PyYAML; install it with "
+        '"$target_python" -m pip install "pyyaml>=6"'
+    ) from exc
 
 ROOT = Path(__file__).resolve().parents[1]
-REGISTRY = ROOT / "environments.toml"
+REGISTRY = ROOT / "default.yaml"
+LOCATIONS = ROOT / "_locations"
+DEFAULT_LOCATION = "fudan"
 STATUSES = frozenset({"production", "probe", "legacy"})
 SCOPES = frozenset({"producer", "training", "sidecar"})
 KINDS = frozenset({"workspace", "sidecar"})
@@ -65,9 +79,80 @@ PROFILE_FIELDS = frozenset(
 )
 
 
-def _load_registry() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+def resolve_location(location: str | None = None) -> str:
+    """Return the effective location: explicit argument, else ``LOCATION``, else default."""
+
+    if location is not None:
+        return location
+    return os.environ.get("LOCATION") or DEFAULT_LOCATION
+
+
+def merge_registry(
+    default: Mapping[str, Any],
+    overlay: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Return ``default`` with the location overlay merged into it.
+
+    Overlay ``runtimes`` / ``profiles`` are tables keyed by entry id and merge
+    field-by-field onto the same-id default entry, so an overlay pin changes only
+    the fields it names. List-valued fields replace the default list entirely; an
+    unknown id adds a location-only entry and must then carry every required
+    field.
+    """
+
+    merged = dict(default)
+    if overlay is None:
+        return merged
+    if not isinstance(overlay, Mapping):
+        raise TypeError("environment location overlay must be a table")
+    for kind in ("runtimes", "profiles"):
+        entries = overlay.get(kind)
+        if entries is None:
+            continue
+        if not isinstance(entries, Mapping):
+            raise TypeError(f"environment location overlay {kind} must be a table of entries")
+        base = default.get(kind)
+        if not isinstance(base, list):
+            raise TypeError(f"environment registry {kind} must be an array")
+        merged[kind] = _merge_entries(base, entries)
+    return merged
+
+
+def _merge_entries(base: list[Any], overlay: Mapping[str, Any]) -> list[Any]:
+    merged = [dict(entry) if isinstance(entry, dict) else entry for entry in base]
+    positions = {
+        entry.get("id"): position
+        for position, entry in enumerate(merged)
+        if isinstance(entry, dict)
+    }
+    for entry_id, override in overlay.items():
+        if not isinstance(override, Mapping):
+            raise TypeError(f"environment location entry {entry_id!r} must be a table")
+        position = positions.get(entry_id)
+        if position is None:
+            positions[entry_id] = len(merged)
+            merged.append({**override, "id": entry_id})
+        else:
+            merged[position].update(override)
+    return merged
+
+
+def _payload(location: str) -> dict[str, Any]:
     with REGISTRY.open("rb") as handle:
-        payload = tomllib.load(handle)
+        payload = yaml.safe_load(handle)
+    if not isinstance(payload, dict):
+        raise TypeError("environment registry must contain a table")
+    overlay_path = LOCATIONS / f"{location}.yaml"
+    if not overlay_path.is_file():
+        return payload
+    with overlay_path.open("rb") as handle:
+        overlay = yaml.safe_load(handle)
+    return merge_registry(payload, overlay or {})
+
+
+def _resolve_registry(
+    payload: dict[str, Any],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     if payload.get("schema") != 2:
         raise ValueError("environment registry must use schema 2")
     runtime_entries = payload.get("runtimes")
@@ -134,24 +219,26 @@ def _load_registry() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any
     return runtimes, profiles
 
 
-def load_runtimes() -> dict[str, dict[str, Any]]:
+def load_runtimes(*, location: str | None = None) -> dict[str, dict[str, Any]]:
     """Return installable runtime closures keyed by runtime ID."""
 
-    runtimes, _profiles = _load_registry()
+    runtimes, _profiles = _resolve_registry(_payload(resolve_location(location)))
     return runtimes
 
 
-def load_profiles() -> dict[str, dict[str, Any]]:
+def load_profiles(*, location: str | None = None) -> dict[str, dict[str, Any]]:
     """Return workflow profiles with their referenced runtime fields resolved."""
 
-    _runtimes, profiles = _load_registry()
+    _runtimes, profiles = _resolve_registry(_payload(resolve_location(location)))
     return profiles
 
 
-def profiles_for_runtime(runtime_id: str) -> tuple[str, ...]:
+def profiles_for_runtime(
+    runtime_id: str, *, location: str | None = None
+) -> tuple[str, ...]:
     """Return all workflow profiles that share one runtime closure."""
 
-    runtime = load_runtimes().get(runtime_id)
+    runtime = load_runtimes(location=location).get(runtime_id)
     if runtime is None:
         raise ValueError(f"unknown environment runtime: {runtime_id}")
     return tuple(runtime["profiles"])
@@ -313,8 +400,15 @@ def _validate_source_entry(
 def package_requirements(
     profile: dict[str, Any],
     fields: tuple[str, ...] | None = None,
+    *,
+    location: str | None = None,
 ) -> list[str]:
-    """Build complete distribution requirements from profile specifiers."""
+    """Build complete distribution requirements from profile specifiers.
+
+    ``location`` is accepted so callers can thread one location through the whole
+    registry API; the passed profile is already resolved, so it does not change
+    the result.
+    """
 
     requirements: list[str] = []
     for field in PACKAGE_FIELDS if fields is None else fields:

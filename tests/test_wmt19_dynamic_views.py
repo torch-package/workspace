@@ -759,6 +759,9 @@ def test_token_filter_scans_complete_token_universe_and_only_changes_returned_se
     unfiltered.produce(write_workers=0)
     token_status = token_rule.bind(
         dataset_factory=unfiltered.load,
+        # The reader pins the tokenized binding's input identity, so the
+        # decision catalog must be published under the same identity.
+        input_id=unfiltered.input_id,
     ).produce(device="cpu", num_workers=0, write_workers=0)
     assert token_status.completed_samples == token_status.total_samples
     dataset = cast(Any, filtered.load())

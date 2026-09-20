@@ -202,3 +202,20 @@ __all__ = [
     "qwen_translation_factory",
     "qwen_translation_estimator",
 ]
+
+
+def bicodec_detokenizer(device: str) -> Any:
+    from anytrain.audio.codec import audio_backend_identity, audio_spec
+    from anytrain.audio.codec.bicodec.codec import BiCodec
+    from anytrain.audio.codec.bicodec.detokenizer import represent_detokenizer
+
+    from .models import BICODEC
+
+    source = BICODEC.ensure(local_files_only=True)
+    backend = BiCodec.from_pretrained(
+        model_dir=source,
+        revision=BICODEC.revision,
+        device=device,
+        local_files_only=True,
+    )
+    return represent_detokenizer(backend, audio_spec("bicodec"), audio_backend_identity("bicodec"))

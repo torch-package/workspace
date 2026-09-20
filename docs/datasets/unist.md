@@ -17,6 +17,8 @@ pinned = UniST(revision="<hub-commit>").load()
 - 默认 split：`train`
 - 可用 split：`train`、`validation`、`test`
 - 默认 revision：`9bf56fcbe6ab930e94b95152a42a0bfb994ebe8f`
+- `test` split 已确认能从该 revision 打开：`DATASET_LEN 30166`，source cache id
+  `6ba3135ada6205db`
 - 文本语言：`eng -> en`、`cmn -> zh`
 
 每条样本是标准 `anydataset.Sample`：

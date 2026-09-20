@@ -11,6 +11,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any, cast
 
 import pytest
+import yaml
 from packaging.requirements import Requirement
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,13 +32,12 @@ REQUIRED_PROFILES = {
     "moss_vllm_omni",
     "speech_quality",
     "stable_codec",
-    "tadicodec",
 }
 
 
 def _registry() -> dict[str, Any]:
-    with (ENVIRONMENTS / "environments.toml").open("rb") as handle:
-        return cast(dict[str, Any], tomllib.load(handle))
+    with (ENVIRONMENTS / "default.yaml").open("rb") as handle:
+        return cast(dict[str, Any], yaml.safe_load(handle))
 
 
 def _registry_module() -> ModuleType:
@@ -141,20 +141,142 @@ def test_registry_loader_validates_cross_profile_references() -> None:
     assert runtimes["torch_cuda129"]["profiles"] == list(
         registry.profiles_for_runtime("torch_cuda129")
     )
-    assert registry.profiles_for_runtime("translation_quality_cuda129") == (
-        "translation_quality",
-    )
+    assert registry.profiles_for_runtime("translation_quality_cuda129") == ("translation_quality",)
     assert registry.profiles_for_runtime("dac_cuda129") == (
         "dac",
         "dac_training",
     )
 
 
+def _runtime_entry(**overrides: Any) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "name": "Test runtime",
+        "kind": "workspace",
+        "python": ">=3.12,<3.13",
+        "cuda": "==12.9",
+        "torch": "==2.9.1+cu129",
+        "torchaudio": "==2.9.1+cu129",
+        "torchcodec": "",
+        "transformers": "==4.57.3",
+        "torch_index": "https://download.pytorch.org/whl/cu129",
+        "conda_requirements": [],
+        "no_build_isolation_requirements": [],
+        "anytrain_extras": [],
+        "anytrain_contracts": [],
+        "requirements": ["base-package==1.0"],
+        "source_trees": [],
+        "installer": "_common/verify.py",
+        "verifier": "_common/verify.py",
+    }
+    entry.update(overrides)
+    return entry
+
+
+def _base_payload() -> dict[str, Any]:
+    return {
+        "schema": 2,
+        "runtimes": [{"id": "shared", **_runtime_entry()}],
+        "profiles": [
+            {
+                "id": "shared_profile",
+                "name": "Shared profile",
+                "status": "production",
+                "scope": "producer",
+                "runtime": "shared",
+                "external_sources": [],
+            }
+        ],
+    }
+
+
+def test_location_loaders_default_to_fudan_and_accept_explicit_locations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = cast(Any, _registry_module())
+    monkeypatch.delenv("LOCATION", raising=False)
+    assert registry.DEFAULT_LOCATION == "fudan"
+    assert registry.resolve_location() == "fudan"
+    assert registry.resolve_location(location="hz") == "hz"
+    monkeypatch.setenv("LOCATION", "hz")
+    assert registry.resolve_location() == "hz"
+    monkeypatch.delenv("LOCATION", raising=False)
+
+    assert registry.load_runtimes() == registry.load_runtimes(location="fudan")
+    assert registry.load_profiles() == registry.load_profiles(location="fudan")
+    assert registry.load_profiles(location="hz") == registry.load_profiles(location="fudan")
+
+
+def test_merge_registry_pins_one_field_and_replaces_lists() -> None:
+    registry = cast(Any, _registry_module())
+    base = _base_payload()
+
+    merged = registry.merge_registry(base, {"runtimes": {"shared": {"torch": "==2.12.0"}}})
+    runtimes, _ = registry._resolve_registry(merged)
+    assert runtimes["shared"]["torch"] == "==2.12.0"
+    assert runtimes["shared"]["torchaudio"] == "==2.9.1+cu129"
+    assert runtimes["shared"]["name"] == "Test runtime"
+    assert base["runtimes"][0]["torch"] == "==2.9.1+cu129"
+
+    merged = registry.merge_registry(
+        base, {"runtimes": {"shared": {"requirements": ["replacement==2.0"]}}}
+    )
+    runtimes, _ = registry._resolve_registry(merged)
+    assert runtimes["shared"]["requirements"] == ["replacement==2.0"]
+
+
+def test_merge_registry_adds_location_only_runtime_and_profile() -> None:
+    registry = cast(Any, _registry_module())
+    overlay = {
+        "location": "hz",
+        "runtimes": {"location_only": _runtime_entry(name="Location runtime")},
+        "profiles": {
+            "location_only_profile": {
+                "name": "Location profile",
+                "status": "production",
+                "scope": "producer",
+                "runtime": "location_only",
+                "external_sources": [],
+            }
+        },
+    }
+
+    merged = registry.merge_registry(_base_payload(), overlay)
+    runtimes, profiles = registry._resolve_registry(merged)
+    profile = profiles["location_only_profile"]
+    assert profile["runtime"] == "location_only"
+    assert profile["runtime_name"] == "Location runtime"
+    assert profile["runtime_installer"] == "_common/verify.py"
+    assert profile["kind"] == "workspace"
+    assert "location_only_profile" in profile["profiles"]
+    assert runtimes["location_only"]["profiles"] == ["location_only_profile"]
+
+
+def test_merge_registry_rejects_unknown_or_missing_overlay_fields() -> None:
+    registry = cast(Any, _registry_module())
+    base = _base_payload()
+
+    merged = registry.merge_registry(base, {"runtimes": {"shared": {"bogus": "x"}}})
+    with pytest.raises(ValueError, match="unknown fields: bogus"):
+        registry._resolve_registry(merged)
+
+    merged = registry.merge_registry(
+        base, {"runtimes": {"location_only": {"torch": "==2.9.1+cu129"}}}
+    )
+    with pytest.raises(TypeError, match="field 'name' must be a string"):
+        registry._resolve_registry(merged)
+
+    incomplete = _runtime_entry()
+    del incomplete["requirements"]
+    merged = registry.merge_registry(base, {"runtimes": {"location_only": incomplete}})
+    with pytest.raises(TypeError, match="field 'requirements' must be an array"):
+        registry._resolve_registry(merged)
+
+
 def test_workspace_huggingface_dependencies_do_not_enable_audio_extra() -> None:
     with (ROOT / "pyproject.toml").open("rb") as handle:
         dependencies = tomllib.load(handle)["project"]["dependencies"]
 
-    assert "anydataset" in dependencies
+    assert "anydataset>=3.0.0" in dependencies
     assert "datasets>=2" in dependencies
     assert "huggingface-hub>=0.20" in dependencies
     assert all("anydataset[" not in requirement for requirement in dependencies)
@@ -166,24 +288,22 @@ def test_registry_builds_complete_package_requirements() -> None:
     registry = cast(Any, _registry_module())
     profiles = registry.load_profiles()
 
-    assert registry.package_requirements(
-        profiles["qwen_torch"], registry.PYTORCH_FIELDS
-    ) == ["torch==2.9.1+cu129", "torchaudio==2.9.1+cu129"]
-    assert registry.package_requirements(
-        profiles["moss_torch"], registry.PYTORCH_FIELDS
-    ) == ["torch==2.9.1+cu129", "torchaudio==2.9.1+cu129"]
-    assert registry.package_requirements(
-        profiles["moss_torch"], registry.RUNTIME_FIELDS
-    ) == [
+    assert registry.package_requirements(profiles["qwen_torch"], registry.PYTORCH_FIELDS) == [
+        "torch==2.9.1+cu129",
+        "torchaudio==2.9.1+cu129",
+    ]
+    assert registry.package_requirements(profiles["moss_torch"], registry.PYTORCH_FIELDS) == [
+        "torch==2.9.1+cu129",
+        "torchaudio==2.9.1+cu129",
+    ]
+    assert registry.package_requirements(profiles["moss_torch"], registry.RUNTIME_FIELDS) == [
         "torchcodec>=0.8,<0.9",
         "transformers==5.0.0",
     ]
-    assert registry.package_requirements(
-        profiles["vllm_omni"], ("transformers",)
-    ) == ["transformers==5.15.0"]
-    assert registry.package_requirements(
-        profiles["vllm_omni"], registry.RUNTIME_FIELDS
-    ) == [
+    assert registry.package_requirements(profiles["vllm_omni"], ("transformers",)) == [
+        "transformers==5.15.0"
+    ]
+    assert registry.package_requirements(profiles["vllm_omni"], registry.RUNTIME_FIELDS) == [
         "torchcodec>=0.15,<0.16",
         "transformers==5.15.0",
     ]
@@ -196,22 +316,6 @@ def test_registry_builds_complete_package_requirements() -> None:
         "vllm==0.11.0",
         "onnxruntime-gpu==1.20.2",
     ]
-    assert registry.package_requirements(profiles["tadicodec"])[0:2] == [
-        "torch==2.8.0+cu128",
-        "torchaudio==2.8.0+cu128",
-    ]
-    assert "flash-attn==2.7.4.post1" in registry.package_requirements(
-        profiles["tadicodec"]
-    )
-    assert profiles["tadicodec"]["no_build_isolation_requirements"] == [
-        "flash-attn==2.7.4.post1"
-    ]
-
-
-def test_tadicodec_profile_prepares_its_cuda_build_toolchain() -> None:
-    installer = (ENVIRONMENTS / "profiles" / "tadicodec" / "install.sh").read_text()
-    assert "cuda-nvcc=12.8.93" in installer
-    assert "--override-channels -c nvidia -c conda-forge" in installer
 
 
 def test_registry_rejects_unpinned_direct_archives() -> None:
@@ -258,9 +362,7 @@ def test_conflicting_tts_closures_are_explicit() -> None:
     assert "hydra-core>=1.3,<1.4" in profiles["s2s_bicodec"]["requirements"]
     assert "flash-attn==2.8.3" in profiles["qwen_torch"]["requirements"]
     assert profiles["qwen_torch"]["runtime"] == "torch_cuda129"
-    assert profiles["translation_quality"]["runtime"] == (
-        "translation_quality_cuda129"
-    )
+    assert profiles["translation_quality"]["runtime"] == ("translation_quality_cuda129")
     assert "translation_quality" in profiles["qwen_torch"]["incompatible"]
 
 
@@ -327,9 +429,7 @@ def test_installers_delegate_to_common_layer_and_keep_dependency_skips_explicit(
 
 
 def test_cosyvoice_installer_preserves_profile_runtime_and_source_import() -> None:
-    script = (
-        ENVIRONMENTS / "runtimes" / "cosyvoice_vllm_cuda128" / "install.sh"
-    ).read_text()
+    script = (ENVIRONMENTS / "runtimes" / "cosyvoice_vllm_cuda128" / "install.sh").read_text()
     assert "requirements.txt" in script
     assert "filtered_requirements" in script
     assert "workspace_cosyvoice.pth" in script
@@ -514,15 +614,11 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
 
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     installed = {
-        requirement
-        for call in calls
-        for requirement in cast(list[str], call["requirements"])
+        requirement for call in calls for requirement in cast(list[str], call["requirements"])
     }
     assert expected <= installed
     torch_calls = [
-        call
-        for call in calls
-        if "torch==2.9.1+cu129" in cast(list[str], call["requirements"])
+        call for call in calls if "torch==2.9.1+cu129" in cast(list[str], call["requirements"])
     ]
     assert len(torch_calls) == 1
     assert torch_calls[0]["args"][:3] == [
@@ -530,9 +626,7 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
         "--index-url",
         "https://download.pytorch.org/whl/cu129",
     ]
-    assert "torchcodec>=0.8,<0.9" not in cast(
-        list[str], torch_calls[0]["requirements"]
-    )
+    assert "torchcodec>=0.8,<0.9" not in cast(list[str], torch_calls[0]["requirements"])
     assert "-c" in cast(list[str], torch_calls[0]["args"])
     assert expected <= set(cast(list[str], torch_calls[0]["constraints"]))
     runtime_calls = [
@@ -565,13 +659,9 @@ def test_common_installer_passes_complete_registry_requirements_to_pip(
     assert all(call["constraint"] for call in downstream)
     assert all(expected <= set(cast(list[str], call["constraints"])) for call in downstream)
     if profile_id in {"qwen_torch", "s2s_bicodec"}:
-        runtime_installer = (
-            ENVIRONMENTS / "runtimes" / "torch_cuda129" / "install.sh"
-        ).read_text()
+        runtime_installer = (ENVIRONMENTS / "runtimes" / "torch_cuda129" / "install.sh").read_text()
         assert "for attempt in 1 2 3" in runtime_installer
-        assert "for package in longcat-audio-codec qwen-tts spark-tts" in (
-            runtime_installer
-        )
+        assert "for package in longcat-audio-codec qwen-tts spark-tts" in (runtime_installer)
         assert '--no-build-isolation "psutil>=5.9"' in runtime_installer
         assert '--no-build-isolation "flash-attn==2.8.3"' in runtime_installer
         if profile_id == "qwen_torch":
@@ -635,8 +725,7 @@ def test_verifier_checks_archive_revision_and_sha256(
     revision = "1" * 40
     sha256 = "2" * 64
     requirement = Requirement(
-        "package @ https://codeload.github.com/owner/repo/tar.gz/"
-        f"{revision}#sha256={sha256}"
+        f"package @ https://codeload.github.com/owner/repo/tar.gz/{revision}#sha256={sha256}"
     )
     payload = {
         "archive_info": {"hashes": {"sha256": sha256}},
@@ -853,4 +942,4 @@ def test_activate_rejects_manifest_that_does_not_match_active_runtime(
 def test_each_profile_has_documentation(profile: str) -> None:
     readme = ENVIRONMENTS / "profiles" / profile / "README.md"
     assert readme.is_file()
-    assert profile in (ENVIRONMENTS / "environments.toml").read_text()
+    assert profile in (ENVIRONMENTS / "default.yaml").read_text()

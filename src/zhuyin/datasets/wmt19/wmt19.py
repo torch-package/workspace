@@ -32,6 +32,7 @@ from ._filter_policy import (
     Stage,
     policy,
 )
+from ._legacy_model_v2 import open_legacy_model_v2
 from ._quality import MODEL_FILTER_RULE, MODEL_V2_FILTER_RULE
 
 if TYPE_CHECKING:
@@ -156,6 +157,9 @@ class WMT19:
             max_new_samples=max_new_samples,
             factories=factories,
             source=self._decision_source(),
+            # The source is pinned to an immutable dataset revision and existing
+            # decision catalogs intentionally use its positional spec identities.
+            allow_positional_sample_ids=True,
         )
 
     def synthesize(
@@ -314,6 +318,29 @@ def load(
     )
 
 
+def load_legacy_model_v2(
+    *,
+    split: str = DEFAULT_SPLIT,
+    source_lang: Lang | str = DEFAULT_SOURCE_LANG,
+    target_lang: Lang | str = DEFAULT_TARGET_LANG,
+    revision: str = DEFAULT_DATASET_REVISION,
+    labels: Sequence[str] | str = DEFAULT_FILTER_LABEL,
+    **load_options: Any,
+) -> MapStyleABC:
+    """Open the ready model_v2 filter-generation accept set without decisions."""
+
+    return open_legacy_model_v2(
+        WMT19(
+            split=split,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            revision=revision,
+            load_options=tuple(load_options.items()),
+        ),
+        labels=labels,
+    )
+
+
 def raw(
     *,
     split: str = DEFAULT_SPLIT,
@@ -426,6 +453,7 @@ __all__ = [
     "decisions",
     "filter_rule",
     "load",
+    "load_legacy_model_v2",
     "policy",
     "raw",
 ]

@@ -21,7 +21,7 @@ from anydataset.quality.translation import TranslationQuality, TranslationQualit
 from anydataset.types import Lang, Modality, Role, Sample, TextItem, TextMeta, TextView
 from torch.utils.data import Dataset
 
-from zhuyin.env import Location, datasets_home, dynamic_home, location
+from zhuyin.env import asset_root
 
 DATASET_NAME = "wmt19_clean"
 ROOT_ENV = "WMT19_CLEAN_ROOT"
@@ -124,9 +124,7 @@ def dataset_root(root: str | PathLike[str] | None = None) -> Path:
         if not override:
             raise ValueError(f"{ROOT_ENV} must not be empty.")
         return Path(override).expanduser()
-    if location() is Location.US:
-        return dynamic_home() / "datasets" / DATASET_NAME
-    return datasets_home() / DATASET_NAME
+    return asset_root("wmt19_clean/source")
 
 
 def _load_from_disk(path: Path) -> Any:

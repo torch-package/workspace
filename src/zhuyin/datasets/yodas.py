@@ -1,9 +1,9 @@
 """Provide the pinned upstream YODAS broad-speech resource.
 
-``YODAS`` fixes the public distribution revision while AnyDataset owns Hub
-archive discovery, physical WebDataset selection, and canonical audio rows.
-``catalog()`` is metadata-only; ``load()`` constructs the lazy waveform
-dataset and may download selected archives only when it is consumed.
+``YODAS`` fixes the public distribution revision while AnyDataset owns physical
+WebDataset selection and canonical audio rows. ``load()`` constructs the lazy
+waveform dataset and may download selected archives only when it is consumed.
+Metadata inventory is a workspace workflow rather than a dataset loading API.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from anydataset import AnyDataset
-    from anydataset.presets import YODASCatalog
 
 
 DEFAULT_REVISION = "52c5a1b9730a136bfd7c4513d4962c70d4e50530"
@@ -45,18 +44,5 @@ class YODAS:
             caption=self.caption,
             revision=self.revision,
         )
-
-    def catalog(self) -> YODASCatalog:
-        """Resolve the selected archive catalog without downloading audio."""
-
-        from anydataset.presets import YODAS as YODASPreset
-
-        return YODASPreset.catalog(
-            languages=self.languages or None,
-            subset=self.subset,
-            caption=self.caption,
-            revision=self.revision,
-        )
-
 
 __all__ = ["DEFAULT_REVISION", "DEFAULT_SPLIT", "YODAS"]

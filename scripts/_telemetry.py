@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import math
 import os
 import shutil
@@ -10,7 +11,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -146,9 +147,7 @@ class GpuTelemetry:
         self._io_lock = threading.Lock()
         self._aggregate = _Aggregate()
         self._errors: deque[str] = deque(maxlen=5)
-        self._visible, self._mask_error = _visible_devices(
-            os.environ.get("CUDA_VISIBLE_DEVICES")
-        )
+        self._visible, self._mask_error = _visible_devices(os.environ.get("CUDA_VISIBLE_DEVICES"))
         self._available = False
         self._reason: str | None = None
         self._started_at: float | None = None
@@ -251,17 +250,13 @@ class GpuTelemetry:
             "sample_interval_seconds": self._sample_interval,
             "csv_path": None if self._csv_path is None else str(self._csv_path),
             "visible_devices": (
-                None
-                if self._visible is None
-                else sorted(self._visible, key=_device_sort_key)
+                None if self._visible is None else sorted(self._visible, key=_device_sort_key)
             ),
             "samples": aggregate.samples,
             "started_at": _timestamp(started_at),
             "ended_at": _timestamp(ended_at),
             "duration_seconds": (
-                None
-                if started_at is None or ended_at is None
-                else ended_at - started_at
+                None if started_at is None or ended_at is None else ended_at - started_at
             ),
         }
         if errors:
@@ -485,9 +480,7 @@ def summarize_gpu_csv(
     summary: dict[str, object] = {
         "available": aggregate.samples > 0,
         "reason": (
-            None
-            if aggregate.samples
-            else "no GPU telemetry samples in the requested window"
+            None if aggregate.samples else "no GPU telemetry samples in the requested window"
         ),
         "csv_path": str(path),
         "samples": aggregate.samples,
@@ -533,9 +526,7 @@ def _sample_from_csv(row: dict[str, str]) -> _Sample:
         uuid=row.get("uuid", "").strip(),
         name=row.get("name", "").strip(),
         utilization_gpu_percent=_float(row.get("utilization_gpu_percent", "")),
-        utilization_memory_percent=_float(
-            row.get("utilization_memory_percent", "")
-        ),
+        utilization_memory_percent=_float(row.get("utilization_memory_percent", "")),
         memory_used_mb=_float(row.get("memory_used_mb", "")),
         memory_total_mb=_float(row.get("memory_total_mb", "")),
         power_draw_w=_float(row.get("power_draw_w", "")),
@@ -624,9 +615,7 @@ def _device_sort_key(value: str) -> tuple[int, str]:
 
 
 def _safe_name(value: str) -> str:
-    safe = "".join(
-        char if char.isalnum() or char in {"-", "_"} else "_" for char in value
-    )
+    safe = "".join(char if char.isalnum() or char in {"-", "_"} else "_" for char in value)
     return safe or "stage"
 
 
@@ -645,3 +634,70 @@ def _finite_interval(name: str, value: float, *, allow_zero: bool) -> None:
 
 
 __all__ = ["GpuTelemetry", "gpu_monitor", "summarize_gpu_csv"]
+
+
+@contextmanager
+def materialization_heartbeat(
+    output_dir: Path,
+    *,
+    started: float,
+    interval: int,
+    log: Callable[..., None],
+) -> Iterator[None]:
+    """Observe a producer's store and stop the observer even if production fails."""
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=_produce_heartbeat,
+        args=(stop, started, output_dir, interval, log),
+        name="materialization-heartbeat",
+        daemon=True,
+    )
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=1.0)
+
+
+def log_stage(prefix: str, stage: str, started: float, **fields: object) -> None:
+    payload = {"stage": stage, "elapsed_s": round(time.monotonic() - started, 3), **fields}
+    print(f"{prefix} {json.dumps(payload, ensure_ascii=False, default=str)}", flush=True)
+
+
+def _produce_heartbeat(
+    stop: threading.Event,
+    started: float,
+    output_dir: Path,
+    interval: int,
+    log: Callable[..., None],
+) -> None:
+    segments_dir = output_dir / "segments"
+    while not stop.wait(interval):
+        segments = len(list(segments_dir.glob("*"))) if segments_dir.is_dir() else -1
+        catalog = output_dir / "catalog.json"
+        catalog_mtime = catalog.stat().st_mtime if catalog.is_file() else None
+        log(
+            "produce_heartbeat",
+            started,
+            segments=segments,
+            catalog_mtime=catalog_mtime,
+            **_gpu_snapshot(),
+        )
+
+def _gpu_snapshot() -> dict[str, object]:
+    try:
+        import torch
+    except ImportError:
+        return {"cuda": "unavailable"}
+    if not torch.cuda.is_available():
+        return {"cuda": False, "device_count": 0}
+    device_count = torch.cuda.device_count()
+    current = torch.cuda.current_device() if device_count else None
+    return {
+        "cuda": True,
+        "device_count": device_count,
+        "current_device": current,
+        "memory_allocated_mb": round(torch.cuda.memory_allocated() / 1_000_000, 1),
+        "memory_reserved_mb": round(torch.cuda.memory_reserved() / 1_000_000, 1),
+    }

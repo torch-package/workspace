@@ -28,12 +28,13 @@ if [[ "$target_python" != /* || ! -x "$target_python" ]]; then
   exit 2
 fi
 
-# Python 3.10 does not ship ``tomllib``. Bootstrap the small parser before
-# querying the registry so older isolated runtimes can use the same installer.
-if ! "$target_python" -c 'import tomllib' >/dev/null 2>&1; then
+# The registry is YAML and isolated runtimes are not guaranteed to ship PyYAML.
+# Bootstrap the small parser before querying the registry so every runtime can
+# use the same installer.
+if ! "$target_python" -c 'import yaml' >/dev/null 2>&1; then
   export PIP_INDEX_URL="https://pypi.org/simple"
   unset PIP_EXTRA_INDEX_URL
-  "$target_python" -m pip install "tomli>=2,<3"
+  "$target_python" -m pip install "pyyaml>=6,<7"
 fi
 
 status="$($target_python "$registry" "$profile_id" status)"

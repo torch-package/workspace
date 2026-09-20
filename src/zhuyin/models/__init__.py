@@ -21,7 +21,7 @@ from os import PathLike
 from pathlib import Path
 from typing import Any, Protocol
 
-from zhuyin.env import static_home
+from zhuyin.env import asset_root
 
 MODELS_HOME_ENV = "MODELS_HOME"
 MANIFEST_FILENAME = ".workspace-model.json"
@@ -307,7 +307,7 @@ def models_home() -> Path:
         if not value:
             raise ValueError(f"{MODELS_HOME_ENV} must not be empty.")
         return Path(value).expanduser().resolve()
-    return static_home() / "models"
+    return asset_root("models")
 
 
 def _huggingface_download(

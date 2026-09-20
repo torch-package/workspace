@@ -54,7 +54,7 @@ def _text(sample: Sample) -> TextItem:
 
 def test_default_resource_is_frozen_and_constructs_upstream_lazy_dataset() -> None:
     resource = emilia.Emilia()
-    dataset = resource.load()
+    dataset = cast("AnyDataset", resource.load())
 
     assert resource.split == "train"
     assert resource.language is None
@@ -64,7 +64,7 @@ def test_default_resource_is_frozen_and_constructs_upstream_lazy_dataset() -> No
     assert dataset.spec.source is Source.HF
     assert dataset.spec.path == "amphion/Emilia-Dataset"
     assert dataset.spec.split == "train"
-    assert dataset.spec.load_options == {}
+    assert dataset.spec.load_options == {"streaming": False}
     with pytest.raises(FrozenInstanceError):
         resource.language = Lang.EN  # type: ignore[misc]
 
@@ -75,6 +75,7 @@ def test_public_resource_hides_hugging_face_load_options() -> None:
         "language",
         "subset",
         "revision",
+        "filters",
     }
     assert not hasattr(emilia, "load")
 
@@ -86,14 +87,15 @@ def test_resource_selects_language_edition_and_revision() -> None:
         revision="revision-1",
     ).load()
 
-    assert dataset.spec.load_options == {
+    assert cast("AnyDataset", dataset).spec.load_options == {
+        "streaming": False,
         "data_files": {"train": ("Emilia/DE/*.tar",)},
         "revision": "revision-1",
     }
 
 
 def test_default_parser_returns_canonical_speech_sample() -> None:
-    sample = emilia.Emilia().load().parse_fn(_row())
+    sample = cast("AnyDataset", emilia.Emilia().load()).parse_fn(_row())
 
     assert set(sample) == {
         (Role.DEFAULT, Modality.AUDIO),
@@ -122,7 +124,7 @@ def test_first_index_access_prepares_hugging_face_source_once(
 
     monkeypatch.setenv("ANYDATASET_HOME", str(tmp_path))
     monkeypatch.setattr(hf_source, "_prepare_hf", prepare)
-    dataset = emilia.Emilia(language=Lang.EN, subset="emilia").load()
+    dataset = cast("AnyDataset", emilia.Emilia(language=Lang.EN, subset="emilia").load())
 
     assert calls == []
     assert _text(dataset[0]).views[TextView.TEXT].startswith("The railroad")

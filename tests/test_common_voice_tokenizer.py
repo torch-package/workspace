@@ -507,6 +507,7 @@ def test_tokenization_rejects_filter_without_stable_identity() -> None:
 
 
 def test_status_and_produce_use_tokenized_view_contract(
+    cost_source,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -523,7 +524,7 @@ def test_status_and_produce_use_tokenized_view_contract(
         device=("cuda:0", "cuda:1"),
         batch_size=4,
         commit_samples=8,
-        costs=(3, 4, 5, 6),
+        costs=cost_source(3, 4, 5, 6),
         max_batch_memory=12,
         write_workers=0,
     )
@@ -533,7 +534,7 @@ def test_status_and_produce_use_tokenized_view_contract(
     assert status_materializer.status_kwargs is not None
     assert produce_materializer.kwargs["batch_size"] == 4
     assert produce_materializer.kwargs["fragment_samples"] == 8
-    assert produce_materializer.kwargs["costs"] == (3, 4, 5, 6)
+    assert tuple(produce_materializer.kwargs["costs"].get(i) for i in range(4)) == (3, 4, 5, 6)
     assert produce_materializer.kwargs["max_batch_memory"] == 12
     assert produce_materializer.kwargs["write_workers"] == 0
     assert produce_materializer.produce_kwargs is not None
@@ -755,6 +756,7 @@ def test_legacy_common_voice_entrances_are_not_exported() -> None:
         "CommonVoice",
         "DEFAULT_LANGUAGE",
         "dataset_root",
+        "longcat_duration_rule",
     ]
     assert not hasattr(common_voice_module, "common_voice")
     assert not hasattr(common_voice_module, "Codec")

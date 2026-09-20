@@ -77,8 +77,6 @@ def test_produce_defaults_to_auto_and_shared_follow_policy(tmp_path: Path) -> No
                 "768",
                 "--planning-window",
                 "64",
-                "--oldest-pending-policy",
-                "include",
                 "--cache-dir",
                 str(tmp_path / "cache"),
                 "--recent-events",
@@ -90,10 +88,7 @@ def test_produce_defaults_to_auto_and_shared_follow_policy(tmp_path: Path) -> No
     assert isinstance(config, script.SpeechProduceConfig)
     assert config.options.device == "auto"
     assert config.options.follow == FollowOptions(poll_interval=30.0, recent_events=3)
-    assert config.options.cost_batching == CostBatching(
-        planning_window=64,
-        oldest_pending_policy="include",
-    )
+    assert config.options.cost_batching == CostBatching(planning_window=64)
     assert config.options.cache_dir == tmp_path / "cache"
 
 
@@ -231,6 +226,7 @@ def test_status_never_loads_prompt_estimator(monkeypatch: pytest.MonkeyPatch) ->
     prompt_calls = 0
 
     class FakeSpeech:
+        input_id = "test-input"
         provider = "qwen"
         output_dir = Path("speech")
         resolved_qwen_lineage = "cycle_v1"
@@ -273,6 +269,7 @@ def test_produce_uses_resource_cost_factory_and_resolved_lineage(
         identity = "qwen-cost-v1:test"
 
     class FakeSpeech:
+        input_id = "test-input"
         provider = "qwen"
         output_dir = Path("speech")
         resolved_qwen_lineage = "cycle_v1"
@@ -310,6 +307,11 @@ def test_produce_uses_resource_cost_factory_and_resolved_lineage(
         ),
     )
 
+    from scripts.wmt19.costs import PromptCostPlan
+    monkeypatch.setattr(
+        script, "read_costs",
+        lambda path, *, input_id, estimator_id: PromptCostPlan(input_id, estimator_id, (10, 20)),
+    )
     report = script.produce(config)
 
     assert prompt_options == [{"cache_dir": None, "local_files_only": True}]

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from anydataset import Lang, machine_translation
 from anydataset.dataset import CostBatching, MapStyleABC
+from anydataset.dataset.cost import CostSource
 from anydataset.filter import BoundFilterPipeline
 from anydataset.provider import TranslationProviderFactory
 from anydataset.store import MaterializationStatus
@@ -25,7 +26,7 @@ from anydataset.types import Role
 
 from zhuyin.assets import MaterializedAssetDeclaration
 from zhuyin.datasets._tokenization import staging_dir as materialization_staging_dir
-from zhuyin.env import datasets_home, dynamic_home
+from zhuyin.env import asset_root
 from zhuyin.models import QWEN_TRANSLATION
 
 from . import wmt19
@@ -43,7 +44,7 @@ DEFAULT_MAX_NEW_TOKENS = 256
 DEFAULT_BATCH_SIZE = 1024
 DEFAULT_MAX_BATCH_MEMORY = 55_000
 DEFAULT_FRAGMENT_SAMPLES = 1024
-DEFAULT_COST_BATCHING = CostBatching(oldest_pending_policy="include")
+DEFAULT_COST_BATCHING = CostBatching()
 DEFAULT_DATASET_ID = "wmt19-qwen-machine-translation-v1"
 DEFAULT_PROVIDER_ID = (
     f"qwen-translation-v1:{DEFAULT_MODEL}:{DEFAULT_MODEL_REVISION}:"
@@ -51,7 +52,7 @@ DEFAULT_PROVIDER_ID = (
 )
 RESOURCE_DIR = Path("wmt19") / "machine_translation" / "qwen3-0.6b"
 
-Cost = Sequence[int] | Callable[[Any], int] | None
+Cost = CostSource | None
 WorkMetric = Callable[[Any], int | float]
 
 
@@ -129,7 +130,7 @@ class WMT19Translations:
 
         if self.root is not None:
             return Path(self.root).expanduser()
-        return datasets_home() / RESOURCE_DIR / self.split
+        return asset_root("wmt19/datasets") / RESOURCE_DIR / self.split
 
     @property
     def materialization_staging_dir(self) -> Path:
@@ -137,7 +138,7 @@ class WMT19Translations:
 
         if self.staging_dir is not None:
             return Path(self.staging_dir).expanduser()
-        base = dynamic_home() / "anydataset" / "materialize" / RESOURCE_DIR / self.split
+        base = asset_root("wmt19/materialize") / RESOURCE_DIR / self.split
         custom_root = None if self.root is None else self.output_dir
         return materialization_staging_dir(base, custom_root=custom_root)
 

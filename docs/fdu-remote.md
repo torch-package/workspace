@@ -37,14 +37,16 @@ stash 或人工处理，不要静默覆盖。rsync 只适合非 repo 的临时�
 复旦的文件内容可以物理分布在不同共享盘，但开发和运行契约中逻辑上只有一个规范共享盘。
 跨盘放置统一通过规范逻辑路径下的文件系统软链接实现；loader、script 和 job 只使用逻辑路径，
 不得枚举多个 `/mnt/pami*` 根、按物理盘分支或增加多根 fallback。本文出现的具体挂载路径只记录
-维护者可见的物理部署，不构成新的对外路径契约。
+维护者可见的物理部署，不构成新的对外路径契约；`${STATIC_HOME}` / `${DYNAMIC_HOME}` 之外的
+`/mnt/pami201`、`/mnt/pami14`、`/mnt/pami23` 是**历史根**，不在 location 定义里，只用于说明
+既有软链接目标、历史 env 位置和清理记录，下游不得引用。
 
 Fudan dataset publication status lives in `docs/fdu-assets.md`. Treat that file
 as the asset registry before changing loader defaults, publishing selections, or
 promoting staging stores into canonical roots.
 
 Qwen-TTS 的规范逻辑入口是
-`/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts`。Fudan 当前将该入口软链接到容量更大的
+`${STATIC_HOME}/datasets/wmt19/qwen_tts`。Fudan 当前将该入口软链接到容量更大的
 `/mnt/pami201/zhuyin/datasets/wmt19/qwen_tts` 实体；调用方只使用逻辑入口，不设置数据集专用
 root 环境变量。
 
@@ -59,7 +61,7 @@ symlink 方向。
 Fudan filter cache 的位置拓扑由 `zhuyin.env.filter_cache_roots()` 导出：
 
 ~~~text
-/mnt/pami202/zhuyin/anydataset/cache/filters  # canonical ANYDATASET_HOME root
+${STATIC_HOME}/anydataset/cache/filters  # canonical ANYDATASET_HOME root
 /mnt/pami201/zhuyin/anydataset/cache/filters  # historical generations
 ~~~
 
@@ -79,9 +81,9 @@ WMT19 MOSS 动态视图按 `docs/datasets/wmt19.md` 发布到
 
 2026-07-31 在 144 上验证到本机 NCCL 初始化异常：
 
-- `/home/zhuyin/anaconda3/envs/py312`：Torch `2.9.0+cu129`、NCCL `2.27.5`，单进程单 GPU
+- `<conda-root>/envs/py312`：Torch `2.9.0+cu129`、NCCL `2.27.5`，单进程单 GPU
   `init_process_group("nccl")` 直接 `SIGSEGV`。
-- `/home/zhuyin/anaconda3/envs/py39`：Torch `2.8.0+cu128`、NCCL `2.27.3`，同样单进程单 GPU
+- `<conda-root>/envs/py39`：Torch `2.8.0+cu128`、NCCL `2.27.3`，同样单进程单 GPU
   NCCL `SIGSEGV`。
 - 2 进程 `gloo` all-reduce 正常，说明 `torchrun`、rendezvous 和普通多进程路径不是主因。
 - `NCCL_IB_DISABLE=1 NCCL_P2P_DISABLE=1` 未能修复，且单进程 NCCL 也崩，因此不像是纯多卡
@@ -94,9 +96,10 @@ DDP/NCCL 正式任务放到 144。需要利用 144 多张卡时，优先提交�
 ## Shared Runtime Inventory
 
 共享环境的命名、激活和维护契约见 [`dev-env.md`](dev-env.md)，依赖版本与安装入口见
-[`../environments/environments.toml`](../environments/environments.toml)。本节只记录 Fudan 已安装
+[`../environments/default.yaml`](../environments/default.yaml) 与
+[`../environments/_locations/fudan.yaml`](../environments/_locations/fudan.yaml)。本节只记录 Fudan 已安装
 实例及真机验证，不作为版本来源。canonical family 直接发布在
-`/mnt/pami202/zhuyin/dynamic/envs/`，名称使用 `py<version>-cu<version>[-用途]`，不再包含
+`${DYNAMIC_HOME}/envs/`，名称使用 `py<version>-cu<version>[-用途]`，不再包含
 `fudan`、框架版本或 GPU capability。
 
 2026-08-06 已完成 canonical 迁移。Conda shebang、venv 配置、脚本和动态库中的历史 prefix
@@ -104,7 +107,7 @@ DDP/NCCL 正式任务放到 144。需要利用 144 多张卡时，优先提交�
 `dynamic/envs/<family>`。
 
 Profile-bound job 的部署索引固定在
-`/mnt/pami202/zhuyin/dynamic/envs/by-profile/<profile-id>`。每项必须是直接指向精确
+`${DYNAMIC_HOME}/envs/by-profile/<profile-id>`。每项必须是直接指向精确
 `.../conda` 或 `.../venv` prefix 的 symlink；`jobs/env.sh` 在 Conda 激活前读取该索引。
 安装器和 verifier 完成、manifest 匹配且跨机器验证通过后才能发布或切换 symlink。缺失索引时
 job 明确失败；不要把它临时指向下表中的历史 combined instance。只有 location 维护或替代共享
@@ -114,16 +117,16 @@ job 明确失败；不要把它临时指向下表中的历史 combined instance�
 
 | Family | Profile ID | Prefix | Verified hosts |
 | --- | --- | --- | --- |
-| `py39-cu121` | `stable_codec` (legacy) | `/mnt/pami202/zhuyin/dynamic/envs/py39-cu121/conda` | `121` A100、`122` RTX 2080 Ti、`144` RTX 4090 |
-| `py312-cu124` | historical `bicodec` instance | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu124/conda` | `121` A100、`144` RTX 4090、`145` RTX 4090 D |
+| `py39-cu121` | `stable_codec` (legacy) | `${DYNAMIC_HOME}/envs/py39-cu121/conda` | `121` A100、`122` RTX 2080 Ti、`144` RTX 4090 |
+| `py312-cu124` | historical `bicodec` instance | `${DYNAMIC_HOME}/envs/py312-cu124/conda` | `121` A100、`144` RTX 4090、`145` RTX 4090 D |
 | `py312-cu128-cosyvoice-vllm` | retired | removed; no `by-profile/cosyvoice_vllm` index | CosyVoice source checkout was unavailable; environment removed on 2026-08-22 |
 | `py312-cu130-vllm-omni` | `vllm_omni`; `moss_vllm_omni` remains probe | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu130-vllm-omni/conda` | `121` A100 MOSS stage probe、`144` RTX 4090 Qwen3-TTS sweep |
 | `py312-cu129-torch` | `bicodec`, `s2s_bicodec`, `longcat`, `qwen_translation`, `qwen_torch`, `speech_quality` | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu129-torch/conda` | `144` RTX 4090、`145` RTX 4090 D |
-| `py312-cu129-translation-quality` | `translation_quality` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-translation-quality/conda` | `145` RTX 4090 D real Bicleaner inference |
-| `py312-cu129-dac` | `dac`, `dac_training` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-dac/conda` | `144`/`145` activation、`145` RTX 4090 D producer/training-consumer smoke |
-| `py312-cu129` | `qwen_torch`, `longcat`, `speech_quality` historical combined instance | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129/venv` | `125` RTX 3090、`144` RTX 4090 |
+| `py312-cu129-translation-quality` | `translation_quality` | `${DYNAMIC_HOME}/envs/py312-cu129-translation-quality/conda` | `145` RTX 4090 D real Bicleaner inference |
+| `py312-cu129-dac` | `dac`, `dac_training` | `${DYNAMIC_HOME}/envs/py312-cu129-dac/conda` | `144`/`145` activation、`145` RTX 4090 D producer/training-consumer smoke |
+| `py312-cu129` | `qwen_torch`, `longcat`, `speech_quality` historical combined instance | `${DYNAMIC_HOME}/envs/py312-cu129/venv` | `125` RTX 3090、`144` RTX 4090 |
 | `py312-cu129-qwen-torch` | `qwen_torch` | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu129-qwen-torch/venv` | `144` RTX 4090 real FlashAttention2 kernel and translation-speech production smoke |
-| `py312-cu129-moss-tts` | `moss_torch` | `/mnt/pami202/zhuyin/dynamic/envs/py312-cu129-moss-tts/conda` | `121` A100、`144` RTX 4090; schema 2 verifier and `jobs/env.sh` activation passed |
+| `py312-cu129-moss-tts` | `moss_torch` | `${DYNAMIC_HOME}/envs/py312-cu129-moss-tts/conda` | `121` A100、`144` RTX 4090; schema 2 verifier and `jobs/env.sh` activation passed |
 
 额外的明确隔离入口包括 `py39-cu121-stable-train` 和
 `py312-cu124-bicodec-glm4-debug`。
@@ -162,10 +165,10 @@ retained under the family `wheels/` directory with SHA256
 `4e2f9e39313266b1544b68138b15b91ee6221eccf14f7902b7c6620351340810`;
 its filename is normalized to the wheel metadata version so current pip accepts
 it through `PIP_FIND_LINKS`. Installation and verifier output is appended to
-`/mnt/pami202/zhuyin/dynamic/logs/workspace/environments/qwen_torch-install.log`.
+`${DYNAMIC_HOME}/logs/workspace/environments/qwen_torch-install.log`.
 
 The canonical Qwen checkpoint artifact is
-`/mnt/pami202/zhuyin/models/qwen3-tts-customvoice/0c0e3051f131929182e2c023b9537f8b1c68adfe`.
+`${STATIC_HOME}/models/qwen3-tts-customvoice/0c0e3051f131929182e2c023b9537f8b1c68adfe`.
 It was published atomically from the existing Hub cache through Workspace's
 artifact API and carries the matching ready manifest. On `144`, a real
 FlashAttention2 bf16 kernel passed before the `cycle_v2` translation-speech
@@ -299,9 +302,9 @@ host-local Python，也不要原地修改已验证的核心 runtime 组合。
 
 共享包缓存：
 
-- PyTorch cu121 / Python 3.9 wheels：`/mnt/pami202/zhuyin/dynamic/envs/wheelhouse/cu121-py39`。
-- PyTorch cu124 / Python 3.12 wheels：`/mnt/pami202/zhuyin/dynamic/envs/wheelhouse/cu124-py312`。
-- pip cache：`/mnt/pami202/zhuyin/dynamic/envs/cache/pip`。
+- PyTorch cu121 / Python 3.9 wheels：`${DYNAMIC_HOME}/envs/wheelhouse/cu121-py39`。
+- PyTorch cu124 / Python 3.12 wheels：`${DYNAMIC_HOME}/envs/wheelhouse/cu124-py312`。
+- pip cache：`${DYNAMIC_HOME}/envs/cache/pip`。
 
 激活时使用完整 prefix，例如：
 
@@ -634,7 +637,7 @@ audio_format=opus
 不得作为新 v2 发布路径：
 
 ~~~text
-/mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume
+${STATIC_HOME}/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume
 ~~~
 
 materializer 会校验 resume metadata；不匹配时会把旧 resume quarantine 成
@@ -657,8 +660,8 @@ materializer 会校验 resume metadata；不匹配时会把旧 resume quarantine
 ~~~bash
 ssh -o IPQoS=none -o BatchMode=yes -o ConnectTimeout=30 121 'bash -lc '\''
 pgrep -af "scripts.wmt19.qwen_tts.speaker_grid|speaker_grid/waveform.sh" || true
-tail -100 /mnt/pami202/zhuyin/dynamic/debug/qwen_tts_jobs/*.log
-wc -l /mnt/pami202/zhuyin/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume/fragments/.completed-indexes.jsonl 2>/dev/null || true
+tail -100 ${DYNAMIC_HOME}/debug/qwen_tts_jobs/*.log
+wc -l ${STATIC_HOME}/datasets/wmt19/qwen_tts/speaker_grid/waveform/.train_0_10000_fa2_bs32_nw4_121.resume/fragments/.completed-indexes.jsonl 2>/dev/null || true
 nvidia-smi -i 3
 '\'''
 ~~~

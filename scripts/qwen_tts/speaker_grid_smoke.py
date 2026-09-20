@@ -46,7 +46,7 @@ from scripts.wmt19.qwen_tts._resource import (
     speaker_grid_summary_manifest_path,
 )
 from zhuyin.datasets.wmt19 import qwen_speaker_grid
-from zhuyin.env import context, dynamic_home
+from zhuyin.env import asset_root, context
 
 DEFAULT_TEXTS = (
     "你好，这是 Qwen TTS 多说话人数据集的第一个测试样本。",
@@ -415,10 +415,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         root = args.root
         if root is None:
             root = (
-                dynamic_home()
-                / "debug"
-                / "qwen_tts_speaker_grid_smoke"
-                / f"run_{uuid.uuid4().hex[:12]}"
+                asset_root("debug") / "qwen_tts_speaker_grid_smoke" / f"run_{uuid.uuid4().hex[:12]}"
             )
         if args.output_dir is None:
             args.output_dir = root / "store"

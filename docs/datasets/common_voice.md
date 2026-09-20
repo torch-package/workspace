@@ -216,3 +216,12 @@ jobs/common_voice/tokenizer/longcat.sh --language en --devices cuda:0 cuda:1
 
 wrapper 只 source `jobs/env.sh` 并调用上述真实 Python 入口；GPU 可见性由调度器或提交命令
 负责。
+
+### Read-only cost boundary
+
+The validated sidecar implements `get(index)` for AnyDataset's current
+`CostSource` protocol. Tuples and callbacks are no longer accepted by
+`TokenizedView.produce(costs=...)`. Generate sidecars independently before
+starting cost-aware materialization; omitted output/cost-file paths resolve
+through the shared cost cache and frozen source identity. See
+[repository refactor commands](../refactor/repository.md#cost-生成与消费).

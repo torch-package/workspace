@@ -4,12 +4,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from zhuyin import _locations, env
-from zhuyin._locations import fudan, us
+
+_FUDAN = _locations.profile("fudan")
 
 
 def _mock_existing_paths(
@@ -36,7 +36,6 @@ def _jobs_environment(**overrides: str) -> dict[str, str]:
         "WORKSPACE_PROFILE_LOG",
         "WORKSPACE_SKIP_CONDA_ACTIVATE",
         "FUDAN_WORKSPACE_ENV_ROOT",
-        "US_WORKSPACE_ENV_ROOT",
         "CONDA_DEFAULT_ENV",
         "CONDA_EXE",
         "HF_ENDPOINT",
@@ -100,17 +99,31 @@ def test_location_defaults_to_fudan_when_mnt_exists(
     assert env.LOCATION_ENV not in os.environ
 
 
-def test_location_uses_fudan_fallback_without_markers(
+def test_location_uses_local_fallback_without_markers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(env.LOCATION_ENV, raising=False)
     _mock_existing_paths(monkeypatch, set())
 
-    assert env.location() is env.Location.FUDAN
+    assert env.location() is env.Location.LOCAL
     assert env.LOCATION_ENV not in os.environ
 
 
-def test_location_detection_prefers_us_then_hz_then_fudan(
+def test_local_location_uses_its_declared_homes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(env.LOCATION_ENV, env.Location.LOCAL.value)
+    monkeypatch.delenv(env.STATIC_HOME_ENV, raising=False)
+    monkeypatch.delenv(env.DYNAMIC_HOME_ENV, raising=False)
+    profile = _locations.profile(env.Location.LOCAL.value)
+
+    with pytest.warns(RuntimeWarning, match=env.STATIC_HOME_ENV):
+        assert env.static_home() == profile["static_home"]
+    with pytest.warns(RuntimeWarning, match=env.DYNAMIC_HOME_ENV):
+        assert env.dynamic_home() == profile["dynamic_home"]
+
+
+def test_location_detection_prefers_hz_then_fudan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv(env.LOCATION_ENV, raising=False)
@@ -118,7 +131,6 @@ def test_location_detection_prefers_us_then_hz_then_fudan(
         env,
         "_MARKERS",
         (
-            (Path("/us-marker"), env.Location.US),
             (Path("/hz-marker"), env.Location.HZ),
             (Path("/fudan-marker"), env.Location.FUDAN),
         ),
@@ -126,37 +138,36 @@ def test_location_detection_prefers_us_then_hz_then_fudan(
     _mock_existing_paths(
         monkeypatch,
         {
-            "/us-marker",
             "/hz-marker",
             "/fudan-marker",
         },
     )
 
-    assert env.location() is env.Location.US
+    assert env.location() is env.Location.HZ
 
 
 def test_fudan_location_profile_matches_location_file() -> None:
-    assert env.Location.FUDAN.static_home == fudan.STATIC_HOME
-    assert env.Location.FUDAN.dynamic_home == fudan.DYNAMIC_HOME
+    assert env.Location.FUDAN.static_home == _FUDAN["static_home"]
+    assert env.Location.FUDAN.dynamic_home == _FUDAN["dynamic_home"]
 
 
 def test_fudan_defaults_are_shared_mnt_roots() -> None:
-    assert Path("/mnt/pami202/zhuyin") == fudan.STATIC_HOME
-    assert Path("/mnt/pami202/zhuyin/dynamic") == fudan.DYNAMIC_HOME
-    assert fudan.CODE_HOME == fudan.DYNAMIC_HOME / "repos"
+    assert Path("/mnt/pami202/zhuyin") == _FUDAN["static_home"]
+    assert Path("/mnt/pami202/zhuyin/dynamic") == _FUDAN["dynamic_home"]
+    assert _FUDAN["code_home"] == _FUDAN["dynamic_home"] / "repos"
     assert (
         Path("/mnt/pami202/zhuyin/anydataset/cache/filters"),
         Path("/mnt/pami201/zhuyin/anydataset/cache/filters"),
-    ) == fudan.FILTER_CACHE_ROOTS
+    ) == _FUDAN["filter_cache_roots"]
     assert all(
         str(path).startswith("/mnt/")
-        for path in (fudan.STATIC_HOME, fudan.DYNAMIC_HOME, fudan.CODE_HOME)
+        for path in (_FUDAN["static_home"], _FUDAN["dynamic_home"], _FUDAN["code_home"])
     )
 
 
 @pytest.mark.parametrize(
     "item",
-    [env.Location.FUDAN, env.Location.HZ, env.Location.US],
+    [env.Location.FUDAN, env.Location.HZ, env.Location.LOCAL],
 )
 def test_location_accepts_known_values(
     monkeypatch: pytest.MonkeyPatch,
@@ -184,12 +195,12 @@ def test_location_rejects_unknown_value(monkeypatch: pytest.MonkeyPatch) -> None
 def test_static_home_uses_fudan_default_without_mutating_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv(env.LOCATION_ENV, raising=False)
+    monkeypatch.setenv(env.LOCATION_ENV, env.Location.FUDAN.value)
     monkeypatch.delenv(env.STATIC_HOME_ENV, raising=False)
     _mock_existing_paths(monkeypatch, set())
 
     with pytest.warns(RuntimeWarning, match=env.STATIC_HOME_ENV):
-        assert env.static_home() == fudan.STATIC_HOME
+        assert env.static_home() == _FUDAN["static_home"]
 
     assert env.STATIC_HOME_ENV not in os.environ
 
@@ -202,7 +213,7 @@ def test_dynamic_home_uses_fudan_default_without_mutating_environment(
     _mock_existing_paths(monkeypatch, {"/mnt"})
 
     with pytest.warns(RuntimeWarning, match=env.DYNAMIC_HOME_ENV):
-        assert env.dynamic_home() == fudan.DYNAMIC_HOME
+        assert env.dynamic_home() == _FUDAN["dynamic_home"]
 
     assert env.DYNAMIC_HOME_ENV not in os.environ
 
@@ -268,24 +279,18 @@ def test_location_properties_raise_for_unimplemented_defaults(item: env.Location
 
 @pytest.mark.parametrize("name", ["hz"])
 def test_location_profile_raises_for_unimplemented_locations(name: str) -> None:
-    with pytest.raises(NotImplementedError, match="Hangzhou"):
+    with pytest.raises(NotImplementedError, match=name):
         _locations.profile(name)
 
 
 def test_location_registry_only_returns_implemented_profiles() -> None:
     profiles = _locations.implemented_profiles()
 
-    assert tuple(profiles) == (env.Location.FUDAN.value, env.Location.US.value)
-    assert profiles[env.Location.FUDAN.value] == {
-        "static_home": fudan.STATIC_HOME,
-        "dynamic_home": fudan.DYNAMIC_HOME,
-        "filter_cache_roots": fudan.FILTER_CACHE_ROOTS,
-    }
-    assert profiles[env.Location.US.value] == {
-        "static_home": us.STATIC_HOME,
-        "dynamic_home": us.DYNAMIC_HOME,
-        "filter_cache_roots": us.FILTER_CACHE_ROOTS,
-    }
+    assert tuple(profiles) == (env.Location.FUDAN.value, env.Location.LOCAL.value)
+    assert profiles[env.Location.FUDAN.value] == _FUDAN
+    assert profiles[env.Location.LOCAL.value] == _locations.profile(
+        env.Location.LOCAL.value
+    )
 
 
 def test_filter_cache_roots_use_fudan_profile(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -293,7 +298,7 @@ def test_filter_cache_roots_use_fudan_profile(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.delenv(env.STATIC_HOME_ENV, raising=False)
     monkeypatch.delenv("ANYDATASET_HOME", raising=False)
 
-    assert env.filter_cache_roots() == fudan.FILTER_CACHE_ROOTS
+    assert env.filter_cache_roots() == _FUDAN["filter_cache_roots"]
 
 
 def test_filter_cache_roots_replace_location_roots_for_explicit_home(
@@ -305,27 +310,27 @@ def test_filter_cache_roots_replace_location_roots_for_explicit_home(
     assert env.filter_cache_roots() == (Path("/custom/anydataset/cache/filters"),)
 
 
-def test_location_markers_only_include_implemented_markers() -> None:
+def test_location_markers_include_declared_locations() -> None:
     assert _locations.markers() == (
-        (us.MARKER, env.Location.US.value),
-        (fudan.MARKER, env.Location.FUDAN.value),
+        (Path("/mnt"), env.Location.FUDAN.value),
+        (Path("/Users"), env.Location.LOCAL.value),
     )
 
 
 def test_location_marker_registry_uses_detection_priority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    modules = {
-        "fudan": SimpleNamespace(markers=lambda: (Path("/fudan-marker"),)),
-        "hz": SimpleNamespace(markers=lambda: (Path("/hz-marker"),)),
-        "us": SimpleNamespace(markers=lambda: (Path("/us-marker"),)),
+    documents = {
+        "fudan": {"location": "fudan", "marker": "/fudan-marker"},
+        "hz": {"location": "hz", "marker": "/hz-marker"},
+        "local": {"location": "local", "marker": "/local-marker"},
     }
-    monkeypatch.setattr(_locations, "_module", lambda name: modules[name])
+    monkeypatch.setattr(_locations, "_document", lambda name: documents[name])
 
     assert _locations.markers() == (
-        (Path("/us-marker"), env.Location.US.value),
         (Path("/hz-marker"), env.Location.HZ.value),
         (Path("/fudan-marker"), env.Location.FUDAN.value),
+        (Path("/local-marker"), env.Location.LOCAL.value),
     )
 
 
@@ -362,13 +367,13 @@ def test_context_applies_fudan_default_environment(
     monkeypatch.delenv(env.LOCATION_ENV, raising=False)
     monkeypatch.delenv(env.STATIC_HOME_ENV, raising=False)
     monkeypatch.delenv(env.DYNAMIC_HOME_ENV, raising=False)
-    _mock_existing_paths(monkeypatch, set())
+    _mock_existing_paths(monkeypatch, {"/mnt"})
 
     with pytest.warns(RuntimeWarning), env.context():
         assert env.location() is env.Location.FUDAN
-        assert env.static_home() == fudan.STATIC_HOME
-        assert env.dynamic_home() == fudan.DYNAMIC_HOME
-        assert env.datasets_home() == fudan.STATIC_HOME / "datasets"
+        assert env.static_home() == _FUDAN["static_home"]
+        assert env.dynamic_home() == _FUDAN["dynamic_home"]
+        assert env.datasets_home() == _FUDAN["static_home"] / "datasets"
 
     assert env.LOCATION_ENV not in os.environ
     assert env.STATIC_HOME_ENV not in os.environ
@@ -379,6 +384,7 @@ def test_context_restores_previous_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(env.STATIC_HOME_ENV, "/old/static")
+    monkeypatch.delenv(env.LOCATION_ENV, raising=False)
 
     with env.context(
         LOCATION=env.Location.FUDAN.value,
@@ -423,8 +429,8 @@ def test_context_none_override_re_resolves_workspace(
         pytest.warns(RuntimeWarning, match=env.STATIC_HOME_ENV),
         env.context(STATIC_HOME=None, CUSTOM_ENV="value"),
     ):
-        assert env.static_home() == fudan.STATIC_HOME
-        assert os.environ[env.STATIC_HOME_ENV] == str(fudan.STATIC_HOME)
+        assert env.static_home() == _FUDAN["static_home"]
+        assert os.environ[env.STATIC_HOME_ENV] == str(_FUDAN["static_home"])
         assert os.environ["CUSTOM_ENV"] == "value"
 
     assert os.environ[env.STATIC_HOME_ENV] == "/old/static"
@@ -477,8 +483,10 @@ def test_jobs_env_excludes_downstream_project_and_device_defaults() -> None:
 
 def test_jobs_env_delegates_fudan_details_to_location_profile() -> None:
     jobs = Path(__file__).parents[1] / "jobs"
+    root = Path(__file__).parents[1]
     source = (jobs / "env.sh").read_text()
     profile = (jobs / "_locations" / "fudan.sh").read_text()
+    document = (root / "src/zhuyin/_locations/fudan.yaml").read_text()
 
     assert 'WORKSPACE_ENV_HOME="${DYNAMIC_HOME}/envs/${WORKSPACE_CONDA_ENV}"' in source
     assert 'export HF_HOME="${HF_HOME:-${STATIC_HOME}/huggingface}"' in source
@@ -486,12 +494,18 @@ def test_jobs_env_delegates_fudan_details_to_location_profile() -> None:
     assert 'export ANYTRAIN_HOME="${ANYTRAIN_HOME:-${WORKSPACE_ENV_HOME}/anytrain}"' in source
     assert 'export TORCH_HOME="${TORCH_HOME:-${WORKSPACE_ENV_HOME}/torch}"' in source
     for detail in (
-        "/mnt/pami202/zhuyin/dynamic/envs",
         "https://hf-mirror.com",
         "Fudan jobs without WORKSPACE_PROFILE_ID require",
     ):
         assert detail not in source
         assert detail in profile
+    # The Fudan mount belongs to the location document; the shell reads it
+    # instead of restating it.
+    assert "/mnt/pami202/zhuyin" not in source
+    assert "/mnt/pami202/zhuyin" not in profile
+    assert "static: /mnt/pami202/zhuyin" in document
+    assert "marker: /mnt" in document
+    assert "workspace_location_field fudan" in profile
     assert "QWEN_TTS_SPEAKER_GRID" not in source
     assert "QWEN_TTS_SPEAKER_GRID" not in profile
 
@@ -678,53 +692,11 @@ def test_jobs_env_validates_explicit_profile_with_the_active_python() -> None:
     assert '"$WORKSPACE_PROFILE_ID"' in source
 
 
-def test_jobs_env_resolves_us_profile_venv_before_conda_activation(
-    tmp_path: Path,
-) -> None:
-    env_root = tmp_path / "envs"
-    prefix = env_root / "py312-cu129-speech-quality" / "venv"
-    prefix.mkdir(parents=True)
-    (prefix / "pyvenv.cfg").write_text("home = /shared/python\n", encoding="utf-8")
-    python = prefix / "bin" / "python"
-    python.parent.mkdir()
-    python.write_text(
-        "#!/usr/bin/env bash\n"
-        "if [[ \"$1\" == */environments/_common/activate.py ]]; then exit 0; fi\n"
-        f'exec "{sys.executable}" "$@"\n',
-        encoding="utf-8",
-    )
-    python.chmod(0o755)
-    index = env_root / "by-profile"
-    index.mkdir()
-    (index / "speech_quality").symlink_to(prefix, target_is_directory=True)
-
-    result = _run_jobs_env(
-        _jobs_environment(
-            LOCATION="us",
-            STATIC_HOME=str(tmp_path / "static"),
-            DYNAMIC_HOME=str(tmp_path / "dynamic"),
-            WORKSPACE_PROFILE_ID="speech_quality",
-            US_WORKSPACE_ENV_ROOT=str(env_root),
-        ),
-        output=(
-            'printf "%s\\n" "$WORKSPACE_SKIP_CONDA_ACTIVATE" '
-            '"$WORKSPACE_ENV_HOME" "$WORKSPACE_PYTHON"'
-        ),
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [
-        "1",
-        str(prefix),
-        str(python),
-    ]
-
-
-def test_jobs_env_uses_canonical_us_torch_runtime_default() -> None:
+def test_jobs_env_uses_local_runtime_for_local_location() -> None:
     root = Path(__file__).parents[1]
     result = _run_jobs_env(
         _jobs_environment(
-            LOCATION="us",
+            LOCATION="local",
             STATIC_HOME="/private/tmp/workspace-static",
             DYNAMIC_HOME="/private/tmp/workspace-dynamic",
             WORKSPACE_ROOT=str(root),
@@ -735,28 +707,6 @@ def test_jobs_env_uses_canonical_us_torch_runtime_default() -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [
-        "/private/tmp/workspace-dynamic/envs/py312-cu129-torch/conda",
-        str(Path(sys.executable).parent.parent),
-        sys.executable,
-    ]
-
-
-def test_jobs_env_keeps_local_runtime_for_implicit_fudan_fallback() -> None:
-    root = Path(__file__).parents[1]
-    result = _run_jobs_env(
-        _jobs_environment(
-            STATIC_HOME="/private/tmp/workspace-static",
-            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
-            WORKSPACE_ROOT=str(root),
-            REPOS_ROOT=str(root.parent),
-            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
-            WORKSPACE_PYTHON=sys.executable,
-        )
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert "Fudan WORKSPACE_ROOT should be a shared /mnt checkout" not in result.stderr
     assert result.stdout.splitlines() == [
         "py312",
         "/private/tmp/workspace-dynamic/envs/py312",
@@ -764,18 +714,24 @@ def test_jobs_env_keeps_local_runtime_for_implicit_fudan_fallback() -> None:
     ]
 
 
-def test_jobs_env_exports_fudan_mirror_default_from_profile() -> None:
+def test_fudan_profile_exports_hf_mirror_default() -> None:
     root = Path(__file__).parents[1]
-    result = _run_jobs_env(
-        _jobs_environment(
-            STATIC_HOME="/private/tmp/workspace-static",
-            DYNAMIC_HOME="/private/tmp/workspace-dynamic",
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; workspace_fudan_export_defaults; printf "%s\\n" "$HF_ENDPOINT"',
+            "workspace-env-test",
+            str(root / "jobs" / "_locations" / "profile.sh"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_jobs_environment(
+            WORKSPACE_JOBS_DIR=str(root / "jobs"),
             WORKSPACE_ROOT=str(root),
             REPOS_ROOT=str(root.parent),
-            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
-            WORKSPACE_PYTHON=sys.executable,
         ),
-        output='printf "%s\\n" "$HF_ENDPOINT"',
     )
 
     assert result.returncode == 0, result.stderr
@@ -784,7 +740,12 @@ def test_jobs_env_exports_fudan_mirror_default_from_profile() -> None:
 
 def test_jobs_env_fails_fast_when_profile_manifest_is_missing(tmp_path: Path) -> None:
     root = Path(__file__).parents[1]
-    python = tmp_path / "python"
+    env_root = tmp_path / "envs"
+    prefix = env_root / "py312-cu129-qwen-translation" / "venv"
+    prefix.mkdir(parents=True)
+    (prefix / "pyvenv.cfg").write_text("home = /shared/python\n", encoding="utf-8")
+    python = prefix / "bin" / "python"
+    python.parent.mkdir()
     python.write_text(
         "#!/usr/bin/env bash\n"
         "if [[ \"$1\" == */environments/_common/activate.py ]]; then\n"
@@ -796,17 +757,19 @@ def test_jobs_env_fails_fast_when_profile_manifest_is_missing(tmp_path: Path) ->
         encoding="utf-8",
     )
     python.chmod(0o755)
+    index = env_root / "by-profile"
+    index.mkdir()
+    (index / "qwen_translation").symlink_to(prefix, target_is_directory=True)
 
     result = _run_failing_jobs_env(
         _jobs_environment(
-            LOCATION="us",
+            LOCATION="fudan",
             STATIC_HOME="/private/tmp/workspace-static",
             DYNAMIC_HOME="/private/tmp/workspace-dynamic",
             WORKSPACE_ROOT=str(root),
             REPOS_ROOT=str(root.parent),
-            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
-            WORKSPACE_PYTHON=str(python),
             WORKSPACE_PROFILE_ID="qwen_translation",
+            FUDAN_WORKSPACE_ENV_ROOT=str(env_root),
         )
     )
 
@@ -820,7 +783,12 @@ def test_jobs_env_uses_profile_activator_before_marking_initialized(
 ) -> None:
     root = Path(__file__).parents[1]
     log = tmp_path / "profiles.log"
-    python = tmp_path / "python"
+    env_root = tmp_path / "envs"
+    prefix = env_root / "py312-cu129-translation-quality" / "venv"
+    prefix.mkdir(parents=True)
+    (prefix / "pyvenv.cfg").write_text("home = /shared/python\n", encoding="utf-8")
+    python = prefix / "bin" / "python"
+    python.parent.mkdir()
     python.write_text(
         "#!/usr/bin/env bash\n"
         "if [[ \"$1\" == */environments/_common/activate.py ]]; then\n"
@@ -831,18 +799,20 @@ def test_jobs_env_uses_profile_activator_before_marking_initialized(
         encoding="utf-8",
     )
     python.chmod(0o755)
+    index = env_root / "by-profile"
+    index.mkdir()
+    (index / "translation_quality").symlink_to(prefix, target_is_directory=True)
 
     result = _run_jobs_env(
         _jobs_environment(
-            LOCATION="us",
+            LOCATION="fudan",
             STATIC_HOME="/private/tmp/workspace-static",
             DYNAMIC_HOME="/private/tmp/workspace-dynamic",
             WORKSPACE_ROOT=str(root),
             REPOS_ROOT=str(root.parent),
-            WORKSPACE_SKIP_CONDA_ACTIVATE="1",
-            WORKSPACE_PYTHON=str(python),
             WORKSPACE_PROFILE_ID="translation_quality",
             WORKSPACE_PROFILE_LOG=str(log),
+            FUDAN_WORKSPACE_ENV_ROOT=str(env_root),
         ),
         output='printf "%s\\n" "$WORKSPACE_ENV_INITIALIZED" "$WORKSPACE_ACTIVE_PROFILE_ID"',
     )

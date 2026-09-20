@@ -149,6 +149,8 @@ def _grid(
             split=split,
             views=((text_ref[0], text_ref[1], TextView.TEXT),),
         )
+        dataset.prepare()
+        metadata_dataset.prepare()
         if audio_view is AudioView.WAVEFORM:
             dataset = AudioWaveformView(dataset, (audio_ref[0],))
         cells = _SpeakerGridCells(

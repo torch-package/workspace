@@ -59,9 +59,13 @@ class CostSidecar:
         _positive_int(self.sample_count, "sample_count")
         _costs(self.costs)
         if len(self.costs) != self.sample_count:
-            raise ValueError(
-                "cost sidecar sample_count must match the number of costs."
-            )
+            raise ValueError("cost sidecar sample_count must match the number of costs.")
+
+    def get(self, index: int, *, timeout: float | None = None) -> int:
+        """Read an already published cost without evaluating or loading samples."""
+        if type(index) is not int or not 0 <= index < self.sample_count:
+            raise IndexError(f"cost index outside published sidecar: {index!r}")
+        return self.costs[index]
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -97,10 +101,7 @@ class CostSidecar:
         if isinstance(schema_version, bool) or not isinstance(schema_version, int):
             raise TypeError("cost sidecar schema_version must be an integer.")
         if schema_version != SCHEMA_VERSION:
-            raise ValueError(
-                "unsupported cost sidecar schema_version: "
-                f"{schema_version!r}."
-            )
+            raise ValueError(f"unsupported cost sidecar schema_version: {schema_version!r}.")
         costs = value["costs"]
         if not isinstance(costs, list):
             raise TypeError("cost sidecar costs must be a JSON array.")
@@ -159,8 +160,7 @@ def migrate_legacy_costs(
     paths, rows_id = _ordered_audio_paths(dataset)
     if len(values) != len(paths):
         raise ValueError(
-            f"legacy cost count {len(values)} does not match source sample count "
-            f"{len(paths)}."
+            f"legacy cost count {len(values)} does not match source sample count {len(paths)}."
         )
     estimator = _estimator(tokenizer)
     return CostSidecar(
@@ -204,21 +204,28 @@ def load_costs(
     *,
     source: CommonVoice,
     tokenizer: str,
-) -> tuple[int, ...]:
+) -> CostSidecar:
     """Validate one sidecar against a caller-frozen Common Voice source."""
 
     sidecar = read_costs(path)
     dataset = source.load()
     try:
         source_id = _source_id(source, tokenizer=tokenizer)
-        return validate_costs(
+        validate_costs(
             sidecar,
             dataset,
             tokenizer=tokenizer,
             source_id=source_id,
         )
+        return sidecar
     finally:
         _close(dataset)
+
+
+def default_path(source: CommonVoice, *, tokenizer: str) -> Path:
+    from anydataset.cache import anydataset_cost_home
+    digest = hashlib.sha256(_source_id(source, tokenizer=tokenizer).encode()).hexdigest()
+    return anydataset_cost_home() / "workspace-common-voice" / f"{digest}.json"
 
 
 def read_costs(path: str | Path) -> CostSidecar:
@@ -306,11 +313,7 @@ def _audio_header(path: Path) -> _AudioHeader:
         source_rate = sample_rate_value
 
         frame_count = getattr(stream, "frames", None)
-        if (
-            isinstance(frame_count, int)
-            and not isinstance(frame_count, bool)
-            and frame_count > 0
-        ):
+        if isinstance(frame_count, int) and not isinstance(frame_count, bool) and frame_count > 0:
             return _AudioHeader(sample_rate=source_rate, num_frames=frame_count)
 
         duration_ticks = getattr(stream, "duration", None)
@@ -355,8 +358,7 @@ def _estimator(tokenizer: str) -> AudioPlanningEstimator:
     observed = (identity.preset, identity.artifact, identity.revision)
     if observed != expected:
         raise RuntimeError(
-            f"AnyTrain planning backend identity drift: expected {expected!r}, "
-            f"got {observed!r}."
+            f"AnyTrain planning backend identity drift: expected {expected!r}, got {observed!r}."
         )
     return estimator
 
@@ -365,9 +367,7 @@ def _tokenizer(value: object) -> str:
     name = _string(value, "tokenizer")
     if name not in SUPPORTED_TOKENIZERS:
         available = ", ".join(SUPPORTED_TOKENIZERS)
-        raise ValueError(
-            f"planning costs require one of these tokenizers: {available}."
-        )
+        raise ValueError(f"planning costs require one of these tokenizers: {available}.")
     return name
 
 
@@ -414,11 +414,11 @@ def _ceil_fraction(value: Fraction) -> int:
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--root", type=Path)
     parser.add_argument("--language", default=DEFAULT_LANGUAGE)
     parser.add_argument("--split", default="train")
     parser.add_argument("--tokenizer", choices=SUPPORTED_TOKENIZERS, default="bicodec")
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--legacy-costs", type=Path)
     parser.add_argument("--progress-every", type=positive_int, default=10_000)
     return parser.parse_args(argv)
@@ -454,7 +454,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
     finally:
         _close(dataset)
-    output = write_costs(sidecar, args.output)
+    output = write_costs(sidecar, args.output or default_path(source, tokenizer=args.tokenizer))
     print(
         json.dumps(
             {

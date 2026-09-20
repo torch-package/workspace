@@ -17,6 +17,7 @@ from anydataset.types import AudioItem, Modality, Sample, TextItem
 
 if TYPE_CHECKING:
     from anydataset.quality.speech import SpeechQuality
+    from anytrain.evaluator.speech import SpeechEvaluatorConfig
 
 
 SPEECH_FILTER_LABELS = ("accept",)
@@ -67,7 +68,7 @@ _PUBLISHED_PROFILES = {
 }
 
 _EVALUATOR_ID = (
-    "speech-evaluator-v1:a77c9eb42cf03226917f58772fb6687d3bb32d817a0f385527632aa3ff1fff58"
+    "speech-evaluator-v1:8a702cf4596f579289a2a1953fd2bafb9c3a17b2543917fa3d34c2ad8e7b4e00"
 )
 
 
@@ -78,7 +79,6 @@ class SpeechQualityFactory:
     def __call__(self) -> SpeechQuality:
         from anydataset.quality.speech import SpeechQuality, SpeechQualityProfile
         from anytrain.evaluator.speech import (
-            SpeechEvaluatorConfig,
             SpeechEvaluatorLoadOptions,
             UTMOSLoadOptions,
             WhisperLoadOptions,
@@ -87,13 +87,11 @@ class SpeechQualityFactory:
         device = os.environ.get("ANYDATASET_FILTER_DEVICE")
         if not device:
             raise RuntimeError("ANYDATASET_FILTER_DEVICE must be set for speech quality workers.")
-        config = SpeechEvaluatorConfig()
+        config = _evaluator_config()
         profile = SpeechQualityProfile(
             max_duration_seconds=None,
             max_seconds_per_text_unit=None,
         )
-        if config.semantic_id() != _EVALUATOR_ID:
-            raise RuntimeError("AnyTrain speech evaluator no longer matches the published rule.")
         if _profile_payload(profile) != self.profile_payload():
             raise RuntimeError("AnyDataset speech thresholds no longer match the published rule.")
         evaluator = config.evaluator(
@@ -198,10 +196,10 @@ def speech_quality_rule(
             "generated speech quality is a composite policy; use speech_quality_pipeline()."
         )
     return FilterRule(
-        "workspace_speech_quality_v2",
+        "workspace_speech_quality_v3",
         SpeechQualityFactory(),
         rule_id="workspace_speech_quality",
-        version="2",
+        version="3",
         content_id=_quality_content_id(),
     )
 
@@ -273,13 +271,16 @@ def rule_payload(
 
 def evaluator_payload() -> dict[str, object]:
     """Return the pinned evaluator semantics used in audit reports."""
+    return _evaluator_config().semantic_payload()
 
+
+def _evaluator_config() -> SpeechEvaluatorConfig:
     from anytrain.evaluator.speech import SpeechEvaluatorConfig
 
     config = SpeechEvaluatorConfig()
     if config.semantic_id() != _EVALUATOR_ID:
         raise RuntimeError("AnyTrain speech evaluator no longer matches the published rule.")
-    return _copy_mapping(config.semantic_payload())
+    return config
 
 
 def evaluator_identity() -> str:
@@ -321,7 +322,7 @@ def _quality_content_id() -> str:
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    return f"speech-quality-v2:{hashlib.sha256(encoded).hexdigest()}"
+    return f"speech-quality-v3:{hashlib.sha256(encoded).hexdigest()}"
 
 
 def _text_units(text: str) -> int:

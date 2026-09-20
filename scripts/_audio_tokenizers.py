@@ -23,6 +23,7 @@ from anydataset.provider_service import (
 from anydataset.runtime import Runtime, resolve_devices
 from anydataset.store import (
     MaterializationStatus,
+    MaterializedSampleBinding,
     MaterializedViewAccess,
     MaterializedViewBinding,
     ViewMaterializationOptions,
@@ -38,6 +39,7 @@ from zhuyin._model_factories import audio_bpe as _audio_bpe
 from zhuyin._model_factories import (
     audio_tokenizer_factory as _audio_tokenizer_factory,
 )
+from zhuyin._model_factories import bicodec_detokenizer as bicodec_detokenizer
 
 type ProviderFactory = Callable[[str], Any]
 type Device = str | Sequence[str]
@@ -164,3 +166,17 @@ __all__ = [
     "audio_tokenizer_service",
     "produce_audio_tokens",
 ]
+
+
+def tokenizer_view_binding(view: TokenizerView) -> MaterializedViewBinding:
+    """Resolve workflow storage details at the owned private boundary."""
+    return view._binding()
+
+
+class ReconstructionView(Protocol):
+    def _binding(self, access: MaterializedViewAccess) -> MaterializedSampleBinding: ...
+
+
+def reconstruction_binding(view: ReconstructionView) -> MaterializedSampleBinding:
+    """Resolve reconstruction storage for explicit maintenance workflows."""
+    return view._binding(MaterializedViewAccess.READ)

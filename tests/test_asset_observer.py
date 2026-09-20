@@ -676,14 +676,9 @@ def test_materialized_translation_speech_reports_default_qwen_lineage(
     from anydataset.store import MaterializationStatus
 
     from zhuyin.assets import builtin_materialized_asset_catalog
-    from zhuyin.datasets.wmt19 import translation_speech as translation_speech_module
     from zhuyin.datasets.wmt19.translation_speech import WMT19TranslationSpeech
 
-    monkeypatch.setattr(
-        translation_speech_module,
-        "datasets_home",
-        lambda: tmp_path / "datasets",
-    )
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path))
     registered = next(
         asset
         for asset in builtin_materialized_asset_catalog().assets()

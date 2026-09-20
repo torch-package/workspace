@@ -1,0 +1,6 @@
+# Hangzhou location placeholder.
+#
+# This document intentionally defines no homes yet. Enabling Hangzhou means
+# adding static/dynamic/code/marker here and the matching assertions in
+# tests/test_env.py in the same change.
+location: hz

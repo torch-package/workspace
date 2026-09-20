@@ -16,6 +16,12 @@ _ALLOWED_PRIVATE_IMPORTS: dict[Path, set[tuple[str, str]]] = {
         ("zhuyin._audio_tokenizer_bindings", "audio_tokenizer_binding"),
         ("zhuyin._audio_tokenizer_bindings", "audio_tokenizer_names"),
         ("zhuyin._model_factories", "audio_bpe"),
+        ("zhuyin._model_factories", "bicodec_detokenizer"),
+        ("zhuyin._model_factories", "audio_tokenizer_factory"),
+    },
+    # The GLM segment rebuild owns its pinned private contract: the GLM
+    # tokenizer factory that matches the token store being repaired.
+    Path("scripts/emilia/rebuild_glm4_en_segment.py"): {
         ("zhuyin._model_factories", "audio_tokenizer_factory"),
     },
     Path("scripts/wmt19/_workspace.py"): {
@@ -93,6 +99,7 @@ _ALLOWED_PRIVATE_IMPORTS: dict[Path, set[tuple[str, str]]] = {
     },
 }
 _ALLOWED_PRIVATE_ATTRIBUTES: dict[Path, set[str]] = {
+    Path("scripts/wmt19/_workspace.py"): {"_input_factory"},
     Path("scripts/anydataset_store/audio_tokenizer_view.py"): {"_binding"},
     Path("scripts/common_voice/bicodec_provider_profile.py"): {"_cpu"},
     Path("scripts/_audio_tokenizers.py"): {"_binding"},
@@ -114,15 +121,11 @@ def test_scripts_cross_private_source_boundaries_only_in_owned_adapters() -> Non
                 module = node.module or ""
                 if not module.startswith("zhuyin"):
                     continue
-                module_private = any(
-                    part.startswith("_") for part in module.split(".")
-                )
+                module_private = any(part.startswith("_") for part in module.split("."))
                 for alias in node.names:
                     private = module_private or alias.name.startswith("_")
                     if private and (module, alias.name) not in allowed:
-                        violations.append(
-                            f"{relative}:{node.lineno}: {module}:{alias.name}"
-                        )
+                        violations.append(f"{relative}:{node.lineno}: {module}:{alias.name}")
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     module = alias.name
@@ -146,9 +149,13 @@ def test_scripts_only_access_private_attributes_on_owned_objects() -> None:
                 isinstance(node, ast.Attribute)
                 and node.attr.startswith("_")
                 and not node.attr.startswith("__")
+                and not (isinstance(node.value, ast.Name) and node.value.id in {"self", "cls"})
+                # os._exit is a documented process-lifetime API, not a private
+                # resource interface. Keep its existing orphan-worker semantics.
                 and not (
                     isinstance(node.value, ast.Name)
-                    and node.value.id in {"self", "cls"}
+                    and node.value.id == "os"
+                    and node.attr == "_exit"
                 )
                 and node.attr not in allowed
             ):

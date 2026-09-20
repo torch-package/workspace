@@ -120,9 +120,7 @@ def select_sources_by_max_duration(
         )
 
     source_indices = tuple(
-        source_index
-        for source_index in grid.source_indices
-        if source_index not in rejected
+        source_index for source_index in grid.source_indices if source_index not in rejected
     )
     rejected_source_indices = tuple(
         source_index for source_index in grid.source_indices if source_index in rejected
@@ -372,17 +370,13 @@ def _duration_seconds(
     flat_index: int,
 ) -> float:
     if not isinstance(value, SampleManifestEntry):
-        raise TypeError(
-            f"Qwen TTS grid cost_row({flat_index}) must return SampleManifestEntry."
-        )
+        raise TypeError(f"Qwen TTS grid cost_row({flat_index}) must return SampleManifestEntry.")
     entry = value.item(cast(Any, audio_ref))
     if entry is None:
         raise ValueError(f"Qwen TTS grid cell {flat_index} is missing audio metadata.")
     raw = entry[1].get(AudioMeta.DURATION.value)
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise TypeError(
-            f"Qwen TTS grid cell {flat_index} AudioMeta.DURATION must be numeric."
-        )
+        raise TypeError(f"Qwen TTS grid cell {flat_index} AudioMeta.DURATION must be numeric.")
     duration = float(raw)
     if not math.isfinite(duration) or duration < 0.0:
         raise ValueError(
@@ -414,9 +408,7 @@ def _require_manifest_order(
                 f"Qwen TTS grid selection contains unknown source index {source_index}."
             ) from error
         if position <= previous:
-            raise ValueError(
-                "Qwen TTS grid selection source indices must follow manifest order."
-            )
+            raise ValueError("Qwen TTS grid selection source indices must follow manifest order.")
         previous = position
 
 
@@ -460,14 +452,12 @@ def _verify_attached(
         actual == expected
         and selected == sources
         and actual_audit == audit
-        and hashlib.sha256(selected_payload).hexdigest()
-        == expected["selection"]["sha256"]
+        and hashlib.sha256(selected_payload).hexdigest() == expected["selection"]["sha256"]
         and hashlib.sha256(audit_payload).hexdigest() == expected["audit"]["sha256"]
     )
     if not valid:
         raise FileExistsError(
-            f"Qwen TTS grid selection attachment already exists with different content: "
-            f"{directory}"
+            f"Qwen TTS grid selection attachment already exists with different content: {directory}"
         )
 
 

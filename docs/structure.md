@@ -16,9 +16,12 @@ src/zhuyin/
   _audio_tokenizer_bindings.py   # workspace 验收过的 shared tokenizer binding allowlist
   _model_factories.py            # workspace pinned model artifact 到 concrete factory 的薄装配
   _locations/
-    fudan.py                     # 复旦机器默认 homes 和 marker
-    hz.py                        # 杭州 no-implement 占位；启用时单独补 profile 和测试
-    us.py                        # US no-implement 占位；启用时单独补 profile 和测试
+    __init__.py                  # location 文档与逻辑资产的解析、校验和显式报错
+    _types.py                    # location 文档与资产声明的类型契约
+    assets.yaml                  # 逻辑资产：parent(static/dynamic) + relative + 可选 format/locations
+    fudan.yaml                   # 复旦顶层 homes、探测 marker 和资产覆盖
+    hz.yaml                      # 杭州空占位（尚未声明 homes）
+    local.yaml                   # 本地工作站：自己的 static/dynamic homes 和探测 marker
   datasets/
     _tokenization.py             # 逻辑资源到 shared materialized-view binding 的薄派生链
     common_voice.py              # Common Voice source/filter/tokenizer 链式入口
@@ -61,12 +64,13 @@ scripts/
     audio_duration.py            # anydataset store audio duration metadata 迁移
     bicodec_global.py            # 已发布 BiCodec store 的 global stream 迁移
 environments/
-  environments.toml              # 可机读的 runtime profile、状态、约束和冲突清单
+  default.yaml                    # 跨 location 共享的 runtime/profile、状态、约束和冲突清单
+  _locations/<location>.yaml      # 该 location 对 default 的 runtime/profile 覆盖
   _common/                        # 显式 Python 安装、统一 pip-check/profile 验证和 manifest
   profiles/<id>/                  # 每个不兼容依赖闭包的安装入口与说明
 jobs/
   env.sh                         # 共享 runtime 环境解析：LOCATION、Python、cache、resource 默认值
-  location.sh                    # 按 marker 自动推断 location，优先级 us > hz > fudan
+  location.sh                    # 按 marker 自动推断 location，优先级 hz > fudan > local
   _locations/profile.sh          # 私有 shell profile 分派协议
   _locations/fudan.sh            # 复旦共享 runtime、checkout、镜像和资源默认值
   common_voice/tokenizer/*.sh    # Common Voice tokenizer 物化任务
@@ -79,6 +83,7 @@ docs/
   dev-env.md                     # 开发环境、共享 /mnt env 和 cache 约定
   fdu-remote.md                  # 复旦远程 job、存储和 GPU 调参 runbook
   structure.md                   # workspace 总体边界和迁移顺序
+  virtual-disk.md                # 全量云盘 / 本机 ring 片段与 chunk catalog 契约
 ```
 
 `environments/` 管理依赖闭包，`jobs/` 只激活已经安装的闭包。profile ID 表达运行时能力，
@@ -94,7 +99,7 @@ docs/
 ### Environment
 
 `zhuyin.env` 是机器相关公开信息的唯一所有者，并从私有
-`src/zhuyin/_locations/fudan.py` 读取当前已实现 location 的本地配置，包括：
+`src/zhuyin/_locations/<location>.yaml` 与 `assets.yaml` 读取已实现 location 的本地配置，包括：
 
 - `Location.FUDAN` 的 location-wide `STATIC_HOME`、`DYNAMIC_HOME` 默认值。
 - `filter_cache_roots()` 的 location-owned filter cache 发现根；第一项是
@@ -103,8 +108,9 @@ docs/
 - `context()`、`location()`、`static_home()`、`dynamic_home()`、`datasets_home()` 和
   `filter_cache_roots()`。
 
-其他 location 只在 `_locations/` 保留 no-implement 占位文件，并保留公开 location 名称；
-它们不提供默认 home、marker 或数据源。需要启用时在同一改动里补齐 profile、loader source 和测试。
+每个 location 的顶层 home、探测 marker 和资产覆盖只写在 `_locations/<location>.yaml`；跨 location
+复用的逻辑资产写在 `assets.yaml`。location 覆盖只允许收窄 `parent` / `relative` / `format`，不能新增
+或替换资产名。新增 location 时，在同一改动里补齐对应文档、探测函数和测试。
 
 数据集 export、模型 checkpoint 等具体资产路径不属于 `zhuyin.env`；它们由对应 loader 或
 资源模块根据 workspace root 解析。
@@ -125,7 +131,7 @@ home。当前代码默认放在 `$DYNAMIC_HOME/repos/workspace`。
 2. `LOCATION=fudan` 对应的默认值；使用默认 home 时发 `RuntimeWarning`。
 
 `location()` 读取 `$LOCATION`，缺失时根据 marker 探测；多个 marker 同时满足时按
-`us > hz > fudan` 选择。当前只有 Fudan 提供 marker 和默认 homes，因此自动探测实际只会落到 Fudan。
+`hz > fudan > local` 选择。先匹配集群 marker，未匹配时使用 local 的 homes；显式 LOCATION 和 home overrides 优先。
 `static_home()`、`dynamic_home()`、`datasets_home()` 和 `filter_cache_roots()` 返回解析结果但不修改
 `os.environ`。公开 loader 直接调用这些纯函数获得默认路径，不通过临时环境注入完成普通路径计算。
 `filter_cache_roots()` 不改变 AnyDataset 的单一写入根；当显式 `ANYDATASET_HOME` 不等于 location

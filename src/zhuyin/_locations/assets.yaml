@@ -1,0 +1,185 @@
+# Logical asset roots — the single source of truth for every physical
+# workspace resource path.
+#
+# Each asset names the home it hangs under (`parent`: static or dynamic) and
+# its `relative` path below that home, so the same declaration resolves on any
+# machine and only the top-level homes differ per location. A location
+# document may override `parent`, `relative` or `format` for one asset without
+# restating the others.
+#
+# `relative` describes the asset root only. Parameters that belong to the
+# resource semantics (tokenizer, language, split, lineage) stay in the resource
+# module and are appended to the resolved root.
+#
+# The optional `format` names the storage/entrance variant a location keeps
+# for one logical asset; the resource module still owns how that format is
+# read. Absent `format` means the resource's default entrance.
+#
+# The optional `entrance` names the workspace entrance that reads or produces
+# the asset, and `parameters` records that entrance's call parameters keyed by
+# parameter name: a fixed value where this asset pins one, or null where the
+# caller supplies it. Assets without `entrance` are plain physical roots
+# (caches, model directories, scratch). Locations may override `parameters`
+# (never `entrance`); the values a producer actually uses stay in its job or
+# config.
+assets:
+  # Derived scratch root used when ``ANYDATASET_HOME`` is unset; the exported
+  # variable still outranks it for every producer.
+  anydataset/home:
+    parent: dynamic
+    relative: anydataset
+
+  audio_bpe:
+    parent: static
+    relative: bpe
+
+  audio_chunks/current:
+    parent: static
+    relative: datasets/audio_chunks/current
+
+  # Shared debug output root; entry scripts may still take an explicit override.
+  debug:
+    parent: dynamic
+    relative: debug
+
+  models:
+    parent: static
+    relative: models
+
+  # Per-machine fixed ring of full-store fragments, shared by every job on the
+  # machine. The ring root (state + slot-2) is permanent; slot-0/slot-1 are
+  # symlinks into ``virtual_disk/scratch``. ``family`` is required and
+  # ``slot_bytes`` is an optional guardrail; both are caller-supplied.
+  virtual_disk/home:
+    parent: static
+    relative: anydataset/virtual_disk
+    entrance: zhuyin.virtual_disk.open_ring
+    parameters: {family: null, slot_bytes: null}
+  # Scratch home holding the rotating payload slots. The entrance is the same
+  # one that opens the permanent ring: it creates and validates the split.
+  virtual_disk/scratch:
+    parent: dynamic
+    relative: anydataset/virtual_disk
+    entrance: zhuyin.virtual_disk.open_ring
+    parameters: {family: null}
+
+  common_voice/source:
+    parent: static
+    relative: datasets/common_voice
+    entrance: zhuyin.datasets.common_voice.CommonVoice
+    parameters: {split: null, language: null}
+  common_voice/tokenized:
+    parent: static
+    relative: datasets/common_voice_tokenized
+    entrance: zhuyin.datasets.common_voice.CommonVoice.tokenize
+    parameters: {tokenizer: null, split: null, language: null}
+  common_voice/tokenized/staging:
+    parent: dynamic
+    relative: anydataset/materialize/common_voice_tokenized
+    entrance: zhuyin.datasets.common_voice.CommonVoice.tokenize
+    parameters: {tokenizer: null, split: null, language: null}
+
+  covost2/tokenized:
+    parent: static
+    relative: datasets/covost2_tokenized
+    entrance: zhuyin.datasets.covost2.CoVoST2.tokenize
+    parameters: {tokenizer: null, split: null, source_lang: null, target_lang: null}
+  covost2/tokenized/staging:
+    # Staging is disposable materialization scratch: it belongs on the scratch
+    # side next to the ring data slots, not on the permanent asset home.
+    parent: dynamic
+    relative: anydataset/materialize/covost2_tokenized
+    entrance: zhuyin.datasets.covost2.CoVoST2.tokenize
+    parameters: {tokenizer: null, split: null, source_lang: null, target_lang: null}
+
+  # ASR-recovery seals live beside the recovered CoVoST2 stores.
+  asr_recovery/covost2:
+    parent: static
+    relative: datasets/asr_recovery/covost2
+    entrance: zhuyin.datasets.asr_recovery.CoVoST2AsrRecovery
+    parameters: {split: null, source_lang: null, target_lang: null, revision: null}
+
+  emilia/tokenized:
+    parent: static
+    relative: datasets/emilia_tokenized
+    entrance: zhuyin.datasets.emilia.Emilia.tokenize
+    parameters: {tokenizer: null, language: null, subset: null, split: null}
+  emilia/tokenized/staging:
+    parent: dynamic
+    relative: anydataset/materialize/emilia_tokenized
+    entrance: zhuyin.datasets.emilia.Emilia.tokenize
+    parameters: {tokenizer: null, language: null, subset: null, split: null}
+  emilia/pre_vq:
+    parent: static
+    relative: datasets/emilia_pre_vq
+    entrance: zhuyin.datasets.emilia.Emilia.pre_vq
+    parameters: {feature_dtype: float32}
+  emilia/glm4_input_features:
+    parent: static
+    relative: datasets/emilia_glm4_input_features
+    entrance: zhuyin.datasets.emilia.Emilia.glm4_input_features
+    parameters: {feature_dtype: float32}
+
+  seed_tts/tokenized:
+    parent: static
+    relative: datasets/seed_tts_tokenized
+    entrance: zhuyin.datasets.seed_tts.SeedTTS.tokenize
+    parameters: {tokenizer: null, split: null}
+  seed_tts/tokenized/staging:
+    parent: dynamic
+    relative: anydataset/materialize/seed_tts_tokenized
+    entrance: zhuyin.datasets.seed_tts.SeedTTS.tokenize
+    parameters: {tokenizer: null, split: null}
+  s2tt/streaming:
+    parent: static
+    relative: datasets/s2tt_streaming
+    entrance: zhuyin.datasets.streaming_s2tt.StreamingS2TT
+    parameters: {source_id: null, split: null}
+  s2tt/streaming/staging:
+    parent: dynamic
+    relative: anydataset/materialize/s2tt_streaming
+    entrance: zhuyin.datasets.streaming_s2tt.StreamingS2TT
+    parameters: {source_id: null, split: null}
+
+  unist/filter:
+    parent: static
+    relative: datasets/unist
+    entrance: zhuyin.datasets.unist.UniST
+    parameters: {split: null, revision: null}
+  unist/tokenized:
+    parent: static
+    relative: datasets/unist_tokenized
+    entrance: zhuyin.datasets.unist_reconstruction.UniSTDecodedWaveform.tokenize
+    parameters: {tokenizer: null}
+  unist/reconstructed:
+    parent: static
+    relative: datasets/unist_reconstructed
+    entrance: zhuyin.datasets.unist.UniST.decode_bicodec
+    parameters: {split: null, revision: null}
+  unist/reconstructed/staging:
+    parent: dynamic
+    relative: anydataset/materialize/unist_reconstructed
+    entrance: zhuyin.datasets.unist.UniST.decode_bicodec
+    parameters: {split: null, revision: null}
+
+  # WMT19 owns a resource family rather than one file, so these two roots bind
+  # the family's trees while the resource modules keep appending their own
+  # ``wmt19/...`` view paths.
+  wmt19/datasets:
+    parent: static
+    relative: datasets
+    entrance: zhuyin.datasets.wmt19.wmt19.WMT19
+    parameters: {split: null, source_lang: null, target_lang: null}
+  wmt19/materialize:
+    parent: dynamic
+    relative: anydataset/materialize
+
+  wmt19_clean/source:
+    parent: static
+    relative: datasets/wmt19_clean
+    entrance: zhuyin.datasets.wmt19.wmt19.WMT19
+    parameters: {split: null, source_lang: null, target_lang: null}
+
+  yodas/inventory:
+    parent: static
+    relative: datasets/yodas/inventory

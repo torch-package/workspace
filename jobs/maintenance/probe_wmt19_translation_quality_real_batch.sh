@@ -6,7 +6,7 @@ umask 0000
 JOB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${JOB_DIR%/jobs/*}/jobs/env.sh"
 
-log_path="${WMT19_TRANSLATION_QUALITY_REAL_BATCH_PROBE_LOG:-/share5_video/users/yin.zhu/debug/wmt19-translation-quality-real-batch-probe.log}"
+log_path="${WMT19_TRANSLATION_QUALITY_REAL_BATCH_PROBE_LOG:-${DYNAMIC_HOME}/debug/wmt19-translation-quality-real-batch-probe.log}"
 mkdir -p "$(dirname -- "$log_path")"
 exec > >(tee -a "$log_path") 2>&1
 

@@ -22,7 +22,7 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--root",
-        default="/zoomai/video/yin.zhu/datasets/emilia",
+        required=True,
         help="Directory used for the dataset and Hugging Face caches.",
     )
     parser.add_argument(

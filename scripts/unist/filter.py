@@ -43,9 +43,7 @@ def status(splits: Iterable[str], *, revision: str) -> tuple[dict[str, Any], ...
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "command", choices=("status", "produce", "fetch", "package")
-    )
+    parser.add_argument("command", choices=("status", "produce", "fetch", "package"))
     parser.add_argument("--split", action="append", help="split; defaults to all UniST splits")
     parser.add_argument("--revision", default=DEFAULT_DATASET_REVISION)
     parser.add_argument("--output", type=Path, default=Path(UNIST_RELEASE_ASSET))

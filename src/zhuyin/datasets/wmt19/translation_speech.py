@@ -17,6 +17,7 @@ import hashlib
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from os import PathLike
 from pathlib import Path
 from types import MappingProxyType
@@ -33,6 +34,7 @@ from anydataset.dataset import (
     SampleIdentity,
     SelectionView,
 )
+from anydataset.dataset.cost import CostSource
 from anydataset.dataset.speaker import SpeakerAssignment, SpeakerIdDataset
 from anydataset.filter import (
     BoundFilterPipeline,
@@ -71,14 +73,13 @@ from zhuyin.datasets.speech_quality import (
     SpeechQualityProfile,
     speech_quality_pipeline,
 )
-from zhuyin.env import datasets_home, dynamic_home
+from zhuyin.env import asset_root
 
 from . import _qwen_translation_speech
 from ._cosyvoice import DEFAULT_PROMPT_ID
 from ._filter_policy import Stage, policy
 from ._qwen_tts_resource import (
     QWEN_TRANSLATION_SPEECH_LINEAGES,
-    TranslationSpeechResource,
     translation_speech_resource,
 )
 from ._translation_speech_decision import (
@@ -114,7 +115,7 @@ from .wmt19 import Filter
 DEFAULT_BATCH_SIZE = 32
 DEFAULT_FRAGMENT_SAMPLES = 64
 DEFAULT_WRITE_WORKERS = 1
-DEFAULT_QWEN_COST_BATCHING = CostBatching(oldest_pending_policy="include")
+DEFAULT_QWEN_COST_BATCHING = CostBatching()
 DEFAULT_PROVIDER = "cosyvoice3"
 QWEN_LINEAGES = QWEN_TRANSLATION_SPEECH_LINEAGES
 _TOKEN_INPUT_SCHEMA = "workspace-wmt19-translation-speech-token-input-v1"
@@ -122,8 +123,6 @@ _WAVEFORM_VIEW = "waveform"
 _QWEN_READER_IDENTITY_IGNORE_KEYS = frozenset({"dataset_id"})
 QWEN_PROMPT_MODEL = _qwen_translation_speech.DEFAULT_MODEL
 QWEN_PROMPT_MODEL_REVISION = _qwen_translation_speech.DEFAULT_MODEL_REVISION
-
-CostSource = Sequence[int] | Callable[[Any], int]
 
 
 @dataclass(frozen=True)
@@ -197,7 +196,7 @@ class WMT19TranslationSpeech:
             raise TypeError("translation speech source must be a translation direction.")
         if self.quality_profile is not None:
             _ = _quality_profile(self.quality_profile)
-        self._provider_binding()
+        _ = self._provider_binding
         if self._bound_provider is not None:
             self._validate_bound_provider(self._bound_provider)
 
@@ -206,7 +205,7 @@ class WMT19TranslationSpeech:
         """Return this branch's independent canonical speech root."""
 
         if self.root is None:
-            return datasets_home() / self._default_view_dir(_WAVEFORM_VIEW)
+            return asset_root("wmt19/datasets") / self._default_view_dir(_WAVEFORM_VIEW)
         else:
             base = Path(self.root).expanduser()
             if self.provider != _QWEN_PROVIDER:
@@ -219,7 +218,7 @@ class WMT19TranslationSpeech:
 
         if self.provider != _QWEN_PROVIDER:
             return None
-        return self._qwen_resource().lineage
+        return self._provider_binding.qwen_resource.lineage
 
     def bind(self, provider_factory: SpeechProviderFactory) -> WMT19TranslationSpeech:
         """Bind an independently constructed canonical provider descriptor."""
@@ -251,7 +250,7 @@ class WMT19TranslationSpeech:
         *,
         cache_dir: str | PathLike[str] | None = None,
         local_files_only: bool = True,
-    ) -> CostSource:
+    ) -> _qwen_translation_speech.QwenSpeechPromptCost:
         """Return the pinned Qwen prompt-cost estimator for this resource."""
 
         if self.provider != _QWEN_PROVIDER:
@@ -271,7 +270,7 @@ class WMT19TranslationSpeech:
     def dataset_id(self) -> str:
         """Return this branch's stable materialized dataset identity."""
 
-        return f"{self._dataset_id()}:{self.source.branch_id}"
+        return f"{self._provider_binding.dataset_id}:{self.source.branch_id}"
 
     def load(self) -> MapStyleABC:
         """Open the fixed, read-filtered waveform prefix visible now."""
@@ -285,7 +284,7 @@ class WMT19TranslationSpeech:
         return AudioWaveformView(
             dataset,
             self._roles(),
-            sample_rate=self._waveform_sample_rate(),
+            sample_rate=self._provider_binding.waveform_sample_rate,
             trim_to_duration=True,
         )
 
@@ -308,7 +307,7 @@ class WMT19TranslationSpeech:
         return AudioWaveformView(
             dataset,
             self._roles(),
-            sample_rate=self._waveform_sample_rate(),
+            sample_rate=self._provider_binding.waveform_sample_rate,
             trim_to_duration=True,
         )
 
@@ -337,7 +336,7 @@ class WMT19TranslationSpeech:
         """Inspect the exact translation selection available to this producer."""
 
         source = self.source.status()
-        if not self._provider_binding().selected_input:
+        if not self._provider_binding.selected_input:
             return source
         if source.completed_samples == 0:
             return _empty_selection_status(source)
@@ -371,11 +370,8 @@ class WMT19TranslationSpeech:
     ) -> MaterializedViewBinding:
         descriptor = audio_tokenizer_binding(tokenizer)
         output_dir = self._token_output_dir(descriptor.preset, root=root)
-        staging_base = (
-            dynamic_home()
-            / "anydataset"
-            / "materialize"
-            / self._default_view_dir("tokenizer", descriptor.preset)
+        staging_base = asset_root("wmt19/materialize") / self._default_view_dir(
+            "tokenizer", descriptor.preset
         )
         complete = self._without_filter()
         roles = self._roles()
@@ -387,7 +383,7 @@ class WMT19TranslationSpeech:
                 custom_root=(output_dir if root is not None or self.root is not None else None),
             ),
             split=self.source.resource.split,
-            dataset_id=self._token_dataset_id(),
+            dataset_id=self.dataset_id,
             dataset_factory=_TranslationSpeechFactory(complete),
             selection_factory=self._token_selection_factory(),
             input_id=_token_input_id(self),
@@ -437,7 +433,7 @@ class WMT19TranslationSpeech:
             options = replace(
                 options,
                 costs=costs,
-                cost_name=self._cost_name(),
+                cost_name=self._provider_binding.cost_name,
             )
         if max_batch_memory is not None:
             options = replace(options, max_batch_memory=max_batch_memory)
@@ -483,7 +479,7 @@ class WMT19TranslationSpeech:
         cache_dir: str | PathLike[str] | None = None,
         local_files_only: bool = True,
     ) -> SpeechProviderFactory:
-        return self._provider_binding().factory(
+        return self._provider_binding.factory(
             cache_dir=cache_dir,
             local_files_only=local_files_only,
         )
@@ -513,7 +509,7 @@ class WMT19TranslationSpeech:
         selection: bool = False,
     ) -> MaterializedModalityBinding | MaterializedSampleBinding:
         output, provider_id = _provider_contract(provider)
-        binding = self._provider_binding()
+        binding = self._provider_binding
         common = {
             "output_dir": self.output_dir,
             "access": access,
@@ -521,7 +517,7 @@ class WMT19TranslationSpeech:
             "selection_factory": self._selection_factory() if selection else None,
             "staging_dir": self._staging_dir(),
             "split": self.source.resource.split,
-            "dataset_id": f"{self._dataset_id()}:{self.source.branch_id}",
+            "dataset_id": f"{self._provider_binding.dataset_id}:{self.source.branch_id}",
             "input_id": self._input_id(),
             "provider_id": provider_id,
             "output": output,
@@ -547,7 +543,7 @@ class WMT19TranslationSpeech:
         )
 
     def _input_factory(self) -> Callable[[], MapStyleABC]:
-        binding = self._provider_binding()
+        binding = self._provider_binding
         if not binding.is_qwen:
             if binding.selected_input:
                 return _SelectedTranslationFactory(self.source)
@@ -564,7 +560,7 @@ class WMT19TranslationSpeech:
     def _selection_factory(self) -> Callable[[], MapStyleABC] | None:
         if self.quality_profile is not None:
             return _TranslationSpeechQualitySelectionFactory(self)
-        if self._provider_binding().selected_input:
+        if self._provider_binding.selected_input:
             return None
         if self.source.resource.filter_revision is None:
             return None
@@ -591,7 +587,7 @@ class WMT19TranslationSpeech:
         return self.source.direction.source_role, self.source.direction.target_role
 
     def _input_id(self) -> str:
-        binding = self._provider_binding()
+        binding = self._provider_binding
         payload = {
             "schema": binding.input_schema,
             "translation": _translation_identity(self.source),
@@ -609,12 +605,7 @@ class WMT19TranslationSpeech:
 
     def _staging_dir(self) -> Path:
         if self.staging_dir is None:
-            base = (
-                dynamic_home()
-                / "anydataset"
-                / "materialize"
-                / self._default_view_dir(_WAVEFORM_VIEW)
-            )
+            base = asset_root("wmt19/materialize") / self._default_view_dir(_WAVEFORM_VIEW)
             return base
         else:
             base = Path(self.staging_dir).expanduser()
@@ -625,7 +616,7 @@ class WMT19TranslationSpeech:
     def _default_view_dir(self, *view: str) -> Path:
         split = _path_component(self.source.resource.split)
         if self.provider == _QWEN_PROVIDER:
-            resource = self._qwen_resource()
+            resource = self._provider_binding.qwen_resource
             return (
                 resource.translation_dir
                 / "branches"
@@ -634,7 +625,7 @@ class WMT19TranslationSpeech:
                 / Path(*view)
                 / split
             )
-        return self._resource_dir() / Path(*view) / split / "branches" / self.source.branch_id
+        return self._provider_binding.resource_dir / Path(*view) / split / "branches" / self.source.branch_id
 
     def _token_output_dir(
         self,
@@ -645,14 +636,12 @@ class WMT19TranslationSpeech:
         if root is not None:
             return Path(root).expanduser()
         if self.root is None:
-            return datasets_home() / self._default_view_dir("tokenizer", tokenizer)
+            return asset_root("wmt19/datasets") / self._default_view_dir("tokenizer", tokenizer)
         base = Path(self.root).expanduser()
         if self.provider != _QWEN_PROVIDER:
             base /= self.provider
         return base / "tokenizer" / tokenizer / "branches" / self.source.branch_id
 
-    def _token_dataset_id(self) -> str:
-        return f"{self._dataset_id()}:{self.source.branch_id}"
 
     def _without_filter(self) -> WMT19TranslationSpeech:
         if self.source.resource.filter_revision is None and self.quality_profile is None:
@@ -663,36 +652,12 @@ class WMT19TranslationSpeech:
         )
         return replace(self, source=source, quality_profile=None)
 
-    def _resource_dir(self) -> Path:
-        return self._provider_binding().resource_dir
-
-    def _dataset_id(self) -> str:
-        return self._provider_binding().dataset_id
-
-    def _input_schema(self) -> str:
-        return self._provider_binding().input_schema
-
-    def _input_prefix(self) -> str:
-        return self._provider_binding().input_prefix
-
-    def _speaker_ids(self) -> tuple[str, ...]:
-        return self._provider_binding().resolved_speaker_ids
-
-    def _speaker_seed(self) -> int | None:
-        return self._provider_binding().resolved_speaker_seed
-
-    def _qwen_resource(self) -> TranslationSpeechResource:
-        return self._provider_binding().qwen_resource
 
     def _batch_size(self, value: int | None) -> int:
-        return self._provider_binding().default_batch_size if value is None else value
+        return self._provider_binding.default_batch_size if value is None else value
 
-    def _cost_name(self) -> str:
-        return self._provider_binding().cost_name
 
-    def _waveform_sample_rate(self) -> int | None:
-        return self._provider_binding().waveform_sample_rate
-
+    @cached_property
     def _provider_binding(self) -> TranslationSpeechProviderBinding:
         return translation_speech_provider_binding(
             name=self.provider,
@@ -959,7 +924,7 @@ class _TranslationSpeechQualityInputFactory:
 
     def __call__(self) -> MapStyleABC:
         if (
-            self.source._provider_binding().selected_input
+            self.source._provider_binding.selected_input
             or self.source.source.resource.filter_revision is None
         ):
             return _TranslationSpeechFactory(self.source._without_filter())()
@@ -1159,7 +1124,7 @@ def _token_input_id(source: WMT19TranslationSpeech) -> str:
     payload = {
         "schema": _TOKEN_INPUT_SCHEMA,
         "speech": {
-            "dataset_id": f"{complete._dataset_id()}:{complete.source.branch_id}",
+            "dataset_id": f"{complete._provider_binding.dataset_id}:{complete.source.branch_id}",
             "input_id": complete._input_id(),
             "provider_id": provider_id,
             "output": output.value,

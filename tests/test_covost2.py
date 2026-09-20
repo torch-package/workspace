@@ -20,7 +20,9 @@ from anydataset.types import (
     TextView,
 )
 
+from zhuyin import env
 from zhuyin.datasets import covost2
+from zhuyin.datasets._tokenization import TokenizedView
 
 
 def _row() -> dict[str, Any]:
@@ -153,3 +155,37 @@ def test_resource_rejects_invalid_revision(revision: object) -> None:
     error = TypeError if not isinstance(revision, str) else ValueError
     with pytest.raises(error, match="CoVoST2 revision"):
         covost2.CoVoST2(revision=revision).load()  # type: ignore[arg-type]
+
+
+def test_tokenize_binds_s2tt_keep_schema_under_covost2_tokenized_root(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path))
+    resource = covost2.CoVoST2(split="test")
+    view = resource.tokenize("bicodec")
+
+    assert isinstance(view, TokenizedView)
+    assert resource.config_name == "zh-CN_en"
+    binding = view._binding()
+    assert binding.output_dir == (
+        tmp_path / "datasets" / "covost2_tokenized" / "bicodec" / "zh-CN_en" / "test"
+    )
+    # Staging is declared on the scratch side, so it follows the asset
+    # declaration instead of the published root's home.
+    assert binding.staging_dir == (
+        env.asset_root("covost2/tokenized/staging") / "bicodec" / "zh-CN_en" / "test"
+    )
+    assert binding.dataset_id == "zh-CN_en-test"
+    assert binding.split == "test"
+    assert set(binding.keep_schema or ()) == {
+        (Role.SOURCE, Modality.TEXT),
+        (Role.TARGET, Modality.TEXT),
+    }
+    assert binding.schema is not None
+    assert set(binding.schema) == {
+        (Role.SOURCE, Modality.AUDIO),
+        (Role.SOURCE, Modality.TEXT),
+        (Role.TARGET, Modality.TEXT),
+    }
+    assert AudioView.BICODEC in binding.schema[Role.SOURCE, Modality.AUDIO].views

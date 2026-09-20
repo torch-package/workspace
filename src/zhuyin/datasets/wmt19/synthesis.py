@@ -60,7 +60,7 @@ from zhuyin.datasets._tokenization import TokenizedView
 from zhuyin.datasets._tokenization import (
     staging_dir as materialization_staging_dir,
 )
-from zhuyin.env import datasets_home, dynamic_home
+from zhuyin.env import asset_root
 
 from ._cosyvoice import (
     DEFAULT_PROMPT_ID,
@@ -303,10 +303,7 @@ class SpeechSynthesis:
             raise TypeError("WMT19 audio tokenizer output must be an AudioView.")
         output_dir = self._token_output_dir(descriptor.preset, root=root)
         staging_base = _split_path(
-            dynamic_home()
-            / "anydataset"
-            / "materialize"
-            / self._token_resource_path(descriptor.preset),
+            asset_root("wmt19/materialize") / self._token_resource_path(descriptor.preset),
             self.source.split,
         )
         custom_output = root is not None or self.root is not None
@@ -455,11 +452,7 @@ class SpeechSynthesis:
 
     def _staging_dir(self) -> Path:
         base = _split_path(
-            dynamic_home()
-            / "anydataset"
-            / "materialize"
-            / self._resource_path()
-            / _WAVEFORM_VIEW,
+            asset_root("wmt19/materialize") / self._resource_path() / _WAVEFORM_VIEW,
             self.source.split,
         )
         custom_root = None if self.root is None else self._output_dir()
@@ -491,7 +484,7 @@ class SpeechSynthesis:
     def _resource_root(self) -> Path:
         if self.root is not None:
             return Path(self.root).expanduser()
-        return datasets_home() / self._resource_path()
+        return asset_root("wmt19/datasets") / self._resource_path()
 
     def _resource_path(self) -> Path:
         if self.provider == _MOSS_PROVIDER:

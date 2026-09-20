@@ -283,8 +283,7 @@ def _migration_provenance(
     missing = [name for name in ("input_id", "provider_id", "output_id") if not source.get(name)]
     if missing:
         raise ValueError(
-            "BiCodec migration requires complete source provenance; missing "
-            f"{', '.join(missing)}."
+            f"BiCodec migration requires complete source provenance; missing {', '.join(missing)}."
         )
     provider_id = audio_tokenizer_binding("bicodec").provider_id
     if source["provider_id"] != provider_id:
@@ -318,9 +317,7 @@ def _validate_staged_store(
     with _store(root, views=()) as dataset:
         for index in range(sample_count):
             if dataset.sample_id(index) != source.sample_id(index):
-                raise ValueError(
-                    f"Migrated store sample_id changed at index {index}."
-                )
+                raise ValueError(f"Migrated store sample_id changed at index {index}.")
     if info.views != views:
         raise ValueError("Migrated store views do not match the input store.")
     if has_grid_manifest:

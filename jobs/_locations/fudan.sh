@@ -3,7 +3,14 @@
 # Fudan runtime, checkout and mirror defaults for jobs/env.sh.
 
 workspace_fudan_detect() {
-  [[ -d /mnt ]]
+  local marker
+  marker="$(workspace_location_field fudan marker 2>/dev/null)" || return 1
+  [[ -d "$marker" ]]
+}
+
+# The shared-mount prefix lives in fudan.yaml; the shell never restates it.
+workspace_fudan_marker() {
+  workspace_location_field fudan marker
 }
 
 workspace_fudan_uses_shared_runtime() {
@@ -11,15 +18,22 @@ workspace_fudan_uses_shared_runtime() {
     [[ "${LOCATION:-}" == "fudan" ]]
     return
   fi
-  if [[ "${DYNAMIC_HOME:-}" == /mnt/* ]]; then
+  local marker
+  marker="$(workspace_fudan_marker 2>/dev/null)" || return 1
+  if [[ "${DYNAMIC_HOME:-}" == "$marker"/* ]]; then
     return 0
   fi
-  [[ -d /mnt/pami202/zhuyin/dynamic/envs ]]
+  local fudan_dynamic
+  fudan_dynamic="$(workspace_location_field fudan dynamic 2>/dev/null)" || return 1
+  [[ -d "$fudan_dynamic/envs" ]]
 }
 
 workspace_fudan_configure_runtime() {
   WORKSPACE_SHARED_RUNTIME=1
   export LOCATION="${LOCATION:-fudan}"
+
+  local marker
+  marker="$(workspace_fudan_marker)" || return 2
 
   if [[ -z "${WORKSPACE_CONDA_ENV:-}" && -z "${WORKSPACE_PYTHON:-}" && -n "${WORKSPACE_PROFILE_ID:-}" ]]; then
     workspace_fudan_configure_profile_runtime
@@ -27,11 +41,11 @@ workspace_fudan_configure_runtime() {
 
   if [[ -z "${WORKSPACE_SKIP_CONDA_ACTIVATE:-}" ]]; then
     if [[ -z "${WORKSPACE_CONDA_ENV:-}" ]]; then
-      echo "Fudan jobs without WORKSPACE_PROFILE_ID require WORKSPACE_CONDA_ENV=/mnt/.../envs/<family>/conda, or an explicit shared WORKSPACE_PYTHON with WORKSPACE_SKIP_CONDA_ACTIVATE=1" >&2
+      echo "Fudan jobs without WORKSPACE_PROFILE_ID require WORKSPACE_CONDA_ENV=<shared-root>/envs/<family>/conda, or an explicit shared WORKSPACE_PYTHON with WORKSPACE_SKIP_CONDA_ACTIVATE=1" >&2
       return 2
     fi
-    if [[ "$WORKSPACE_RUNTIME_INDEXED" != 1 && "$WORKSPACE_CONDA_ENV" != /mnt/*/envs/*/conda ]]; then
-      echo "Fudan WORKSPACE_CONDA_ENV must be a shared /mnt/.../envs/<family>/conda prefix: $WORKSPACE_CONDA_ENV" >&2
+    if [[ "$WORKSPACE_RUNTIME_INDEXED" != 1 && "$WORKSPACE_CONDA_ENV" != "$marker"/*/envs/*/conda ]]; then
+      echo "Fudan WORKSPACE_CONDA_ENV must be a shared <shared-root>/envs/<family>/conda prefix: $WORKSPACE_CONDA_ENV" >&2
       return 2
     fi
     if [[ -n "${WORKSPACE_PYTHON:-}" ]]; then
@@ -49,10 +63,10 @@ workspace_fudan_configure_runtime() {
 
   if [[ -z "${WORKSPACE_PYTHON:-}" || ! -x "$WORKSPACE_PYTHON" ]] || {
     [[ "$WORKSPACE_RUNTIME_INDEXED" != 1 ]] &&
-    [[ "$WORKSPACE_PYTHON" != /mnt/*/envs/*/conda/bin/python* ]] &&
-      [[ "$WORKSPACE_PYTHON" != /mnt/*/envs/*/venv/bin/python* ]]
+    [[ "$WORKSPACE_PYTHON" != "$marker"/*/envs/*/conda/bin/python* ]] &&
+      [[ "$WORKSPACE_PYTHON" != "$marker"/*/envs/*/venv/bin/python* ]]
   }; then
-    echo "Fudan WORKSPACE_SKIP_CONDA_ACTIVATE requires WORKSPACE_PYTHON under /mnt/.../envs/<family>/{conda,venv}/bin" >&2
+    echo "Fudan WORKSPACE_SKIP_CONDA_ACTIVATE requires WORKSPACE_PYTHON under <shared-root>/envs/<family>/{conda,venv}/bin" >&2
     return 2
   fi
 }
@@ -64,7 +78,9 @@ workspace_fudan_configure_profile_runtime() {
     return 2
   fi
 
-  local env_root="${FUDAN_WORKSPACE_ENV_ROOT:-/mnt/pami202/zhuyin/dynamic/envs}"
+  local fudan_dynamic
+  fudan_dynamic="$(workspace_location_field fudan dynamic)" || return 2
+  local env_root="${FUDAN_WORKSPACE_ENV_ROOT:-$fudan_dynamic/envs}"
   if [[ "$env_root" != /* ]]; then
     echo "FUDAN_WORKSPACE_ENV_ROOT must be an absolute path: $env_root" >&2
     return 2
@@ -108,7 +124,9 @@ workspace_fudan_adjust_root() {
   fi
 
   local profile_root="${FUDAN_WORKSPACE_ROOT:-${DYNAMIC_HOME}/repos/workspace}"
-  if [[ "$WORKSPACE_ROOT" == /mnt/* ]]; then
+  local marker
+  marker="$(workspace_fudan_marker 2>/dev/null)" || return 2
+  if [[ "$WORKSPACE_ROOT" == "$marker"/* ]]; then
     return
   fi
   if [[ "$WORKSPACE_ROOT_EXPLICIT" == 0 && -d "$profile_root/jobs" ]]; then
@@ -119,7 +137,7 @@ workspace_fudan_adjust_root() {
     workspace_export_pythonpath
     return
   fi
-  echo "warning: Fudan WORKSPACE_ROOT should be a shared /mnt checkout; current WORKSPACE_ROOT=$WORKSPACE_ROOT" >&2
+  echo "warning: Fudan WORKSPACE_ROOT should live on the shared mount; current WORKSPACE_ROOT=$WORKSPACE_ROOT" >&2
 }
 
 workspace_fudan_export_runtime_home() {

@@ -695,6 +695,9 @@ class _ParsedCells(MapStyleABC):
         self.closed = False
         self.close_calls = 0
 
+    def prepare(self) -> _ParsedCells:
+        return self
+
     def __len__(self) -> int:
         return len(self.cells)
 

@@ -71,7 +71,9 @@ def run(config: ProbeConfig) -> dict[str, object]:
 
         started = time.perf_counter()
         counts: Counter[str] = Counter()
-        with gpu_monitor(config.report.parent, f"batch-{config.batch_size}", config.telemetry_interval):
+        with gpu_monitor(
+            config.report.parent, f"batch-{config.batch_size}", config.telemetry_interval
+        ):
             for _ in range(config.repeats):
                 for offset in range(0, len(samples), config.batch_size):
                     decisions = _evaluate(
@@ -190,7 +192,9 @@ def _read_prefix(dataset: MapStyleABC, requested: int) -> tuple[tuple[Sample, ..
     return tuple(samples), elapsed, audio_seconds
 
 
-def _evaluate(predicate: object, samples: Sequence[Sample], device: str) -> tuple[FilterDecision, ...]:
+def _evaluate(
+    predicate: object, samples: Sequence[Sample], device: str
+) -> tuple[FilterDecision, ...]:
     if not samples:
         return ()
     call_batch = getattr(predicate, "call_batch", None)

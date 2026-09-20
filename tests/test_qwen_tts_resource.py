@@ -22,7 +22,7 @@ def test_speaker_grid_root_uses_shared_dataset_home(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(resource, "datasets_home", lambda: tmp_path / "datasets")
+    monkeypatch.setenv("STATIC_HOME", str(tmp_path))
 
     assert speaker_grid_root() == (
         tmp_path

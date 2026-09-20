@@ -10,6 +10,7 @@
 | 解析机器位置与共享根 | `zhuyin.env` | `Location` 或 `Path`，默认不改环境 |
 | 获取已发布数据逻辑对象 | `zhuyin.datasets.<resource>` | 惰性 AnyDataset 或不可变资源链 |
 | 选择可复用语音质量规则 | `zhuyin.datasets.speech_quality` | profile、阈值和 immutable rule identity |
+| 测量尾部/标点后静音 | `zhuyin.analysis.pause` | VAD span、对齐归因和双口径方差汇总 |
 | 检查/发布固定模型 snapshot | `zhuyin.models` | `ArtifactStatus` 或 ready `Path` |
 | 加载已发布 audio BPE | `zhuyin.tokenizers.audio_bpe` | 校验后的 `CodecBPE` |
 | 枚举原子 materialized 资产 | `zhuyin.assets` | 声明和只读 status catalog |
@@ -18,13 +19,45 @@
 
 ## `zhuyin.env`
 
-`location()`、`static_home()`、`dynamic_home()`、`datasets_home()`、`train_home()` 和
-`filter_cache_roots()` 只解析值。只有 `context()` 会在上下文内临时修改环境。
+`location()`、`static_home()`、`dynamic_home()`、`datasets_home()`、`asset_root()`、
+`asset_format()`、`train_home()` 和 `filter_cache_roots()` 只解析值。只有 `context()` 会在
+上下文内临时修改环境。
+
+物理路径的事实来源是 `src/zhuyin/_locations/` 下的 YAML：每个 location 一个
+`<location>.yaml`（顶层 `static` / `dynamic` / `code`、探测 `marker`、`filter_cache_roots`，
+以及只覆盖差异的 `assets`），跨 location 复用的逻辑资产在 `assets.yaml` 里用
+`parent`（`static` / `dynamic`）+ `relative` 声明一次，可选 `format` 命名该 location 保存的
+存储变体。解析优先级固定为：显式参数 > 环境变量（`LOCATION` / `STATIC_HOME` /
+`DYNAMIC_HOME`）> YAML 默认；`relative` 写成绝对路径表示该 location 把资产放在两个 home
+之外。资源模块只负责把 tokenizer、language、split、lineage 这类语义参数接到解析出的根后面。
+
+只存在于部分机器的资产用 `locations: [<location>...]` 限定：这类声明可以不写
+`parent` / `relative`，由被列出的 location 在自己的文档里给出物理位置（通常是绝对路径），
+在其他 location 上解析会明确报错而不是猜一个路径；`locations` 只能写在 `assets.yaml` 的基
+声明里，location 覆盖不能新增或收窄它。当前没有资产使用该机制，声明和报错路径保留给只在
+个别机器上存在的专用挂载。
+
+数据入口由资产声明记录：`entrance` 写 workspace 入口的点分方法名（例如
+`zhuyin.datasets.emilia.Emilia.tokenize`），`parameters` 以参数名为 key 记录该入口的调用参数
+——固定值表示这个资产把它钉住，`null` 表示由调用方提供；`entrance` 是逻辑事实，location 只能
+覆盖 `parameters`，不能改 `entrance`。没有 `entrance` 的资产（cache、模型目录、scratch、纯物理
+根）只表示位置，不表示数据入口。`asset_root()` 给物理根，`asset_entrance()` / `asset_parameters()`
+给入口签名；某个 producer（例如一次 BPE 训练）实际用的参数值留在它自己的 job 或 config 里。
+
+**一类资产共用一个入口**：published 视图、它的 staging、以及同一资源族的不同变体都指向同一个
+入口，靠 `parameters` 区分（例如 `emilia/tokenized` 与 `emilia/tokenized/staging` 都用
+`Emilia.tokenize`）。因此入口只按参数取数/落盘，**不在入口里写死自己服务哪一个资产变体**；
+资产身份、`kind`、版本和 lineage 这类事实由写入时的 manifest 和资产声明记录，读取侧从那里读回，
+入口不生成常量。全量云盘与本机 ring 片段的存储契约（chunk catalog、租约、写回边界）见
+[`virtual-disk.md`](virtual-disk.md)。
 
 ```python
-from zhuyin.env import datasets_home, train_home
+from zhuyin.env import asset_entrance, asset_parameters, asset_root, train_home
 
-raw_root = datasets_home()
+token_root = asset_root("common_voice/tokenized")  # 位置无关的物理根
+isolated = asset_root("common_voice/source", root="/scratch/common_voice")  # 显式覆盖
+entrance = asset_entrance("emilia/tokenized")  # 数据入口签名
+parameters = asset_parameters("emilia/tokenized")  # 参数名 -> 固定值 / None
 run_root = train_home("speech-to-speech")
 ```
 
@@ -63,10 +96,42 @@ python -m scripts.common_voice.tokenizer_view produce longcat \
   --language en --devices cuda:0 cuda:1
 ```
 
+## `zhuyin.datasets.unist`
+
+`UniST` 固定当前已下载的 `cmots/UniST` revision，并复用 AnyDataset 的 canonical row parser；
+`load()` 打开已发布的 `all-fields-nonempty` 选择，返回包含 source/target 文本和 GLM4、BiCodec
+token view 的样本，不含 waveform。
+
+`decode_bicodec(root=None)` 是在其上独立物化的 waveform view，再往下派生
+`pre_vq(...)`（teacher 层与 codebook 目标，见 `zhuyin.datasets.unist_pre_vq`）和
+`glm4_input_features(...)`（Whisper input features，见 `zhuyin.datasets.unist_glm4_fe`）。
+三层都把显式 `root` 当输出根，缺省时由 `asset_root()` 的 `unist/reconstructed` 与
+`unist/reconstructed/staging` 声明解析；staging 是可丢弃的物化中间面，声明在 scratch 侧
+（`parent: dynamic`），发布目录才落在永久 home。location 需要别的布局时只覆盖自己的声明。
+
+```python
+from zhuyin.datasets.unist import UniST
+
+waveform = UniST(split="train").decode_bicodec()
+targets = waveform.pre_vq()
+features = waveform.glm4_input_features()
+```
+
+两个重建阶段的性能入口是 `scripts/unist/reconstruction_profile.py`，用 `waveform` 与 `glm4`
+两个子命令分别测量 BiCodec detokenizer 和 GLM4 padded-batch provider；job 提交用
+`jobs/unist/profile_waveform.sh`（profile `bicodec`）和 `jobs/unist/profile_glm4.sh`
+（profile `glm4`），报告默认写入
+`$DYNAMIC_HOME/debug/unist-reconstruction-profile/<stage>/`，可用
+`UNIST_RECONSTRUCTION_PROFILE_ROOT` 覆盖。GLM4 阶段只读已经提交的 waveform 前缀，缺数据时按
+`--waveform-timeout` 等待，不自己物化 waveform。
+
 ## `zhuyin.datasets.wmt19`
 
 `WMT19` 是原生文本链起点；`translations()` 是 generated-translation 链起点。二者是不同的
 物理 universe，不应通过路径或隐式 fallback 互相替代。
+
+`load_legacy_model_v2(labels=...)` 只读已就绪的 model_v2 filter generation 接受集，不打开
+decision view；它保留给历史 catalog 的读取，新链路用 `with_policy(...)`。
 
 ```python
 from anydataset import Lang
@@ -117,6 +182,18 @@ Qwen lineage 见 [`datasets/wmt19/qwen_tts.md`](datasets/wmt19/qwen_tts.md)。
 `zhuyin.datasets.emilia.Emilia` 提供官方 gated Emilia 多语言语音入口；
 `zhuyin.datasets.unist.UniST` 提供英中配对 GLM4/BiCodec token 入口。UniST 的 `load()` 只打开
 已经发布的固定 selection；在线入口不执行过滤，也不提供 raw/随机过滤 API。
+`zhuyin.datasets.seed_tts.SeedTTS` 提供 pinned Seed-TTS prompt 集（默认 `test_zh`），
+`tokenize()` 只对 SOURCE prompt 波形派生 token view 并保留双侧文本。
+`zhuyin.datasets.streaming_s2tt.StreamingS2TT` 提供可增量提交的 S2TT target store：`produce()`
+逐段写入并在 `seal()` 前用 `load(allow_scan=...)` 读取已提交前缀。
+
+后两者的 token/target 与 staging 根来自 `asset_root()` 的 `seed_tts/tokenized*` 与
+`s2tt/streaming*` 声明；它们最早落地时 dynamic 挂载配额紧张，所以 staging 声明默认
+落在 static home，空间充裕的 location 只需覆盖对应条目。
+
+`CoVoST2` 也提供 `tokenize()`（对 SOURCE 波形派生 token view 并保留双侧文本），token 与
+staging 根来自 `covost2/tokenized*` 声明；`zhuyin.datasets.asr_recovery` 在 CoVoST2 token
+store 之上重建被 ASR 判定分歧的音频，seal 目录来自 `asr_recovery/covost2` 声明。
 
 ```python
 from zhuyin.datasets.covost2 import CoVoST2
@@ -129,6 +206,14 @@ tts = LibriTTS().load()
 multilingual_speech = Emilia(language="zh", subset="emilia").load()
 paired_codec_tokens = UniST(split="train").load()
 ```
+
+`Emilia` 在 `load()`/`tokenize()` 之外还派生 `asr_agree()`（Qwen3-ASR 与原文的双重表决
+decision 阶段，`zhuyin.datasets.emilia_asr_agree`）、`pre_vq(...)`（GLM 编码器 pre-VQ target）
+和 `glm4_input_features(...)`（Whisper input features），后两者分别由
+`zhuyin.datasets.emilia_pre_vq` / `zhuyin.datasets.emilia_glm4_fe` 承载，物理根来自
+`asset_root()` 的 `emilia/pre_vq` 与 `emilia/glm4_input_features` 声明，显式 `root` 仍优先。
+
+`Emilia` 的 `subset` 默认跟随上游 AnyDataset 的 `all`，不修改进程环境。
 
 ## `zhuyin.models`
 
@@ -163,3 +248,31 @@ python -m scripts.assets.observe preview datasets/common_voice \
 `scripts` 是唯一真实 workflow：参数解析、状态报告、生产和审计。`jobs` 只固定 runtime profile、
 任务 identity 与常用执行参数，并在末尾保留 `"$@"`。Python 调用方读取逻辑对象时不要 import
 `scripts`；需要写入资产时不要从 `src` loader 隐式触发生产。
+
+## GLM 特征读取与生产边界
+
+Emilia / UniST 的 `pre_vq()` 和 `glm4_input_features()` 返回只读资源，保留
+`open()`、`status()`、路径解析及已有 oracle 读取能力。生产入口分别是：
+
+- `scripts.emilia.pre_vq_targets.produce(resource, ...)`
+- `scripts.unist.pre_vq_targets.produce(resource, ...)`
+- `scripts.emilia.glm4_input_features.produce(resource, ...)`
+- `scripts.unist.glm4_input_features.produce(resource, ...)`
+
+Python producer 调用从 `resource.produce(...)` 改为上述函数；原有 job 和 CLI 参数不变。
+加载包不导入 `scripts`。GLM 中间特征实现由 `anytrain.audio.codec.glm4.features` 持有；
+`zhuyin.tokenizers.glm4_pre_vq` 保留原公开导入和 workspace 模型装配函数。
+
+三个特征 store 保留现有 manifest、JSONL 和 tensor shard 格式。共享提交实现来自
+`anytrain.audio.codec.shards`：`index.jsonl.commit` 记录已持久化的索引字节数，reader
+只读取该前缀，writer 下次追加时丢弃未提交尾部。没有该记录的历史完整 JSONL 仍可读取；
+没有提交记录的损坏尾行会明确报错，不猜测修复。
+
+Emilia pre-VQ 与 teacher layers 另有共同的 `paired-prefix.json`。两个分片都持久化后
+才发布共同样本数；资源 reader 只暴露这个共同前缀。中断后 producer 持有两边 writer lock，
+验证共同前缀的 sample ID、source index 与 semantic length，再回退未发布索引尾部并重新生成。
+旧 store 首次使用共同的已对齐前缀。恢复会显式告警；已有分片不删除，已打开的 reader
+仍能读取原不可变 payload。单独直接打开底层 store 不提供跨 store 的共同快照保证。
+
+特征 manifest 比较忽略 `materializer` 中的执行时间和代码出处，保持语义字段严格相等；
+因此重启或非语义代码调整不会阻止续写。GLM extraction implementation ID 保持原值。

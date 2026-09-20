@@ -8,12 +8,14 @@ version = "0.1.0"
 description = "Reusable local workspace loading entrances."
 requires-python = ">=3.12"
 dependencies = [
-    "anydataset",
+    "anydataset>=3.0.0",
     "av>=14",
     "datasets>=2",
     "huggingface-hub>=0.20",
+    "pyyaml>=6",
     "torch>=2.0",
     "torchaudio>=2.0",
+    "zhon>=1.1",
 ]
 
 [project.optional-dependencies]
@@ -22,6 +24,9 @@ wmt19-model-v2 = ["bicleaner-ai==3.6"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+zhuyin = ["_locations/*.yaml"]
 
 [tool.ruff]
 line-length = 100

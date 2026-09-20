@@ -67,3 +67,8 @@ __all__ = [
     "qwen_translation_factory",
     "speech_quality_report_contract",
 ]
+
+
+def speech_input(resource: Any) -> Any:
+    """Open the exact production row universe for the standalone cost workflow."""
+    return resource._input_factory()()

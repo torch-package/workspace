@@ -33,10 +33,10 @@ from anydataset.types import (
     TextView,
 )
 
-from scripts._audio_tokenizers import audio_tokenizer_factory
+from scripts._argparse import positive_int
+from scripts._audio_tokenizers import audio_tokenizer_factory, bicodec_detokenizer
 from zhuyin.datasets.unist import DEFAULT_DATASET_REVISION, UniST
-from zhuyin.env import datasets_home
-from zhuyin.models import BICODEC
+from zhuyin.env import asset_root
 
 _DATASET_ID = "unist-longcat-v1"
 _PROVIDER_ID = "unist-bicodec-decode-longcat-v1"
@@ -70,7 +70,7 @@ class UniSTLongCatProvider:
 
     def __post_init__(self) -> None:
         if self._detokenizer is None:
-            self._detokenizer = _load_bicodec_detokenizer(self.device)
+            self._detokenizer = bicodec_detokenizer(self.device)
         if self._tokenizer is None:
             self._tokenizer = audio_tokenizer_factory("longcat")(self.device)
 
@@ -82,40 +82,15 @@ class UniSTLongCatProvider:
             codes = _bicodec_codes(audio)
             waveform = self._detokenizer.detokenize(codes)
             if not isinstance(waveform, torch.Tensor) or waveform.ndim != 3:
-                raise ValueError(
-                    "BiCodec detokenizer must return waveform [batch, channel, time]."
-                )
+                raise ValueError("BiCodec detokenizer must return waveform [batch, channel, time].")
             if waveform.shape[0] != 1 or waveform.shape[1] != 1:
-                raise ValueError(
-                    "UniST BiCodec decode must return one mono waveform per role."
-                )
-            value = self._tokenizer(
-                {AudioView.WAVEFORM: (waveform[0], _SAMPLE_RATE)}
-            )
+                raise ValueError("UniST BiCodec decode must return one mono waveform per role.")
+            value = self._tokenizer({AudioView.WAVEFORM: (waveform[0], _SAMPLE_RATE)})
             result[role, Modality.AUDIO] = AudioItem(
                 views={AudioView.LONGCAT: value},
                 meta={},
             )
         return result
-
-
-def _load_bicodec_detokenizer(device: str) -> Any:
-    from anytrain.audio.codec import audio_backend_identity, audio_spec
-    from anytrain.audio.codec.bicodec.codec import BiCodec
-    from anytrain.audio.codec.bicodec.detokenizer import represent_detokenizer
-
-    source = BICODEC.ensure(local_files_only=True)
-    backend = BiCodec.from_pretrained(
-        model_dir=source,
-        revision=BICODEC.revision,
-        device=device,
-        local_files_only=True,
-    )
-    return represent_detokenizer(
-        backend,
-        audio_spec("bicodec"),
-        audio_backend_identity("bicodec"),
-    )
 
 
 def _bicodec_codes(audio: AudioItem) -> dict[str, torch.Tensor]:
@@ -213,10 +188,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--output-root", type=Path)
     parser.add_argument("--device", default="cuda:0")
-    parser.add_argument("--max-shard-samples", type=_positive_int, default=100_000)
-    parser.add_argument("--batch-size", type=_positive_int, default=1)
-    parser.add_argument("--commit-samples", type=_positive_int, default=64)
-    parser.add_argument("--max-new-samples", type=_positive_int)
+    parser.add_argument("--max-shard-samples", type=positive_int, default=100_000)
+    parser.add_argument("--batch-size", type=positive_int, default=1)
+    parser.add_argument("--commit-samples", type=positive_int, default=64)
+    parser.add_argument("--max-new-samples", type=positive_int)
     parser.add_argument(
         "--smoke",
         action="store_true",
@@ -228,7 +203,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def config_from_args(args: argparse.Namespace) -> Config:
     output_root = args.output_root
     if output_root is None:
-        output_root = datasets_home() / _DEFAULT_OUTPUT / args.split
+        output_root = asset_root("unist/tokenized") / _DEFAULT_OUTPUT / args.split
     max_new_samples = args.max_new_samples
     if args.smoke and max_new_samples is None:
         max_new_samples = 128
@@ -245,13 +220,6 @@ def config_from_args(args: argparse.Namespace) -> Config:
         max_new_samples=max_new_samples,
         finalize=not args.smoke,
     )
-
-
-def _positive_int(value: str) -> int:
-    parsed = int(value)
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("value must be positive")
-    return parsed
 
 
 def main(argv: Sequence[str] | None = None) -> int:

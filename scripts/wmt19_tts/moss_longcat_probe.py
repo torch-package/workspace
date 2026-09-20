@@ -28,7 +28,7 @@ from scripts._argparse import (
 )
 from scripts._io import write_json
 from zhuyin.datasets.wmt19 import WMT19
-from zhuyin.env import dynamic_home
+from zhuyin.env import asset_root
 
 
 @dataclass(frozen=True)
@@ -331,11 +331,7 @@ def _config_payload(config: ProbeConfig) -> dict[str, object]:
         "root": str(config.root),
         "report": str(config.report),
         "split": config.split,
-        "devices": (
-            config.devices
-            if isinstance(config.devices, str)
-            else list(config.devices)
-        ),
+        "devices": (config.devices if isinstance(config.devices, str) else list(config.devices)),
         "reference_seconds": config.reference_seconds,
         "moss_batch_size": config.moss_batch_size,
         "token_batch_size": config.token_batch_size,
@@ -363,7 +359,7 @@ def config_from_args(args: argparse.Namespace) -> ProbeConfig:
     root = args.root
     if root is None:
         run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        root = dynamic_home() / "debug" / "wmt19_dynamic_view_performance" / run_id / "moss_tts"
+        root = asset_root("debug") / "wmt19_dynamic_view_performance" / run_id / "moss_tts"
     root = Path(root).expanduser()
     report = (
         Path(args.report).expanduser()

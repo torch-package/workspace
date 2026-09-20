@@ -3,30 +3,34 @@
 ``TokenizedView`` keeps only the source, tokenizer name, optional canonical
 root, and read-time filter pipeline. Dataset/provider factories and the store
 contract come from ``MaterializedViewBinding``; only ``produce()`` may invoke
-the pinned provider factory and load AnyTrain.
+the pinned provider factory and load AnyTrain. Filtered reads bind the binding's
+concrete input identity and the resource-owned decision identity, and reads go
+through the store mirror when ``ZHUYIN_STORE_MIRROR_HOME`` names one.
 """
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeVar, runtime_checkable
 
+from anydataset.dataset.cost import CostSource
 from anydataset.filter import FilterPipeline, FilterRule
 from anydataset.runtime import resolve_devices
 from anydataset.store import MaterializedViewAccess, ViewMaterializationOptions
 
 from zhuyin._model_factories import audio_tokenizer_factory
+from zhuyin.datasets._localize import mirrored_store_root
 
 if TYPE_CHECKING:
     from anydataset.dataset import MapStyleABC
-    from anydataset.filter import FilterLabel
+    from anydataset.filter import DecisionSource, DecisionView, FilterLabel
     from anydataset.store import MaterializationStatus, MaterializedViewBinding
 
 
-CostSource = Sequence[int] | Callable[[Any], int]
+PayloadIntegrityLevel = Literal["fast", "normal", "full"]
 
 
 class TokenizationSource(Protocol):
@@ -39,6 +43,15 @@ class TokenizationSource(Protocol):
         root: str | Path | None = None,
     ) -> MaterializedViewBinding:
         """Return the complete lazy materialization contract for ``tokenizer``."""
+        ...
+
+
+@runtime_checkable
+class DecisionSourceProvider(Protocol):
+    """Resource that owns the decision identity of its filtered reads."""
+
+    def decision_source(self) -> DecisionSource:
+        """Return the identity shared by decision production and readers."""
         ...
 
 
@@ -63,10 +76,14 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
     def open(self) -> MapStyleABC:
         """Open the fixed committed token prefix visible for this epoch."""
 
-        binding = self._binding()
+        binding = self._mirrored(self._binding())
         if not self.filters:
             return binding.open()
-        return self.filters.open(dataset_factory=binding.open)
+        return self.filters.bind(
+            dataset_factory=binding.open,
+            input_id=binding.input_id,
+            source=self._decision_source(),
+        ).open()
 
     def load(self) -> MapStyleABC:
         """Compatibility alias for :meth:`open`."""
@@ -81,7 +98,7 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
     ) -> MapStyleABC:
         """Open a reader that follows newly committed token segments."""
 
-        binding = self._binding()
+        binding = self._mirrored(self._binding())
 
         def open_binding() -> MapStyleABC:
             return binding.open_live(
@@ -91,8 +108,11 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
 
         if not self.filters:
             return open_binding()
-        return self.filters.open_live(
+        return self.filters.bind(
             dataset_factory=open_binding,
+            input_id=binding.input_id,
+            source=self._decision_source(),
+        ).open_live(
             timeout=timeout,
             poll_interval=poll_interval,
         )
@@ -111,6 +131,34 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
         """Inspect committed token coverage without loading the provider."""
 
         return self._binding().status()
+
+    @property
+    def output_dir(self) -> Path:
+        """Return the materialization root of this tokenized view."""
+
+        return Path(self._binding().output_dir)
+
+    def filter_decisions(
+        self,
+        rule: FilterRule,
+        *,
+        labels: FilterLabel | Sequence[FilterLabel] | None = None,
+        metrics: bool = False,
+        max_new_samples: int = 100_000,
+    ) -> DecisionView:
+        """Bind one decision catalog to this view's fixed tokenized input."""
+
+        binding = self._mirrored(self._binding())
+        if binding.input_id is None:
+            raise RuntimeError("filter decisions require a concrete tokenized input ID.")
+        return rule.bind(
+            dataset_factory=binding.open,
+            labels=labels,
+            metrics=metrics,
+            max_new_samples=max_new_samples,
+            input_id=binding.input_id,
+            source=self._decision_source(),
+        )
 
     @property
     def input_id(self) -> str:
@@ -135,6 +183,7 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
         prefetch_factor: int | None = None,
         write_workers: int = 1,
         write_prefetch: int | None = None,
+        payload_integrity_level: PayloadIntegrityLevel = "full",
     ) -> MaterializationStatus:
         """Run one explicit bounded tokenizer step on one or more devices."""
 
@@ -148,6 +197,7 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
             prefetch_factor=prefetch_factor,
             write_workers=write_workers,
             write_prefetch=write_prefetch,
+            payload_integrity_level=payload_integrity_level,
         )
         devices = resolve_devices(device)
         binding = replace(
@@ -165,6 +215,22 @@ class TokenizedView(Generic[SourceT]):  # noqa: UP046
         """Return the read-only binding used by load and status operations."""
 
         return self.source._tokenization_binding(self.tokenizer, root=self.root)
+
+    def _mirrored(self, binding: MaterializedViewBinding) -> MaterializedViewBinding:
+        """Redirect the binding to its local mirror when mirroring is configured."""
+
+        output_dir = Path(binding.output_dir)
+        mirror = mirrored_store_root(output_dir)
+        if mirror == output_dir:
+            return binding
+        return replace(binding, output_dir=mirror)
+
+    def _decision_source(self) -> DecisionSource | None:
+        """Return the decision identity for filtered reads, when the resource owns one."""
+
+        if isinstance(self.source, DecisionSourceProvider):
+            return self.source.decision_source()
+        return None
 
 
 def staging_dir(
@@ -185,6 +251,8 @@ def staging_dir(
 
 __all__ = [
     "CostSource",
+    "DecisionSourceProvider",
+    "PayloadIntegrityLevel",
     "TokenizationSource",
     "TokenizedView",
     "staging_dir",

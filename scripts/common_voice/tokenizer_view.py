@@ -8,14 +8,16 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 
+from anydataset.dataset.cost import CostSource
 from anydataset.store import MaterializationStatus
 
 from scripts._argparse import non_negative_int, positive_int
+from scripts.common_voice.bicodec_costs import default_path
 from scripts.common_voice.bicodec_costs import load_costs as load_cost_sidecar
 from zhuyin.datasets.common_voice import DEFAULT_LANGUAGE, CommonVoice
 
@@ -33,7 +35,7 @@ class CommonVoiceTokenizerView(Protocol):
         max_shard_samples: int,
         batch_size: int,
         commit_samples: int | None,
-        costs: Sequence[int] | Callable[[Any], int] | None,
+        costs: CostSource | None,
         max_batch_memory: int | None,
         num_workers: int,
         prefetch_factor: int | None,
@@ -57,7 +59,7 @@ class TokenizerViewConfig:
     max_shard_samples: int = 100_000
     batch_size: int = 1
     commit_samples: int | None = None
-    costs: tuple[int, ...] | None = None
+    costs: CostSource | None = None
     max_batch_memory: int | None = None
     num_workers: int = 0
     prefetch_factor: int | None = None
@@ -124,8 +126,10 @@ def config_from_args(args: argparse.Namespace) -> TokenizerViewConfig:
         split=args.split,
     )
     costs_file = getattr(args, "costs_file", None)
-    if costs_file is not None:
+    if costs_file is not None or getattr(args, "max_batch_memory", None) is not None:
         source = source.freeze()
+        if costs_file is None:
+            costs_file = default_path(source, tokenizer=args.tokenizer)
     source_root = None if source.root is None else Path(source.root)
     return TokenizerViewConfig(
         command=args.command,
@@ -222,7 +226,7 @@ def _load_costs(
     *,
     source: CommonVoice,
     tokenizer: str,
-) -> tuple[int, ...] | None:
+) -> CostSource | None:
     if path is None:
         return None
     return load_cost_sidecar(path, source=source, tokenizer=tokenizer)

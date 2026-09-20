@@ -38,7 +38,7 @@ from anytrain.tts.qwen import QwenCustomVoiceTTS
 from scripts._argparse import non_negative_float, non_negative_int, positive_int
 from scripts._io import write_json
 from scripts._telemetry import GpuTelemetry
-from zhuyin.env import dynamic_home
+from zhuyin.env import asset_root
 from zhuyin.models import (
     COSYVOICE2,
     COSYVOICE3,
@@ -129,8 +129,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         for _ in range(config.warmup_repeats):
             timed_synthesis(backend, config, config.batch_size)
         steady = [
-            timed_synthesis(backend, config, config.batch_size)[1]
-            for _ in range(config.repeats)
+            timed_synthesis(backend, config, config.batch_size)[1] for _ in range(config.repeats)
         ]
     finally:
         _stop_telemetry(telemetry)
@@ -173,8 +172,7 @@ def load_backend(config: BenchmarkConfig) -> TTSBackend:
     local_source = _local_model_source(config.model)
     artifact: Artifact | None = None
     omni_qwen = (
-        config.backend == "qwen"
-        and config.transformer_engine is TTSTransformerEngine.VLLM_OMNI
+        config.backend == "qwen" and config.transformer_engine is TTSTransformerEngine.VLLM_OMNI
     )
     if omni_qwen:
         if local_source is not None:
@@ -320,9 +318,7 @@ def timed_synthesis(
     seconds = time.perf_counter() - started
     outputs = [raw] if isinstance(raw, TTSOutput) else list(raw)
     if len(outputs) != count:
-        raise RuntimeError(
-            f"TTS backend returned {len(outputs)} outputs for {count} requests."
-        )
+        raise RuntimeError(f"TTS backend returned {len(outputs)} outputs for {count} requests.")
     audio_seconds = sum(output.duration for output in outputs)
     return outputs, RunMetrics(
         seconds=seconds,
@@ -435,7 +431,7 @@ def config_from_args(args: argparse.Namespace) -> BenchmarkConfig:
     output_dir = args.output_dir
     if output_dir is None:
         run = f"{_timestamp_path()}-{uuid.uuid4().hex[:8]}"
-        output_dir = dynamic_home() / "debug" / "anytrain" / "tts-performance" / args.backend / run
+        output_dir = asset_root("debug") / "anytrain" / "tts-performance" / args.backend / run
     return BenchmarkConfig(
         backend=args.backend,
         model=args.model,

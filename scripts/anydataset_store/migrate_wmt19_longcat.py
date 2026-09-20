@@ -11,8 +11,7 @@ audio, load the LongCat model, or make the old ``wmt19_tts`` path a loader
 fallback. Pass the destination explicitly, for example::
 
     python -m scripts.anydataset_store.migrate_wmt19_longcat \
-        /zoomai/colddata/video/yin.zhu/datasets/wmt19_tts/longcat \
-        /zoomai/video/yin.zhu/datasets/wmt19/moss_tts/longcat/train
+        <prepared-longcat-source> <destination>
 """
 
 from __future__ import annotations
@@ -114,10 +113,7 @@ def migrate(config: Config) -> dict[str, object]:
     _validate_config(config, input_dir=input_dir, output_dir=output_dir)
 
     binding = (
-        WMT19(split=config.split)
-        .synthesize("moss")
-        .tokenize("longcat", root=output_dir)
-        ._binding()
+        WMT19(split=config.split).synthesize("moss").tokenize("longcat", root=output_dir)._binding()
     )
     schema = dict(binding.schema)
     views = tuple(
@@ -232,9 +228,7 @@ def _select_current_schema(
         try:
             item = sample[ref]
         except KeyError as exc:
-            raise ValueError(
-                f"migrated sample {sample_index} is missing item {ref!r}."
-            ) from exc
+            raise ValueError(f"migrated sample {sample_index} is missing item {ref!r}.") from exc
         if isinstance(item, AudioItem):
             item = _ensure_duration(
                 item,
@@ -275,8 +269,7 @@ def _ensure_duration(
         return item
     if not infer_duration:
         raise ValueError(
-            f"migrated sample {sample_index} audio {ref!r} is missing "
-            "AudioMeta.DURATION."
+            f"migrated sample {sample_index} audio {ref!r} is missing AudioMeta.DURATION."
         )
     value = item.views[AudioView.LONGCAT]
     frames = getattr(value, "shape", (0,))[0]
@@ -293,9 +286,7 @@ def _ensure_duration(
 
 def _validate_source(source: StoreDataset, *, split: str) -> None:
     if source.manifest.split != split:
-        raise ValueError(
-            f"source store split {source.manifest.split!r} does not match {split!r}."
-        )
+        raise ValueError(f"source store split {source.manifest.split!r} does not match {split!r}.")
 
 
 def _validate_staged_store(
