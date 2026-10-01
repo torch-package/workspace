@@ -7,7 +7,7 @@ not enumerate the Hub or download metadata. Supply `--root`, `--inventory`,
 (default 16000), `--slot-bytes` (default 64 MiB for the bounded gate) and
 `--rounds` are explicit experiment controls. Run after sourcing `jobs/env.sh`.
 
-Only the upstream `EmptyAudio` classification (proven empty PCM) is excluded.
+By default, only the upstream `EmptyAudio` classification (proven empty PCM) is excluded.
 Unknown decode/network/integrity errors abort. Native member keys must exactly
 cover sidecar keys after validating the selected archive prefix; duplicate,
 missing or extra keys abort. Nonempty silence, short audio and duplicate content
@@ -118,3 +118,32 @@ The historical `chunk_copy_audit_seconds` field remains the inclusive finalizati
 span for both modes; it must not be interpreted as exclusive copy or I/O time.
 Local parity/failure tests pass; target-runtime real-archive performance acceptance
 is tracked in AnyCodec experiment054. No production default is changed yet.
+
+## Declared missing source members
+
+For a standalone archive whose pinned tar has been independently shown to lack
+known duration-sidecar keys, repeat `--missing-member KEY` for each key (Python:
+`stage_archive(..., missing_members=(...))`). This is an exact declaration, not
+a general skip-missing switch. Every declared key must be unique and occur in
+the frozen sidecar; after complete source iteration, the actual missing set must
+equal the declaration. Unexpected missing keys, declared-but-present keys, extra
+or duplicate source keys and decode errors still abort publication. The CLI
+external-consumer sequence remains strict; this option is single-archive only.
+
+The sorted declaration enters the input identity under policy
+`yodas-missing-source-member-v1`, which also retains the proven-empty PCM rule.
+It changes chunk, store provenance, audit, receipt and training-view identities.
+Valid source sample IDs remain repository/revision/archive/native-key based.
+The default policy and artifact identities are unchanged.
+
+The audit keeps `examined`, `retained`, `rejected` and `records` for actually
+observed source members. Separate `missing_members` records hold `sidecar_key`,
+`reason: missing_source_member_v1` and metadata `estimated_seconds`, bound to
+the audit's pinned repository/revision/archive/sidecar identity. They have no
+fabricated waveform hash, native path, sample ID or measured frames.
+`sidecar_rows = examined + len(missing_members)`; `examined = retained + rejected`.
+`missing_estimated_seconds` reports metadata-only missing duration, while
+measured hours come solely from retained waveforms. The original inventory and
+sidecar remain unchanged. This policy requires caller evidence for declared
+missing audio; it does not itself inspect raw tar members or certify full-corpus
+coverage.

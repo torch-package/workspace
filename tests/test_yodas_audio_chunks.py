@@ -603,3 +603,130 @@ def test_single_store_matches_waveforms_and_costs_with_distinct_lineage(
     for key in ("chunk_id", "audit_sha256", "receipt"):
         assert dual[0][key] != single[0][key]
     assert dual[4] != single[4]
+
+
+@pytest.mark.parametrize("single_store", [False, True])
+def test_declared_missing_members_audit_and_repeat(tmp_path, selected, single_store):
+    args = selected(
+        members={"a": wav(800), "short": wav(399), "empty": wav(0)},
+        estimates={"a": 1, "short": 1, "empty": 1, "gone-z": 0.08, "gone-a": 0.07},
+    )
+    sidecar = args["sidecar"].read_bytes()
+    with VirtualDisk(tmp_path / "ring", slot_bytes=16 * 1024**2) as disk:
+        with pytest.raises(ValueError, match="native members do not cover"):
+            stage_archive(disk, **args, single_store=single_store)
+        assert not disk.status().prefetch_ready
+        first = stage_archive(
+            disk,
+            **args,
+            single_store=single_store,
+            minimum_samples=400,
+            missing_members=["gone-z", "gone-a"],
+        )
+        audit = disk.get_metadata(first["audit_key"])
+        assert (audit["examined"], audit["retained"], audit["rejected"]) == (3, 2, 1)
+        assert audit["sidecar_rows"] == 5
+        assert audit["missing_members"] == [
+            {"sidecar_key": key, "reason": "missing_source_member_v1", "estimated_seconds": seconds}
+            for key, seconds in (("gone-a", "0.07"), ("gone-z", "0.08"))
+        ]
+        assert audit["missing_estimated_seconds"] == "0.15"
+        assert audit["measured_frames"] == 1199
+        assert audit["measured_seconds"] == 1199 / 16000
+        assert audit["identity"]["policy"] == "yodas-missing-source-member-v1"
+        assert audit["identity"]["missing_members"] == ["gone-a", "gone-z"]
+        status = disk.rotate()
+        training = TrainingSelection.load(status.active_path / "chunk/training.json")
+        assert training.samples == (800,)
+        assert len(training.excluded) == 1 and training.excluded[0]["samples"] == 399
+        loaded = AudioChunks(status.active_path / "chunk").load(minimum_samples=400)
+        assert len(loaded.dataset) == 1
+        loaded.dataset.close()
+        second = stage_archive(
+            disk,
+            **args,
+            single_store=single_store,
+            minimum_samples=400,
+            missing_members=["gone-a", "gone-z"],
+        )
+        assert first["audit_sha256"] == second["audit_sha256"]
+        assert first["receipt"] == second["receipt"]
+        assert args["sidecar"].read_bytes() == sidecar
+
+
+@pytest.mark.parametrize(
+    "case", ["undeclared", "present", "unknown", "duplicate", "extra", "decode"]
+)
+def test_missing_policy_preserves_strict_checks(tmp_path, selected, case):
+    members = {"a": wav(800)}
+    estimates = {"a": 1, "absent": 1}
+    declared = ["absent"]
+    if case == "undeclared":
+        estimates["another"] = 1
+    elif case == "present":
+        members["absent"] = wav(800)
+    elif case == "unknown":
+        declared = ["not-in-sidecar"]
+    elif case == "duplicate":
+        declared *= 2
+    elif case == "extra":
+        members["outside"] = wav(800)
+    else:
+        members["a"] = b"not audio"
+    args = selected(members=members, estimates=estimates)
+    with VirtualDisk(tmp_path / "ring", slot_bytes=16 * 1024**2) as disk:
+        with pytest.raises((ValueError, RuntimeError)):
+            stage_archive(disk, **args, missing_members=declared, single_store=True)
+        assert not disk.status().prefetch_ready
+        assert disk.status().active_chunk is None
+
+
+def test_missing_policy_changes_lineage_not_sample_ids(tmp_path, selected):
+    identities = []
+    for missing in (False, True):
+        estimates = {"a": 1, **({"absent": 0.1} if missing else {})}
+        args = selected(members={"a": wav(800)}, estimates=estimates)
+        with VirtualDisk(tmp_path / str(missing), slot_bytes=16 * 1024**2) as disk:
+            result = stage_archive(disk, **args, missing_members=["absent"] if missing else [])
+            identities.append((result, disk.get_metadata(result["audit_key"])))
+    strict, declared = identities
+    assert strict[1]["records"] == declared[1]["records"]
+    assert strict[1]["identity"]["policy"] == "yodas-empty-pcm-v1"
+    assert "missing_members" not in strict[1]
+    for key in ("chunk_id", "audit_sha256", "receipt"):
+        assert strict[0][key] != declared[0][key]
+
+
+def test_cli_forwards_missing_members(tmp_path, monkeypatch, selected):
+    import sys
+
+    from scripts.yodas.audio_chunks import main
+
+    args = selected(members={"a": wav(800)}, estimates={"a": 1, "absent": 0.08})
+    root = tmp_path / "ring"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "audio_chunks",
+            "--root",
+            str(root),
+            "--inventory",
+            str(args["inventory"]),
+            "--inventory-sha256",
+            args["inventory_sha256"],
+            "--archive",
+            args["archive"],
+            "--sidecar",
+            str(args["sidecar"]),
+            "--slot-bytes",
+            str(16 * 1024**2),
+            "--missing-member",
+            "absent",
+            "--single-store",
+        ],
+    )
+    main()
+    with VirtualDisk(root, slot_bytes=16 * 1024**2) as disk, disk.acquire_active() as lease:
+        audit = json.loads((lease.path / "chunk/audit.json").read_text())
+        assert audit["missing_members"][0]["sidecar_key"] == "absent"

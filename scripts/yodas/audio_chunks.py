@@ -1,4 +1,4 @@
-"""Import one frozen YODAS archive with audited empty-PCM exclusion.
+"""Import one frozen YODAS archive with explicit, identity-bound exclusions.
 
 The existing VirtualDisk owns all source/output lifetimes. Fixed-slot metadata
 retains the deterministic audit; AudioChunks holds a hash-bound copy. This first
@@ -37,6 +37,7 @@ from zhuyin.datasets.audio_chunks import AudioChunks, Selection
 LOG = logging.getLogger(__name__)
 AUDIO = (Role.DEFAULT, Modality.AUDIO)
 POLICY = "yodas-empty-pcm-v1"
+MISSING_POLICY = "yodas-missing-source-member-v1"
 
 
 def encoded(value: Any) -> bytes:
@@ -120,9 +121,11 @@ class Normalized:
         timing: ProductionTiming | None = None,
         *,
         content_digest: bool = False,
+        missing_members: Sequence[str] = (),
     ) -> None:
         self.dataset, self.identity, self.estimates = dataset, identity, estimates
         self.sample_rate = sample_rate
+        self.missing_members = tuple(missing_members)
         self.ids: list[str] = []
         self.durations: list[float] = []
         self.records: list[dict[str, Any]] = []
@@ -228,8 +231,13 @@ class Normalized:
             yield sample
             if (index + 1) % 100 == 0:
                 LOG.info("archive rows examined=%s retained=%s", index + 1, len(self.ids))
-        if self.seen != set(self.estimates):
-            raise ValueError("native members do not cover the duration sidecar")
+        missing = set(self.estimates) - self.seen
+        if missing != set(self.missing_members):
+            raise ValueError(
+                "native members do not cover the duration sidecar: "
+                f"unexpected_missing={sorted(missing - set(self.missing_members))!r} "
+                f"declared_but_present={sorted(set(self.missing_members) - missing)!r}"
+            )
         if not self.ids:
             raise ValueError("no nonempty audio remains; no training chunk can be published")
 
@@ -246,10 +254,24 @@ def stage_archive(
     manifests: Path | None = None,
     profile: bool = False,
     single_store: bool = False,
+    missing_members: Sequence[str] = (),
 ) -> dict[str, Any]:
     started = time.perf_counter()
     timing = ProductionTiming(profile)
     identity, estimates = read_selection(inventory, inventory_sha256, archive, sidecar)
+    if isinstance(missing_members, (str, bytes)) or any(
+        not isinstance(key, str) or key not in estimates for key in missing_members
+    ):
+        raise ValueError("missing members must be a sequence of duration sidecar keys")
+    if len(set(missing_members)) != len(missing_members):
+        raise ValueError("missing members must be unique")
+    missing_members = tuple(sorted(missing_members))
+    if missing_members:
+        identity = {
+            **identity,
+            "policy": MISSING_POLICY,
+            "missing_members": list(missing_members),
+        }
     if type(sample_rate) is not int or sample_rate <= 0:
         raise ValueError("sample_rate must be positive")
     if manifests is not None and minimum_samples is None:
@@ -267,7 +289,13 @@ def stage_archive(
         )
         prepared = time.perf_counter()
         waveforms = Normalized(
-            source, identity, estimates, sample_rate, timing, content_digest=single_store
+            source,
+            identity,
+            estimates,
+            sample_rate,
+            timing,
+            content_digest=single_store,
+            missing_members=missing_members,
         )
         canonical = stage.path / "chunk/store" if single_store else stage.path / "canonical"
         with timing.measure("store"):
@@ -276,7 +304,11 @@ def stage_archive(
                 dataset_id="yodas-single-store" if single_store else "yodas-normalized",
                 provenance={
                     "input_id": input_id,
-                    "provider_id": f"{POLICY}:single-store-v1" if single_store else POLICY,
+                    "provider_id": (
+                        f"{identity['policy']}:single-store-v1"
+                        if single_store
+                        else identity["policy"]
+                    ),
                     "output_id": f"waveform:{sample_rate}:mono",
                 },
             ).write(waveforms, profile=profile)
@@ -302,6 +334,19 @@ def stage_archive(
             ),
             "hours_semantics": "sample-summed, not content-deduplicated",
         }
+        if missing_members:
+            audit["sidecar_rows"] = len(estimates)
+            audit["missing_members"] = [
+                {
+                    "sidecar_key": key,
+                    "reason": "missing_source_member_v1",
+                    "estimated_seconds": estimates[key],
+                }
+                for key in missing_members
+            ]
+            audit["missing_estimated_seconds"] = str(
+                sum((Decimal(estimates[key]) for key in missing_members), Decimal(0))
+            )
         audit["measured_seconds"] = audit["measured_frames"] / sample_rate
         audit["duration_delta_seconds"] = str(
             Decimal(audit["measured_frames"]) / Decimal(sample_rate)
@@ -483,6 +528,12 @@ def main() -> None:
     parser.add_argument("--slot-bytes", type=int, default=64 * 1024**2)
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument(
+        "--missing-member",
+        action="append",
+        default=[],
+        help="Explicit sidecar key proven absent from this archive; repeat per key. Single archive only.",
+    )
+    parser.add_argument(
         "--profile", action="store_true", help="log inclusive production wall spans"
     )
     parser.add_argument(
@@ -496,6 +547,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.rounds <= 0:
         parser.error("rounds must be positive")
+    if args.external_consumer and args.missing_member:
+        parser.error("missing-member requires standalone single-archive mode")
     if args.external_consumer:
         if args.rounds != 1 or args.manifests is None or args.minimum_samples is None:
             parser.error("external-consumer requires rounds1, manifests and minimum-samples")
@@ -535,6 +588,7 @@ def main() -> None:
                 minimum_samples=args.minimum_samples,
                 profile=args.profile,
                 single_store=args.single_store,
+                missing_members=args.missing_member,
             )
             if expected is not None and expected != result["audit_sha256"]:
                 raise ValueError("repeated archive changed audit identity")
