@@ -161,6 +161,10 @@ class StreamingS2TT:
     # This is useful when two sequential materializers share the same logical
     # input/output identity but must not share in-flight fragments.
     staging_root: str | PathLike[str] | None = None
+    # Materialized identity fields read-only consumers tolerate drifting. A live
+    # input store grows between catalog seals, so readers of its committed
+    # prefix ignore ``input_id``; the binding validates the supported keys.
+    identity_ignore_keys: frozenset[str] = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
         if not callable(self.source_factory):
@@ -176,6 +180,8 @@ class StreamingS2TT:
                 raise ValueError(f"streaming S2TT {name} must not have outer whitespace.")
         if not isinstance(self.filters, FilterPipeline):
             raise TypeError("streaming S2TT filters must be a FilterPipeline.")
+        if not isinstance(self.identity_ignore_keys, frozenset):
+            raise TypeError("streaming S2TT identity_ignore_keys must be a frozenset.")
         if self.staging_root is not None:
             staging = Path(self.staging_root).expanduser()
             if not staging.is_absolute():
@@ -352,6 +358,7 @@ class StreamingS2TT:
             dataset_id=f"s2tt-streaming-v1:{self.source_id}",
             input_id=self.input_id,
             provider_id=self.provider_id,
+            identity_ignore_keys=self.identity_ignore_keys,
             output=TextView.TEXT,
             keep_schema=_source_schema(),
             schema=_target_schema(),

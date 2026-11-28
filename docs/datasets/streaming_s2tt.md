@@ -43,6 +43,11 @@ staging is a disposable scratch face, so the staging entry declares
 its own YAML instead of changing this module. Explicit `root` / `staging_root`
 arguments keep priority over the environment and the YAML defaults.
 
+`identity_ignore_keys` lists the materialized identity fields a read-only consumer
+tolerates drifting; anydataset restricts the supported keys. A live input store
+grows between catalog seals, so a reader of its committed prefix passes
+`frozenset({"input_id"})`. The default empty set keeps the identity check strict.
+
 For a batch producer, implement `call_batch(samples)` on the provider and pass
 `ViewMaterializationOptions(batch_size=N, fragment_samples=M)` to `produce()` or
 `start()`. The materializer validates one output per input, publishes complete

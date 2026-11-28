@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import inspect
+import json
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from anydataset import AnyDataset, Lang, Source, Spec
+from anydataset.dataset import MapStyleABC, SampleIdentity
 from anydataset.dataset.source import huggingface as hf_source
 from anydataset.types import (
     AudioItem,
@@ -70,6 +72,7 @@ def test_public_resource_does_not_expose_hugging_face_load_options() -> None:
         "source_lang",
         "target_lang",
         "revision",
+        "hotwords_table",
     }
     assert not hasattr(covost2, "load")
 
@@ -189,3 +192,203 @@ def test_tokenize_binds_s2tt_keep_schema_under_covost2_tokenized_root(
         (Role.TARGET, Modality.TEXT),
     }
     assert AudioView.BICODEC in binding.schema[Role.SOURCE, Modality.AUDIO].views
+
+
+class _TokenStore(MapStyleABC, SampleIdentity):
+    """Tokenized-store stand-in with stable ``spec:...:<row>`` identities."""
+
+    def __init__(self) -> None:
+        self.close_count = 0
+
+    def __len__(self) -> int:
+        return 3
+
+    def sample_id(self, index: int) -> str:
+        return f"spec:dfee49854e9308ce:{index}"
+
+    def __getitem__(self, index: int) -> Sample:
+        return {
+            (Role.SOURCE, Modality.AUDIO): cast(AudioItem, object()),
+            (Role.SOURCE, Modality.TEXT): TextItem(
+                views={TextView.TEXT: f"Tesla spoke in {index}."},
+                meta={TextMeta.LANG: Lang.EN},
+            ),
+            (Role.TARGET, Modality.TEXT): TextItem(
+                views={TextView.TEXT: f"特斯拉汽车出现在 {index}。"},
+                meta={TextMeta.LANG: Lang.ZH},
+            ),
+        }
+
+    def close(self) -> None:
+        self.close_count += 1
+
+
+class _AnonymousStore(MapStyleABC):
+    """Store stand-in without sample identity."""
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, index: int) -> Sample:
+        return {}
+
+
+class _TokenView:
+    """Tokenized-view stand-in that opens one shared store."""
+
+    def __init__(self, store: MapStyleABC) -> None:
+        self._store = store
+        self.loads = 0
+
+    def load(self) -> MapStyleABC:
+        self.loads += 1
+        return self._store
+
+    @property
+    def output_dir(self) -> Path:
+        return Path("/fake/covost2_tokenized/longcat/en_zh-CN/train")
+
+    @property
+    def input_id(self) -> str:
+        return "spec:dfee49854e9308ce"
+
+
+def _table(path: Path, *records: dict[str, Any]) -> Path:
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    return path
+
+
+_POOL = {"source_term": "Padua", "target_term": "帕多瓦"}
+_GLOSS = {"source_term": "Tesla", "target_term": "特斯拉汽车"}
+
+
+def test_tokenize_with_hotwords_requires_a_table() -> None:
+    with pytest.raises(ValueError, match="requires hotwords_table"):
+        covost2.CoVoST2().tokenize_with_hotwords("longcat")
+
+
+def test_hotword_view_mounts_gloss_and_pool_read_time(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = _TokenStore()
+    view = _TokenView(store)
+    monkeypatch.setattr(
+        covost2.CoVoST2,
+        "tokenize",
+        lambda self, tokenizer, *, root=None: view,
+    )
+    table = _table(
+        tmp_path / "hotwords_table_train.jsonl",
+        {"sample_id": "spec:dfee49854e9308ce:1", "gloss": [_GLOSS], "pool": [_POOL]},
+        {"sample_id": "spec:dfee49854e9308ce:2", "gloss": [], "pool": [_POOL]},
+    )
+    resource = covost2.CoVoST2(
+        split="train", source_lang="en", target_lang="zh-CN", hotwords_table=table
+    )
+
+    hotwords = resource.tokenize_with_hotwords("longcat")
+
+    assert isinstance(hotwords, covost2._HotwordView)
+    assert isinstance(hotwords, MapStyleABC)
+    assert hotwords.output_dir == view.output_dir
+    assert hotwords.input_id == view.input_id
+    # The tokenized store still opens lazily.
+    assert view.loads == 0
+
+    annotated = _text(hotwords[1], Role.SOURCE)
+    assert annotated.hotwords() == (_GLOSS,)
+    assert annotated.hotword_pool() == (_POOL,)
+    assert annotated.text() == "Tesla spoke in 1."
+    assert _text(hotwords[1], Role.TARGET).hotwords() is None
+    # Rows outside the table carry nothing; an empty gloss leaves only the pool.
+    assert _text(hotwords[0], Role.SOURCE).hotwords() is None
+    assert _text(hotwords[0], Role.SOURCE).hotword_pool() is None
+    pool_only = _text(hotwords[2], Role.SOURCE)
+    assert pool_only.hotwords() is None
+    assert pool_only.hotword_pool() == (_POOL,)
+    # The base store is opened once and never rewritten.
+    assert view.loads == 1
+    assert _text(store[1], Role.SOURCE).hotwords() is None
+    assert hotwords.sample_id(-1) == "spec:dfee49854e9308ce:2"
+    with pytest.raises(IndexError):
+        hotwords[3]
+
+    hotwords.close()
+
+    assert store.close_count == 1
+    with pytest.raises(RuntimeError, match="closed"):
+        hotwords[0]
+
+
+def test_hotword_view_batch_access_annotates_every_row(tmp_path: Path) -> None:
+    table = _table(
+        tmp_path / "hotwords.jsonl",
+        {"sample_id": "spec:dfee49854e9308ce:0", "gloss": [_GLOSS]},
+    )
+    hotwords = covost2._HotwordView(_TokenView(_TokenStore()), covost2._load_hotword_table(table))
+
+    rows = hotwords.__getitems__([2, 0])
+
+    assert len(hotwords) == 3
+    assert _text(rows[0], Role.SOURCE).hotwords() is None
+    assert _text(rows[1], Role.SOURCE).hotwords() == (_GLOSS,)
+    assert hotwords.sample_ids([0, 2]) == (
+        "spec:dfee49854e9308ce:0",
+        "spec:dfee49854e9308ce:2",
+    )
+
+
+def test_hotword_view_requires_store_sample_identity() -> None:
+    hotwords = covost2._HotwordView(_TokenView(_AnonymousStore()), {})
+
+    with pytest.raises(TypeError, match="sample identity"):
+        hotwords[0]
+
+
+@pytest.mark.parametrize(
+    ("record", "error", "match"),
+    [
+        ({"gloss": []}, ValueError, "sample_id"),
+        ({"sample_id": "a", "gloss": "Tesla"}, TypeError, "list of term pairs"),
+        ({"sample_id": "a", "gloss": ["Tesla"]}, TypeError, "JSON objects"),
+        ({"sample_id": "a", "pool": [{"source_term": "Tesla"}]}, ValueError, "source_term"),
+        ({"sample_id": "a", "pool": 3}, TypeError, "list of term pairs"),
+    ],
+)
+def test_load_hotword_table_rejects_malformed_rows(
+    tmp_path: Path,
+    record: dict[str, Any],
+    error: type[Exception],
+    match: str,
+) -> None:
+    path = _table(tmp_path / "hotwords.jsonl", record)
+
+    with pytest.raises(error, match=match):
+        covost2._load_hotword_table(path)
+
+
+def test_load_hotword_table_rejects_duplicates_and_invalid_json(tmp_path: Path) -> None:
+    row = {"sample_id": "spec:a:0", "gloss": []}
+    path = _table(tmp_path / "hotwords.jsonl", row, row)
+
+    with pytest.raises(ValueError, match="duplicate hotword table sample_id"):
+        covost2._load_hotword_table(path)
+    path.write_text("{not json}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="not valid JSON"):
+        covost2._load_hotword_table(path)
+    with pytest.raises(TypeError, match="filesystem path"):
+        covost2._load_hotword_table(3)  # type: ignore[arg-type]
+
+
+def test_load_hotword_table_skips_blank_lines_and_freezes_entries(tmp_path: Path) -> None:
+    path = tmp_path / "hotwords.jsonl"
+    record = {"sample_id": "spec:a:0", "gloss": [_GLOSS]}
+    path.write_text("\n" + json.dumps(record) + "\n\n", encoding="utf-8")
+
+    table = covost2._load_hotword_table(path)
+
+    assert set(table) == {"spec:a:0"}
+    assert table["spec:a:0"].gloss == (_GLOSS,)
+    with pytest.raises(TypeError):
+        table["spec:a:0"].gloss[0]["source_term"] = "x"  # type: ignore[index, union-attr]

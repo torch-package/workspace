@@ -194,6 +194,12 @@ Qwen lineage 见 [`datasets/wmt19/qwen_tts.md`](datasets/wmt19/qwen_tts.md)。
 `CoVoST2` 也提供 `tokenize()`（对 SOURCE 波形派生 token view 并保留双侧文本），token 与
 staging 根来自 `covost2/tokenized*` 声明；`zhuyin.datasets.asr_recovery` 在 CoVoST2 token
 store 之上重建被 ASR 判定分歧的音频，seal 目录来自 `asr_recovery/covost2` 声明。
+`CoVoST2.tokenize_with_hotwords()` 在 token view 之上读时挂载按 `sample_id` 锚定的热词表，
+返回的视图本身就是数据集，见 [CoVoST 2](datasets/covost2.md)。
+
+`zhuyin.datasets.realsi.RealSI` 与 `zhuyin.datasets.centralized_asr.CentralizedASR` 目前只保留
+资源和参数契约（方向、数据集名、style）：两者的源数据与 token store 已不可用，`tokenize()` /
+`load()` 会明确报错，重新取得数据前不要接入任务。
 
 ```python
 from zhuyin.datasets.covost2 import CoVoST2

@@ -5,6 +5,7 @@ import stat
 from pathlib import Path
 from typing import cast
 
+import pytest
 from anydataset.dataset import DatasetUniverse, MapStyleABC
 from anydataset.store import MaterializedViewAccess, ViewMaterializationOptions
 from anydataset.types import Lang, Modality, Role, Sample, TextItem, TextMeta, TextView
@@ -124,6 +125,29 @@ def _resource(root: Path) -> StreamingS2TT:
         source_id="fixture",
         root=root,
     )
+
+
+def test_streaming_s2tt_forwards_identity_ignore_keys_to_the_binding(tmp_path: Path) -> None:
+    resource = StreamingS2TT(
+        source_factory=_Source,
+        source_id="fixture",
+        root=tmp_path / "targets",
+        identity_ignore_keys=frozenset({"input_id"}),
+    )
+
+    assert resource._binding(MaterializedViewAccess.READ).identity_ignore_keys == frozenset(
+        {"input_id"}
+    )
+    assert (
+        _resource(tmp_path / "targets")._binding(MaterializedViewAccess.READ).identity_ignore_keys
+        == frozenset()
+    )
+    with pytest.raises(TypeError, match="identity_ignore_keys"):
+        StreamingS2TT(
+            source_factory=_Source,
+            source_id="fixture",
+            identity_ignore_keys={"x"},  # type: ignore[arg-type]
+        )
 
 
 def test_streaming_s2tt_materializes_and_reads_committed_prefix(
