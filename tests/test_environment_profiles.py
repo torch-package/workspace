@@ -373,6 +373,8 @@ def test_conflicting_tts_closures_are_explicit() -> None:
     assert "translation_quality" in profiles["qwen_torch"]["incompatible"]
     assert profiles["s2s_qwen35"]["transformers"] == "==5.23.0"
     assert profiles["s2s_qwen35"]["scope"] == "training"
+    assert profiles["s2s_qwen35"]["status"] == "production"
+    assert not profiles["s2s_qwen35"].get("blocker")
     assert "s2s_bicodec" in profiles["s2s_qwen35"]["incompatible"]
     assert "qwen-tts" not in profiles["s2s_qwen35"]["anytrain_extras"]
     assert "s2s" in profiles["s2s_qwen35"]["anytrain_extras"]
@@ -429,8 +431,6 @@ def test_nonproduction_profiles_expose_their_blocker() -> None:
     assert profiles["stable_codec"]["status"] == "legacy"
     assert profiles["stable_codec"]["python"] == ">=3.9,<3.10"
     assert profiles["stable_codec"]["kind"] == "sidecar"
-    assert profiles["s2s_qwen35"]["status"] == "probe"
-    assert "GPU verification" in profiles["s2s_qwen35"]["blocker"]
 
 
 def test_qwen35_runtime_builds_cuda_extensions_for_every_verified_gpu() -> None:

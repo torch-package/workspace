@@ -127,6 +127,7 @@ job 明确失败；不要把它临时指向下表中的历史 combined instance�
 | `py312-cu129` | `qwen_torch`, `longcat`, `speech_quality` historical combined instance | `${DYNAMIC_HOME}/envs/py312-cu129/venv` | `125` RTX 3090、`144` RTX 4090 |
 | `py312-cu129-qwen-torch` | `qwen_torch` | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu129-qwen-torch/venv` | `144` RTX 4090 real FlashAttention2 kernel and translation-speech production smoke |
 | `py312-cu129-moss-tts` | `moss_torch` | `${DYNAMIC_HOME}/envs/py312-cu129-moss-tts/conda` | `121` A100、`144` RTX 4090; schema 2 verifier and `jobs/env.sh` activation passed |
+| `py312-cu129-qwen35` | `s2s_qwen35` | `${DYNAMIC_HOME}/envs/py312-cu129-qwen35/conda` | `121` A100、`144` RTX 4090、`145` RTX 4090 D; schema 2 verifier and `jobs/env.sh` activation passed; `121` A100 Qwen3.5 padding-free forward and gradient check |
 
 额外的明确隔离入口包括 `py39-cu121-stable-train` 和
 `py312-cu124-bicodec-glm4-debug`。
@@ -141,6 +142,27 @@ job 明确失败；不要把它临时指向下表中的历史 combined instance�
 Python 3.12.13、Torch/TorchAudio 2.9.1+cu129、TorchCodec 0.8.1、Transformers 5.0.0
 和 ffmpeg 6.1.1；`by-profile/moss_torch` 已在 121 和 144 通过 verifier 与真实
 `jobs/env.sh` 激活校验。旧的冲突 prefix 已删除。
+
+2026-11-29 已为 speech-to-speech 的 Qwen3.5 主干部署独立的 `qwen35_cuda129` schema 2
+prefix，固定 Python 3.12.16、Torch/TorchAudio 2.9.1+cu129、TorchCodec 0.8.1、
+Transformers 5.23.0、Liger Kernel 0.8.5、FlashAttention 2.8.3、Flash-Linear-Attention 0.6.0
+和 causal-conv1d 1.7.0；`by-profile/s2s_qwen35` 已在 121、144、145 通过 verifier 与真实
+`jobs/env.sh` 激活校验，安装日志在
+`${DYNAMIC_HOME}/logs/workspace/environments/s2s_qwen35-install.log`。安装时设置
+`WORKSPACE_CONDA_EXE=/home/zhuyin/anaconda3/bin/conda`、
+`WORKSPACE_PROFILE_CONSUMER=${DYNAMIC_HOME}/repos/speech-to-speech` 和
+`PIP_FIND_LINKS=${DYNAMIC_HOME}/envs/py312-cu129-qwen35/wheels`。Fudan 访问不到 GitHub
+Releases：causal-conv1d 在 144 上用 conda `cuda-nvcc==12.9.86` 从源码编译
+（`CAUSAL_CONV1D_FORCE_BUILD=TRUE`，ninja 并行约 9 分钟），FlashAttention 用预先取回的
+`flash_attn-2.8.3-cp312-cp312-linux_x86_64.whl`（sha256
+`4e2f9e39313266b1544b68138b15b91ee6221eccf14f7902b7c6620351340810`）。这次部署先手动装通
+编译部分，再在同一个 prefix 上重跑官方 installer 生成 manifest，所以 installer 的编译步骤
+本身还没有在全新 prefix 上从头走过一遍。121 A100 上的
+padding-free 验证：官方 Transformers 5.23.0 加真实 fla / causal-conv1d kernel，打补丁后的
+packed 批次与逐样本前向 logits 零偏差（未打补丁的对照组有跨样本泄漏，最大 0.032），
+sum reduction 下 loss 一致、全部参数梯度最大相对偏差 0.72%。对应的回归测试是
+speech-to-speech 的
+`tests/test_qwen35_varlen.py::test_stock_build_packed_matches_per_sample_on_gpu`。
 
 共享 prefix 使用 Python 3.12.13、Torch/TorchAudio 2.9.1+cu129、TorchCodec 0.8.1、
 Transformers 4.57.3、NumPy 2.5.2、FlashAttention 2.8.3、Qwen-TTS 0.1.1、

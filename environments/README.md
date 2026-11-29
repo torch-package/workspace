@@ -38,7 +38,7 @@ genuinely conflicting closures remain separate runtimes.
 | `translation_quality` | production | producer | `translation_quality_cuda129` | WMT19 model-v2 decisions with Bicleaner, NumPy 1.x and TensorFlow 2.20 |
 | `qwen_torch` | production | producer | `torch_cuda129` | Qwen3-TTS PyTorch, FlashAttention 2.8.3, Transformers 4.57.3 |
 | `moss_torch` | production | producer | `moss_torch_cuda129` | MOSS-TTS PyTorch, Transformers 5.0.0 |
-| `s2s_qwen35` | probe | training | `qwen35_cuda129` | Qwen3.5 S2S training; Transformers 5.23.0, Liger, Flash-Linear-Attention and causal-conv1d; pending GPU verification |
+| `s2s_qwen35` | production | training | `qwen35_cuda129` | Qwen3.5 S2S training; Transformers 5.23.0, Liger, Flash-Linear-Attention and causal-conv1d |
 | `cosyvoice_vllm` | legacy | producer | `cosyvoice_vllm_cuda128` | retired; environment removed 2026-08-22 |
 | `vllm_omni` | production | producer | `vllm_omni_cuda130` | Qwen3-TTS through vLLM-Omni 0.26 |
 | `moss_vllm_omni` | probe | producer | `vllm_omni_cuda130` | runtime-compatible; blocked on 1600/1606 codec weights |

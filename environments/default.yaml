@@ -324,15 +324,12 @@ profiles:
   external_sources: []
 - id: s2s_qwen35
   name: Speech-to-speech Qwen3.5 training
-  status: probe
+  status: production
   scope: training
   runtime: qwen35_cuda129
   external_sources:
   - causal-conv1d==1.7.0
   - flash-attn==2.8.3
-  blocker: The runtime has not passed its GPU verification on Fudan yet; the Qwen3.5
-    padding-free path was written against a kernelized Transformers build and has
-    to be re-checked on the stock 5.23.0 closure before training.
 - id: cosyvoice_vllm
   name: CosyVoice vLLM producer
   status: legacy
