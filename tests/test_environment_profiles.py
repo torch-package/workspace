@@ -31,6 +31,7 @@ REQUIRED_PROFILES = {
     "vllm_omni",
     "moss_vllm_omni",
     "speech_quality",
+    "s2s_qwen35",
     "stable_codec",
 }
 
@@ -146,6 +147,8 @@ def test_registry_loader_validates_cross_profile_references() -> None:
         "dac",
         "dac_training",
     )
+    assert registry.profiles_for_runtime("qwen35_cuda129") == ("s2s_qwen35",)
+    assert runtimes["qwen35_cuda129"]["profiles"] == ["s2s_qwen35"]
 
 
 def _runtime_entry(**overrides: Any) -> dict[str, Any]:
@@ -303,6 +306,10 @@ def test_registry_builds_complete_package_requirements() -> None:
     assert registry.package_requirements(profiles["vllm_omni"], ("transformers",)) == [
         "transformers==5.15.0"
     ]
+    assert registry.package_requirements(profiles["s2s_qwen35"], registry.RUNTIME_FIELDS) == [
+        "torchcodec>=0.8,<0.9",
+        "transformers==5.23.0",
+    ]
     assert registry.package_requirements(profiles["vllm_omni"], registry.RUNTIME_FIELDS) == [
         "torchcodec>=0.15,<0.16",
         "transformers==5.15.0",
@@ -364,6 +371,18 @@ def test_conflicting_tts_closures_are_explicit() -> None:
     assert profiles["qwen_torch"]["runtime"] == "torch_cuda129"
     assert profiles["translation_quality"]["runtime"] == ("translation_quality_cuda129")
     assert "translation_quality" in profiles["qwen_torch"]["incompatible"]
+    assert profiles["s2s_qwen35"]["transformers"] == "==5.23.0"
+    assert profiles["s2s_qwen35"]["scope"] == "training"
+    assert "s2s_bicodec" in profiles["s2s_qwen35"]["incompatible"]
+    assert "qwen-tts" not in profiles["s2s_qwen35"]["anytrain_extras"]
+    assert "s2s" in profiles["s2s_qwen35"]["anytrain_extras"]
+    for requirement in (
+        "causal-conv1d==1.7.0",
+        "flash-attn==2.8.3",
+        "flash-linear-attention==0.6.0",
+        "liger-kernel==0.8.5",
+    ):
+        assert requirement in profiles["s2s_qwen35"]["requirements"]
 
 
 def test_workflow_profiles_use_workspace_runtimes() -> None:
@@ -389,7 +408,7 @@ def test_torchcodec_profiles_pin_ffmpeg() -> None:
     for profile_id in ("dac", "moss_torch"):
         assert profiles[profile_id]["torchcodec"] == ">=0.8,<0.9"
         assert profiles[profile_id]["conda_requirements"] == ["ffmpeg==6.1.1"]
-    for profile_id in ("longcat", "speech_quality"):
+    for profile_id in ("longcat", "speech_quality", "s2s_qwen35"):
         assert profiles[profile_id]["torchcodec"] == ">=0.8,<0.9"
         assert profiles[profile_id]["conda_requirements"] == [
             "ffmpeg==6.1.1",
@@ -410,6 +429,27 @@ def test_nonproduction_profiles_expose_their_blocker() -> None:
     assert profiles["stable_codec"]["status"] == "legacy"
     assert profiles["stable_codec"]["python"] == ">=3.9,<3.10"
     assert profiles["stable_codec"]["kind"] == "sidecar"
+    assert profiles["s2s_qwen35"]["status"] == "probe"
+    assert "GPU verification" in profiles["s2s_qwen35"]["blocker"]
+
+
+def test_qwen35_runtime_builds_cuda_extensions_for_every_verified_gpu() -> None:
+    installer = (ENVIRONMENTS / "runtimes" / "qwen35_cuda129" / "install.sh").read_text()
+
+    # The default arch list follows the build host's visible GPU; the shared
+    # prefix has to carry kernels for every adapter it is verified on.
+    assert 'TORCH_CUDA_ARCH_LIST="${TORCH_CUDA_ARCH_LIST:-8.0;8.6;8.9}"' in installer
+    assert '--no-build-isolation "causal-conv1d==1.7.0"' in installer
+    assert '--no-build-isolation "flash-attn==2.8.3"' in installer
+    # Wheels come from the family directory through PIP_FIND_LINKS, never GitHub.
+    assert "github.com" not in installer
+    # setup.py otherwise tries a prebuilt wheel on GitHub and aborts when the
+    # host is unreachable instead of compiling.
+    assert "CAUSAL_CONV1D_FORCE_BUILD=TRUE" in installer
+    # conda's CUDA headers and libraries only surface through env activation,
+    # which never happens for the absolute-path interpreter the installer uses.
+    assert 'export CPATH="${CUDA_HOME}/targets/${cuda_targets}/include' in installer
+    assert 'export LIBRARY_PATH="${CUDA_HOME}/lib' in installer
 
 
 def test_installers_delegate_to_common_layer_and_keep_dependency_skips_explicit() -> None:

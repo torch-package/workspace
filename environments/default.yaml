@@ -108,6 +108,49 @@ runtimes:
   source_trees: []
   installer: runtimes/moss_torch_cuda129/install.sh
   verifier: _common/verify.py
+- id: qwen35_cuda129
+  name: Speech-to-speech Qwen3.5 training runtime
+  kind: workspace
+  python: '>=3.12,<3.13'
+  cuda: ==12.9
+  torch: ==2.9.1+cu129
+  torchaudio: ==2.9.1+cu129
+  torchcodec: '>=0.8,<0.9'
+  transformers: ==5.23.0
+  torch_index: https://download.pytorch.org/whl/cu129
+  conda_requirements:
+  - ffmpeg==6.1.1
+  - cuda-nvcc==12.9.86
+  no_build_isolation_requirements: []
+  anytrain_extras:
+  - audio
+  - bicodec
+  - bpe
+  - longcat
+  - module
+  - peft
+  - s2s
+  - speech
+  - test
+  - text
+  - translation
+  anytrain_contracts: []
+  requirements:
+  - accelerate==1.12.0
+  - causal-conv1d==1.7.0
+  - flash-attn==2.8.3
+  - flash-linear-attention==0.6.0
+  - hydra-core>=1.3,<1.4
+  - liger-kernel==0.8.5
+  - lightning>=2.4
+  - omegaconf>=2.3
+  - peft>=0.17.1,<0.21
+  - psutil>=5.9
+  - tensorboard>=2.14
+  - tokenizers>=0.20
+  source_trees: []
+  installer: runtimes/qwen35_cuda129/install.sh
+  verifier: _common/verify.py
 - id: glm4_cuda124
   name: GLM-4 Voice tokenizer runtime
   kind: workspace
@@ -279,6 +322,17 @@ profiles:
   scope: producer
   runtime: moss_torch_cuda129
   external_sources: []
+- id: s2s_qwen35
+  name: Speech-to-speech Qwen3.5 training
+  status: probe
+  scope: training
+  runtime: qwen35_cuda129
+  external_sources:
+  - causal-conv1d==1.7.0
+  - flash-attn==2.8.3
+  blocker: The runtime has not passed its GPU verification on Fudan yet; the Qwen3.5
+    padding-free path was written against a kernelized Transformers build and has
+    to be re-checked on the stock 5.23.0 closure before training.
 - id: cosyvoice_vllm
   name: CosyVoice vLLM producer
   status: legacy
