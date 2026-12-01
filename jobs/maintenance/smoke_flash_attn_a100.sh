@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-prefix="${US_RUNTIME_PREFIX:-${DYNAMIC_HOME}/envs/py312-cu129-torch/conda}"
+prefix="${US_RUNTIME_PREFIX:-${DYNAMIC_HOME}/envs/by-profile/qwen_torch}"
 python_bin="$prefix/bin/python"
 log_path="${SMOKE_LOG:-${DYNAMIC_HOME}/debug/speech-to-speech/a100-flash-smoke.log}"
 mkdir -p "$(dirname "$log_path")"

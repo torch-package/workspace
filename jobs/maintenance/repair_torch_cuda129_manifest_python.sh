@@ -10,7 +10,7 @@ if [[ "$(id -u)" != 0 ]]; then
   exit 1
 fi
 
-prefix="${TORCH_RUNTIME_PREFIX:-${DYNAMIC_HOME}/envs/py312-cu129-torch/conda}"
+prefix="${TORCH_RUNTIME_PREFIX:-${DYNAMIC_HOME}/envs/by-profile/qwen_torch}"
 manifest="$prefix/.workspace-environment.json"
 active_python="$prefix/bin/python3.12"
 owner_uid=1030

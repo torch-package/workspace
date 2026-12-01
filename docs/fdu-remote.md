@@ -117,20 +117,25 @@ job 明确失败；不要把它临时指向下表中的历史 combined instance�
 
 | Family | Profile ID | Prefix | Verified hosts |
 | --- | --- | --- | --- |
-| `py39-cu121` | `stable_codec` (legacy) | `${DYNAMIC_HOME}/envs/py39-cu121/conda` | `121` A100、`122` RTX 2080 Ti、`144` RTX 4090 |
-| `py312-cu124` | historical `bicodec` instance | `${DYNAMIC_HOME}/envs/py312-cu124/conda` | `121` A100、`144` RTX 4090、`145` RTX 4090 D |
+| `py39-cu121` | `stable_codec` (legacy) | removed on 2026-12-01 | legacy Python 3.9 closure; former hosts `121` A100、`122` RTX 2080 Ti、`144` RTX 4090 |
+| `py312-cu124` | historical `bicodec` instance | removed on 2026-12-01 | superseded by the `torch_cuda129` prefix |
 | `py312-cu128-cosyvoice-vllm` | retired | removed; no `by-profile/cosyvoice_vllm` index | CosyVoice source checkout was unavailable; environment removed on 2026-08-22 |
 | `py312-cu130-vllm-omni` | `vllm_omni`; `moss_vllm_omni` remains probe | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu130-vllm-omni/conda` | `121` A100 MOSS stage probe、`144` RTX 4090 Qwen3-TTS sweep |
 | `py312-cu129-torch` | `bicodec`, `s2s_bicodec`, `longcat`, `qwen_translation`, `qwen_torch`, `speech_quality` | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu129-torch/conda` | `144` RTX 4090、`145` RTX 4090 D |
 | `py312-cu129-translation-quality` | `translation_quality` | `${DYNAMIC_HOME}/envs/py312-cu129-translation-quality/conda` | `145` RTX 4090 D real Bicleaner inference |
 | `py312-cu129-dac` | `dac`, `dac_training` | `${DYNAMIC_HOME}/envs/py312-cu129-dac/conda` | `144`/`145` activation、`145` RTX 4090 D producer/training-consumer smoke |
-| `py312-cu129` | `qwen_torch`, `longcat`, `speech_quality` historical combined instance | `${DYNAMIC_HOME}/envs/py312-cu129/venv` | `125` RTX 3090、`144` RTX 4090 |
-| `py312-cu129-qwen-torch` | `qwen_torch` | `/mnt/pami201/zhuyin/dynamic/envs/py312-cu129-qwen-torch/venv` | `144` RTX 4090 real FlashAttention2 kernel and translation-speech production smoke |
+| `py312-cu129` | `qwen_torch`, `longcat`, `speech_quality` historical combined instance | removed on 2026-12-01 | superseded by the `torch_cuda129` schema 2 prefix |
+| `py312-cu129-qwen-torch` | `qwen_torch` | removed on 2026-12-01 | superseded by the `torch_cuda129` schema 2 prefix |
 | `py312-cu129-moss-tts` | `moss_torch` | `${DYNAMIC_HOME}/envs/py312-cu129-moss-tts/conda` | `121` A100、`144` RTX 4090; schema 2 verifier and `jobs/env.sh` activation passed |
 | `py312-cu129-qwen35` | `s2s_qwen35` | `${DYNAMIC_HOME}/envs/py312-cu129-qwen35/conda` | `121` A100、`144` RTX 4090、`145` RTX 4090 D; schema 2 verifier and `jobs/env.sh` activation passed; `121` A100 Qwen3.5 padding-free forward and gradient check |
 
-额外的明确隔离入口包括 `py39-cu121-stable-train` 和
-`py312-cu124-bicodec-glm4-debug`。
+上表只列仍在盘上的实例。合并前的 per-profile prefix（`py312-cu124-bicodec`、
+`py312-cu129-longcat`、`py312-cu129-s2s-bicodec`、`py312-cu129-speech-quality`、pami201 上
+旧的 `py312-cu129-translation-quality`）、CosyVoice 退役线的 `py310-cu128-cosyvoice-vllm` 和
+`py312-cu129-cosyvoice-vllm-trt`、历史实例以及两个隔离入口 `py39-cu121-stable-train`、
+`py312-cu124-bicodec-glm4-debug` 均已于 2026-12-01 删除。`torch_cuda129` 只保留
+`/mnt/pami201` 上被索引的那一份；pami202 上的第二份同名 prefix 已删除，wrapper 和维护
+脚本通过 `${DYNAMIC_HOME}/envs/by-profile/<id>` 选择 runtime，不要再写 family 路径。
 
 2026-08-17 已完成 runtime/profile 两层部署。`bicodec`、`s2s_bicodec`、`longcat`、
 `qwen_translation`、`qwen_torch` 和 `speech_quality` 的 `by-profile` 索引已原子切到同一个
@@ -163,6 +168,19 @@ packed 批次与逐样本前向 logits 零偏差（未打补丁的对照组有�
 sum reduction 下 loss 一致、全部参数梯度最大相对偏差 0.72%。对应的回归测试是
 speech-to-speech 的
 `tests/test_qwen35_varlen.py::test_stock_build_packed_matches_per_sample_on_gpu`。
+
+2026-12-01 做了一次占用清理（`pami201` 挂载当时已用 99%）。除上面列出的环境外，还删除了：
+共享 pip 缓存；`/mnt/pami201/zhuyin/dataset/dns4`（572 GB，所有仓库零引用，最后读取
+9 月 9 日）；pami201 上 7–8 月的 WMT19 TTS 切片、`anydataset/wmt19-model-v2-*` 和
+`huggingface/cosyvoice`；pami201 上没有路径引用的 `models/Qwen3-Omni-30B-A3B-Instruct` 副本
+（`qwen3-omni` 走 HF 缓存路径）；anycodec `train/semantic` 下 10 月 25 日后未再读取的运行
+（pami202 的 024、025、051、053、054、113、116，pami201 的 117–120），仍在使用的运行
+（112、052、121）和 `train/speech-to-speech` 下的 021 pilot 只保留每个 `checkpoints/` 里的
+`last.ckpt` 与 `best*.ckpt`；`${DYNAMIC_HOME}/debug` 下 11 月 1 日后既无修改也无读取的
+289 个条目。三台节点的本地盘清掉了 pip/conda 缓存、Anaconda 安装包、6–7 月的
+`~/anycodec_runs` 和 `~/local-runs` 训练输出、6 月的本地 checkout 依赖副本、本地 conda
+旧环境和过期的模型/数据缓存。历史 wrapper 里直接写这些 prefix 或数据路径的条目需要改用
+`by-profile/<id>` 或重新生成数据后才能再跑。
 
 共享 prefix 使用 Python 3.12.13、Torch/TorchAudio 2.9.1+cu129、TorchCodec 0.8.1、
 Transformers 4.57.3、NumPy 2.5.2、FlashAttention 2.8.3、Qwen-TTS 0.1.1、
